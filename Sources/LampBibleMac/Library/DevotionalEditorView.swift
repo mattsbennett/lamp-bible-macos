@@ -9,9 +9,20 @@ import os
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct WritingModuleLine: View {
+    let name: String
+
+    var body: some View {
+        LabeledContent("Module") { Text(name).multilineTextAlignment(.trailing) }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Identifies which devotional an editor window is for. A `nil` id opens a blank one.
 struct DevotionalEditorRequest: Codable, Hashable {
     var devotionalID: String?
+    var moduleID: String?
     /// Opens the writing with its agent pane showing: for a writing started
     /// from a reader chat, whose conversation is in that pane.
     var opensAgentPane = false
@@ -20,17 +31,26 @@ struct DevotionalEditorRequest: Codable, Hashable {
     /// the draft it had saved. Nil for a writing that has an id.
     var draftID: UUID?
 
-    init(devotionalID: String? = nil, opensAgentPane: Bool = false) {
+    init(devotionalID: String? = nil, moduleID: String? = nil, opensAgentPane: Bool = false) {
         self.devotionalID = devotionalID
+        self.moduleID = moduleID
         self.opensAgentPane = opensAgentPane
         self.draftID = devotionalID == nil ? UUID() : nil
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        moduleID = try container.decodeIfPresent(String.self, forKey: .moduleID)
         devotionalID = try container.decodeIfPresent(String.self, forKey: .devotionalID)
         opensAgentPane = try container.decodeIfPresent(Bool.self, forKey: .opensAgentPane) ?? false
         draftID = try container.decodeIfPresent(UUID.self, forKey: .draftID)
+    }
+
+    func draftDestination(in modules: [LampEditableModule]) -> (id: String, name: String) {
+        guard let moduleID else { return (LampPersonalModule.writing.id, LampPersonalModule.writing.name) }
+        // Preserve the choice even if the module disappeared before load.
+        let name = modules.first { LampExactID.same($0.id, moduleID) }?.name
+        return (moduleID, name ?? "The writing module")
     }
 
     /// What an editor for this request is known by: the writing, or the
@@ -1016,6 +1036,7 @@ private struct WritingEditorLibrary: View {
             .filter { category == nil
                 || LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(category) }
             .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                || $0.moduleName.localizedCaseInsensitiveContains(query)
                 || ($0.content.localizedCaseInsensitiveContains(query)) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
@@ -1045,9 +1066,11 @@ private struct WritingEditorLibrary: View {
                 .frame(height: 28)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.lampTileFill))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.lampCardStroke))
-                Button("New Writing", systemImage: "plus") {
-                    request = DevotionalEditorRequest()
+                NewWritingControl(modules: model.editableWritingModules, icon: "plus") { moduleID in
+                    request = DevotionalEditorRequest(moduleID: moduleID)
                 }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help("Create new writing")
@@ -1184,7 +1207,7 @@ private struct WritingEditorLibraryRow: View, Equatable {
     }
 
     private var metadata: String {
-        var parts = [displayDate(writing.date)].compactMap { $0 }
+        var parts = [writing.moduleName, displayDate(writing.date)].compactMap { $0 }
         let statistics = WritingRowSummaries.shared.statistics(for: writing)
         if statistics.wordCount > 0 {
             parts.append(statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: wordsPerMinute))
@@ -1230,6 +1253,7 @@ struct DevotionalEditorView: View, Equatable {
     /// must be drawn for it.
     static func == (lhs: Self, rhs: Self) -> Bool {
         LampExactID.same(lhs.request.devotionalID, rhs.request.devotionalID)
+            && LampExactID.same(lhs.request.moduleID, rhs.request.moduleID)
             && lhs.request.draftID == rhs.request.draftID
             && lhs.request.opensAgentPane == rhs.request.opensAgentPane
             && lhs.model === rhs.model
@@ -1319,6 +1343,8 @@ struct DevotionalEditorView: View, Equatable {
     /// source surface behind it.
     @State private var editorMode: DevotionalEditorMode = .visual
     @State private var identifier = UUID().uuidString
+    @State private var moduleID = LampPersonalModule.writing.id
+    @State private var moduleName = LampPersonalModule.writing.name
     @State private var createdDate: Date?
     @State private var title = ""
     @State private var subtitle = ""
@@ -3289,6 +3315,7 @@ struct DevotionalEditorView: View, Equatable {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 inspectorGroup("Details") {
+                    WritingModuleLine(name: moduleName)
                     inspectorField("Title") {
                         TextField("Title", text: $title, prompt: Text("Untitled"))
                             .modifier(InspectorFieldBox())
@@ -5518,6 +5545,9 @@ struct DevotionalEditorView: View, Equatable {
               let devotional = model.devotionals.first(where: {
                   $0.isEditable && LampExactID($0.id) == LampExactID(devotionalID)
               }) ?? model.devotionals.first(where: { LampExactID($0.id) == LampExactID(devotionalID) }) else {
+            let destination = request.draftDestination(in: model.editableWritingModules)
+            moduleID = destination.id
+            moduleName = destination.name
             date = Self.today
             mediaJSON = nil
             originalContentJSON = nil
@@ -5595,6 +5625,8 @@ struct DevotionalEditorView: View, Equatable {
     /// Puts a stored copy of the writing in the editor as it stands: on
     /// opening, and when a newer one comes in.
     private func show(_ devotional: LampDevotional) {
+        moduleID = devotional.moduleID
+        moduleName = devotional.moduleName
         createdDate = devotional.created
         title = devotional.title
         subtitle = devotional.subtitle ?? ""
@@ -5651,7 +5683,7 @@ struct DevotionalEditorView: View, Equatable {
     /// the writer's can differ only in their Unicode spelling, which Swift's
     /// compare takes for the same. Found by a Codex review.
     private func isThisWriting(_ listed: LampDevotional) -> Bool {
-        listed.isEditable && LampExactID(listed.id) == LampExactID(identifier)
+        listed.isEditable && LampExactID.same(listed.moduleID, moduleID) && LampExactID.same(listed.id, identifier)
     }
 
     private func lookForNewerCopy(in devotionals: [LampDevotional]) {
@@ -5862,6 +5894,16 @@ struct DevotionalEditorView: View, Equatable {
             let latest = model.devotionals.first(where: { isThisWriting($0) }) ?? newerCopy
             newerCopy = nil
             if let latest { takeIn(latest) }
+        } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.writing.id
+            && LampExactID.same(id, moduleID) {
+            // The module went while keeping edits over a newer copy. Recover
+            // the writing itself through the same save as a normal edit.
+            newerCopy = nil
+            keptCopyID = nil
+            keptCopyText = nil
+            keptCopyRevision = nil
+            status.saveState = .idle
+            _ = await saveAndWait()
         } catch {
             keepingFailed = error.localizedDescription
         }
@@ -5970,8 +6012,8 @@ struct DevotionalEditorView: View, Equatable {
             fields: editedFields,
             devotional: LampDevotional(
                 id: identifier,
-                moduleID: "personal-devotionals",
-                moduleName: "My Writing",
+                moduleID: moduleID,
+                moduleName: moduleName,
                 title: "\(name.isEmpty ? "Untitled" : name) (your edits)",
                 subtitle: subtitle,
                 author: author,
@@ -6190,14 +6232,14 @@ struct DevotionalEditorView: View, Equatable {
             return false
             }
 
-            let submitted = editedFields
+            var submitted = editedFields
             let textIndex = WritingFieldsBesideText.textIndex
             let previouslySavedContent = status.savedFields.indices.contains(textIndex)
                 ? status.savedFields[textIndex] : ""
             let devotional = LampDevotional(
                 id: identifier,
-                moduleID: "personal-devotionals",
-                moduleName: "My Writing",
+                moduleID: moduleID,
+                moduleName: moduleName,
                 title: title,
                 subtitle: subtitle,
                 author: author,
@@ -6228,13 +6270,16 @@ struct DevotionalEditorView: View, Equatable {
                 writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
             }
             do {
-                let outcome: LibraryModel.HeldWritingSave = if let heldRevision {
-                    try await model.saveHeldWriting(
-                        devotional, reviewTexts: knownProseTexts, heldAt: heldRevision,
-                        mayPutBack: { [writingHold] in writingHold?.isReleased == false }
-                    )
-                } else {
-                    .saved(try await model.savePersonalDevotional(devotional, reviewTexts: knownProseTexts), putBack: false)
+                let outcome = try await model.saveHeldWriting(
+                    devotional, reviewTexts: knownProseTexts, heldAt: heldRevision,
+                    mayPutBack: { [writingHold] in writingHold?.isReleased == false }
+                )
+                if outcome == .discarded {
+                    moduleID = LampPersonalModule.writing.id
+                    moduleName = LampPersonalModule.writing.name
+                    status.savedFields = submitted
+                    status.saveState = .idle
+                    return false
                 }
                 guard case .saved(let saved, _) = outcome else {
                     // A newer copy is stored; nothing was written over it.
@@ -6255,11 +6300,35 @@ struct DevotionalEditorView: View, Equatable {
                             keepingFailed = nil
                             status.saveState = .idle
                             await keepEditsNow()
+                            return false
                         }
                     }
                     status.saveState = .idle
-            return false
+                    return false
                 }
+                if !LampExactID.same(saved.moduleID, moduleID) {
+                    if !isLeaving { await readPage() }
+                    let copy = !LampExactID.same(saved.id, identifier)
+                    let media = try RecoveredMedia(writingID: identifier, mediaJSON: mediaJSON,
+                                                   root: model.library.rootURL, copy: copy)
+                    moduleID = saved.moduleID
+                    isGoneElsewhere = false
+                    if copy {
+                        writingHold?.leave()
+                        writingHold?.release(leaving: .newerCopy)
+                        writingHold = nil
+                        identifier = saved.id
+                    }
+                    // Clean the latest text too, retaining edits made during the save.
+                    let cleaned = media.clean(content)
+                    if cleaned != content { content = cleaned }
+                    footnotes = media.clean(footnotes)
+                    mediaJSON = media.json
+                    submitted[textIndex] = saved.displayMarkdown
+                    submitted[textIndex + 1] = saved.footnotes ?? ""
+                    submitted[submitted.count - 1] = saved.mediaJSON ?? ""
+                }
+                if moduleName != saved.moduleName { moduleName = saved.moduleName }
                 heldRevision = saved.lastModified
                 // What this save's own copy of the writing is proof of.
                 settleOwedRestores(in: submittedText)

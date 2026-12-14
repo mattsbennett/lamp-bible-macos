@@ -689,3 +689,194 @@ extension EditableModuleListsTests {
         }
     }
 }
+
+extension EditableModuleListsTests {
+    private func writing(_ module: LampEditableModule, id: String, text: String = "The light shines.") -> LampDevotional {
+        LampDevotional(id: id, moduleID: module.id, moduleName: module.name, title: "Light",
+                       seriesName: "John", content: text, isEditable: true)
+    }
+
+    @Test func writingListIncludesPersonalInstalledAndEditableRows() async throws {
+        try await withLibrary { model, _, _, module in
+            let library = model.library
+            let mine = LampPersonalModule.writing
+            let personal = try await library.savePersonalDevotional(LampDevotional(
+                id: "personal", moduleID: mine.id, moduleName: mine.name, title: "Personal", content: "My text"))
+            let document = try await library.personalDevotionalDocument(id: personal.id)
+            let file = root.appendingPathComponent(document.suggestedModuleFilename)
+            _ = try LampModuleCompiler().compile(data: document.jsonData, sourceFilename: document.suggestedJSONFilename,
+                                                 destinationURL: file)
+            let installed = try await library.install(from: file)
+            let second = try await library.createEditableModule(kind: .devotional, name: "Questions")
+            for m in [module, second] { _ = try await library.savePersonalDevotional(writing(m, id: UUID().uuidString)) }
+            await model.refreshNow()
+            #expect(Set(model.devotionals.map(\.moduleID)) == [mine.id, installed.id, module.id, second.id])
+            let listed = try #require(model.devotionals.first { $0.moduleID == module.id })
+            #expect(listed.isEditable && listed.moduleName == module.name)
+            #expect(model.devotionals.first { $0.moduleID == installed.id }?.isEditable == false)
+        }
+    }
+
+    @Test func writingDraftStartsInTheRequestedModule() async throws {
+        try await withLibrary { model, _, _, module in
+            await model.refreshNow()
+            let request = DevotionalEditorRequest(moduleID: module.id)
+            let target = request.draftDestination(in: model.editableWritingModules)
+            let draft = LampDevotional(id: UUID().uuidString, moduleID: target.id, moduleName: target.name,
+                                       title: "Morning", content: "Light", isEditable: true)
+            _ = try await model.saveHeldWriting(draft, heldAt: nil, mayPutBack: { true })
+            #expect(try await model.library.devotional(moduleID: module.id, id: draft.id)?.content == "Light")
+            #expect(try await model.library.personalDevotional(id: draft.id) == nil)
+        }
+    }
+
+    @Test func writingAutosaveReadsOneModuleRow() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString
+            let saved = try await model.library.savePersonalDevotional(writing(module, id: id))
+            await model.refreshNow()
+            // A full list read would also pick up this unrelated row.
+            _ = try await model.library.savePersonalDevotional(writing(module, id: UUID().uuidString))
+            _ = try await model.saveHeldWriting(writing(module, id: id, text: "Edited"), heldAt: saved.lastModified,
+                                                mayPutBack: { true })
+            let row = try #require(try await model.library.devotional(moduleID: module.id, id: id))
+            #expect(row.content == "Edited")
+            #expect(model.devotionals == [row])
+            #expect(try await model.library.personalDevotional(id: id) == nil)
+        }
+    }
+
+    @Test func writingDeletionSweepsTheModuleWritingsDeck() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString
+            _ = try await model.library.savePersonalDevotional(writing(module, id: id))
+            await model.refreshNow()
+            let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
+            var deck = LampPresentationDeck(title: "Light", slides: [
+                .init(layout: .scripture, blocks: [.init(kind: .title, text: "Light")])
+            ])
+            deck.source = LampPresentationSource(kind: .devotional, id: id)
+            let url = try store.save(deck)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)],
+                                                  ofItemAtPath: url.path)
+            try #require(store.decks().count == 1)
+            try await model.deletePersonalDevotional(id: id)
+            #expect(try await model.library.devotional(moduleID: module.id, id: id) == nil)
+            #expect(try store.decks().isEmpty)
+            #expect(model.devotionals.isEmpty)
+        }
+    }
+
+    @Test func writingRecoveryKeepsTheIDAndDropsLostPictures() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString
+            let saved = try await model.library.savePersonalDevotional(writing(module, id: id))
+            await model.refreshNow()
+            try await model.library.deleteEditableModule(id: module.id)
+            var edits = writing(module, id: id, text: "Edited ![Light](media/sun) ![](lamp-media://\(id)/sun.jpg)")
+            edits.mediaJSON = #"[{"id":"sun","filename":"sun.jpg","type":"image"}]"#
+            _ = try await model.saveHeldWriting(edits, heldAt: saved.lastModified, mayPutBack: { true })
+            let recovered = try #require(try await model.library.personalDevotional(id: id))
+            #expect(recovered.content == "Edited Light [Picture unavailable]")
+            #expect(recovered.mediaJSON == nil)
+            #expect(model.devotionals == [recovered])
+            #expect(model.startedWritingMessage?.contains("My Writing") == true)
+            #expect(model.writingsPutBack[LampExactID(id)]?.0.contains("pictures") == true)
+        }
+    }
+
+    @Test func writingDraftKeepsPicturesThatSurvivedModuleDeletion() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString
+            let source = root.appendingPathComponent("sun.jpg")
+            try Data([1, 2, 3]).write(to: source)
+            let file = try await model.library.storePersonalMedia(from: source, scope: .devotional, ownerID: id)
+            var draft = writing(module, id: id, text: "![Light](media/sun)")
+            draft.mediaJSON = try LampPortableDevotionalMedia.appending(
+                LampMediaReference(id: "sun", type: .image, filename: file.lastPathComponent, mimeType: "image/jpeg"),
+                to: nil)
+            try await model.library.deleteEditableModule(id: module.id)
+            _ = try await model.saveHeldWriting(draft, heldAt: nil, mayPutBack: { true })
+            let saved = try #require(try await model.library.personalDevotional(id: id))
+            #expect(saved.content == draft.content)
+            #expect(LampMediaReference.list(fromJSON: saved.mediaJSON).map(\.id) == ["sun"])
+            #expect(model.startedWritingMessage?.contains("pictures") == false)
+        }
+    }
+
+    @Test func writingRecoveryKeepsBothTextsOnCollision() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString
+            let saved = try await model.library.savePersonalDevotional(writing(module, id: id))
+            try await model.library.deleteEditableModule(id: module.id)
+            let mine = LampPersonalModule.writing
+            _ = try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: mine.id, moduleName: mine.name, title: "Mine", content: "Existing"))
+            let result = try await model.saveHeldWriting(writing(module, id: id, text: "Local"),
+                                                         heldAt: saved.lastModified, mayPutBack: { true })
+            guard case .saved(let copy, _) = result else { Issue.record("Missing copy"); return }
+            #expect(copy.id != id && copy.content == "Local")
+            #expect(model.startedWritingMessage?.contains("Both versions") == true)
+            let next = LampDevotional(id: copy.id, moduleID: copy.moduleID, moduleName: copy.moduleName,
+                                      title: copy.title, content: "Next edit")
+            _ = try await model.saveHeldWriting(next, heldAt: copy.lastModified, mayPutBack: { true })
+            #expect(try await model.library.personalDevotional(id: id)?.content == "Existing")
+            #expect(try await model.library.personalDevotional(id: copy.id)?.content == "Next edit")
+        }
+    }
+
+    @Test func writingEmptyDraftDoesNotRecordADeletion() async throws {
+        try await withLibrary { model, _, _, module in
+            try await model.library.deleteEditableModule(id: module.id)
+            let ledger = try await model.library.personalDeletionLedger()
+            let blank = LampDevotional(id: UUID().uuidString, moduleID: module.id, moduleName: module.name,
+                                       title: "", content: " ")
+            let result = try await model.saveHeldWriting(blank, heldAt: nil, mayPutBack: { true })
+            #expect(result == .discarded)
+            #expect(model.startedWritingMessage?.contains("discarded") == true)
+            #expect(try await model.library.personalDeletionLedger() == ledger)
+            #expect(try await model.library.personalDevotionals().isEmpty)
+        }
+    }
+
+    @Test func writingFilterAndRestoredRequests() async throws {
+        #expect(DevotionalsView.moduleFilterTitle == "Module")
+        let old = try JSONDecoder().decode(DevotionalEditorRequest.self, from: Data(#"{"devotionalID":"old"}"#.utf8))
+        #expect(old.moduleID == nil && old.devotionalID == "old")
+        try await withLibrary { model, _, _, module in
+            var draft = DevotionalEditorRequest()
+            let personal = DevotionalEditorView(request: draft, model: model)
+            draft.moduleID = module.id
+            #expect(personal != DevotionalEditorView(request: draft, model: model))
+            let decoded = try JSONDecoder().decode(DevotionalEditorRequest.self, from: JSONEncoder().encode(draft))
+            #expect(decoded == draft)
+        }
+    }
+
+    #if DEBUG
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"] != nil))
+    func moduleWritingDrawsOffScreen() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"])
+        let out = path.isEmpty || path == "1"
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("lamp-captures-\(UUID().uuidString)")
+            : URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try await withLibrary { model, defaults, _, module in
+            _ = try await model.library.savePersonalDevotional(writing(module, id: UUID().uuidString))
+            await model.refreshNow()
+            let row = try #require(model.devotionals.first)
+            let view = HStack(alignment: .top, spacing: 0) {
+                DevotionalsView(initialDevotionalID: .constant(nil), requestedNewWriting: .constant(nil),
+                                showImporter: {}, openReference: { _ in }, listOnly: true)
+                    .frame(width: 430)
+                Divider()
+                WritingModuleLine(name: row.moduleName).padding().frame(width: 320)
+            }.environmentObject(model).defaultAppStorage(defaults)
+            for dark in [false, true] {
+                let url = out.appendingPathComponent("writing-\(dark ? "dark" : "light").png")
+                try await capture(view, size: CGSize(width: 751, height: 340), dark: dark, to: url)
+            }
+        }
+    }
+    #endif
+}

@@ -1821,7 +1821,7 @@ final class LibraryModel: ObservableObject {
         }
         // Saved, and put in its place in the list: a new writing is one row,
         // not a reason to read every writing there is.
-        let listed = await absorbDevotional(id: saved.id, orElse: saved)
+        let listed = await absorbDevotional(moduleID: saved.moduleID, id: saved.id, orElse: saved)
         await refreshManuscriptNotes(for: listed ?? saved)
         if let chatID {
             // What the chat shows of it. A failure costs the chat its line
@@ -1912,7 +1912,10 @@ final class LibraryModel: ObservableObject {
             // already exists would then be started again, overwriting the
             // title and body with the ones the request was made with. Found
             // by a Codex review of the launch change, with a reproduction.
-            let held = (try? await library.personalDevotional(id: request.id)) ?? nil
+            let moduleID = devotionals.first {
+                $0.isEditable && LampExactID.same($0.id, request.id)
+            }?.moduleID ?? LampPersonalModule.writing.id
+            let held = try? await library.devotional(moduleID: moduleID, id: request.id)
             guard held == nil else {
                 LampWritingStarts.forget(id: request.id, inApplicationSupport: applicationSupportURL)
                 continue
@@ -1980,6 +1983,13 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    private func readWritings() async throws -> [LampDevotional] {
+        var ids = Set(devotionalModules.map(\.id))
+        ids.insert(LampPersonalModule.writing.id)
+        ids.formUnion(editableWritingModules.map(\.id))
+        return try await library.devotionals(moduleIDs: ids)
+    }
+
     /// `reviewTexts` are the texts the saver held of the writing (an
     /// editor's, an assistant's draft), which its review marks are carried
     /// from along with the body this replaces. Nobody else's: see
@@ -2015,6 +2025,7 @@ final class LibraryModel: ObservableObject {
         case saved(LampDevotional, putBack: Bool)
         /// A newer copy is stored, from another device; nothing was written.
         case newer
+        case discarded
     }
 
     /// An editor's save of the writing it holds, from the copy saved at
@@ -2030,8 +2041,65 @@ final class LibraryModel: ObservableObject {
     /// moment): one from work that outlived the editor, after a Delete here
     /// or not, writes nothing, as `.newer`.
     func saveHeldWriting(
-        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date,
+        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date?,
         mayPutBack: @escaping () -> Bool
+    ) async throws -> HeldWritingSave {
+        do {
+            guard let revision else {
+                return .saved(try await savePersonalDevotional(devotional, reviewTexts: reviewTexts), putBack: false)
+            }
+            return try await saveExistingWriting(devotional, reviewTexts: reviewTexts, revision: revision,
+                                                 mayPutBack: mayPutBack)
+        } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.writing.id
+            && LampExactID.same(id, devotional.moduleID) {
+            guard mayPutBack() else { return .newer }
+            return try await recoverWriting(devotional)
+        } catch LampLibraryError.invalidPersonalContent(let reason) {
+            // Core validates the draft before looking up its module. Never
+            // turn an empty draft into a deletion of a writing with this ID.
+            guard revision == nil, devotional.moduleID != LampPersonalModule.writing.id,
+                  !devotional.hasWritingContent,
+                  try await library.editableModule(id: devotional.moduleID) == nil else {
+                throw LampLibraryError.invalidPersonalContent(reason)
+            }
+            announceRecovery("\(devotional.moduleName) was deleted, so the empty draft was discarded.", id: devotional.id)
+            return .discarded
+        }
+    }
+
+    private func recoverWriting(_ draft: LampDevotional) async throws -> HeldWritingSave {
+        // An insert conditional on the earliest possible second also protects
+        // against a copy arriving between the lookup and the write.
+        let floor = Date(timeIntervalSince1970: Double(Int.min))
+        let original = try await library.personalDevotional(id: draft.id)
+        var recovered = try draft.inMyWriting(id: draft.id, root: library.rootURL)
+        let saved: LampDevotional
+        if original == nil,
+           let inserted = try await savePersonalDevotional(recovered.writing, ifNotNewerThan: floor) {
+            saved = inserted
+        } else {
+            // A different text now owns this ID. Give the edits their own
+            // identity so subsequent saves cannot replace that text either.
+            recovered = try draft.inMyWriting(id: UUID().uuidString, root: library.rootURL)
+            saved = try await savePersonalDevotional(recovered.writing)
+            await absorbDevotional(moduleID: saved.moduleID, id: draft.id, orElse: original)
+        }
+        var message = "\(draft.moduleName) was deleted, so “\(saved.title)” was saved in My Writing."
+        if !LampExactID.same(saved.id, draft.id) { message += " Both versions were kept." }
+        if recovered.dropped {
+            message += " Its pictures and recordings could not be kept."
+        }
+        announceRecovery(message, id: saved.id)
+        return .saved(saved, putBack: true)
+    }
+
+    private func announceRecovery(_ message: String, id: String) {
+        startedWritingMessage = message
+        writingsPutBack[LampExactID(id)] = (message, UUID())
+    }
+
+    private func saveExistingWriting(
+        _ devotional: LampDevotional, reviewTexts: [String], revision: Date, mayPutBack: @escaping () -> Bool
     ) async throws -> HeldWritingSave {
         // One save, so the review marks are carried once, from the copy
         // held, whichever write lands.
@@ -2050,8 +2118,7 @@ final class LibraryModel: ObservableObject {
         // Said in the library window, where the writing is listed again.
         let notice = "\u{201C}\(saved.title)\u{201D} was deleted on another device while it was "
             + "open here. Your edits brought it back."
-        startedWritingMessage = notice
-        writingsPutBack[LampExactID(saved.id)] = (notice, UUID())
+        announceRecovery(notice, id: saved.id)
         return .saved(saved, putBack: true)
     }
 
@@ -2089,9 +2156,9 @@ final class LibraryModel: ObservableObject {
             slot?.reservation.giveUp()
             if outcome == .notStored {
                 // Gone: one row out of the list, not every writing read again.
-                await absorbDevotional(id: devotional.id, orElse: nil)
+                await absorbDevotional(moduleID: devotional.moduleID, id: devotional.id, orElse: nil)
             } else {
-                publishDevotionals(try await library.devotionals())
+                publishDevotionals(try await readWritings())
             }
             return outcome
         }
@@ -2099,7 +2166,7 @@ final class LibraryModel: ObservableObject {
             slot.saved(
                 in: carry.store, from: { carry.previous.displayMarkdown }, to: { saved.displayMarkdown },
                 known: reviewTexts, stillStored: { [library] current in
-                    guard let stored = try? await library.personalDevotional(id: saved.id) else { return false }
+                    guard let stored = try? await library.devotional(moduleID: saved.moduleID, id: saved.id) else { return false }
                     return stored.displayMarkdown == current
                 }
             )
@@ -2120,7 +2187,7 @@ final class LibraryModel: ObservableObject {
         // save's if another landed while this one was being put in the list:
         // the refresh keeps the last request it is given, and this one's own
         // copy would have been the older.
-        let listed = await absorbDevotional(id: saved.id, orElse: saved)
+        let listed = await absorbDevotional(moduleID: saved.moduleID, id: saved.id, orElse: saved)
         await refreshManuscriptNotes(for: listed ?? saved)
         return .saved(saved)
     }
@@ -2150,7 +2217,7 @@ final class LibraryModel: ObservableObject {
     /// that will not read is not a writing that was not saved.
     /// The copy put in the list, or nil where the writing is gone.
     @discardableResult
-    private func absorbDevotional(id: String, orElse fallback: LampDevotional?) async -> LampDevotional? {
+    private func absorbDevotional(moduleID: String, id: String, orElse fallback: LampDevotional?) async -> LampDevotional? {
         // The row's summary of the copy just written, worked out away from
         // the main thread, where drawing the list would otherwise work it
         // out. Before the read, not between it and the list being set: two
@@ -2158,7 +2225,9 @@ final class LibraryModel: ObservableObject {
         if let fallback { await WritingRowSummaries.shared.prepare(fallback) }
         let current: LampDevotional?
         do {
-            current = try await library.personalDevotional(id: id)
+            // One row. For a module core first sorts the installed module
+            // metadata, but never reads the other writings.
+            current = try await library.devotional(moduleID: moduleID, id: id)
         } catch {
             current = fallback
         }
@@ -2306,7 +2375,10 @@ final class LibraryModel: ObservableObject {
     /// and the deletion waits for their way out, whose saves land before it;
     /// barred meanwhile, so none opens it again. An editor that does not
     /// finish in time leaves the writing, and the Delete says so.
-    func deletePersonalDevotional(id: String) async throws {
+    func deletePersonalDevotional(id: String, moduleID destination: String? = nil) async throws {
+        let moduleID = destination ?? devotionals.first {
+            $0.isEditable && LampExactID.same($0.id, id)
+        }?.moduleID ?? LampPersonalModule.writing.id
         WritingChatTurns.bar([id])
         defer { WritingChatTurns.lift([id]) }
         if WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id) {
@@ -2321,7 +2393,11 @@ final class LibraryModel: ObservableObject {
         }
         // Given up while it waited, nothing is deleted.
         try Task.checkCancellation()
-        try await library.deletePersonalDevotional(id: id)
+        if moduleID == LampPersonalModule.writing.id {
+            try await library.deletePersonalDevotional(id: id)
+        } else {
+            try await library.deleteEditableModuleWriting(moduleID: moduleID, id: id)
+        }
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at
@@ -2337,7 +2413,7 @@ final class LibraryModel: ObservableObject {
         // writing while the deck sweep above is awaited, and a row put back
         // after the deletion is a row the list has to show. Found by a Codex
         // review.
-        await absorbDevotional(id: id, orElse: nil)
+        await absorbDevotional(moduleID: moduleID, id: id, orElse: nil)
     }
 
     func loadPlanProgress(year: Int) async {
@@ -2576,7 +2652,7 @@ final class LibraryModel: ObservableObject {
     /// reason: a Spanish translation's Génesis matters when something shows
     /// that translation.
     private func loadTheRestOfTheLibrary(quiet: Bool = false) async {
-        if let listed = try? await library.devotionals() {
+        if let listed = try? await readWritings() {
             if quiet {
                 // Compared off the main thread: every writing's whole text.
                 // And published only if nothing was published meanwhile — a
@@ -2940,7 +3016,7 @@ private extension LampLibrary {
         let reference = draft.reference
         let id = Self.noteID(moduleID: LampPersonalModule.notes.id, reference: reference)
         let original = try verseNotes(reference: reference).first { LampExactID.same($0.id, id) }
-        let media = try RecoveredNoteMedia(draft: draft, original: original, root: rootURL)
+        let media = try RecoveredMedia(draft: draft, original: original, root: rootURL)
         let title = draft.title.map(media.clean)
         var body = media.clean(draft.content)
         let footnotes = draft.footnotes.map { footnote -> LampVerseFootnote in
@@ -2978,21 +3054,38 @@ private extension LampLibrary {
     }
 }
 
-// Module deletion takes its media folder with it. Only the verse's own
-// files can back links in My Notes. Keep unknown fields on surviving entries.
-private struct RecoveredNoteMedia {
+// Only files that survived module deletion can back recovered links.
+// Keep unknown fields on surviving entries.
+struct RecoveredMedia {
+    private var owner: String?
+    private var folder: URL?
+
     private(set) var json: String?
     private(set) var dropped = false
     private var kept = Set<LampExactID>()
 
     init(draft: LampVerseNote, original: LampVerseNote?, root: URL) throws {
-        json = original?.mediaJSON
-        guard let incoming = draft.mediaJSON else { return }
+        try self.init(incoming: draft.mediaJSON, existing: original?.mediaJSON,
+                      folder: LampLibrary.noteMediaFolderURL(rootURL: root, reference: draft.reference))
+    }
+
+    init(writingID: String, mediaJSON: String?, root: URL, copy: Bool) throws {
+        // A never-saved draft was not swept. On collision the folder now
+        // belongs to someone else's text, so take nothing from it.
+        let folder = copy ? nil : LampPortableDevotionalMedia.folderURL(
+            rootURL: root, scope: .devotional, ownerID: writingID)
+        try self.init(incoming: mediaJSON, existing: nil, folder: folder)
+        owner = writingID
+    }
+
+    private init(incoming: String?, existing: String?, folder: URL?) throws {
+        self.folder = folder
+        json = existing
+        guard let incoming else { return }
         guard let entries = try? JSONSerialization.jsonObject(with: Data(incoming.utf8)) as? [[String: Any]] else {
             dropped = true
             return
         }
-        let folder = LampLibrary.noteMediaFolderURL(rootURL: root, reference: draft.reference)
         var combined: [[String: Any]] = []
         if let json {
             guard let existing = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
@@ -3026,14 +3119,46 @@ private struct RecoveredNoteMedia {
     }
 
     func clean(_ text: String) -> String {
-        guard dropped else { return text }
-        return text.replacing(#/!?\[([^\]\n]*)\]\(media/([^)]+)\)/#) { match in
-            if kept.contains(LampExactID(String(match.2))) { return String(match.0) }
+        guard dropped || owner != nil else { return text }
+        return text.replacing(#/!?\[([^\]\n]*)\]\((media/|lamp-media://)([^)]+)\)/#) { match in
+            if match.2 == "media/" {
+                if kept.contains(LampExactID(String(match.3))) { return String(match.0) }
+            } else {
+                guard let owner, match.3.utf8.starts(with: "\(owner)/".utf8) else { return String(match.0) }
+                let filename = String(match.3.dropFirst(owner.count + 1))
+                if LampPortableDevotionalMedia.isSafePathComponent(filename),
+                   let file = folder?.appendingPathComponent(filename),
+                   let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                   values.isRegularFile == true, values.isSymbolicLink != true { return String(match.0) }
+            }
             // An uncaptioned picture may be the entire note. Keep a marker
             // so recovery cannot turn that note into a deletion.
             let caption = String(match.1)
             return caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "[Picture unavailable]" : caption
         }
+    }
+}
+
+extension LampDevotional {
+    fileprivate var hasWritingContent: Bool {
+        !keyScriptures.isEmpty || ([title, subtitle, author, seriesName, summary, content, footnotes]
+            .compactMap { $0 } + tags).contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    fileprivate func inMyWriting(id newID: String, root: URL) throws -> (writing: LampDevotional, dropped: Bool) {
+        let copy = !LampExactID.same(id, newID)
+        let media = try RecoveredMedia(writingID: id, mediaJSON: mediaJSON, root: root, copy: copy)
+        let markdown = displayMarkdown
+        let cleaned = media.clean(markdown)
+        let notes = footnotes.map(media.clean)
+        let writing = LampDevotional(
+            id: newID, moduleID: LampPersonalModule.writing.id, moduleName: LampPersonalModule.writing.name,
+            title: copy ? "\(title.isEmpty ? "Untitled" : title) (your edits)" : title,
+            subtitle: subtitle, author: author, date: date, tags: tags, category: category,
+            seriesName: seriesName, seriesOrder: seriesOrder, keyScriptures: keyScriptures, summary: summary,
+            content: cleaned == markdown ? content : cleaned, contentJSON: cleaned == markdown ? contentJSON : nil,
+            footnotes: notes, mediaJSON: media.json, created: created, isEditable: true)
+        return (writing, media.dropped || markdown != cleaned || notes != footnotes)
     }
 }

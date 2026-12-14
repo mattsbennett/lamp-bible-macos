@@ -236,7 +236,28 @@ private struct ChosenRow: Equatable {
     let isEditable: Bool?
 }
 
+struct NewWritingControl: View {
+    let modules: [LampEditableModule]
+    var icon = "square.and.pencil"
+    let start: (String?) -> Void
+
+    var body: some View {
+        if modules.isEmpty {
+            Button("New Writing", systemImage: icon) { start(nil) }
+        } else {
+            Menu("New Writing", systemImage: icon) {
+                Button("New Writing in My Writing") { start(nil) }
+                ForEach(modules) { module in
+                    Button("New Writing in \(module.name)") { start(module.id) }
+                }
+            }
+        }
+    }
+}
+
 struct DevotionalsView: View {
+    static let moduleFilterTitle = "Module"
+
     @Environment(\.openWindow) private var openWindow
     /// The writing open in the editor, beside the list; nil while an
     /// installed writing is read, or none is chosen. The writer's own
@@ -347,6 +368,7 @@ struct DevotionalsView: View {
         [
             devotional.title,
             devotional.subtitle,
+            devotional.moduleName,
             devotional.author,
             devotional.seriesName,
             devotional.summary,
@@ -405,7 +427,25 @@ struct DevotionalsView: View {
         bodyMatches = BodyMatches(query: needle, revision: revision, ids: found)
     }
 
-    var body: some View {
+    #if DEBUG
+    // Draw the list without mounting an editor or taking in agent requests.
+    var listOnly = false
+    #endif
+
+    @ViewBuilder var body: some View {
+        #if DEBUG
+        if listOnly {
+            let rows = filteredDevotionals
+            writingList(writingListSections(from: rows), shown: rows.count)
+        } else {
+            writingSection
+        }
+        #else
+        writingSection
+        #endif
+    }
+
+    private var writingSection: some View {
         let visibleDevotionals = filteredDevotionals
         // Strictly what the list says is selected. Falling back to the first entry
         // put a document in the preview that no row was highlighting, and pointed
@@ -415,7 +455,7 @@ struct DevotionalsView: View {
 
         return Group {
             if model.devotionals.isEmpty, editing == nil {
-                WritingEmptyState(newWriting: { beginEditing(nil) })
+                WritingEmptyState(newWriting: beginEditing)
             } else {
                 // Columns as Books lays them out: a list of a width the
                 // reader set, kept, beside the page. In an HSplitView the list
@@ -463,7 +503,7 @@ struct DevotionalsView: View {
                         } description: {
                             Text("Choose a writing in the list, or start a new one.")
                         } actions: {
-                            Button("New Writing") { beginEditing(nil) }
+                            NewWritingControl(modules: model.editableWritingModules, start: beginEditing)
                                 .buttonStyle(.lampProminent)
                         }
                         // Claims the pane the way the detail view does.
@@ -548,7 +588,12 @@ struct DevotionalsView: View {
         #endif
         .onChange(of: initialDevotionalID) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
-        .onChange(of: model.devotionals) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: model.devotionals) { _, rows in
+            if let moduleFilter, !rows.contains(where: { $0.moduleID == moduleFilter }) {
+                self.moduleFilter = nil
+            }
+            selectFirstIfNeeded()
+        }
         .onChange(of: query) { _, _ in selectFirstIfNeeded() }
         // And again when the bodies have been read: a query that matches no
         // title finds nothing at first, so the selection was cleared and the
@@ -648,8 +693,8 @@ struct DevotionalsView: View {
         if room != layout.hasRoomForList { layout.setHasRoomForList(room) }
     }
 
-    /// Collection and series filters in one menu, over the list it narrows.
-    /// As two pop-ups reading "All Categories" and "All Collections" they
+    /// Module and series filters in one menu, over the list it narrows.
+    /// As two pop-ups reading "All Categories" and "All Modules" they
     /// were the widest pills in a crowded toolbar. Each part is offered only
     /// where there is a choice to make; the line beside it names what is
     /// shown.
@@ -658,14 +703,14 @@ struct DevotionalsView: View {
     ) -> some View {
         Menu {
             if collections.count > 1 {
-                Picker("Collection", selection: $moduleFilter) {
-                    Text("All Collections").tag(String?.none)
+                Picker(Self.moduleFilterTitle, selection: $moduleFilter) {
+                    Text("All Modules").tag(String?.none)
                     ForEach(collections, id: \.id) { collection in
                         Text(collection.name).tag(Optional(collection.id))
                     }
                 }
                 .pickerStyle(.inline)
-                .accessibilityLabel("Filter writing by collection")
+                .accessibilityLabel("Filter writing by module")
             }
             if !series.isEmpty {
                 Picker("Series", selection: $seriesFilter) {
@@ -690,7 +735,7 @@ struct DevotionalsView: View {
         // footprint, still fully rounded like every other Lamp control.
         .controlSize(.small)
         .accessibilityLabel("Filter writing")
-        .help("Show one collection or series of writing")
+        .help("Show one module or series of writing")
     }
 
     /// The collection and the series being shown, or nil when the filter
@@ -842,7 +887,9 @@ struct DevotionalsView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                Button("New Writing", systemImage: "plus") { beginEditing(nil) }
+                NewWritingControl(modules: model.editableWritingModules, icon: "plus", start: beginEditing)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .help("Create new writing")
@@ -1006,7 +1053,7 @@ struct DevotionalsView: View {
             shareControl(devotional)
             if devotional.isEditable {
                 Divider()
-                Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
+                exportAction(devotional)
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     devotionalPendingDeletion = devotional
@@ -1131,7 +1178,7 @@ struct DevotionalsView: View {
                 presentationActions(for: devotional)
                 if devotional.isEditable {
                     Divider()
-                    Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
+                    exportAction(devotional)
                     Divider()
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         devotionalPendingDeletion = devotional
@@ -1422,15 +1469,10 @@ struct DevotionalsView: View {
         rowSummaries.snippet(for: devotional)
     }
 
-    /// What distinguishes one entry from another at a glance. The collection name
-    /// is only worth a line for installed modules — repeating "My Writing" under
-    /// every personal draft says nothing the pencil badge has not already said.
     private func rowMetadata(for devotional: LampDevotional) -> String {
-        var parts: [String] = []
+        var parts = [collectionName(for: devotional)]
         if let series = devotional.seriesName, !series.isEmpty {
             parts.append(series)
-        } else if !devotional.isEditable {
-            parts.append(collectionName(for: devotional))
         }
         if let date = devotional.date, !date.isEmpty {
             parts.append(formattedDate(date))
@@ -1614,7 +1656,7 @@ struct DevotionalsView: View {
     /// its first save, which the request never learns.
     private var paneWritingID: String? {
         guard let editing else { return nil }
-        return editing.devotionalID ?? editorChrome.writingID
+        return editorChrome.writingID ?? editing.devotionalID
     }
 
     /// The writing the editor has open, as listed: a draft not yet saved
@@ -1646,7 +1688,7 @@ struct DevotionalsView: View {
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Divider()
             shareControl(devotional)
-            Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
+            exportAction(devotional)
             Divider()
             Button("Delete", systemImage: "trash", role: .destructive) {
                 devotionalPendingDeletion = devotional
@@ -1710,11 +1752,9 @@ struct DevotionalsView: View {
         }
     }
 
-    private func beginEditing(_ devotional: LampDevotional?) {
-        editing = DevotionalEditorRequest(devotionalID: devotional?.id)
-        // The list says what is open: the writing, or nothing for a draft,
-        // so the writing before it can be chosen again.
-        selection = devotional?.id
+    private func beginEditing(in moduleID: String?) {
+        editing = DevotionalEditorRequest(moduleID: moduleID)
+        selection = nil
     }
 
     private func presentationDecks(for devotional: LampDevotional) -> [LampPresentationDeck] {
@@ -1776,23 +1816,33 @@ struct DevotionalsView: View {
 
     /// Exported as stored, once any editor that has the writing has saved
     /// what it has (`LibraryModel.storedWriting`).
+    @ViewBuilder private func exportAction(_ devotional: LampDevotional) -> some View {
+        if devotional.moduleID == LampPersonalModule.writing.id {
+            Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
+        } else {
+            Button("Export unavailable — export the whole module in Modules", systemImage: "square.and.arrow.up") {}
+                .disabled(true)
+        }
+    }
+
     private func export(_ devotional: LampDevotional) {
         Task {
             guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "exported"),
+                  stored.moduleID == LampPersonalModule.writing.id,
                   let window = paneVisibility.shownWindow else { return }
             do {
                 let document = try await model.library.personalDevotionalDocument(id: stored.id)
                 // Read again after, whole: the same writing then means the
                 // module is of the copy the editors said was in. Its date
                 // alone is kept to the second.
-                let now = try await model.library.personalDevotional(id: stored.id)
+                let now = try await model.library.devotional(moduleID: stored.moduleID, id: stored.id)
                 guard now == stored else {
                     model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
                         + "so it was not exported. Try again."
                     return
                 }
                 let panel = NSSavePanel()
-                panel.title = "Export Devotional Module"
+                panel.title = "Export Writing"
                 panel.nameFieldStringValue = document.suggestedModuleFilename
                 panel.allowedContentTypes = [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
                 panel.canCreateDirectories = true
@@ -1840,7 +1890,7 @@ struct DevotionalsView: View {
         devotionalPendingDeletion = nil
         Task {
             do {
-                try await model.deletePersonalDevotional(id: devotional.id)
+                try await model.deletePersonalDevotional(id: devotional.id, moduleID: devotional.moduleID)
                 // The first writing the filter shows, and only if the one
                 // selected went: the first of the whole library can be one
                 // the filter hides, and an editor open on another writing

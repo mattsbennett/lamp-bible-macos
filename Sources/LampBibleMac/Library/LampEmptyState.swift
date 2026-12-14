@@ -105,7 +105,7 @@ struct LampEmptyState<Actions: View>: View {
 /// whose sheet shows what each file becomes, so that window opens once the
 /// files have been read.
 struct WritingEmptyState: View {
-    let newWriting: () -> Void
+    let newWriting: (String?) -> Void
 
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.openWindow) private var openWindow
@@ -119,7 +119,7 @@ struct WritingEmptyState: View {
             title: "Nothing Written Yet",
             message: "Studies, talks and devotionals you write are kept here, with every passage they cite a click away."
         ) {
-            Button("New Writing", systemImage: "square.and.pencil", action: newWriting)
+            NewWritingControl(modules: model.editableWritingModules, start: newWriting)
                 .buttonStyle(.lampProminent)
             Button("Import Writing…", systemImage: "square.and.arrow.down") {
                 isChoosingFiles = true

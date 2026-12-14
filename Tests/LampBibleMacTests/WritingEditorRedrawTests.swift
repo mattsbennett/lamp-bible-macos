@@ -513,6 +513,22 @@ struct WritingEditorRedrawTests {
         #expect(row.contains("locale: locale)"))
     }
 
+    @Test func writingSavesUseTheLoadedModuleAndReadOneRow() throws {
+        let source = try source("DevotionalEditorView.swift")
+        let editor = try declaration(of: "DevotionalEditorView:", in: source)
+        #expect(editor.contains("request.draftDestination(in: model.editableWritingModules)"))
+        #expect(editor.contains("moduleID = devotional.moduleID"))
+        #expect(editor.components(separatedBy: "moduleID: moduleID,\n                moduleName: moduleName,").count == 3)
+        #expect(editor.contains("WritingModuleLine(name: moduleName)"))
+        let model = try self.source("LibraryModel.swift")
+        let start = try #require(model.range(of: "private func absorbDevotional("))
+        let end = try #require(model.range(of: "private func publishDevotionals("))
+        let splice = model[start.upperBound..<end.lowerBound]
+        #expect(splice.components(separatedBy: "await library.").count == 2)
+        #expect(splice.contains("library.devotional(moduleID: moduleID, id: id)"))
+        #expect(!splice.contains("readWritings()"))
+    }
+
     /// The editor and the main window's root read the writings only inside
     /// a view of their own, so a save draws that and not them.
     @Test func theEditorAndTheRootReadTheWritingsInAViewOfTheirOwn() throws {
