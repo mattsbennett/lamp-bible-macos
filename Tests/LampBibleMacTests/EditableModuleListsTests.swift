@@ -411,3 +411,176 @@ private struct NotePreviewProgress: ProgressViewStyle {
         configuration.label.onDisappear(perform: finished)
     }
 }
+
+extension EditableModuleListsTests {
+    @Test func pickerAndEditKeepTheDirtyDraftInItsChosenModule() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            let personal = LampPersonalModule.notes.id
+            // A keystroke reported by flush, before the parent has observed it.
+            pane.chooseNoteModule(personal, in: model, dirty: true)
+            #expect(pane.target(in: model).id == notes.id)
+            pane.dirtyNoteReference = reference
+            pane.chooseNoteModule(personal, in: model)
+            #expect(model.preferredNoteModuleID == notes.id)
+            // A different window changes the default before this one saves.
+            model.preferredNoteModuleID = personal
+            try await pane.saveNote(in: model, to: pane.target(in: model), reference: reference,
+                                    title: nil, content: "Edited", verseReferences: [reference], footnotes: [])
+            #expect(try await model.personalNote(for: reference, moduleID: notes.id)?.content == "Edited")
+            #expect(try await model.personalNote(for: reference) == nil)
+        }
+    }
+
+    @Test func firstReadCannotMoveADraft() async throws {
+        try await withLibrary { model, _, notes, _ in
+            model.preferredNoteModuleID = notes.id
+            let pane = StudyPaneState()
+            pane.resolveNoteTarget(in: model)
+            pane.dirtyNoteReference = reference
+            await model.refreshNow()
+            #expect(model.preferredNoteModuleID == notes.id)
+            pane.resolveNoteTarget(in: model, firstRead: true)
+            #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
+        }
+    }
+
+    @Test func missingChoiceFallsBackAndNamesTheMissingModule() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            let original = pane.target(in: model)
+            try await model.library.deleteEditableModule(id: notes.id)
+            await model.refreshNow()
+            pane.resolveNoteTarget(in: model)
+            #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
+            #expect(original.message(for: LampLibraryError.moduleNotFound(notes.id))
+                == "The notes module “Gospel Study” is no longer available.")
+        }
+    }
+
+    @Test func deletedModuleSavesDraftInMyNotesAndExplainsWhy() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            pane.dirtyNoteReference = reference
+            try await model.library.deleteEditableModule(id: notes.id)
+            await model.refreshNow()
+            pane.resolveNoteTarget(in: model)
+            let target = pane.target(in: model)
+            #expect(target.id == notes.id)
+            #expect(target.pickerID(in: model).string == LampPersonalModule.notes.id)
+            try await pane.saveNote(in: model, to: target, reference: reference,
+                                    title: "John", content: "Keep me", verseReferences: [reference], footnotes: [])
+            let saved = try #require(try await model.personalNote(for: reference))
+            #expect(saved.title == "John")
+            #expect(saved.content == "Keep me")
+            #expect(model.hasPersonalNote(for: reference))
+            #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
+            #expect(pane.noteNotice?.message == "Gospel Study was deleted, so this note was saved in My Notes.")
+        }
+    }
+
+    @Test func deletionBeforeRefreshKeepsBothNotesOnTheVerse() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            pane.dirtyNoteReference = reference
+            try await model.library.setPersonalVerseNote(
+                reference: reference, title: "First", content: "Original", verseReferences: [reference],
+                footnotes: [.init(id: "a", content: "One")], mediaJSON: "[]")
+            try await model.library.deleteEditableModule(id: notes.id)
+            try await pane.saveNote(in: model, to: pane.target(in: model), reference: reference,
+                                    title: "Second", content: "Draft[^a]", verseReferences: [reference, reference + 1],
+                                    footnotes: [.init(id: "a", content: "Two")])
+            let saved = try #require(try await model.personalNote(for: reference))
+            #expect(saved.title == "First")
+            #expect(saved.content == "Original\n\n---\n\nSecond\n\nDraft[^a-copy]")
+            #expect(saved.verseReferences == [reference, reference + 1])
+            #expect(saved.footnotes.map(\.content) == ["One", "Two"])
+            #expect(saved.mediaJSON == "[]")
+            #expect(model.preferredNoteModuleID == LampPersonalModule.notes.id)
+        }
+    }
+
+    @Test func changingModuleHandsTheQuoteToTheNextEditor() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            let quote = StudyPaneState.NoteQuote(reference: reference + 1, text: "The Word")
+            pane.chooseNoteModule(notes.id, in: model, seed: quote)
+            #expect(pane.noteQuote == quote)
+        }
+    }
+
+    @Test func collapsedCardPrefersTheChosenModuleThenMyNotes() {
+        let a = LampVerseNote(moduleID: "A", reference: reference, content: "A")
+        let b = LampVerseNote(moduleID: "B", reference: reference, content: "B")
+        let installed = LampVerseNote(moduleID: "C", reference: reference, content: "C")
+        let group = NoteGroup(id: reference, endReference: nil, verse: nil, hasPersonalNote: true,
+                              editableNotes: [a, b], installedNotes: [installed])
+        #expect(group.preview(in: "B") == b)
+        #expect(group.preview(in: "Missing") == nil)
+        #expect(group.preview(in: LampPersonalModule.notes.id) == nil)
+    }
+
+    @Test func dirtyVerseDoesNotOpenAnEmptyEditorOnAnotherVerse() {
+        let group = NoteGroup(id: reference, endReference: nil, verse: nil, hasPersonalNote: false,
+                              editableNotes: [], installedNotes: [])
+        #expect(group.needsEditor(composing: nil, requested: nil, dirty: reference))
+        #expect(!group.needsEditor(composing: nil, requested: nil, dirty: reference + 1))
+    }
+
+    @Test func readerOffersEditOnlyForThePanesTarget() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            try await model.savePersonalNote(reference: reference, moduleID: notes.id, title: nil,
+                                             content: "Module", verseReferences: [reference], footnotes: [])
+            #expect(model.hasOwnNote(for: reference))
+            #expect(!pane.hasNoteInTarget(reference, in: model))
+            pane.chooseNoteModule(notes.id, in: model)
+            model.preferredNoteModuleID = LampPersonalModule.notes.id
+            #expect(pane.hasNoteInTarget(reference, in: model))
+            try await model.savePersonalNote(reference: reference + 1, title: nil, content: "Mine",
+                                             verseReferences: [reference + 1], footnotes: [])
+            #expect(!pane.hasNoteInTarget(reference + 1, in: model))
+        }
+    }
+
+    @Test func savingAnEarlierModuleKeepsTheChapterOrder() async throws {
+        try await withLibrary { model, _, first, _ in
+            let second = try await model.library.createEditableModule(kind: .notes, name: "Questions")
+            await model.refreshNow()
+            for id in [first.id, second.id, first.id] {
+                try await model.savePersonalNote(reference: reference, moduleID: id, title: nil,
+                                                 content: "Saved", verseReferences: [reference], footnotes: [])
+            }
+            #expect(model.editableNotesByReference[reference]?.map(\.moduleID) == [first.id, second.id])
+        }
+    }
+
+    @Test func otherPersonalNoteReloadsOnSaveAndChapterRefresh() async throws {
+        try await withLibrary { model, _, _, _ in
+            let url = try ModuleMediaFixture.translation(id: "ONE", in: root)
+            _ = try await model.library.install(from: url)
+            await model.refreshNow()
+            let token = UUID()
+            try await model.savePersonalNote(reference: reference, title: nil, content: "One",
+                                             verseReferences: [reference], footnotes: [])
+            let first = model.personalNoteLoad(reference, token: token)
+            try await model.savePersonalNote(reference: reference, title: nil, content: "Two",
+                                             verseReferences: [reference], footnotes: [])
+            let second = model.personalNoteLoad(reference, token: token)
+            #expect(first != second)
+            try await model.library.setPersonalVerseNote(reference: reference, content: "Three")
+            model.absorbChapterContents(try await model.chapterContents(translationID: "ONE", book: 43, chapter: 1))
+            #expect(model.personalNoteLoad(reference, token: token) != second)
+        }
+    }
+}

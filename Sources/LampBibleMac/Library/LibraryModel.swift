@@ -212,6 +212,7 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var dictionaryLookupRequest: DictionaryLookupRequest?
     @Published private(set) var highlightsByReference: [Int: [LampVerseHighlight]] = [:]
     @Published private(set) var installedHighlightsByReference: [Int: [LampVerseHighlight]] = [:]
+    @Published private(set) var personalNoteModified: [Int: Date] = [:]
     @Published private(set) var noteReferences: Set<Int> = []
     /// The chapter read last taken into the sets here: see `adoptActiveReader`.
     private var lastAbsorbedContents = ReaderChapterContents.empty
@@ -1554,15 +1555,30 @@ final class LibraryModel: ObservableObject {
             footnotes: footnotes,
             mediaJSON: mediaJSON
         )
+        recordNote(note, reference: reference, moduleID: moduleID)
+    }
+
+    func recoverNote(_ draft: LampVerseNote) async throws {
+        let note = try await library.recoverNote(draft)
+        recordNote(nil, reference: draft.reference, moduleID: draft.moduleID)
+        recordNote(note, reference: draft.reference, moduleID: LampPersonalModule.notes.id)
+    }
+
+    private func recordNote(_ note: LampVerseNote?, reference: Int, moduleID: String) {
         if moduleID != LampPersonalModule.notes.id {
             var notes = editableNotesByReference[reference] ?? []
             notes.removeAll { LampExactID($0.moduleID) == LampExactID(moduleID) }
-            if let note { notes.append(note) }
+            if let note {
+                let order = editableNoteModules.map { LampExactID($0.id) }
+                let rank = order.firstIndex(of: LampExactID(moduleID)) ?? order.count
+                let index = notes.firstIndex { (order.firstIndex(of: LampExactID($0.moduleID)) ?? order.count) > rank }
+                notes.insert(note, at: index ?? notes.endIndex)
+            }
             editableNotesByReference[reference] = notes.isEmpty ? nil : notes
-        } else if note == nil {
-            noteReferences.remove(reference)
         } else {
-            noteReferences.insert(reference)
+            personalNoteModified[reference] = note?.lastModified
+            if note == nil { noteReferences.remove(reference) }
+            else { noteReferences.insert(reference) }
         }
     }
 
@@ -2503,6 +2519,7 @@ final class LibraryModel: ObservableObject {
                 chapter = nil
                 highlightsByReference = [:]
                 installedHighlightsByReference = [:]
+                personalNoteModified = [:]
                 noteReferences = []
                 editableNotesByReference = [:]
                 installedNotesByReference = [:]
@@ -2798,6 +2815,10 @@ final class LibraryModel: ObservableObject {
             .filter { !references.contains($0.key) }
             .merging(contents.installedNotesByReference) { _, read in read }
         if installedNotes != installedNotesByReference { installedNotesByReference = installedNotes }
+        let modified = personalNoteModified
+            .filter { !references.contains($0.key) }
+            .merging(contents.personalNoteModified) { _, read in read }
+        if modified != personalNoteModified { personalNoteModified = modified }
         let notes = noteReferences
             .filter { !references.contains($0) }
             .union(contents.noteReferences)
@@ -2903,5 +2924,44 @@ private extension Array {
     func isSorted(by precedes: (Element, Element) -> Bool) -> Bool {
         guard count > 1 else { return true }
         return !(1..<count).contains { precedes(self[$0], self[$0 - 1]) }
+    }
+}
+
+private extension LampLibrary {
+    // Keep the read and append on the library actor so another window cannot
+    // save between them. Never turn an emptied draft into a My Notes deletion.
+    func recoverNote(_ draft: LampVerseNote) throws -> LampVerseNote? {
+        let reference = draft.reference
+        let personal = LampPersonalModule.notes.id
+        let notes = try verseNotes(reference: reference)
+        let id = Self.noteID(moduleID: personal, reference: reference)
+        guard let existing = notes.first(where: { LampExactID.same($0.id, id) }) else {
+            return try setPersonalVerseNote(
+                reference: reference, title: draft.title, content: draft.content,
+                verseReferences: draft.verseReferences, footnotes: draft.footnotes, mediaJSON: draft.mediaJSON)
+        }
+
+        // Keep the original title and pictures. A second title belongs with
+        // its own text below the divider, not in the original title field.
+        var body = draft.content
+        var used = Set(existing.footnotes.map(\.id))
+        var reserved = used.union(draft.footnotes.map(\.id))
+        let recovered = draft.footnotes.map { footnote -> LampVerseFootnote in
+            guard !used.insert(footnote.id).inserted else { return footnote }
+            var label = footnote.id
+            repeat { label += "-copy" } while !reserved.insert(label).inserted
+            body = body.replacingOccurrences(of: "[^\(footnote.id)]", with: "[^\(label)]")
+            return LampVerseFootnote(id: label, kind: footnote.kind, content: footnote.content,
+                                     annotatedContent: footnote.annotatedContent)
+        }
+        let addition = [draft.title, body].compactMap { $0 }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
+        guard !addition.isEmpty || !draft.footnotes.isEmpty else { return existing }
+        return try setPersonalVerseNote(
+            reference: reference, title: existing.title,
+            content: existing.content + "\n\n---\n\n" + addition,
+            verseReferences: Set(existing.verseReferences + draft.verseReferences).sorted(),
+            footnotes: existing.footnotes + recovered)
     }
 }

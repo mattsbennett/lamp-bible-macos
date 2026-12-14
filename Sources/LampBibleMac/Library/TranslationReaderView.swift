@@ -334,7 +334,7 @@ struct TranslationReaderView: View, Equatable {
             openNote: { reference, quote in
                 composeNote(on: reference, quoting: quote)
             },
-            hasNote: { model.hasOwnNote(for: $0) },
+            hasNote: { studyPane.hasNoteInTarget($0, in: model) },
             copy: { spans, text in
                 let verses = spans.compactMap { verse($0.reference) }
                 copyAsCitation(verses, selectedText: text.isEmpty ? nil : text)
@@ -1949,7 +1949,7 @@ struct TranslationReaderView: View, Equatable {
         var entries = copyContextMenuEntries(for: [verse])
         entries.append(.separator)
         entries.append(.action(
-            model.hasOwnNote(for: verse.id) ? "Edit Note" : "Add Note",
+            studyPane.hasNoteInTarget(verse.id, in: model) ? "Edit Note" : "Add Note",
             systemImage: "square.and.pencil"
         ) {
             composeNote(on: verse.id, quoting: nil)

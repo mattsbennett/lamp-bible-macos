@@ -20,6 +20,7 @@ public struct ReaderChapterContents: Equatable, Sendable {
     /// Highlights from installed modules, by verse.
     public var installedHighlightsByReference: [Int: [LampVerseHighlight]]
     /// Verses in My Notes, also used for reader chat.
+    public private(set) var personalNoteModified: [Int: Date] = [:]
     public var noteReferences: Set<Int>
     public var editableNotesByReference: [Int: [LampVerseNote]]
     /// Notes from installed modules, by verse.
@@ -73,9 +74,10 @@ public struct ReaderChapterContents: Equatable, Sendable {
             },
             by: \.reference
         )
-        self.noteReferences = Set(
-            notes.filter { $0.moduleID == "personal-notes" }.map(\.reference)
-        )
+        for note in notes where note.moduleID == LampPersonalModule.notes.id {
+            personalNoteModified[note.reference] = max(personalNoteModified[note.reference] ?? .distantPast, note.lastModified)
+        }
+        self.noteReferences = Set(personalNoteModified.keys)
         self.editableNotesByReference = Dictionary(grouping: editableNotes, by: \.reference)
         self.installedNotesByReference = Dictionary(grouping: installedNotes, by: \.reference)
     }
