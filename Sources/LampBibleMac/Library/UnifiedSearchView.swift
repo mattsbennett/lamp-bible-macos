@@ -515,6 +515,7 @@ struct UnifiedSearchView: View {
         // changes every filter at once, and a handler cannot tell that from
         // the reader editing one. The tab being shown runs its own search,
         // once, in the .task below.
+        .onChange(of: model.editableModules) { runSearch() }
         .onChange(of: tabbed(query)) { old, new in
             guard old.tab == new.tab else { return }
             runSearch()

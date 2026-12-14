@@ -703,6 +703,9 @@ extension EditableModuleListsTests {
                                        title: "Light", content: "", isEditable: true)
             let installed = LampDevotional(id: "b", moduleID: "books", moduleName: "Books",
                                            title: "Light", seriesName: "John", content: "", isEditable: false)
+            let standalone = LampDevotional(id: "d", moduleID: "books", moduleName: "Books",
+                                             title: "Light", content: "", isEditable: false)
+            #expect(standalone.writingRowMetadata(date: nil, duration: nil) == "Books")
             let study = writing(module, id: "c")
             for sidebar in [false, true] {
                 #expect(draft.writingRowMetadata(date: nil, duration: nil, sidebar: sidebar) == "Empty draft")
@@ -1008,4 +1011,193 @@ extension EditableModuleListsTests {
         }
     }
     #endif
+}
+
+extension EditableModuleListsTests {
+    @Test func createNeedsAName() {
+        #expect(!LibraryModel.canNameModule(""))
+        #expect(!LibraryModel.canNameModule(" \n\t"))
+        #expect(LibraryModel.canNameModule(" Ruth "))
+    }
+
+    @Test func createUsesTheChosenKindAndMintsTheID() async throws {
+        try await withLibrary { model, _, _, _ in
+            try await model.createEditableModule(kind: .notes, name: " Ruth Study ", description: " Chapters ")
+            try await model.createEditableModule(kind: .devotional, name: "Sunday Talks")
+            let notes = try #require(model.editableNoteModules.first { $0.id == "ruth-study" })
+            #expect(notes.name == "Ruth Study")
+            #expect(notes.description == "Chapters")
+            let writing = try #require(model.editableWritingModules.first { $0.id == "sunday-talks" })
+            #expect(writing.name == "Sunday Talks")
+            #expect(writing.description == nil)
+        }
+    }
+
+    @Test func renameReachesRowsSearchAndExport() async throws {
+        try await withLibrary { model, _, notes, module in
+            _ = try await model.library.savePersonalDevotional(writing(module, id: UUID().uuidString))
+            await model.refreshNow()
+            try await model.renameEditableModule(notes, name: "Notebook")
+            try await model.renameEditableModule(module, name: "Readings")
+            #expect(model.devotionals.first?.editableWritingModuleName == "Readings")
+            #expect(model.editableNoteModules.map(\.name) == ["Notebook"])
+            #expect(model.editableWritingModules.map(\.name) == ["Readings"])
+            let choices = UnifiedSearchView.moduleChoices(
+                kind: nil, modules: [], hidden: [], editable: model.editableModules, translations: [], highlightSets: [])
+            for (id, name) in [(notes.id, "Notebook"), (module.id, "Readings")] {
+                let renamed = try #require(model.editableModules.first { $0.id == id })
+                #expect(ModuleExportChoice.editable(renamed).name == name)
+                #expect(choices.first { $0.id == id }?.name == name)
+            }
+        }
+    }
+
+    @Test func refusedNamesAndMissingModulesAreExplained() async throws {
+        for error in [LampLibraryError.unsafeModuleIdentifier("raw"), .reservedModuleIdentifier("raw"),
+                      .invalidPersonalContent("raw")] {
+            #expect(LibraryModel.moduleFailure(error).localizedDescription == "Lamp can’t use that module name. Try another name.")
+        }
+        try await withLibrary { model, _, notes, _ in
+            await #expect(throws: LampLibraryError.invalidPersonalContent("Enter a module name.")) {
+                try await model.createEditableModule(kind: .notes, name: " ")
+            }
+            try await model.library.deleteEditableModule(id: notes.id)
+            await #expect(throws: LampLibraryError.invalidPersonalContent("This module is no longer in your library.")) {
+                try await model.renameEditableModule(notes, name: "Lost")
+            }
+        }
+    }
+
+    @Test func deletingNotesReloadsTheOpenChapter() async throws {
+        try await withLibrary { model, _, notes, _ in
+            _ = try await model.library.install(from: ModuleMediaFixture.translation(id: "ONE", in: root))
+            await model.refreshNow()
+            let reader = ReaderWorkspace()
+            reader.startBlank(model: model)
+            reader.becomeActive(in: model)
+            reader.open(translationID: "ONE", book: 43, chapter: 1, verse: nil)
+            for await loading in reader.$isLoadingChapter.values where !loading { break }
+            try #require(model.hasOwnNote(for: reference))
+            let deletion = try await model.deletionOfModule(notes)
+            #expect(deletion.message.contains("all its notes"))
+            try await model.deleteEditableModule(deletion)
+            for await loading in reader.$isLoadingChapter.values where !loading { break }
+            #expect(reader.chapter?.number == 1)
+            #expect(reader.contents.editableNotesByReference.isEmpty)
+            #expect(!model.hasOwnNote(for: reference))
+            #expect(model.editableNoteModules.isEmpty)
+            #expect(try await model.library.verseNotes(reference: reference, moduleID: notes.id).isEmpty)
+        }
+    }
+
+    @Test func aNewWritingAfterConfirmationStopsDeletion() async throws {
+        try await withLibrary { model, _, _, module in
+            let deletion = try await model.deletionOfModule(module)
+            #expect(deletion.message.contains("0 writings"))
+            let id = UUID().uuidString
+            _ = try await model.library.savePersonalDevotional(writing(module, id: id))
+            await #expect(throws: LampLibraryError.invalidPersonalContent(
+                "The module changed. Review its contents and try again.")) {
+                try await model.deleteEditableModule(deletion)
+            }
+            #expect(try await model.library.heldWriting(id: id) != nil)
+        }
+    }
+
+    @Test func moduleDeleteWaitsForEveryEditor() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString, token = UUID()
+            _ = try await model.library.savePersonalDevotional(writing(module, id: id))
+            let deletion = try await model.deletionOfModule(module)
+            OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
+            defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+            model.deleteWaitsForEditors = .zero
+            await #expect(throws: LibraryModel.WritingStillSaving.self) {
+                try await model.deleteEditableModule(deletion)
+            }
+            #expect(!WritingChatTurns.isBarred(id))
+            #expect(try await model.library.heldWriting(id: id) != nil)
+        }
+    }
+
+    @Test func moduleDeleteBarsAllThenClosesDeletesSweepsAndRefreshes() async throws {
+        try await withLibrary { model, _, _, module in
+            let ids = [UUID().uuidString, UUID().uuidString]
+            let token = UUID()
+            let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
+            for (index, id) in ids.enumerated() {
+                _ = try await model.library.savePersonalDevotional(writing(module, id: id))
+                var deck = LampPresentationDeck(title: "Talk \(index)", slides: [
+                    .init(layout: .scripture, blocks: [.init(kind: .title, text: "Light")])
+                ])
+                deck.source = LampPresentationSource(kind: .devotional, id: id)
+                let url = try store.save(deck)
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)],
+                                                      ofItemAtPath: url.path)
+            }
+            await model.refreshNow()
+            let deletion = try await model.deletionOfModule(module)
+            #expect(deletion.message.contains(module.name))
+            #expect(deletion.message.contains("2 writings and 2 decks (Talk 0, Talk 1)"))
+            #expect(deletion.message.contains("other synced devices"))
+            for id in ids { OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token) }
+            defer { for id in ids { OpenWritingEditors.unregister(writingID: id, token: token) } }
+            var closed: [String] = []
+            var exits: [Task<Void, Error>] = []
+            var refreshed = false
+            let closing = model.writingsToClose.sink { id in
+                #expect(ids.allSatisfy { WritingChatTurns.isBarred($0) })
+                #expect((try? store.decks().count) == 2)
+                exits.append(Task<Void, Error> { () async throws -> Void in
+                    defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+                    // Check the stored row, not the model's yet-to-be-refreshed list.
+                    #expect(try await model.library.heldWriting(id: id)?.moduleID == module.id)
+                    #expect(ids.allSatisfy { WritingChatTurns.isBarred($0) })
+                    closed.append(id)
+                })
+            }
+            let listing = model.$editableModules.dropFirst().sink { listed in
+                guard !listed.contains(where: { $0.id == module.id }) else { return }
+                #expect(Set(closed) == Set(ids))
+                // The sweep only removes decks after core records the writing deletions.
+                #expect((try? store.decks().count) == 0)
+                #expect(ids.allSatisfy { WritingChatTurns.isBarred($0) })
+                refreshed = true
+            }
+            defer { closing.cancel(); listing.cancel() }
+            try await model.deleteEditableModule(deletion)
+            for exit in exits { try await exit.value }
+            #expect(refreshed)
+            #expect(model.devotionals.isEmpty)
+            for id in ids {
+                #expect(!WritingChatTurns.isBarred(id))
+                #expect(try await model.library.heldWriting(id: id) == nil)
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"] != nil))
+    func moduleCommandsDrawOffScreen() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"])
+        let out = path.isEmpty || path == "1"
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("lamp-captures-\(UUID().uuidString)")
+            : URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try await withLibrary { model, defaults, notes, _ in
+            await model.refreshNow()
+            let sync = LibrarySyncController(defaults: defaults, passwords: FakeSyncPasswords().seam)
+            for dark in [false, true] {
+                @MainActor func draw(_ view: some View, _ name: String, _ width: CGFloat, _ height: CGFloat) async throws {
+                    let url = out.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
+                    try await capture(view.environmentObject(model).defaultAppStorage(defaults),
+                                      size: CGSize(width: width, height: height), dark: dark, to: url)
+                }
+                try await draw(EditableModuleSheet(.new(.notes)), "new-empty", 440, 210)
+                try await draw(EditableModuleSheet(.new(.notes), name: "Ruth", details: "Notes on each chapter"),
+                               "new-filled", 440, 210)
+                try await draw(EditableModuleSheet(.rename(notes)), "rename", 440, 170)
+                try await draw(InstalledModulesView(showImporter: {}).environmentObject(sync), "module-actions", 1050, 550)
+            }
+        }
+    }
 }

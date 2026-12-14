@@ -14,6 +14,10 @@ struct InstalledModulesView: View {
     @EnvironmentObject private var model: LibraryModel
     @EnvironmentObject private var syncController: LibrarySyncController
     @Environment(\.openWindow) private var openWindow
+    @State private var moduleRequest: EditableModuleRequest?
+    @State private var hoveredPersonalCardID: String?
+    @State private var deletion: EditableModuleDeletion?
+    @State private var deletionError: String?
     @State private var moduleToRemove: LampInstalledModule?
     @State private var exportRequest: ModuleExportRequest?
     @State private var filterText = ""
@@ -199,8 +203,17 @@ struct InstalledModulesView: View {
                 }
                 let personal = personalModules
                 if !personal.isEmpty {
-                    shelfHeading(Self.personalShelf, count: personal.count)
-                        .padding(.bottom, -20)
+                    HStack(spacing: 16) {
+                        shelfHeading(Self.personalShelf, count: personal.count)
+                        Menu("New Module") {
+                            Button("New Notes Module…") { moduleRequest = .new(.notes) }
+                            Button("New Writing Module…") { moduleRequest = .new(.devotional) }
+                        }
+                        .lampMenu()
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+                    .padding(.bottom, -20)
                     Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 16) {
                         ForEach(Array(stride(from: 0, to: personal.count, by: personalColumns)), id: \.self) { start in
                             GridRow {
@@ -293,6 +306,31 @@ struct InstalledModulesView: View {
             }
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.modules)
+        .sheet(item: $moduleRequest) { request in
+            EditableModuleSheet(request).environmentObject(model)
+        }
+        .confirmationDialog(
+            "Delete Module?", isPresented: Binding(
+                get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+            ), titleVisibility: .visible, presenting: deletion
+        ) { item in
+            Button("Delete Module", role: .destructive) {
+                Task {
+                    do { try await model.deleteEditableModule(item) }
+                    catch { deletionError = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.message)
+        }
+        .alert("Module Deletion", isPresented: Binding(
+            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deletionError ?? "")
+        }
         .sheet(item: $exportRequest) { request in
             ModuleExportWizard(
                 choices: exportChoices,
@@ -378,12 +416,44 @@ struct InstalledModulesView: View {
             .buttonStyle(.borderless)
             .foregroundStyle(Color.lampSecondaryText)
             .help("Export \(choice.name)")
+            if case .editable(let module) = item {
+                Menu {
+                    moduleActions(module)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 14))
+                        .frame(width: 22, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .foregroundStyle(hoveredPersonalCardID == item.id ? Color.primary : Color.lampSecondaryText)
+                .help("Actions for \(module.name)")
+                .accessibilityLabel("Actions for \(module.name)")
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .lampCard(padding: 14)
+        .onHover { hovering in
+            if hovering { hoveredPersonalCardID = item.id }
+            else if hoveredPersonalCardID == item.id { hoveredPersonalCardID = nil }
+        }
         .contextMenu {
+            if case .editable(let module) = item { moduleActions(module) }
             Button("Export Module…", systemImage: "square.and.arrow.up") {
                 exportRequest = ModuleExportRequest(initialChoiceID: choice.id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func moduleActions(_ module: LampEditableModule) -> some View {
+        Button("Rename…", systemImage: "pencil") { moduleRequest = .rename(module) }
+        Button("Delete Module…", systemImage: "trash", role: .destructive) {
+            Task {
+                do { deletion = try await model.deletionOfModule(module) }
+                catch { deletionError = error.localizedDescription }
             }
         }
     }

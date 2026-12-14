@@ -3334,6 +3334,12 @@ struct DevotionalEditorView: View, Equatable {
             VStack(alignment: .leading, spacing: 18) {
                 inspectorGroup("Details") {
                     WritingModuleLine(name: moduleName)
+                        .onReceive(model.$editableModules) { modules in
+                            if let current = modules.first(where: { LampExactID.same($0.id, moduleID) }),
+                               current.name != moduleName {
+                                moduleName = current.name
+                            }
+                        }
                     inspectorField("Title") {
                         TextField("Title", text: $title, prompt: Text("Untitled"))
                             .modifier(InspectorFieldBox())

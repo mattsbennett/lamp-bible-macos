@@ -2377,6 +2377,135 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    private func closeWritingEditors(_ ids: [String]) async throws {
+        func busy(_ id: String) -> Bool {
+            WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id)
+        }
+        for id in ids where busy(id) { writingsToClose.send(id) }
+        let deadline = ContinuousClock.now + deleteWaitsForEditors
+        while let id = ids.first(where: busy) {
+            guard ContinuousClock.now < deadline else {
+                throw WritingStillSaving(title: devotionals.first { LampExactID.same($0.id, id) }?.title ?? id)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try Task.checkCancellation()
+    }
+
+    private func sweepWritingDecks() async throws {
+        // Its decks go with it, now rather than at the next sync pass: the
+        // pass would catch them anyway, from the same ledger by the same
+        // sweep, but until it ran they would sit in Slide Studio pointing at
+        // a writing that is gone.
+        try LampPresentationDeckSync.removeDecksOfDeletedWritings(
+            heldWritingIDs: Set(try await library.heldWritingIDs()),
+            deletedWritings: try await library.personalDeletionLedger(),
+            in: library.rootURL
+        )
+    }
+
+    nonisolated static func canNameModule(_ name: String) -> Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    nonisolated static func moduleFailure(_ error: Error) -> LampLibraryError {
+        let message: String
+        switch error {
+        case LampLibraryError.moduleNotFound:
+            message = "This module is no longer in your library."
+        case LampLibraryError.unsafeModuleIdentifier, LampLibraryError.reservedModuleIdentifier,
+             LampLibraryError.invalidPersonalContent:
+            message = "Lamp can’t use that module name. Try another name."
+        default:
+            message = "Lamp couldn’t update your modules. Check your library and try again."
+        }
+        return .invalidPersonalContent(message)
+    }
+
+    private func moduleName(_ name: String) throws -> String {
+        guard Self.canNameModule(name) else {
+            throw LampLibraryError.invalidPersonalContent("Enter a module name.")
+        }
+        return name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func createEditableModule(kind: LampModuleKind, name: String, description: String = "") async throws {
+        let name = try moduleName(name)
+        let details = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try await library.createEditableModule(kind: kind, name: name, description: details.isEmpty ? nil : details)
+        } catch {
+            throw Self.moduleFailure(error)
+        }
+        await refreshNow()
+    }
+
+    func renameEditableModule(_ module: LampEditableModule, name: String) async throws {
+        let name = try moduleName(name)
+        do {
+            try await library.renameEditableModule(id: module.id, name: name)
+        } catch {
+            throw Self.moduleFailure(error)
+        }
+        await refreshNow()
+    }
+
+    /// Read the rows even if the second stage of a library refresh hasn't landed yet.
+    func deletionOfModule(_ module: LampEditableModule) async throws -> EditableModuleDeletion {
+        do {
+            guard let current = try await library.editableModules().first(where: { LampExactID.same($0.id, module.id) }),
+                  current.kind == module.kind, current.created == module.created else {
+                throw LampLibraryError.moduleNotFound(module.id)
+            }
+            guard current.kind == .devotional else {
+                return EditableModuleDeletion(module: current, writingIDs: [], deckTitles: [])
+            }
+            let ids = try await library.devotionals(
+                moduleIDs: [current.id], preferringEditable: [LampExactID(current.id)]
+            ).map(\.id)
+            // The deck sweep also matches writing IDs case-insensitively.
+            let folded = Set(ids.map { $0.lowercased() })
+            let decks = try LampPresentationDeckStore(rootURL: library.rootURL).decks().filter {
+                $0.writingID.map { folded.contains($0.lowercased()) } == true
+            }
+            return EditableModuleDeletion(module: current, writingIDs: ids, deckTitles: decks.map(\.title).sorted())
+        } catch {
+            throw Self.moduleFailure(error)
+        }
+    }
+
+    func deleteEditableModule(_ deletion: EditableModuleDeletion) async throws {
+        let ids = deletion.writingIDs
+        WritingChatTurns.bar(ids)
+        defer { WritingChatTurns.lift(ids) }
+        try await closeWritingEditors(ids)
+        // A draft may have landed during confirmation or an editor's last save.
+        let current = try await deletionOfModule(deletion.module)
+        guard current.module == deletion.module, current.deckTitles == deletion.deckTitles,
+              Set(current.writingIDs.map { LampExactID($0) }) == Set(ids.map { LampExactID($0) }) else {
+            throw LampLibraryError.invalidPersonalContent("The module changed. Review its contents and try again.")
+        }
+        try Task.checkCancellation()
+        do {
+            try await library.deleteEditableModule(id: deletion.module.id)
+        } catch {
+            // The local removal can commit before recording it for sync fails.
+            if let remaining = try? await library.editableModules(),
+               !remaining.contains(where: { LampExactID.same($0.id, deletion.module.id) }) {
+                if deletion.module.kind == .devotional { try? await sweepWritingDecks() }
+                await refreshNow()
+            }
+            throw Self.moduleFailure(error)
+        }
+        if deletion.module.kind == .devotional {
+            do { try await sweepWritingDecks() } catch {
+                await refreshNow()
+                throw LampLibraryError.invalidPersonalContent("The module was deleted, but Lamp couldn’t remove all its decks.")
+            }
+        }
+        await refreshNow()
+    }
+
     /// Deletes one of the writer's writings, here. Never while an editor
     /// holds it (decision 11): its editors are closed first, in any window,
     /// and the deletion waits for their way out, whose saves land before it;
@@ -2388,18 +2517,7 @@ final class LibraryModel: ObservableObject {
         }?.moduleID ?? LampPersonalModule.writing.id
         WritingChatTurns.bar([id])
         defer { WritingChatTurns.lift([id]) }
-        if WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id) {
-            writingsToClose.send(id)
-            let deadline = ContinuousClock.now + deleteWaitsForEditors
-            while WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id) {
-                guard ContinuousClock.now < deadline else {
-                    throw WritingStillSaving(title: devotionals.first { LampExactID($0.id) == LampExactID(id) }?.title ?? id)
-                }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
-        // Given up while it waited, nothing is deleted.
-        try Task.checkCancellation()
+        try await closeWritingEditors([id])
         if moduleID == LampPersonalModule.writing.id {
             try await library.deletePersonalDevotional(id: id)
         } else {
@@ -2410,15 +2528,7 @@ final class LibraryModel: ObservableObject {
                 throw LampLibraryError.invalidPersonalContent("This writing’s module was already deleted.")
             }
         }
-        // Its decks go with it, now rather than at the next sync pass: the
-        // pass would catch them anyway, from the same ledger by the same
-        // sweep, but until it ran they would sit in Slide Studio pointing at
-        // a writing that is gone.
-        try? LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: Set(try await library.heldWritingIDs()),
-            deletedWritings: try await library.personalDeletionLedger(),
-            in: library.rootURL
-        )
+        try? await sweepWritingDecks()
         // Gone from the library, so gone from the list: one row again rather
         // than a read of all of them. Asked of the library rather than
         // assumed, because an autosave or an agent can commit a save of this
@@ -2546,7 +2656,10 @@ final class LibraryModel: ObservableObject {
         do {
             let installed = try await library.installedModules()
             let editable = (try? await library.editableModules()) ?? editableModules
-            if editable != editableModules { editableModules = editable }
+            if editable != editableModules {
+                recentModuleSearches.removeAll()
+                editableModules = editable
+            }
             let shown = Self.installedShown(installed, heldEditable: editable.map(\.id))
             if shown != modules {
                 modules = shown

@@ -196,6 +196,7 @@
 		A1000000000000000000F81E /* AgentCLIUpdateSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F81E /* AgentCLIUpdateSupport.swift */; };
 		A1000000000000000000020F /* LampColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000210 /* LampColors.swift */; };
 		A1000000000000000000003A /* WrappingRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000036 /* WrappingRow.swift */; };
+		A1000000000000000000B0E4 /* EditableModuleSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B0E4 /* EditableModuleSheets.swift */; };
 		A1000000000000000000B002 /* InstalledModulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B002 /* InstalledModulesView.swift */; };
 		A1000000000000000000B001 /* LibraryCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B001 /* LibraryCover.swift */; };
 		A1000000000000000000E904 /* LampEmptyState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E904 /* LampEmptyState.swift */; };
@@ -386,6 +387,7 @@
 		B1000000000000000000F81E /* AgentCLIUpdateSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentCLIUpdateSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000210 /* LampColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/LampColors.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000036 /* WrappingRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WrappingRow.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B0E4 /* EditableModuleSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/EditableModuleSheets.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000B002 /* InstalledModulesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/InstalledModulesView.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000B001 /* LibraryCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/LibraryCover.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000E904 /* LampEmptyState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/LampEmptyState.swift; sourceTree = SOURCE_ROOT; };
@@ -570,6 +572,7 @@
 				B1000000000000000000F81E /* AgentCLIUpdateSupport.swift */,
 				B10000000000000000000210 /* LampColors.swift */,
 				B10000000000000000000036 /* WrappingRow.swift */,
+				B1000000000000000000B0E4 /* EditableModuleSheets.swift */,
 				B1000000000000000000B002 /* InstalledModulesView.swift */,
 				B1000000000000000000B001 /* LibraryCover.swift */,
 				B1000000000000000000E904 /* LampEmptyState.swift */,
@@ -939,6 +942,7 @@
 				A1000000000000000000F81E /* AgentCLIUpdateSupport.swift in Sources */,
 				A1000000000000000000020F /* LampColors.swift in Sources */,
 				A1000000000000000000003A /* WrappingRow.swift in Sources */,
+				A1000000000000000000B0E4 /* EditableModuleSheets.swift in Sources */,
 				A1000000000000000000B002 /* InstalledModulesView.swift in Sources */,
 				A1000000000000000000B001 /* LibraryCover.swift in Sources */,
 				A1000000000000000000E904 /* LampEmptyState.swift in Sources */,
