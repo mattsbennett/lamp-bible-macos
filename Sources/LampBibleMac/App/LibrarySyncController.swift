@@ -66,6 +66,130 @@ final class LibrarySyncController: ObservableObject {
     /// about that module or none.
     @Published private(set) var missingFiles: [String: LampSyncFilePlan.Missing] = [:]
 
+    @Published private(set) var modulesLeftReadOnly: [LampExactID: String] = [:]
+    @Published private(set) var madeEditable: [String]
+    static let noticeKey = "modules.madeEditableOnThisMac"
+
+    func dismissMadeEditable() {
+        madeEditable = []
+        defaults.removeObject(forKey: Self.noticeKey)
+    }
+
+    private func rememberAdoption(_ names: [String]) {
+        guard !names.isEmpty else { return }
+        madeEditable += names
+        defaults.set(madeEditable, forKey: Self.noticeKey)
+        libraryChanges &+= 1
+    }
+
+    static func wording(_ reason: LampLibrary.EditableModuleAdoption.Reason) -> String {
+        switch reason {
+        case .readOnly: "file says read-only"
+        case .repeatedVerse: "two notes on one verse"
+        case .itemsHeldElsewhere(let ids): "\(ids.count) \(ids.count == 1 ? "item" : "items") another module holds"
+        case .idRefused: "the name can't be used"
+        case .unreadable: "couldn't be read"
+        }
+    }
+
+    // A pass returns IDs alone, and can throw after committing a conversion.
+    // Keep the names and distinguish a new conversion from retrying cleanup
+    // of an already editable module whose installed file was left behind.
+    private struct AdoptionSnapshot {
+        var names: [LampExactID: String] = [:]
+        var held: Set<LampExactID> = []
+
+        init(_ library: LampLibrary) async {
+            for file in (try? await library.installedModuleFiles()) ?? []
+            where file.module.kind == .notes || file.module.kind == .devotional {
+                names[LampExactID(file.module.id)] = file.module.name
+            }
+            if !names.isEmpty {
+                held = Set(((try? await library.editableModules()) ?? []).map { LampExactID($0.id) })
+            }
+        }
+    }
+
+    private func recoverAdoption(_ before: AdoptionSnapshot, library: LampLibrary) async {
+        guard !before.names.isEmpty, let modules = try? await library.editableModules() else { return }
+        rememberAdoption(modules.compactMap {
+            let id = LampExactID($0.id)
+            return before.names[id] != nil && !before.held.contains(id) ? $0.name : nil
+        })
+    }
+
+    private func recordAdoption(
+        _ adoption: [(id: String, kind: LampModuleKind, verdict: LampLibrary.EditableModuleAdoption)],
+        before: AdoptionSnapshot
+    ) -> [String] {
+        var names: [String] = []
+        var reasons: [LampExactID: String] = [:]
+        var left: [String] = []
+        for item in adoption {
+            let id = LampExactID(item.id)
+            let name = before.names[id] ?? item.id
+            switch item.verdict {
+            case .adopted, .adoptedInstallPending:
+                if !before.held.contains(id) { names.append(name) }
+            case .leftInstalled(let reason):
+                let text = Self.wording(reason)
+                reasons[id] = text
+                left.append("\(name) (\(text))")
+            }
+        }
+        if modulesLeftReadOnly != reasons { modulesLeftReadOnly = reasons }
+        rememberAdoption(names)
+        var parts: [String] = []
+        if !names.isEmpty { parts.append("made editable: " + names.joined(separator: ", ")) }
+        if !left.isEmpty { parts.append("left read-only: " + left.joined(separator: ", ")) }
+        return parts
+    }
+
+    // Keep an install out of the gap between a pass reading the module
+    // names and core gathering them. Otherwise the pass can convert a
+    // new file under the previous file's name before Install gets it back.
+    func installReporting(from url: URL, library: LampLibrary) async throws -> LampModuleInstallation {
+        await beginInstall()
+        defer { releasePassGate() }
+        return try await library.installReporting(from: url)
+    }
+
+    private func beginInstall() async {
+        while isPassRunning { await waitForPass() }
+        passGate = true
+        installingOutsidePass = true
+    }
+
+    @discardableResult
+    func makeInstalledModulesEditable(library: LampLibrary) async -> Bool {
+        await beginInstall()
+        defer { releasePassGate() }
+        let before = await AdoptionSnapshot(library)
+        let changes = libraryChanges
+        do {
+            let candidates = try await library.makeInstalledModulesEditable()
+            _ = recordAdoption(candidates.map { ($0.module.id, $0.module.kind, $0.verdict) }, before: before)
+        } catch {
+            await recoverAdoption(before, library: library)
+            errorMessage = error.localizedDescription
+        }
+        return libraryChanges != changes
+    }
+
+    private var installingOutsidePass = false
+    private var passWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func waitForPass() async {
+        await withCheckedContinuation { passWaiters.append($0) }
+    }
+
+    private func releasePassGate() {
+        installingOutsidePass = false
+        passGate = false
+        for waiter in passWaiters { waiter.resume() }
+        passWaiters.removeAll()
+    }
+
     /// Whether the last pass reached the library at all.
     ///
     /// The third state, and the one that keeps the mark honest: a pass that
@@ -114,6 +238,7 @@ final class LibrarySyncController: ObservableObject {
         }
     ) {
         self.defaults = defaults
+        madeEditable = defaults.stringArray(forKey: Self.noticeKey) ?? []
         self.fileManager = fileManager
         self.passwords = passwords
         self.makeWebDAVStore = makeWebDAVStore
@@ -447,15 +572,21 @@ final class LibrarySyncController: ObservableObject {
         }
     }
 
+    private var checkedOfflineAtLaunch = false
+
+    /// Offline, says whether this launch made anything editable.
     /// Syncs once per launch, if sync is on, and says whether this call ran a
     /// pass — finished or not, since a pass that failed partway may still
     /// have brought something in. A window that waited on another's pass,
     /// or found it done, ran none.
     @discardableResult
     func syncAutomaticallyIfNeeded(library: LampLibrary) async -> Bool {
-        guard !isSyncing,
-              defaults.bool(forKey: "sync.automatic"),
-              provider != .off else { return false }
+        guard defaults.bool(forKey: "sync.automatic"), provider != .off else {
+            guard !checkedOfflineAtLaunch else { return false }
+            checkedOfflineAtLaunch = true
+            return await makeInstalledModulesEditable(library: library)
+        }
+        guard !isSyncing else { return false }
         var ranPass = false
         do {
             try await automaticSync.run {
@@ -483,6 +614,9 @@ final class LibrarySyncController: ObservableObject {
     @discardableResult
     func sync(library: LampLibrary) async -> Bool {
         lastPublishedWork = await localWork(library: library)
+        // A hand install has no follow-up pass to drain a request.
+        // A manual sync with automatic sync off would otherwise be lost.
+        while installingOutsidePass { await waitForPass() }
         // Another pass is running. `runSyncPass` would refuse this one and
         // answer false, which reads exactly like a pass that failed — and the
         // lines below would then throw away the observation the running pass
@@ -504,7 +638,7 @@ final class LibrarySyncController: ObservableObject {
         // view while this one deleted on the older.
         passGate = true
         let finished = await passAndItsAftermath(library: library)
-        passGate = false
+        releasePassGate()
         // An ask made while this pass ran — a Download pressed after the
         // gather had already looked — is answered now, whether or not this
         // pass finished: a poll that only the reader window runs may not be
@@ -1059,30 +1193,26 @@ final class LibrarySyncController: ObservableObject {
     /// a pass rather than after: an edit made while the pass ran would
     /// otherwise be taken as something that pass had already carried, and
     /// wait for the next change to be noticed at all.
-    func syncLocalWorkIfAppeared(library: LampLibrary) async {
-        guard !isSyncing,
-              defaults.bool(forKey: "sync.automatic"),
-              provider != .off
-        else { return }
-        // Somebody asked for a pass that this Mac's own work would not start:
-        // fetching an offloaded source writes only bookkeeping, which `marks`
-        // deliberately does not read.
-        if LampSyncRequest.takePending() {
-            _ = await sync(library: library)
-            return
+    @discardableResult
+    func syncLocalWorkIfAppeared(library: LampLibrary) async -> Bool {
+        guard !isPassRunning, defaults.bool(forKey: "sync.automatic"), provider != .off else { return false }
+        // A requested download need not change the local work stamp.
+        if !LampSyncRequest.takePending() {
+            guard let work = await localWork(library: library), work != lastPublishedWork else { return false }
         }
-        guard let work = await localWork(library: library) else { return }
-        // Nothing recorded means no pass has run in this session, which is
-        // the case when sync was switched on after launch. Publishing then is
-        // right: the launch pass, which would otherwise have covered what is
-        // already here, never happened. A pass that did run records this
-        // before it starts, so this is not the ordinary path.
-        guard let last = lastPublishedWork, work == last else {
-            _ = await sync(library: library)
-            return
-        }
+        // A queued follow-up can replace the first pass's report.
+        let changes = libraryChanges
+        // A plan selection or tick can arrive in the settings bundle
+        // alone. Core applies it without returning a downloaded path.
+        // Only read the ledger for an actual pass, never on an idle poll.
+        let plans = try? await library.planProgressLedger()
+        await sync(library: library)
+        if libraryChanges != changes { return true }
+        guard let plans, let current = try? await library.planProgressLedger() else { return false }
+        return plans != current
     }
 
+    private var libraryChanges: UInt64 = 0
 
     /// The bundle's revision when this Mac last looked, or nil when it has
     /// not looked since its own write.
@@ -1559,9 +1689,13 @@ extension LibrarySyncController {
                 _ = await self.sync(library: library)
             }
         }
+        passGate = true
         isSyncing = true
         errorMessage = nil
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            releasePassGate()
+        }
 
         let workspace = fileManager.temporaryDirectory
             .appendingPathComponent("lamp-move-\(UUID().uuidString)", isDirectory: true)
@@ -1809,13 +1943,15 @@ extension LibrarySyncController {
         let root = library.rootURL
         let fileManager = self.fileManager
         let deviceName = await Self.deviceNameForPass()
-        let result = try await LampSyncLibraryPass(
+        let before = await AdoptionSnapshot(library)
+        let pass = LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
             workspace: workspace, defaults: defaults,
             // The app's own: its settings are kept in its bundle's domain.
             defaultsDomain: Bundle.main.bundleIdentifier,
             readingState: readingState, fileManager: fileManager,
             deviceName: deviceName, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
+            adoptsEditableModules: true,
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
             log: Self.coreLog,
@@ -1829,7 +1965,14 @@ extension LibrarySyncController {
                 _ = try? LampPresentationDeckSync.pruneUnreferencedAssets(in: root, fileManager: fileManager)
             },
             observe: { [weak self] in self?.pendingObservation = ServerObservation($0, account: account) }
-        ).run()
+        )
+        let result: LampSyncLibraryPass.Result
+        do {
+            result = try await pass.run()
+        } catch {
+            await recoverAdoption(before, library: library)
+            throw error
+        }
         if let merge = result.preferences {
             reportDisputedPreferences(merge)
         }
@@ -1854,10 +1997,7 @@ extension LibrarySyncController {
         }
         missingFiles = result.outcome.missing
         reachedLibrary = true
-        report(
-            result.outcome, gaps: result.gaps,
-            skippedHighlightSets: result.skippedHighlightSets, manifest: result.manifest
-        )
+        report(result, before: before)
     }
 
 
@@ -1866,12 +2006,11 @@ extension LibrarySyncController {
     /// A gap is not a failure: the pass carried everything else, and saying
     /// nothing would leave someone believing a file is on the server when it
     /// is not.
-    private func report(
-        _ outcome: LampSyncBundlePass.Outcome,
-        gaps: [LampSyncLocalFiles.Unreadable],
-        skippedHighlightSets: [String],
-        manifest: LampSyncLibraryManifest
-    ) {
+    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot) {
+        let outcome = result.outcome
+        let gaps = result.gaps
+        let skippedHighlightSets = result.skippedHighlightSets
+        let skippedItems = result.skippedItems
         // Named, not just counted. "sent 1" cannot be chased: working out
         // afterwards which file it was has cost real time more than once,
         // and the outcome has carried the paths all along.
@@ -1885,6 +2024,12 @@ extension LibrarySyncController {
         var parts = ["Synced \(Date().formatted(date: .abbreviated, time: .shortened))"]
         let down = outcome.installed + outcome.reconciled
         tookInLastPass = down
+        if !down.isEmpty || !outcome.deletedLocally.isEmpty { libraryChanges &+= 1 }
+        parts += recordAdoption(result.adoption, before: before)
+        if !skippedItems.isEmpty {
+            let titles = skippedItems.map { $0.title.isEmpty ? "Untitled" : $0.title }
+            parts.append("skipped \(titles.count) another module holds: " + titles.joined(separator: ", "))
+        }
         if !down.isEmpty {
             parts.append(listed(down.sorted(), "brought down"))
         }

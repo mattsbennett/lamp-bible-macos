@@ -375,6 +375,11 @@ struct LampBibleMacApp: App {
 final class LampAppObjects: ObservableObject {
     let libraryModel = LibraryModel()
     let syncController = LibrarySyncController(passwords: .keychain)
+
+    init() {
+        libraryModel.installController = syncController
+    }
+
     let scrollLink = ReaderScrollLink()
     let presentationRemoteHost = LampPresentationRemoteHost()
     let agentRemoteHost = AgentRemoteHost()
@@ -420,6 +425,15 @@ private struct StandaloneBookReaderView: View {
     private func openInReader(_ reference: Int) {
         model.openReference(reference, translationID: nil)
         openWindow(id: "reader")
+    }
+}
+
+struct SyncStatusLine: View {
+    let status: String
+
+    var body: some View {
+        Text(status).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1412,7 +1426,7 @@ private struct ReaderSettingsView: View {
                             .disabled(syncController.provider == .off || syncController.isSyncing)
                             if syncController.isSyncing { ProgressView().controlSize(.small) }
                             if let status = syncController.statusMessage {
-                                Text(status).font(.callout).foregroundStyle(.secondary)
+                                SyncStatusLine(status: status)
                             }
                         }
                         if let error = syncController.errorMessage {

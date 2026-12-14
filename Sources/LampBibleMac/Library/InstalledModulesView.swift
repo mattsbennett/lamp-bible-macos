@@ -198,6 +198,19 @@ struct InstalledModulesView: View {
                     if trimmedFilter.isEmpty {
                         header
                     }
+                    if !syncController.madeEditable.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 16) {
+                            Text("Made editable: " + syncController.madeEditable.joined(separator: ", "))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("Dismiss") { syncController.dismissMadeEditable() }
+                                .buttonStyle(.lampSecondary)
+                                .controlSize(.small)
+                                .fixedSize()
+                        }
+                        .padding(12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                    }
                     shelfChips
                 }
                 let personal = personalModules
@@ -472,6 +485,7 @@ struct InstalledModulesView: View {
             ),
             isBuiltIn: module.isBundled,
             tagsStrongs: module.tagsStrongs,
+            readOnlyReason: syncController.modulesLeftReadOnly[LampExactID(module.id)],
             missing: missingReport(for: module),
             reachedLibrary: syncController.reachedLibrary,
             // The popover's Delete is the ordinary removal, confirmation and
@@ -613,6 +627,7 @@ private struct ModuleShelfCard<Actions: View>: View {
     /// A translation whose words carry Strong's numbers, marked so: its name
     /// no longer says so.
     var tagsStrongs = false
+    var readOnlyReason: String?
     /// What the last sync pass made of this module's file, if it did not find
     /// it. Nil is the ordinary case, and says nothing was wrong.
     var missing: LampSyncFilePlan.Missing?
@@ -642,6 +657,12 @@ private struct ModuleShelfCard<Actions: View>: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if tagsStrongs { StrongsBadge() }
+                if let readOnlyReason {
+                    Text("Read-only: " + readOnlyReason)
+                        .font(.caption)
+                        .foregroundStyle(Color.lampSecondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 4) {
                     detail
                         .font(.system(size: 12))

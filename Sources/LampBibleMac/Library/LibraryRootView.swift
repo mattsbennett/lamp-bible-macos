@@ -2705,8 +2705,7 @@ private struct LibrarySyncSchedule: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task {
-                // Read again only when a pass ran, since only then can anything
-                // have changed underneath.
+                // With sync off, launch can still make installed modules editable.
                 if await syncController.syncAutomaticallyIfNeeded(library: model.library) {
                     model.refresh(quiet: true)
                 }
@@ -2719,7 +2718,7 @@ private struct LibrarySyncSchedule: ViewModifier {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(6))
                     guard !Task.isCancelled else { return }
-                    await syncController.syncLocalWorkIfAppeared(library: model.library)
+                    await model.syncLocalWorkIfAppeared(using: syncController)
                 }
             }
             // And taking in what another device has done. Less often than the
@@ -2734,5 +2733,13 @@ private struct LibrarySyncSchedule: ViewModifier {
                     }
                 }
             }
+    }
+}
+
+extension LibraryModel {
+    func syncLocalWorkIfAppeared(using controller: LibrarySyncController) async {
+        if await controller.syncLocalWorkIfAppeared(library: library) {
+            await refresh(quiet: true).value
+        }
     }
 }

@@ -11,14 +11,21 @@ import Testing
 /// back, and a change made here while the pass downloads is sent.
 extension LibrarySyncControllerPassTests {
     enum EditableCollection: String, CaseIterable, Sendable {
-        case notes, highlights, writing
+        case notes, highlights, writing, notesModule, writingModule
+
+        var moduleID: String? {
+            switch self {
+            case .notesModule, .writingModule: "study"
+            default: nil
+            }
+        }
 
         /// The kind its file is published as.
         var kind: LampSyncFileKind {
             switch self {
-            case .notes: .module(.notes)
+            case .notes, .notesModule: .module(.notes)
             case .highlights: .module(.highlights)
-            case .writing: .module(.devotionals)
+            case .writing, .writingModule: .module(.devotionals)
             }
         }
     }
@@ -56,18 +63,24 @@ extension LibrarySyncControllerPassTests {
         #expect(armed.next() > 1, "the change was made, during the download")
         #expect(try await Self.holdsTheAddition(collection, in: library), "and is still here")
         try checked.get()
-        #expect(try await Self.holdsTheAddition(collection, in: Self.reading(harness.server.data(at: device.path), under: harness.root)),
-                "and is in what went up")
+        let sent = try await Self.reading(collection, harness.server.data(at: device.path), under: harness.root)
+        #expect(try await Self.holdsTheAddition(collection, in: sent), "and is in what went up")
     }
 
     /// The file on the server, taken into a library of its own under the
     /// harness's root, which its tear-down removes.
-    private static func reading(_ data: Data?, under harnessRoot: URL) async throws -> LampLibrary {
+    private static func reading(
+        _ collection: EditableCollection, _ data: Data?, under harnessRoot: URL
+    ) async throws -> LampLibrary {
         let root = harnessRoot.appendingPathComponent("sent-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = root.appendingPathComponent("sent.lamp")
         try #require(data).write(to: file)
         let library = LampLibrary(rootURL: root)
+        if collection.moduleID != nil {
+            _ = try await library.importEditableModule(from: file)
+            return library
+        }
         do {
             _ = try await library.importPersonalStudyData(from: file)
         } catch {
@@ -80,15 +93,18 @@ extension LibrarySyncControllerPassTests {
     /// the other device's copy in is a merge with no conflict.
     private static func addSomething(to collection: EditableCollection, in library: LampLibrary) async throws {
         switch collection {
-        case .notes:
-            try await library.setPersonalVerseNote(reference: 1_001_002, content: "Added while the pass downloaded.")
+        case .notes, .notesModule:
+            try await library.setPersonalVerseNote(
+                reference: 1_001_002, moduleID: collection.moduleID ?? LampPersonalModule.notes.id,
+                content: "Added while the pass downloaded.")
         case .highlights:
             try await library.saveVerseHighlight(
                 translationID: "KJVs", reference: 19_001_002, startOffset: 0, endOffset: 5, setID: "set-1"
             )
-        case .writing:
+        case .writing, .writingModule:
             _ = try await library.savePersonalDevotional(LampDevotional(
-                id: "epiphany", moduleID: "personal-devotionals", moduleName: "My Writing",
+                id: "epiphany", moduleID: collection.moduleID ?? LampPersonalModule.writing.id,
+                moduleName: collection.moduleID == nil ? "My Writing" : "Study",
                 title: "Epiphany", content: "Added while the pass downloaded.", isEditable: true
             ))
         }
@@ -96,9 +112,11 @@ extension LibrarySyncControllerPassTests {
 
     private static func holdsTheAddition(_ collection: EditableCollection, in library: LampLibrary) async throws -> Bool {
         switch collection {
-        case .notes: try await !library.verseNotes(reference: 1_001_002).isEmpty
+        case .notes, .notesModule:
+            try await !library.verseNotes(reference: 1_001_002, moduleID: collection.moduleID ?? LampPersonalModule.notes.id).isEmpty
         case .highlights: try await !library.verseHighlights(translationID: "KJVs", reference: 19_001_002).isEmpty
-        case .writing: try await library.personalDevotionals().contains { $0.id == "epiphany" }
+        case .writing, .writingModule:
+            try await library.heldWriting(id: "epiphany")?.moduleID == (collection.moduleID ?? LampPersonalModule.writing.id)
         }
     }
 
@@ -108,7 +126,20 @@ extension LibrarySyncControllerPassTests {
         _ collection: EditableCollection, in harness: SyncHarness
     ) async throws -> LampSyncEditableInstallChecks.Device {
         let library = harness.library
+        // Start both module cases at Install. The publishing pass must
+        // convert them before the checks exercise their editable rows.
+        let file = harness.root.appendingPathComponent("study.lamp")
         switch collection {
+        case .notesModule:
+            let note = LampVerseNote(id: "one", reference: 1_001_001, content: "In the beginning.",
+                                     lastModified: Date(timeIntervalSince1970: 1000))
+            try LampPersonalNotesFile.archive([note], moduleID: "study", name: "Study").write(to: file)
+            _ = try await library.install(from: file)
+        case .writingModule:
+            let writing = LampDevotional(id: "advent", moduleID: "study", moduleName: "Study",
+                                         title: "Advent", content: "A new writing.")
+            try LampPersonalWritingFile.archive([writing], moduleID: "study", name: "Study").write(to: file)
+            _ = try await library.install(from: file)
         case .notes:
             try await library.setPersonalVerseNote(reference: 1_001_001, content: "In the beginning.")
         case .highlights:
@@ -127,7 +158,13 @@ extension LibrarySyncControllerPassTests {
             ))
         }
         #expect(await harness.controller.sync(library: library), "the pass that publishes it")
-        let paths = harness.server.paths.filter { LampSyncFolderLayout.kind(of: $0) == collection.kind }
+        if let id = collection.moduleID {
+            try #require(try await library.editableModule(id: id) != nil)
+        }
+        let paths = harness.server.paths.filter { path in
+            guard LampSyncFolderLayout.kind(of: path) == collection.kind else { return false }
+            return collection.moduleID.map { path.hasSuffix("/\($0).lamp") } ?? true
+        }
         let path = try #require(paths.count == 1 ? paths.first : nil, "one \(collection) file: \(paths)")
         let controller = harness.controller!
         return LampSyncEditableInstallChecks.Device(

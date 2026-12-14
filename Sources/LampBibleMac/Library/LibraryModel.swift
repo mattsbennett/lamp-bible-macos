@@ -254,6 +254,9 @@ final class LibraryModel: ObservableObject {
     private var moduleSearchTask: Task<Void, Never>?
     private var searchToken: UUID?
     private let lexiconMappingStore: LexiconMappingStore
+    // Shared by all the app's windows. A standalone model used without
+    // the app's sync schedule has no pass to coordinate with.
+    weak var installController: LibrarySyncController?
     private let defaults: UserDefaults
     /// Where the reader's place is kept: apart from the standard defaults,
     /// since a write there wakes every view that reads a setting, and the
@@ -716,8 +719,9 @@ final class LibraryModel: ObservableObject {
     /// Bible in another format, chosen here rather than in the Bible
     /// importer, is read there instead. Which pane someone was standing in is
     /// not something the file has to agree with.
-    func install(_ urls: [URL]) {
-        guard !isImporting else { return }
+    @discardableResult
+    func install(_ urls: [URL]) -> Task<Void, Never>? {
+        guard !isImporting else { return nil }
         switch LampLibraryAddition.route(urls) {
         case .readBible(let url):
             readTranslation(at: url)
@@ -727,16 +731,22 @@ final class LibraryModel: ObservableObject {
             isImporting = true
             errorMessage = nil
             moduleInstallMessage = nil
-            Task {
+            return Task {
                 var installed: [LampInstalledModule] = []
                 // What became of the pictures a module carried inside it,
                 // which core places before the module goes in.
                 var media = LampLibraryAddition.MediaTally()
                 var current: URL?
+                var failure: String?
                 do {
                     for url in lampURLs {
                         current = url
-                        let installation = try await library.installReporting(from: url)
+                        let installation: LampModuleInstallation
+                        if let installController {
+                            installation = try await installController.installReporting(from: url, library: library)
+                        } else {
+                            installation = try await library.installReporting(from: url)
+                        }
                         // In: a later failure is not this file's.
                         current = nil
                         let module = installation.module
@@ -749,11 +759,22 @@ final class LibraryModel: ObservableObject {
                     if let translation = installed.last(where: { $0.kind == .translation }) {
                         selectedTranslationID = translation.id
                     }
-                    await refreshLibrary()
                 } catch {
-                    errorMessage = current.map { LampLibraryAddition.installFailure(error, file: $0) }
-                        ?? error.localizedDescription
+                    if case LampLibraryError.reservedModuleIdentifier(let id) = error,
+                       let held = try? await library.editableModules().first(where: {
+                           LampBookMediaFiles.fileSystemKey($0.id) == LampBookMediaFiles.fileSystemKey(id)
+                       }) {
+                        failure = "You already have an editable module named \(held.name)."
+                    } else {
+                        failure = current.map { LampLibraryAddition.installFailure(error, file: $0) }
+                            ?? error.localizedDescription
+                    }
                 }
+                if installed.contains(where: { $0.kind == .notes || $0.kind == .devotional }) {
+                    await installController?.makeInstalledModulesEditable(library: library)
+                }
+                if !installed.isEmpty { await refreshLibrary() }
+                if let failure { errorMessage = failure }
                 // Said even when one of several modules failed: what was
                 // installed is installed, and the error names the one that
                 // was not.
@@ -763,6 +784,7 @@ final class LibraryModel: ObservableObject {
                 isImporting = false
             }
         }
+        return nil
     }
 
     /// Reads a Bible the user has in another format. Reading a whole Bible

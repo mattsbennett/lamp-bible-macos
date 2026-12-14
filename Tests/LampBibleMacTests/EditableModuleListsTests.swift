@@ -230,7 +230,7 @@ struct EditableModuleListsTests {
         }
     }
 
-    private func capture(
+    func capture(
         _ view: some View, size: CGSize, dark: Bool, to url: URL,
         ready: () -> Bool = { true }
     ) async throws {

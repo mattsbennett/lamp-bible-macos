@@ -1,0 +1,269 @@
+import Combine
+import Foundation
+import LampBibleMacSupport
+import LampCore
+import LampModuleKit
+import SwiftUI
+import Testing
+@testable import LampBibleMac
+
+extension LibrarySyncControllerPassTests {
+    private func notesFile(
+        _ harness: SyncHarness, id: String = "study", name: String = "Study",
+        twins: Bool = false, readOnly: Bool = false
+    ) throws -> URL {
+        let notes = (twins ? ["one", "two"] : ["one"]).map {
+            LampVerseNote(id: $0, reference: 1_001_001, content: $0, lastModified: Date(timeIntervalSince1970: 1000))
+        }
+        let url = harness.root.appendingPathComponent("\(id).lamp")
+        let data = try LampPersonalFile.archive(
+            kind: .notes, moduleID: id, schema: LampPersonalFile.metaSchema + LampPersonalNotesFile.schema
+        ) { db in
+            try db.execute(sql: "INSERT INTO module_meta(id, name, is_editable) VALUES (?, ?, ?)",
+                           arguments: [id, name, readOnly ? 0 : 1])
+            for note in notes { try LampPersonalNotesFile.write(note, moduleID: id, into: db) }
+        }
+        try data.write(to: url)
+        return url
+    }
+
+    private func model(_ h: SyncHarness) -> LibraryModel {
+        let reader = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        reader.installController = h.controller
+        return reader
+    }
+
+    @Test func aPassMakesInstalledNotesEditableAndNamesThem() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        _ = try await h.library.install(from: notesFile(h))
+        #expect(await h.controller.sync(library: h.library))
+        #expect(try await h.library.editableModules().map(\.name) == ["Study"])
+        #expect(try await h.library.verseNotes(reference: 1_001_001, moduleID: "study").map(\.content) == ["one"])
+        #expect(try await h.library.installedModuleFiles().isEmpty)
+        #expect(h.controller.statusMessage?.contains("made editable: Study") == true)
+    }
+
+    @Test(arguments: [true, false])
+    func refusedNotesStayOnTheShelfWithAReason(twins: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let file = try notesFile(h, twins: twins, readOnly: !twins)
+        let installed = try await h.library.install(from: file)
+        let reason = twins ? "two notes on one verse" : "file says read-only"
+        #expect(await h.controller.sync(library: h.library))
+        #expect(h.controller.modulesLeftReadOnly[LampExactID(installed.id)] == reason)
+        #expect(h.controller.statusMessage?.contains("left read-only: Study (\(reason))") == true)
+        #expect(try await h.library.installedModuleFiles().map(\.module.id) == [installed.id])
+        #expect(try await h.library.editableModules().isEmpty)
+        #expect(h.defaults.object(forKey: LibrarySyncController.noticeKey) == nil)
+    }
+
+    @Test func refusalWordingKeepsInternalDetailsOutOfTheReport() {
+        #expect(LibrarySyncController.wording(.itemsHeldElsewhere(["a", "b"])) == "2 items another module holds")
+        #expect(LibrarySyncController.wording(.idRefused) == "the name can't be used")
+        #expect(LibrarySyncController.wording(.unreadable("details")) == "couldn't be read")
+    }
+
+    private func sendHeldWriting(to h: SyncHarness) async throws {
+        let other = try SyncHarness(server: h.server)
+        defer { other.tearDown() }
+        _ = try await h.library.createEditableModule(kind: .devotional, name: "Daily", id: "daily")
+        _ = try await h.library.savePersonalDevotional(LampDevotional(
+            id: "entry", moduleID: "daily", moduleName: "Daily", title: "Here", content: "Held"))
+        _ = try await other.library.savePersonalDevotional(LampDevotional(
+            id: "entry", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+            title: "Sunrise", content: "Away"))
+        try #require(await other.controller.sync(library: other.library))
+    }
+
+    @Test func aSkippedWritingIsNamedByItsIncomingTitle() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await sendHeldWriting(to: h)
+        #expect(await h.controller.sync(library: h.library))
+        #expect(h.controller.statusMessage?.contains("skipped 1 another module holds: Sunrise") == true)
+        #expect(try await h.library.heldWriting(id: "entry")?.title == "Here")
+    }
+
+    @Test func localWorkAdoptionRefreshesQuietly() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        _ = try await h.library.install(from: notesFile(h))
+        let reader = model(h)
+        await reader.refreshNow()
+        try #require(reader.modules.map(\.id) == ["study"])
+        var overlays = 0
+        let watch = reader.$isRefreshing.sink { if $0 { overlays += 1 } }
+        defer { watch.cancel() }
+        await reader.syncLocalWorkIfAppeared(using: h.controller)
+        #expect(reader.editableNoteModules.map(\.name) == ["Study"])
+        #expect(reader.modules.isEmpty)
+        #expect(overlays == 0)
+        #expect(await !h.controller.syncLocalWorkIfAppeared(library: h.library))
+    }
+
+    @Test func aRequestedLocalPassReportsAnIncomingNote() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let other = try SyncHarness(server: h.server)
+        defer { other.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        try #require(await h.controller.sync(library: h.library))
+        _ = try await other.library.setPersonalVerseNote(reference: 1_001_001, content: "Arrived")
+        try #require(await other.controller.sync(library: other.library))
+        LampSyncRequest.wantAPass()
+        #expect(await h.controller.syncLocalWorkIfAppeared(library: h.library))
+        #expect(try await h.library.verseNotes(reference: 1_001_001).map(\.content) == ["Arrived"])
+    }
+
+    @Test func aLocalPassRefreshesForASelectionWithoutAFile() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let other = try SyncHarness(server: h.server)
+        defer { other.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        try #require(await h.controller.sync(library: h.library))
+        try await other.library.setPlanSelected(moduleID: "daily", selected: true)
+        try #require(await other.controller.sync(library: other.library))
+        LampSyncRequest.wantAPass()
+        let reader = model(h)
+        await reader.syncLocalWorkIfAppeared(using: h.controller)
+        #expect(h.controller.tookInLastPass.isEmpty)
+        #expect(try await h.library.selectedPlanIDs() == ["daily"])
+        #expect(reader.selectedPlanIDs == ["daily"])
+    }
+
+    @Test func aFailedPassStillAnnouncesACommittedAdoption() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try #require(await h.controller.sync(library: h.library))
+        _ = try await h.library.install(from: notesFile(h))
+        struct Offline: Error {}
+        h.server.onRequest { request in
+            if request.method == .put, request.path == LampSyncFolderLayout.bundlePath { throw Offline() }
+        }
+        #expect(await !h.controller.sync(library: h.library))
+        #expect(try await h.library.editableModules().map(\.name) == ["Study"])
+        #expect(h.controller.madeEditable == ["Study"])
+    }
+
+    @Test func launchWithSyncOffMakesModulesEditable() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.controller.provider = .off
+        _ = try await h.library.install(from: notesFile(h))
+        #expect(await h.controller.syncAutomaticallyIfNeeded(library: h.library))
+        #expect(try await h.library.editableModules().map(\.name) == ["Study"])
+        #expect(h.controller.madeEditable == ["Study"])
+        #expect(h.server.writes.isEmpty)
+    }
+
+    @Test func handInstallAdoptsEvenBeforeABadFileAndNamesAHeldModule() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.controller.provider = .off
+        let reader = model(h)
+        let file = try notesFile(h)
+        await reader.install([file, h.root.appendingPathComponent("missing.lamp")])?.value
+        #expect(reader.errorMessage != nil)
+        #expect(reader.editableNoteModules.map(\.name) == ["Study"])
+        #expect(h.controller.madeEditable == ["Study"])
+        await reader.install([file])?.value
+        #expect(reader.errorMessage == "You already have an editable module named Study.")
+    }
+
+    @Test func onlyAdoptionWritesTheNoticeAndItStaysUntilDismissed() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let key = LibrarySyncController.noticeKey
+        for id in ["first", "second"] {
+            _ = try await h.library.install(from: notesFile(h, id: id, name: id.capitalized))
+            #expect(await h.controller.sync(library: h.library))
+        }
+        #expect(h.defaults.stringArray(forKey: key) == ["First", "Second"])
+        let changes = Counter()
+        let watch = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: h.defaults, queue: nil
+        ) { _ in _ = changes.next() }
+        #expect(await h.controller.sync(library: h.library))
+        NotificationCenter.default.removeObserver(watch)
+        #expect(changes.next() == 1)
+        let reopened = LibrarySyncController(defaults: h.defaults, passwords: h.passwords.seam)
+        #expect(reopened.madeEditable == ["First", "Second"])
+        reopened.dismissMadeEditable()
+        #expect(reopened.madeEditable.isEmpty)
+        #expect(h.defaults.object(forKey: key) == nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_ADOPTION_TIMING"] != nil))
+    func timeRefusedWritingModule() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let writings = (1...200).map {
+            LampDevotional(id: "entry-\($0)", moduleID: "daily", moduleName: "Daily",
+                           title: "Reading \($0)", content: "A short reflection for day \($0).")
+        }
+        let file = h.root.appendingPathComponent("daily.lamp")
+        try LampPersonalWritingFile.archive(writings, moduleID: "daily", name: "Daily").write(to: file)
+        _ = try await h.library.install(from: file)
+        _ = try await h.library.savePersonalDevotional(LampDevotional(
+            id: "entry-200", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+            title: "Held", content: "Already here"))
+        try #require(try await h.library.devotionals(moduleIDs: ["daily"]).count == 200)
+        var samples: [Double] = []
+        for attempt in 1...31 {
+            let start = ContinuousClock.now
+            let result = try await h.library.makeInstalledModulesEditable()
+            let duration = start.duration(to: .now).components
+            try #require(result.map(\.verdict) == [.leftInstalled(.itemsHeldElsewhere(["entry-200"]))])
+            if attempt > 20 { samples.append(Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15) }
+        }
+        #expect(try await h.library.editableModules().isEmpty)
+        print("C9 200 writings, median ms \(samples.sorted()[5]), samples \(samples)")
+    }
+}
+
+extension LibrarySyncControllerPassTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"] != nil))
+    func adoptionNoticeCardAndSyncLineDrawOffScreen() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"])
+        let out = path.isEmpty || path == "1"
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("lamp-captures-\(UUID().uuidString)")
+            : URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let capture = EditableModuleListsTests()
+        for (label, names) in [
+            ("one", ["John"]),
+            ("four", ["John", "Sunday School", "Psalms", "Romans"]),
+            ("long", [String(repeating: "Notes from our winter study of the Gospel according to John ", count: 3)])
+        ] {
+            let h = try SyncHarness()
+            defer { h.tearDown() }
+            try await sendHeldWriting(to: h)
+            for (index, name) in names.enumerated() {
+                _ = try await h.library.install(from: notesFile(h, id: "study-\(index)", name: name))
+            }
+            _ = try await h.library.install(from: notesFile(h, id: "twins", name: "Parallel Notes", twins: true))
+            try #require(await h.controller.sync(library: h.library))
+            let reader = model(h)
+            await reader.refreshNow()
+            let status = try #require(h.controller.statusMessage)
+            try #require(status.contains("made editable:") && status.contains("left read-only:")
+                         && status.contains("skipped 1 another module holds: Sunrise"))
+            for dark in [false, true] {
+                let appearance = dark ? "dark" : "light"
+                let shelf = InstalledModulesView(showImporter: {}).environmentObject(reader)
+                    .environmentObject(h.controller!).defaultAppStorage(h.defaults)
+                try await capture.capture(shelf, size: CGSize(width: 1050, height: 1150), dark: dark,
+                                          to: out.appendingPathComponent("adoption-\(label)-\(appearance).png"))
+                if label == "one" {
+                    try await capture.capture(SyncStatusLine(status: status).padding(),
+                                              size: CGSize(width: 460, height: 200), dark: dark,
+                                              to: out.appendingPathComponent("sync-status-\(appearance).png"))
+                }
+            }
+        }
+    }
+}
