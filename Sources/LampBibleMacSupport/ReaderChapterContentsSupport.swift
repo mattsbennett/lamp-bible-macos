@@ -19,8 +19,9 @@ public struct ReaderChapterContents: Equatable, Sendable {
     public var highlightsByReference: [Int: [LampVerseHighlight]]
     /// Highlights from installed modules, by verse.
     public var installedHighlightsByReference: [Int: [LampVerseHighlight]]
-    /// Verses the reader has written a note on.
+    /// Verses in My Notes, also used for reader chat.
     public var noteReferences: Set<Int>
+    public var editableNotesByReference: [Int: [LampVerseNote]]
     /// Notes from installed modules, by verse.
     public var installedNotesByReference: [Int: [LampVerseNote]]
 
@@ -31,12 +32,14 @@ public struct ReaderChapterContents: Equatable, Sendable {
         highlightsByReference: [Int: [LampVerseHighlight]] = [:],
         installedHighlightsByReference: [Int: [LampVerseHighlight]] = [:],
         noteReferences: Set<Int> = [],
+        editableNotesByReference: [Int: [LampVerseNote]] = [:],
         installedNotesByReference: [Int: [LampVerseNote]] = [:]
     ) {
         self.chapter = chapter
         self.highlightsByReference = highlightsByReference
         self.installedHighlightsByReference = installedHighlightsByReference
         self.noteReferences = noteReferences
+        self.editableNotesByReference = editableNotesByReference
         self.installedNotesByReference = installedNotesByReference
     }
 
@@ -48,15 +51,15 @@ public struct ReaderChapterContents: Equatable, Sendable {
     /// - A module's highlights are kept only where they were made against the
     ///   translation being read. Offsets belong to a particular text, so a
     ///   highlight from another translation would mark the wrong words.
-    /// - Only `personal-notes` counts as the reader's own note. The same read
-    ///   returns installed modules' notes, which are somebody else's writing
-    ///   and are shown as such.
+    /// - Keep My Notes separate from the reader's editable modules so
+    ///   sharing a chapter with reader chat includes only My Notes.
     public init(
         chapter: LampChapter,
         translationID: String,
         highlights: [LampVerseHighlight],
         notes: [LampVerseNote],
         installedHighlights: [LampVerseHighlight],
+        editableNotes: [LampVerseNote] = [],
         installedNotes: [LampVerseNote]
     ) {
         self.chapter = chapter
@@ -73,6 +76,7 @@ public struct ReaderChapterContents: Equatable, Sendable {
         self.noteReferences = Set(
             notes.filter { $0.moduleID == "personal-notes" }.map(\.reference)
         )
+        self.editableNotesByReference = Dictionary(grouping: editableNotes, by: \.reference)
         self.installedNotesByReference = Dictionary(grouping: installedNotes, by: \.reference)
     }
 }

@@ -334,7 +334,7 @@ struct TranslationReaderView: View, Equatable {
             openNote: { reference, quote in
                 composeNote(on: reference, quoting: quote)
             },
-            hasNote: { model.hasPersonalNote(for: $0) },
+            hasNote: { model.hasOwnNote(for: $0) },
             copy: { spans, text in
                 let verses = spans.compactMap { verse($0.reference) }
                 copyAsCitation(verses, selectedText: text.isEmpty ? nil : text)
@@ -1494,7 +1494,7 @@ struct TranslationReaderView: View, Equatable {
                     noteButton("book.closed", color: .systemPurple, size: iconSize, reference: reference,
                                help: "Study notes on verse \(LampBibleReferenceFormatter.components(of: reference).verse)")
                 }
-                if model.hasPersonalNote(for: reference) {
+                if model.hasOwnNote(for: reference) {
                     noteButton("note.text", color: .systemOrange, size: iconSize, reference: reference,
                                help: "Your note on verse \(LampBibleReferenceFormatter.components(of: reference).verse)")
                 }
@@ -1818,7 +1818,7 @@ struct TranslationReaderView: View, Equatable {
             marks.selectedRange = NSRange(location: start, length: end - start)
         }
         var kinds: ReaderMarginMarks.NoteKinds = []
-        if model.hasPersonalNote(for: verse.id) { kinds.insert(.personal) }
+        if model.hasOwnNote(for: verse.id) { kinds.insert(.personal) }
         if model.hasInstalledNote(for: verse.id) { kinds.insert(.module) }
         if !kinds.isEmpty {
             marks.notes.append(.init(location: start, reference: verse.id, kinds: kinds))
@@ -1949,7 +1949,7 @@ struct TranslationReaderView: View, Equatable {
         var entries = copyContextMenuEntries(for: [verse])
         entries.append(.separator)
         entries.append(.action(
-            model.hasPersonalNote(for: verse.id) ? "Edit Note" : "Add Note",
+            model.hasOwnNote(for: verse.id) ? "Edit Note" : "Add Note",
             systemImage: "square.and.pencil"
         ) {
             composeNote(on: verse.id, quoting: nil)
@@ -2006,7 +2006,7 @@ struct TranslationReaderView: View, Equatable {
     private func verseDisplayPrefix(for verse: LampVerse) -> String {
         var prefix = String(verse.number)
         if verse.hasFootnotes { prefix += "*" }
-        if model.hasPersonalNote(for: verse.id) { prefix += "✎" }
+        if model.hasOwnNote(for: verse.id) { prefix += "✎" }
         if model.hasInstalledNote(for: verse.id) { prefix += "▣" }
         return prefix
     }
@@ -2014,7 +2014,7 @@ struct TranslationReaderView: View, Equatable {
     private func verseStudyHelp(_ verse: LampVerse) -> String {
         var details: [String] = []
         if verse.hasFootnotes { details.append("translation note available") }
-        if model.hasPersonalNote(for: verse.id) { details.append("personal note available") }
+        if model.hasOwnNote(for: verse.id) { details.append("personal note available") }
         if model.hasInstalledNote(for: verse.id) { details.append("study note available") }
         guard !details.isEmpty else { return "Show study tools for verse \(verse.number)" }
         return "Show study tools for verse \(verse.number) — \(details.joined(separator: ", "))"
@@ -2025,7 +2025,7 @@ struct TranslationReaderView: View, Equatable {
         let endedAway = selectVerseFromReader(verse.id)
         studyPane.tool = Self.verseStudyTool(
             current: studyPane.tool, endedCommentaryAway: endedAway,
-            hasNotes: model.hasPersonalNote(for: verse.id) || model.hasInstalledNote(for: verse.id),
+            hasNotes: model.hasOwnNote(for: verse.id) || model.hasInstalledNote(for: verse.id),
             hasVerseDetail: verse.hasFootnotes || verse.annotations.contains(where: { $0.strongs != nil })
         )
         showingStudyInspector = true
@@ -2069,7 +2069,7 @@ struct TranslationReaderView: View, Equatable {
                 because: .verseChosen(reference), installedCommentaryIDs: model.commentaries.map(\.id)
             )
             if !Self.keepsVerseTool(studyPane.tool), !(endedAway && studyPane.tool == "commentary") {
-                studyPane.tool = model.hasPersonalNote(for: reference) || model.hasInstalledNote(for: reference)
+                studyPane.tool = model.hasOwnNote(for: reference) || model.hasInstalledNote(for: reference)
                     ? "notes"
                     : "verse"
             }

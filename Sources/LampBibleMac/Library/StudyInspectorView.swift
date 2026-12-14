@@ -628,6 +628,8 @@ private struct NoteGroup: Identifiable {
     /// are the verse's all the same.
     let verse: LampVerse?
     let hasPersonalNote: Bool
+    let editableNotes: [LampVerseNote]
+    var hasOwnNote: Bool { hasPersonalNote || !editableNotes.isEmpty }
     let installedNotes: [LampVerseNote]
 }
 
@@ -656,7 +658,17 @@ private struct NotesInspectorView: View {
     @State private var transferStatus: String?
     @State private var exportError: String?
     @State private var editorIsDirty = false
+    // A choice in another window must never move this window's draft.
+    @State private var selectedModule: LampExactID?
     @State private var reloadToken = UUID()
+
+    private var moduleID: String { selectedModule?.string ?? model.preferredNoteModuleID }
+
+    private func chooseModule(_ id: String) {
+        selectedModule = LampExactID(id)
+        model.preferredNoteModuleID = id
+    }
+
     /// The notes to read rather than to write: each drawn as it reads, with
     /// none of the editor, the highlight palette or the range around it.
     @AppStorage("notes.readingMode") private var isReadingNotes = false
@@ -677,14 +689,16 @@ private struct NotesInspectorView: View {
             let place = LampBibleReferenceFormatter.components(of: reference)
             guard place.book == chapter.book.id, place.chapter == chapter.number else { return nil }
             let installed = model.installedNotes(for: reference)
+            let editable = model.editableNotesByReference[reference] ?? []
             let hasPersonal = model.hasPersonalNote(for: reference)
             let isSelected = reader.selectedVerseReference == reference
-            guard hasPersonal || !installed.isEmpty || isSelected else { return nil }
+            guard hasPersonal || !editable.isEmpty || !installed.isEmpty || isSelected else { return nil }
             return NoteGroup(
                 id: reference,
-                endReference: installed.flatMap(\.verseReferences).max(),
+                endReference: (editable + installed).flatMap(\.verseReferences).max(),
                 verse: verses[reference],
                 hasPersonalNote: hasPersonal,
+                editableNotes: editable,
                 installedNotes: installed
             )
         }
@@ -733,20 +747,36 @@ private struct NotesInspectorView: View {
         // A note editor waiting before a verse is chosen, and after each one,
         // so choosing one never waits for a web view.
         .onAppear {
+            resolveSelection()
             TipTapEditorPool.shared.prewarm(libraryRootURL: model.library.rootURL, compact: true)
         }
+        .onChange(of: model.hasReadLibrary) { _, _ in resolveSelection() }
+        .onChange(of: model.editableNoteModules) { _, _ in resolveSelection() }
+        .onChange(of: editorIsDirty) { _, dirty in
+            if !dirty { resolveSelection() }
+        }
+    }
+
+    private func resolveSelection() {
+        guard model.hasReadLibrary, !editorIsDirty else { return }
+        if selectedModule == nil { selectedModule = LampExactID(model.preferredNoteModuleID) }
+        guard moduleID != LampPersonalModule.notes.id,
+              !model.editableNoteModules.contains(where: { LampExactID($0.id) == selectedModule })
+        else { return }
+        selectedModule = LampExactID(LampPersonalModule.notes.id)
     }
 
     @ViewBuilder
     private func noteCard(_ group: NoteGroup) -> some View {
         if isReadingNotes {
-            NoteReadingCard(group: group, reloadToken: reloadToken) {
+            NoteReadingCard(group: group, reloadToken: reloadToken) { id in
+                if let id { chooseModule(id) }
                 reader.focusVerse(group.id)
                 studyPane.returnToReader(because: .verseChosen(group.id), installedCommentaryIDs: model.commentaries.map(\.id))
                 isReadingNotes = false
             }
-        } else if group.id == reader.selectedVerseReference, !group.hasPersonalNote,
-                  group.installedNotes.isEmpty, composingReference != group.id,
+        } else if group.id == reader.selectedVerseReference, !group.hasOwnNote,
+                  group.installedNotes.isEmpty, composingReference != group.id, !editorIsDirty,
                   studyPane.noteToCompose != group.id {
             // A verse with no note yet: a line offering one, not an empty
             // editor, which stood over the chapter's highlights and pushed
@@ -768,10 +798,15 @@ private struct NotesInspectorView: View {
             PersonalNoteEditor(
                 reference: group.id,
                 verse: group.verse,
+                moduleID: moduleID,
+                chooseModule: chooseModule,
+                editableNotes: group.editableNotes,
+                hasPersonalNote: group.hasPersonalNote,
                 installedNotes: group.installedNotes,
                 reloadToken: reloadToken,
                 isDirty: $editorIsDirty
             )
+            .id(LampExactID(moduleID))
         } else {
             Button {
                 reader.focusVerse(group.id)
@@ -785,7 +820,7 @@ private struct NotesInspectorView: View {
                         ))
                         .font(.headline)
                         Spacer()
-                        if group.hasPersonalNote {
+                        if group.hasOwnNote {
                             Image(systemName: "square.and.pencil")
                                 .foregroundStyle(.orange)
                         }
@@ -794,11 +829,11 @@ private struct NotesInspectorView: View {
                                 .foregroundStyle(.purple)
                         }
                     }
-                    if let installed = group.installedNotes.first {
+                    if let preview = group.installedNotes.first ?? group.editableNotes.first {
                         // The note as a reader would hear it, not as it is
                         // written: three lines of raw Markdown spend one of
                         // them on a picture's filename.
-                        Text(WritingStatistics.snippet(from: installed.content, limit: 200))
+                        Text(WritingStatistics.snippet(from: preview.content, limit: 200))
                             .font(.callout)
                             .foregroundStyle(Color.lampSecondaryText)
                             .lineLimit(3)
@@ -1189,11 +1224,74 @@ private struct PersonalNotePreview: View {
     }
 }
 
+struct NoteModuleHeading: View {
+    let modules: [LampEditableModule]
+    @Binding var selection: LampExactID
+    let isDirty: Bool
+
+    var body: some View {
+        if modules.isEmpty {
+            Label("Personal Note", systemImage: "note.text")
+                .lampSectionHeading()
+        } else {
+            HStack {
+                Text("Write in")
+                LampMenuPicker(
+                    "Write in", selection: $selection,
+                    items: [.init(id: LampExactID(LampPersonalModule.notes.id), title: LampPersonalModule.notes.name)]
+                        + modules.map { .init(id: LampExactID($0.id), title: $0.name) }
+                )
+                .controlSize(.small)
+                .disabled(isDirty)
+            }
+        }
+    }
+}
+
+struct NamedNote: Identifiable {
+    let note: LampVerseNote
+    let name: String
+    var id: LampExactID { LampExactID(note.moduleID) }
+
+    @MainActor static func rows(
+        personal: LampVerseNote?, editable: [LampVerseNote], excluding moduleID: String?, model: LibraryModel
+    ) -> [NamedNote] {
+        ([personal].compactMap { $0 } + editable).compactMap { note in
+            if let moduleID, LampExactID(note.moduleID) == LampExactID(moduleID) { return nil }
+            return NamedNote(note: note, name: model.noteModuleName(note.moduleID))
+        }
+    }
+}
+
+struct OtherNotes: View {
+    @EnvironmentObject private var model: LibraryModel
+    let rows: [NamedNote]
+    var canEdit = true
+    let edit: (String) -> Void
+
+    var body: some View {
+        ForEach(rows) { row in
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(row.name).font(.headline)
+                    Spacer()
+                    Button("Edit") { edit(row.note.moduleID) }
+                        .buttonStyle(.lampText)
+                        .disabled(!canEdit)
+                }
+                if let title = row.note.title { Text(title).font(.title3.weight(.semibold)) }
+                InstalledNoteContent(note: row.note, libraryRootURL: model.library.rootURL)
+            }
+        }
+    }
+}
+
 private struct NoteReadingCard: View {
     @EnvironmentObject private var model: LibraryModel
     let group: NoteGroup
     let reloadToken: UUID
-    let edit: () -> Void
+    let edit: (String?) -> Void
     @State private var personalNote: LampVerseNote?
     @State private var hasLoaded = false
 
@@ -1207,13 +1305,17 @@ private struct NoteReadingCard: View {
                 Text(LampBibleReferenceFormatter.describeRange(from: group.id, to: lastReference))
                     .font(.headline)
                 Spacer()
-                Button("Edit", systemImage: "square.and.pencil", action: edit)
+                Button("Edit", systemImage: "square.and.pencil") { edit(nil) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.lampText)
                     .help(personalNote == nil ? "Write a note on this verse" : "Edit the note on this verse")
             }
 
-            if let personalNote {
+            if !model.editableNoteModules.isEmpty {
+                OtherNotes(rows: NamedNote.rows(
+                    personal: personalNote, editable: group.editableNotes, excluding: nil, model: model)
+                ) { edit($0) }
+            } else if let personalNote {
                 VStack(alignment: .leading, spacing: 6) {
                     if let title = personalNote.title {
                         Text(title)
@@ -1224,9 +1326,9 @@ private struct NoteReadingCard: View {
             }
 
             ForEach(Array(group.installedNotes.enumerated()), id: \.element.id) { index, note in
-                if personalNote != nil || index > 0 { Divider() }
+                if personalNote != nil || !group.editableNotes.isEmpty || index > 0 { Divider() }
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(model.noteModules.first { $0.id == note.moduleID }?.name ?? note.moduleID)
+                    Text(model.noteModuleName(note.moduleID))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     if let title = note.title {
@@ -1237,7 +1339,7 @@ private struct NoteReadingCard: View {
                 }
             }
 
-            if hasLoaded, personalNote == nil, group.installedNotes.isEmpty {
+            if hasLoaded, personalNote == nil, group.editableNotes.isEmpty, group.installedNotes.isEmpty {
                 Text("No note on this verse.")
                     .font(.callout)
                     .foregroundStyle(Color.lampSecondaryText)
@@ -1259,6 +1361,21 @@ private struct NoteReadingCard: View {
     }
 }
 
+struct NoteMediaDestination {
+    let reference: Int
+    let moduleID: String
+
+    var ownerID: String {
+        moduleID == LampPersonalModule.notes.id
+            ? LampLibrary.noteMediaOwnerID(reference)
+            : LampLibrary.noteModuleMediaOwnerID(moduleID)
+    }
+
+    func store(_ url: URL, in library: LampLibrary) async throws -> URL {
+        try await library.storePersonalMedia(from: url, scope: .note, ownerID: ownerID)
+    }
+}
+
 private struct PersonalNoteEditor: View {
     @EnvironmentObject private var model: LibraryModel
     /// The tab's own reader, for its chapter and its verse: kept out of
@@ -1271,6 +1388,10 @@ private struct PersonalNoteEditor: View {
     /// Nil for a verse the translation being read leaves out: it can carry a
     /// note, and nothing to highlight.
     let verse: LampVerse?
+    let moduleID: String
+    let chooseModule: (String) -> Void
+    let editableNotes: [LampVerseNote]
+    let hasPersonalNote: Bool
     let installedNotes: [LampVerseNote]
     let reloadToken: UUID
     @Binding var isDirty: Bool
@@ -1288,6 +1409,11 @@ private struct PersonalNoteEditor: View {
     /// than decoded and rebuilt, so a field a newer Lamp wrote survives a
     /// save here (`LampVerseNote.mediaJSON`).
     @State private var mediaJSON: String?
+    @State private var savedMediaJSON: String?
+    @State private var otherPersonalNote: LampVerseNote?
+    private var destination: NoteMediaDestination {
+        NoteMediaDestination(reference: reference, moduleID: moduleID)
+    }
     @State private var isAttaching = false
     @State private var personalFootnotes: [NoteFootnoteDraft] = []
     @State private var savedFootnotes: [NoteFootnoteDraft] = []
@@ -1314,6 +1440,7 @@ private struct PersonalNoteEditor: View {
             || (content != savedContent && !isSeededOnly)
             || rangeEndVerse != savedRangeEndVerse
             || personalFootnotes != savedFootnotes
+            || mediaJSON != savedMediaJSON
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -1325,8 +1452,12 @@ private struct PersonalNoteEditor: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Label("Personal Note", systemImage: "note.text")
-                    .lampSectionHeading()
+                NoteModuleHeading(
+                    modules: model.editableNoteModules,
+                    selection: Binding(get: { LampExactID(moduleID) }, set: { switchModule($0.string) }),
+                    isDirty: hasUnsavedEdits
+                )
+                .disabled(isLoading || isSaving || isAttaching)
                 TextField("Title (optional)", text: $title)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 8)
@@ -1392,6 +1523,13 @@ private struct PersonalNoteEditor: View {
                 }
             }
 
+            OtherNotes(
+                rows: NamedNote.rows(
+                    personal: otherPersonalNote, editable: editableNotes, excluding: moduleID, model: model),
+                canEdit: !hasUnsavedEdits && !isLoading && !isSaving && !isAttaching,
+                edit: switchModule
+            )
+
             if !installedNotes.isEmpty {
                 Divider()
 
@@ -1400,7 +1538,7 @@ private struct PersonalNoteEditor: View {
                         .lampSectionHeading()
                     ForEach(installedNotes) { note in
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(moduleName(for: note.moduleID))
+                            Text(model.noteModuleName(note.moduleID))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             if let title = note.title {
@@ -1440,6 +1578,7 @@ private struct PersonalNoteEditor: View {
                     content = savedContent
                     rangeEndVerse = savedRangeEndVerse
                     personalFootnotes = savedFootnotes
+                    mediaJSON = savedMediaJSON
                     errorMessage = nil
                 }
                 .disabled(!hasUnsavedEdits || isSaving)
@@ -1455,6 +1594,10 @@ private struct PersonalNoteEditor: View {
         .lampCard(padding: 16)
         .task(id: NoteEditorLoad(reference: reference, token: reloadToken)) {
             await load()
+        }
+        .task(id: "\(reference):\(hasPersonalNote):\(reloadToken)") {
+            otherPersonalNote = hasPersonalNote && moduleID != LampPersonalModule.notes.id
+                ? try? await model.personalNote(for: reference) : nil
         }
         // Words chosen while this verse's editor is already open.
         .onChange(of: studyPane.noteQuote) { _, _ in
@@ -1493,7 +1636,7 @@ private struct PersonalNoteEditor: View {
         isLoading = true
         errorMessage = nil
         do {
-            let note = try await model.personalNote(for: reference)
+            let note = try await model.personalNote(for: reference, moduleID: moduleID)
             guard !Task.isCancelled, reader.selectedVerseReference == reference else { return }
             title = note?.title ?? ""
             content = note?.content ?? ""
@@ -1502,6 +1645,7 @@ private struct PersonalNoteEditor: View {
                 .max() ?? verseNumber
             personalFootnotes = note?.footnotes.map(NoteFootnoteDraft.init) ?? []
             mediaJSON = note?.mediaJSON
+            savedMediaJSON = mediaJSON
             savedTitle = title
             savedContent = content
             savedRangeEndVerse = rangeEndVerse
@@ -1545,6 +1689,7 @@ private struct PersonalNoteEditor: View {
     }
 
     private func submit(content submittedContent: String) {
+        let submittedMedia = mediaJSON
         let submittedTitle = title
         let submittedRangeEndVerse = rangeEndVerse
         let submittedFootnotes = personalFootnotes.compactMap(\.lampFootnote)
@@ -1559,15 +1704,17 @@ private struct PersonalNoteEditor: View {
             do {
                 try await model.savePersonalNote(
                     reference: reference,
+                    moduleID: moduleID,
                     title: submittedTitle,
                     content: submittedContent,
                     verseReferences: submittedReferences,
                     footnotes: submittedFootnotes,
-                    mediaJSON: mediaJSON
+                    mediaJSON: submittedMedia
                 )
                 if reader.selectedVerseReference == reference {
                     // Saved, the quote is the note's like anything else in it.
                     seededContent = ""
+                    savedMediaJSON = submittedMedia
                     savedTitle = submittedTitle
                     savedContent = submittedContent
                     savedRangeEndVerse = submittedRangeEndVerse
@@ -1630,9 +1777,7 @@ private struct PersonalNoteEditor: View {
             TipTapEditorView(
                 markdownContent: $content,
                 fontSize: NoteEditorMetrics.fontSize,
-                // A note's own media folder, named for the verse — one
-                // personal note per verse, and its id holds a colon.
-                mediaScopeID: LampLibrary.noteMediaOwnerID(reference),
+                mediaScopeID: destination.ownerID,
                 mediaScope: .note,
                 libraryRootURL: model.library.rootURL,
                 isVisible: true,
@@ -1713,11 +1858,7 @@ private struct PersonalNoteEditor: View {
         Task {
             defer { isAttaching = false }
             do {
-                let stored = try await model.library.storePersonalMedia(
-                    from: sourceURL,
-                    scope: .note,
-                    ownerID: LampLibrary.noteMediaOwnerID(reference)
-                )
+                let stored = try await destination.store(sourceURL, in: model.library)
                 let label = sourceURL.deletingPathExtension().lastPathComponent
                 let dimensions: (width: Int, height: Int)?
                 if let image = NSImage(contentsOf: stored),
@@ -1741,9 +1882,6 @@ private struct PersonalNoteEditor: View {
                 editorCoordinator?.insertImage(
                     mediaID: media.id, caption: label, localURL: stored
                 )
-                // Saved with the note, so a picture attached and left alone
-                // is still there on the next read.
-                isDirty = true
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -1768,8 +1906,14 @@ private struct PersonalNoteEditor: View {
             .help(title)
     }
 
-    private func moduleName(for moduleID: String) -> String {
-        model.noteModules.first { $0.id == moduleID }?.name ?? moduleID
+    private func switchModule(_ id: String) {
+        guard !hasUnsavedEdits, !isSaving, !isLoading, !isAttaching else { return }
+        // TipTap may still have a keystroke waiting for its debounce.
+        guard let editorCoordinator else { return chooseModule(id) }
+        editorCoordinator.flush {
+            guard reader.selectedVerseReference == reference, !hasUnsavedEdits else { return }
+            chooseModule(id)
+        }
     }
 }
 

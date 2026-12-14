@@ -218,19 +218,22 @@ struct EditableModuleListsTests {
                     openDictionaryEntry: { _, _ in })
             }
             for dark in [false, true] {
-                @MainActor func draw(_ view: some View, _ name: String, _ width: CGFloat, _ height: CGFloat) throws {
+                @MainActor func draw(_ view: some View, _ name: String, _ width: CGFloat, _ height: CGFloat) async throws {
                     let url = out.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
-                    try capture(view.environmentObject(model).defaultAppStorage(defaults),
+                    try await capture(view.environmentObject(model).defaultAppStorage(defaults),
                                 size: CGSize(width: width, height: height), dark: dark, to: url)
                 }
-                try draw(shelf, "personal", 960, 550)
-                try draw(sheet, "export", 540, 440)
-                try draw(search, "search", 1000, 570)
+                try await draw(shelf, "personal", 960, 550)
+                try await draw(sheet, "export", 540, 440)
+                try await draw(search, "search", 1000, 570)
             }
         }
     }
 
-    private func capture(_ view: some View, size: CGSize, dark: Bool, to url: URL) throws {
+    private func capture(
+        _ view: some View, size: CGSize, dark: Bool, to url: URL,
+        ready: () -> Bool = { true }
+    ) async throws {
         let host = NSHostingView(rootView: view
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, dark ? .dark : .light))
@@ -243,11 +246,168 @@ struct EditableModuleListsTests {
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
+        for _ in 0..<1000 {
+            if ready() { break }
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+        }
+        try #require(ready())
         window.displayIfNeeded()
         host.layoutSubtreeIfNeeded()
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
         try #require(rep.representation(using: .png, properties: [:])).write(to: url)
         print(url.path)
+    }
+}
+
+extension EditableModuleListsTests {
+    @Test func aModuleNoteMarksTheVerseButStaysOutOfReaderChat() async throws {
+        try await withLibrary { model, _, notes, _ in
+            let url = try ModuleMediaFixture.translation(id: "ONE", in: root)
+            _ = try await model.library.install(from: url)
+            await model.refreshNow()
+            let chapter = try await model.chapterContents(translationID: "ONE", book: 43, chapter: 1)
+            model.absorbChapterContents(chapter)
+            #expect(model.hasOwnNote(for: reference))
+            #expect(model.notedReferences.contains(reference))
+            #expect(!model.hasPersonalNote(for: reference))
+            #expect(!model.hasInstalledNote(for: reference))
+            try await model.savePersonalNote(
+                reference: reference, moduleID: notes.id, title: nil, content: "", verseReferences: [], footnotes: [])
+            #expect(!model.hasOwnNote(for: reference))
+            #expect(!model.notedReferences.contains(reference))
+        }
+    }
+
+    @Test func chapterContentsReadsEveryEditableNotesModule() async throws {
+        try await withLibrary { model, _, first, _ in
+            let url = try ModuleMediaFixture.translation(id: "ONE", in: root)
+            _ = try await model.library.install(from: url)
+            let second = try await model.library.createEditableModule(kind: .notes, name: "Questions")
+            try await model.library.setPersonalVerseNote(reference: reference, moduleID: second.id, content: "Why?")
+            try await model.library.setPersonalVerseNote(reference: reference + 1000, moduleID: second.id, content: "Next")
+            await model.refreshNow()
+            let chapter = try await model.chapterContents(translationID: "ONE", book: 43, chapter: 1)
+            #expect(Array(chapter.editableNotesByReference.keys) == [reference])
+            #expect(chapter.editableNotesByReference[reference]?.map(\.moduleID) == [first.id, second.id])
+            #expect(chapter.noteReferences.isEmpty)
+            #expect(chapter.installedNotesByReference.isEmpty)
+            model.absorbChapterContents(chapter)
+            #expect(model.editableNotesByReference == chapter.editableNotesByReference)
+            try await model.library.deleteEditableModule(id: first.id)
+            await model.refreshNow()
+            model.absorbChapterContents(try await model.chapterContents(translationID: "ONE", book: 43, chapter: 1))
+            #expect(model.editableNotesByReference[reference]?.map(\.moduleID) == [second.id])
+        }
+    }
+
+    @Test func savingANoteWritesOnlyToItsModule() async throws {
+        try await withLibrary { model, _, notes, _ in
+            try await model.savePersonalNote(
+                reference: reference, moduleID: notes.id, title: "John", content: "New text",
+                verseReferences: [reference], footnotes: [])
+            let saved = try await model.library.verseNotes(reference: reference, moduleID: notes.id)
+            #expect(saved.map(\.content) == ["New text"])
+            #expect(try await model.personalNote(for: reference, moduleID: notes.id) == saved.first)
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(model.editableNotesByReference[reference] == saved)
+            #expect(model.hasOwnNote(for: reference))
+            #expect(!model.hasPersonalNote(for: reference))
+        }
+    }
+
+    @Test func noteChoicePersistsAndFallsBackAfterDeletion() async throws {
+        try await withLibrary { model, defaults, notes, _ in
+            await model.refreshNow()
+            model.preferredNoteModuleID = notes.id
+            #expect(defaults.string(forKey: "notes.moduleID") == notes.id)
+            let reopened = LibraryModel(library: model.library, defaults: defaults, agentApplicationSupportURL: nil)
+            await reopened.refreshNow()
+            #expect(reopened.preferredNoteModuleID == notes.id)
+            try await model.library.deleteEditableModule(id: notes.id)
+            await reopened.refreshNow()
+            #expect(reopened.preferredNoteModuleID == LampPersonalModule.notes.id)
+        }
+    }
+
+    @Test func aPictureGoesInTheModuleMediaFolder() async throws {
+        try await withLibrary { model, _, notes, _ in
+            let source = root.appendingPathComponent("light.png")
+            let png = try #require(Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            try png.write(to: source)
+            let destination = NoteMediaDestination(reference: reference, moduleID: notes.id)
+            let stored = try await destination.store(source, in: model.library)
+            let folder = try #require(LampPortableDevotionalMedia.folderURL(
+                rootURL: model.library.rootURL, scope: .note, ownerID: LampLibrary.noteModuleMediaOwnerID(notes.id)))
+            #expect(stored.deletingLastPathComponent().path == folder.path)
+            #expect(try Data(contentsOf: stored) == png)
+            #expect(NoteMediaDestination(reference: reference, moduleID: LampPersonalModule.notes.id).ownerID
+                == LampLibrary.noteMediaOwnerID(reference))
+        }
+    }
+
+    @Test func otherNotesNameEachModuleAndExcludeTheEditor() async throws {
+        try await withLibrary { model, _, first, _ in
+            let second = try await model.library.createEditableModule(kind: .notes, name: "Questions")
+            await model.refreshNow()
+            let personal = try await model.library.setPersonalVerseNote(reference: reference, content: "My thought")
+            let a = try #require(try await model.personalNote(for: reference, moduleID: first.id))
+            let b = try #require(try await model.library.setPersonalVerseNote(
+                reference: reference, moduleID: second.id, content: "Why?"))
+            let rows = NamedNote.rows(personal: personal, editable: [a, b], excluding: first.id, model: model)
+            #expect(rows.map(\.name) == ["My Notes", second.name])
+            #expect(rows.map { $0.note.content } == ["My thought", "Why?"])
+            let others = NamedNote.rows(
+                personal: personal, editable: [a, b], excluding: LampPersonalModule.notes.id, model: model)
+            #expect(others.map(\.name) == [first.name, second.name])
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"] != nil))
+    func noteHeadingsAndOtherNotesDrawOffScreen() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"])
+        let out = path.isEmpty || path == "1"
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("lamp-captures-\(UUID().uuidString)")
+            : URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try await withLibrary { model, defaults, notes, _ in
+            await model.refreshNow()
+            let personal = try await model.library.setPersonalVerseNote(reference: reference, content: "In the beginning.")
+            let module = try #require(try await model.personalNote(for: reference, moduleID: notes.id))
+            let rows = NamedNote.rows(personal: personal, editable: [module], excluding: nil, model: model)
+            let selection = Binding.constant(LampExactID(notes.id))
+            let view = VStack(alignment: .leading, spacing: 16) {
+                NoteModuleHeading(modules: [], selection: selection, isDirty: false)
+                NoteModuleHeading(modules: [notes], selection: selection, isDirty: false)
+                NoteModuleHeading(modules: [notes], selection: selection, isDirty: true)
+                Text(LampBibleReferenceFormatter.describeRange(from: reference, to: reference)).font(.headline)
+                OtherNotes(rows: rows) { _ in }
+            }
+            .padding(20)
+            .frame(width: 380, height: 440, alignment: .topLeading)
+            .environmentObject(model)
+            .defaultAppStorage(defaults)
+            for dark in [false, true] {
+                let url = out.appendingPathComponent("notes-\(dark ? "dark" : "light").png")
+                // Each note starts with a progress view while its Markdown renders.
+                // Wait for both to be replaced before taking the bitmap.
+                var rendered = 0
+                try await capture(
+                    view.progressViewStyle(NotePreviewProgress { rendered += 1 }),
+                    size: CGSize(width: 380, height: 440), dark: dark, to: url,
+                    ready: { rendered == rows.count }
+                )
+            }
+        }
+    }
+}
+
+private struct NotePreviewProgress: ProgressViewStyle {
+    let finished: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.onDisappear(perform: finished)
     }
 }

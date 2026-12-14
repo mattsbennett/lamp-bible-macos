@@ -215,6 +215,7 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var noteReferences: Set<Int> = []
     /// The chapter read last taken into the sets here: see `adoptActiveReader`.
     private var lastAbsorbedContents = ReaderChapterContents.empty
+    @Published private(set) var editableNotesByReference: [Int: [LampVerseNote]] = [:]
     @Published private(set) var installedNotesByReference: [Int: [LampVerseNote]] = [:]
     @Published private(set) var plans: [LampReadingPlan] = []
     /// The writings, published on their own (`LibraryWritings`): a change to
@@ -1491,11 +1492,32 @@ final class LibraryModel: ObservableObject {
     /// Every verse in the chapter with a note of either kind, including any
     /// the translation being read leaves out.
     var notedReferences: Set<Int> {
-        noteReferences.union(installedNotesByReference.keys)
+        noteReferences.union(editableNotesByReference.keys).union(installedNotesByReference.keys)
     }
 
     func hasPersonalNote(for reference: Int) -> Bool {
         noteReferences.contains(reference)
+    }
+
+    func hasOwnNote(for reference: Int) -> Bool {
+        hasPersonalNote(for: reference) || editableNotesByReference[reference]?.isEmpty == false
+    }
+
+    var preferredNoteModuleID: String {
+        get {
+            guard let id = defaults.string(forKey: "notes.moduleID"),
+                  editableNoteModules.contains(where: { LampExactID($0.id) == LampExactID(id) })
+            else { return LampPersonalModule.notes.id }
+            return id
+        }
+        set { defaults.set(newValue, forKey: "notes.moduleID") }
+    }
+
+    func noteModuleName(_ id: String) -> String {
+        if id == LampPersonalModule.notes.id { return LampPersonalModule.notes.name }
+        let key = LampExactID(id)
+        return editableNoteModules.first { LampExactID($0.id) == key }?.name
+            ?? noteModules.first { LampExactID($0.id) == key }?.name ?? id
     }
 
     func installedNotes(for reference: Int) -> [LampVerseNote] {
@@ -1506,15 +1528,17 @@ final class LibraryModel: ObservableObject {
         installedNotesByReference[reference]?.isEmpty == false
     }
 
-    func personalNote(for reference: Int) async throws -> LampVerseNote? {
-        try await library.verseNotes(reference: reference)
-            .first { $0.moduleID == "personal-notes" }
+    func personalNote(
+        for reference: Int, moduleID: String = LampPersonalModule.notes.id
+    ) async throws -> LampVerseNote? {
+        try await library.verseNotes(reference: reference, moduleID: moduleID).first
     }
 
     /// `mediaJSON` nil leaves the note's media as it is, so a caller that
     /// only edits text cannot take the pictures off it.
     func savePersonalNote(
         reference: Int,
+        moduleID: String = LampPersonalModule.notes.id,
         title: String?,
         content: String,
         verseReferences: [Int],
@@ -1523,13 +1547,19 @@ final class LibraryModel: ObservableObject {
     ) async throws {
         let note = try await library.setPersonalVerseNote(
             reference: reference,
+            moduleID: moduleID,
             title: title,
             content: content,
             verseReferences: verseReferences,
             footnotes: footnotes,
             mediaJSON: mediaJSON
         )
-        if note == nil {
+        if moduleID != LampPersonalModule.notes.id {
+            var notes = editableNotesByReference[reference] ?? []
+            notes.removeAll { LampExactID($0.moduleID) == LampExactID(moduleID) }
+            if let note { notes.append(note) }
+            editableNotesByReference[reference] = notes.isEmpty ? nil : notes
+        } else if note == nil {
             noteReferences.remove(reference)
         } else {
             noteReferences.insert(reference)
@@ -2474,6 +2504,7 @@ final class LibraryModel: ObservableObject {
                 highlightsByReference = [:]
                 installedHighlightsByReference = [:]
                 noteReferences = []
+                editableNotesByReference = [:]
                 installedNotesByReference = [:]
                 // Nothing to open — an empty library is a loaded library.
                 markInitialContentLoaded()
@@ -2644,6 +2675,14 @@ final class LibraryModel: ObservableObject {
             highlightsRequest,
             notesRequest
         )
+        // Core batches installed modules only. Each editable notes module
+        // costs one actor crossing and one chapter query per page turn.
+        var editableNotes: [LampVerseNote] = []
+        for module in editableNoteModules {
+            try Task.checkCancellation()
+            editableNotes += try await library.verseNotes(
+                bookNumber: book, chapterNumber: chapter, moduleID: module.id)
+        }
         // One crossing onto the library's actor for all of them, rather than
         // one per installed module per page turn.
         let installedNotes = await library.moduleVerseNotes(
@@ -2658,6 +2697,7 @@ final class LibraryModel: ObservableObject {
             highlights: loadedHighlights,
             notes: loadedNotes,
             installedHighlights: installedHighlights,
+            editableNotes: editableNotes,
             installedNotes: installedNotes
         )
     }
@@ -2750,6 +2790,10 @@ final class LibraryModel: ObservableObject {
         if installedHighlights != installedHighlightsByReference {
             installedHighlightsByReference = installedHighlights
         }
+        let editableNotes = editableNotesByReference
+            .filter { !references.contains($0.key) }
+            .merging(contents.editableNotesByReference) { _, read in read }
+        if editableNotes != editableNotesByReference { editableNotesByReference = editableNotes }
         let installedNotes = installedNotesByReference
             .filter { !references.contains($0.key) }
             .merging(contents.installedNotesByReference) { _, read in read }
