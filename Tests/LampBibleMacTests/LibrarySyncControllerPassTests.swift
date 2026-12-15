@@ -172,6 +172,63 @@ final class Counter: @unchecked Sendable {
 @Suite(.serialized)
 @MainActor
 struct LibrarySyncControllerPassTests {
+    @Test(arguments: [false, true])
+    func heldWritingAfterRescuingPass(copyAlreadyOpen: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let id = UUID().uuidString
+        func draft(_ text: String) -> LampDevotional {
+            LampDevotional(id: id, moduleID: "talks", moduleName: "Talks", title: "Dawn", content: text)
+        }
+        let original = try await LampLibrary.$fixedMilliseconds.withValue(20_500) {
+            _ = try await h.library.createEditableModule(kind: .devotional, name: "Talks", id: "talks", renamedAt: 1_000)
+            return try await h.library.savePersonalDevotional(draft("Before"))
+        }
+        await model.refreshNow()
+        let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
+        h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
+        try #require(await h.controller.sync(library: h.library))
+        let rescued = try #require(h.controller.rescueNotice?.writingIDs.first)
+        await model.refreshNow()
+        let editor = WritingEditorClaim()
+        let other = WritingEditorClaim()
+        defer {
+            editor.cancelReservation()
+            editor.release(id)
+            other.release(rescued)
+        }
+        try #require(editor.claim(id))
+        if copyAlreadyOpen { try #require(other.claim(rescued)) }
+        var recovery: LampWritingRecovery?
+        let result = try await model.saveHeldWriting(
+            draft("After"), heldAt: original.lastModified, editor: editor,
+            onRecovery: { recovery = $0 }, mayPutBack: { true })
+        let saved = try #require(recovery?.writing)
+        defer { editor.release(saved.id) }
+        #expect(result == .saved(saved, putBack: true))
+        #expect(saved.content == "After")
+        #expect(OpenWritingEditors.isOpen(id))
+        // Show cannot take the destination between publishing the list and
+        // the editor switching ID, even if its page is still reporting typing.
+        #expect(!other.claim(saved.id))
+        editor.release(id)
+        #expect(editor.claim(saved.id))
+        #expect(recovery?.updatingLinks(in: "After and more") == "After and more")
+        if copyAlreadyOpen {
+            #expect(saved.id != rescued && recovery?.destination == .besideRescuedCopy)
+            #expect(try await h.library.personalDevotional(id: rescued)?.content == "Before")
+            #expect(Set(model.devotionals.map(\.id)) == [rescued, saved.id])
+            #expect(model.startedWritingMessage?.contains("beside the rescued copy") == true)
+        } else {
+            #expect(saved.id == rescued && recovery?.destination == .rescuedCopy)
+            #expect(model.devotionals == [saved])
+            #expect(try await h.library.personalDevotionals() == [saved])
+            #expect(model.startedWritingMessage == "Talks was deleted. Your edits were saved in the rescued copy of “Dawn” in My Writing.")
+        }
+        #expect(model.writingsPutBack[LampExactID(saved.id)]?.message == model.startedWritingMessage)
+    }
+
     @Test func rescueNoticesSurviveLaunchUntilDismissedOneAtATime() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }

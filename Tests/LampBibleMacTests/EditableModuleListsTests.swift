@@ -995,6 +995,30 @@ extension EditableModuleListsTests {
         }
     }
 
+    @Test func onlyANeverStoredWritingCanDiscardAnEmptyRecovery() throws {
+        #expect(try LibraryModel.emptyWritingRecovery(savedAt: nil) == .discarded)
+        do {
+            _ = try LibraryModel.emptyWritingRecovery(savedAt: Date(timeIntervalSince1970: 1))
+            Issue.record("The editor must keep a held writing dirty")
+        } catch LampLibraryError.invalidPersonalContent {}
+        #expect(!WritingGoneElsewhereNotice.message(moduleGone: true).contains("a new item"))
+    }
+
+    @Test func writingSaveAndMediaStorageExcludeEachOther() throws {
+        let writes = WritingEditorWrites()
+        try #require(writes.beginSave())
+        #expect(!writes.beginStorage())
+        #expect(!writes.finish())
+        try #require(writes.beginStorage())
+        #expect(!writes.beginSave())
+        #expect(!writes.beginStorage())
+        #expect(writes.finish())
+        #expect(writes.beginSave())
+        #expect(!writes.finish())
+        #expect(writes.beginStorage())
+        #expect(!writes.finish())
+    }
+
     @Test func writingEmptyDraftDoesNotRecordADeletion() async throws {
         try await withLibrary { model, _, _, module in
             try await model.library.deleteEditableModule(id: module.id)

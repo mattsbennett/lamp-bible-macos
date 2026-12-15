@@ -985,7 +985,7 @@ struct WritingGoneElsewhereNotice: View {
 
     static func message(moduleGone: Bool) -> String {
         moduleGone
-            ? "This module was deleted on another device. Editing this writing saves it as a new item in My Writing."
+            ? "This module was deleted on another device. Your edits will be saved in My Writing."
             : "This writing was deleted on another device. Editing it brings it back."
     }
 
@@ -1464,6 +1464,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Another editor has this writing: this one is going, and loads nothing
     /// (`OpenWritingEditorRegistration`).
     @State private var isTurnedAway = false
+    @State private var editorClaim = WritingEditorClaim()
     /// The toolbar's, kept by the view hosting this editor
     /// (`WritingEditorChrome`), and this editor's claim on it.
     @Environment(WritingEditorChrome.self) private var chrome: WritingEditorChrome?
@@ -1599,6 +1600,7 @@ struct DevotionalEditorView: View, Equatable {
     /// The save's state, the count and the selection's words the status bar
     /// shows, and what was last saved (`WritingEditorStatus`).
     @State private var status = WritingEditorStatus()
+    @State private var writes = WritingEditorWrites()
     @State private var visualEditorIsReady = false
     @State private var find = WritingFindController()
     @State private var markdownFinder = MarkdownTextFinder()
@@ -2022,7 +2024,7 @@ struct DevotionalEditorView: View, Equatable {
         // it. Claimed by the request's id as the editor appears, before it
         // loads, so a turned-away editor never mounts an assistant that would
         // write the workspace.
-        .modifier(OpenWritingEditorRegistration(writingID: claimedWritingID) { id in
+        .modifier(OpenWritingEditorRegistration(writingID: claimedWritingID, editor: editorClaim) { id in
             isTurnedAway = true
             if request.opensAgentPane {
                 NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
@@ -2204,10 +2206,7 @@ struct DevotionalEditorView: View, Equatable {
             readVisualSelectionSoon()
         }
         .sheet(isPresented: $showingAudioRecorder) {
-            DevotionalAudioRecorderView(devotionalID: identifier) { storedURL in
-                insertStoredAudio(storedURL)
-            }
-            .environmentObject(model)
+            DevotionalAudioRecorderView(store: storeAndInsertMedia)
         }
         .sheet(item: $revisionHistoryRequest) { request in
             DevotionalAgentRevisionHistoryView(
@@ -4917,88 +4916,70 @@ struct DevotionalEditorView: View, Equatable {
         panel.allowedContentTypes = [.image, .audio]
         guard panel.runModal() == .OK, let sourceURL = panel.url else { return }
         Task {
-            do {
-                let storedURL = try await model.library.storePersonalDevotionalMedia(
-                    from: sourceURL,
-                    devotionalID: identifier
-                )
-                let isImage = UTType(filenameExtension: storedURL.pathExtension)?
-                    .conforms(to: .image) == true
-                let label = storedURL.deletingPathExtension().lastPathComponent
-                if !isEditingPrimaryDocument {
-                    // Only the writing keeps a list of its media, so a file
-                    // beside it links the stored file by name. The visual
-                    // editor writes a media ID it doesn't know as that link.
-                    let filename = storedURL.lastPathComponent
-                    if isEditingVisually, let coordinator = tipTapCoordinator {
-                        if isImage {
-                            coordinator.insertImage(mediaID: filename, caption: label, localURL: storedURL)
-                        } else {
-                            coordinator.insertAudio(mediaID: filename, caption: "▶︎ \(label)")
-                        }
-                        return
-                    }
-                    let legacyURL = "lamp-media://\(identifier)/\(filename)"
-                    insert(isImage
-                        ? "![\(label)](\(legacyURL))"
-                        : "[▶︎ \(label)](\(legacyURL))")
-                    return
-                }
-                let reference = try await registerMedia(
-                    at: storedURL, type: isImage ? .image : .audio, label: label
-                )
-                let portableURL = "media/\(reference.id)"
-                if isEditingPrimaryDocument, editorMode == .visual, let coordinator = tipTapCoordinator {
-                    if isImage {
-                        coordinator.insertImage(
-                            mediaID: reference.id,
-                            caption: label,
-                            localURL: storedURL
-                        )
-                    } else {
-                        coordinator.insertAudio(
-                            mediaID: reference.id,
-                            caption: "▶︎ \(label)"
-                        )
-                    }
-                } else {
-                    insert(isImage
-                        ? "![\(label)](\(portableURL))"
-                        : "[▶︎ \(label)](\(portableURL))")
-                }
-            } catch {
-                status.saveState = .failed(error.localizedDescription)
-            }
+            do { try await storeAndInsertMedia(sourceURL) }
+            catch { status.saveState = .failed(error.localizedDescription) }
         }
     }
 
-    private func insertStoredAudio(_ storedURL: URL) {
-        Task {
-            do {
-                let label = storedURL.deletingPathExtension().lastPathComponent
-                if !isEditingPrimaryDocument {
-                    let filename = storedURL.lastPathComponent
-                    if isEditingVisually, let coordinator = tipTapCoordinator {
-                        coordinator.insertAudio(mediaID: filename, caption: "▶︎ \(label)")
-                    } else {
-                        insert("[▶︎ \(label)](lamp-media://\(identifier)/\(filename))")
-                    }
-                    return
-                }
-                let reference = try await registerMedia(
-                    at: storedURL, type: .audio, label: label
-                )
-                if isEditingPrimaryDocument, editorMode == .visual,
-                   let coordinator = tipTapCoordinator {
-                    coordinator.insertAudio(
-                        mediaID: reference.id, caption: "▶︎ \(label)"
-                    )
+    /// A recording sheet can outlive a change of ID. Read the current ID
+    /// here, after the save, and keep the turn through metadata and insertion.
+    private func storeAndInsertMedia(_ sourceURL: URL) async throws {
+        await writes.waitUntilIdle()
+        guard !isLeaving, newerCopy == nil, writes.beginStorage() else {
+            throw LampLibraryError.invalidPersonalContent("The writing is changing. Try attaching the file again.")
+        }
+        LampPendingWrites.shared.begin()
+        defer {
+            if writes.finish() { save() }
+            lookForNewerCopy(in: model.devotionals)
+            LampPendingWrites.shared.end()
+        }
+        let storedURL = try await model.library.storePersonalDevotionalMedia(
+            from: sourceURL, devotionalID: identifier
+        )
+        let isImage = UTType(filenameExtension: storedURL.pathExtension)?
+            .conforms(to: .image) == true
+        let label = storedURL.deletingPathExtension().lastPathComponent
+        if !isEditingPrimaryDocument {
+            // Only the writing keeps a list of its media, so a file
+            // beside it links the stored file by name. The visual
+            // editor writes a media ID it doesn't know as that link.
+            let filename = storedURL.lastPathComponent
+            if isEditingVisually, let coordinator = tipTapCoordinator {
+                if isImage {
+                    coordinator.insertImage(mediaID: filename, caption: label, localURL: storedURL)
                 } else {
-                    insert("[▶︎ \(label)](media/\(reference.id))")
+                    coordinator.insertAudio(mediaID: filename, caption: "▶︎ \(label)")
                 }
-            } catch {
-                status.saveState = .failed(error.localizedDescription)
+                return
             }
+            let legacyURL = "lamp-media://\(identifier)/\(filename)"
+            insert(isImage
+                ? "![\(label)](\(legacyURL))"
+                : "[▶︎ \(label)](\(legacyURL))")
+            return
+        }
+        let reference = try await registerMedia(
+            at: storedURL, type: isImage ? .image : .audio, label: label
+        )
+        let portableURL = "media/\(reference.id)"
+        if isEditingPrimaryDocument, editorMode == .visual, let coordinator = tipTapCoordinator {
+            if isImage {
+                coordinator.insertImage(
+                    mediaID: reference.id,
+                    caption: label,
+                    localURL: storedURL
+                )
+            } else {
+                coordinator.insertAudio(
+                    mediaID: reference.id,
+                    caption: "▶︎ \(label)"
+                )
+            }
+        } else {
+            insert(isImage
+                ? "![\(label)](\(portableURL))"
+                : "[▶︎ \(label)](\(portableURL))")
         }
     }
 
@@ -5658,6 +5639,7 @@ struct DevotionalEditorView: View, Equatable {
         // runs while the page is read, or a save already going finishes,
         // leaves the editor clean.
         let keepsBefore = keepsBegun
+        await writes.waitUntilIdle()
         var keptAsCopy = newerCopy != nil
         await withCheckedContinuation { (read: CheckedContinuation<Void, Never>) in
             afterPageText { read.resume() }
@@ -5749,7 +5731,7 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func lookForNewerCopy(in devotionals: [LampDevotional]) {
-        guard hasLoaded, status.saveState != .saving, newerCopy == nil, !isWeighingNewerCopy,
+        guard hasLoaded, !writes.storing, status.saveState != .saving, newerCopy == nil, !isWeighingNewerCopy,
               newerStoredCopy(in: devotionals) != nil
         else { return }
         isWeighingNewerCopy = true
@@ -5758,7 +5740,7 @@ struct DevotionalEditorView: View, Equatable {
             // What the visual page holds now: it reports typing only after a
             // pause, and an editor that looks clean may not be.
             await readPage()
-            guard status.saveState != .saving, newerCopy == nil,
+            guard !writes.storing, status.saveState != .saving, newerCopy == nil,
                   let stored = newerStoredCopy(in: model.devotionals)
             else { return }
             if !isDirty || editedFields == fields(of: stored) {
@@ -6231,6 +6213,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Wait for Main Prose only after the page's companion edits have been
     /// saved or reserved for recovery. A keep may itself bring more text.
     private func saveArrivedProse() async {
+        await writes.waitUntilIdle()
         for _ in 0..<1_200 where status.saveState == .saving || isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -6271,7 +6254,11 @@ struct DevotionalEditorView: View, Equatable {
     /// review and was wrong every time.
     @discardableResult
     private func saveNow(_ submittedText: String) async -> Bool {
-        defer { LampPendingWrites.shared.end() }
+        var ownsSave = true
+        defer {
+            if ownsSave, writes.finish() { save() }
+            LampPendingWrites.shared.end()
+        }
         var committed = false
             let markdown = submittedText
             let body: StoredWritingBody
@@ -6335,7 +6322,7 @@ struct DevotionalEditorView: View, Equatable {
                 var recovery: LampWritingRecovery?
                 let outcome = try await model.saveHeldWriting(
                     devotional, reviewTexts: knownProseTexts, heldAt: heldRevision, draftEditors: draftEditors,
-                    onRecovery: { recovery = $0 }, mayPutBack: { [writingHold] in writingHold?.isReleased == false }
+                    editor: editorClaim, onRecovery: { recovery = $0 }, mayPutBack: { [writingHold] in writingHold?.isReleased == false }
                 )
                 if outcome == .discarded {
                     if draftEditors?.closedHere != true {
@@ -6364,6 +6351,9 @@ struct DevotionalEditorView: View, Equatable {
                             newerCopy = stored
                             keepingFailed = nil
                             status.saveState = .idle
+                            // A keep that loses its module starts a new save.
+                            _ = writes.finish()
+                            ownsSave = false
                             await keepEditsNow()
                             return false
                         }
@@ -6381,6 +6371,7 @@ struct DevotionalEditorView: View, Equatable {
                     writingHold?.release(leaving: .newerCopy)
                     writingHold = nil
                     identifier = saved.id
+                    if editorIsGone { editorClaim.cancelReservation() }
                     if !isLeaving { done?.recovered?(saved.id) }
                     workspace = workspace.forRecoveredCopy(
                         from: devotional.id, files: recoveryFiles, queue: model.writingRecoveries,
@@ -6450,7 +6441,7 @@ struct DevotionalEditorView: View, Equatable {
 
     /// Starts a save and does not wait: the autosave's way in.
     private func save() {
-        guard hasSavableContent, status.saveState != .saving, newerCopy == nil else { return }
+        guard hasSavableContent, status.saveState != .saving, newerCopy == nil, writes.beginSave() else { return }
         let submitted = content
         status.saveState = .saving
         // Counted before the task, so a save started on the way out is
@@ -6469,13 +6460,12 @@ struct DevotionalEditorView: View, Equatable {
         await LampPendingWrites.saveUntilLanded(
             tries: 3,
             ready: {
-                for _ in 0..<600 where status.saveState == .saving {
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
+                await writes.waitUntilIdle()
                 return hasSavableContent && status.saveState != .saving && newerCopy == nil
             },
             held: { content },
             save: { submitted in
+                guard writes.beginSave() else { return false }
                 status.saveState = .saving
                 LampPendingWrites.shared.begin()
                 return await saveNow(submitted)
@@ -7274,6 +7264,49 @@ struct WritingEditorDone {
     var gone: (() -> Void)? = nil
     /// A standalone window is also found by its system window value.
     var recovered: ((String) -> Void)? = nil
+}
+
+/// The editor's save and its media storage share one turn. A save requested
+/// while storage suspends must take its snapshot after registration finishes.
+@MainActor
+final class WritingEditorWrites {
+    private enum Operation { case save, storage }
+    private var active: Operation?
+    private var saveRequested = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var storing: Bool { active == .storage }
+
+    func beginSave() -> Bool {
+        guard active == nil else {
+            saveRequested = true
+            return false
+        }
+        active = .save
+        return true
+    }
+
+    func beginStorage() -> Bool {
+        guard active == nil else { return false }
+        active = .storage
+        return true
+    }
+
+    /// A deferred save starts on this turn, before awakened waiters resume.
+    func finish() -> Bool {
+        active = nil
+        let waiting = waiters
+        waiters.removeAll()
+        for waiter in waiting { waiter.resume() }
+        defer { saveRequested = false }
+        return saveRequested
+    }
+
+    func waitUntilIdle() async {
+        while active != nil {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+    }
 }
 
 /// What the editor's status bar shows of the writing, and what was last

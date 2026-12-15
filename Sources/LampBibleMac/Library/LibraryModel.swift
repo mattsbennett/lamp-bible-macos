@@ -2060,7 +2060,7 @@ final class LibraryModel: ObservableObject {
     }
 
     /// An editor's save of the writing it holds, from the copy saved at
-    /// `revision`. If its module disappeared, the editor follows a fresh
+    /// `revision`. If its module disappeared, the editor follows the recovered
     /// copy in My Writing. If just the writing was deleted, it goes back under
     /// its own id: an edit made after a deletion arrived wins, as sync's own
     /// rule has it (`LampPersonalDeletionLedger.recordPresence`), and the
@@ -2074,7 +2074,8 @@ final class LibraryModel: ObservableObject {
     /// or not, writes nothing, as `.newer`.
     func saveHeldWriting(
         _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date?,
-        draftEditors: ModuleEditors? = nil, onRecovery: (LampWritingRecovery) -> Void = { _ in },
+        draftEditors: ModuleEditors? = nil, editor: WritingEditorClaim? = nil,
+        onRecovery: (LampWritingRecovery) -> Void = { _ in },
         mayPutBack: @escaping () -> Bool
     ) async throws -> HeldWritingSave {
         // The way out can finish reading a draft's page after the module
@@ -2089,7 +2090,7 @@ final class LibraryModel: ObservableObject {
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.writing.id
             && LampExactID.same(id, devotional.moduleID) {
             guard mayPutBack() else { return .newer }
-            return try await recoverWriting(devotional, onRecovery: onRecovery)
+            return try await recoverWriting(devotional, savedAt: revision, editor: editor, onRecovery: onRecovery)
         } catch LampLibraryError.invalidPersonalContent(let reason) {
             // Core validates the draft before looking up its module. Never
             // turn an empty draft into a deletion of a writing with this ID.
@@ -2103,17 +2104,43 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    static func emptyWritingRecovery(savedAt: Date?) throws -> HeldWritingSave {
+        guard savedAt == nil else {
+            throw LampLibraryError.invalidPersonalContent("Add writing content before saving.")
+        }
+        return .discarded
+    }
+
     private func recoverWriting(
-        _ draft: LampDevotional, onRecovery: (LampWritingRecovery) -> Void
+        _ draft: LampDevotional, savedAt: Date?, editor: WritingEditorClaim?, onRecovery: (LampWritingRecovery) -> Void
     ) async throws -> HeldWritingSave {
-        guard let recovery = try await library.recoverWriting(draft) else { return .discarded }
+        let claim = editor ?? WritingEditorClaim()
+        var handOffToEditor = false
+        defer { if !handOffToEditor { claim.cancelReservation() } }
+        guard let recovery = try await library.recoverWriting(draft, savedAt: savedAt, reserving: { id in
+            await claim.reserve(id)
+        }) else { return try Self.emptyWritingRecovery(savedAt: savedAt) }
         let saved = recovery.writing
+        if recovery.destination != .rescuedCopy {
+            claim.cancelReservation()
+            // Claim the new ID before publishing it to the writing list.
+            _ = claim.reserve(saved.id)
+        }
+        handOffToEditor = editor != nil
         // The old row may have gone or another writing may now hold its ID.
         await absorbDevotional(id: draft.id, orElse: nil)
         let listed = await absorbDevotional(id: saved.id, orElse: saved)
         await refreshManuscriptNotes(for: listed ?? saved)
         onRecovery(recovery)
-        var message = "\(draft.moduleName) was deleted, so “\(saved.title)” was saved in My Writing as a new item."
+        var message: String
+        switch recovery.destination {
+        case .rescuedCopy:
+            message = "\(draft.moduleName) was deleted. Your edits were saved in the rescued copy of “\(saved.title)” in My Writing."
+        case .newItem:
+            message = "\(draft.moduleName) was deleted, so “\(saved.title)” was saved in My Writing as a new item."
+        case .besideRescuedCopy:
+            message = "\(draft.moduleName) was deleted. Your edits to “\(saved.title)” were saved as a new item beside the rescued copy in My Writing."
+        }
         if recovery.droppedPictures {
             message += " Its pictures and recordings could not be kept."
         }

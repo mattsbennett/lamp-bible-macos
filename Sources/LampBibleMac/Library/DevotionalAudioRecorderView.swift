@@ -4,13 +4,11 @@ import SwiftUI
 
 struct DevotionalAudioRecorderView: View {
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var model: LibraryModel
     @StateObject private var recorder = DevotionalAudioRecorder()
     @State private var isSaving = false
     @State private var errorMessage: String?
 
-    let devotionalID: String
-    let onStored: (URL) -> Void
+    let store: @MainActor (URL) async throws -> Void
 
     var body: some View {
         VStack(spacing: 22) {
@@ -50,7 +48,6 @@ struct DevotionalAudioRecorderView: View {
                         useRecording()
                     }
                     .buttonStyle(.lampProminent)
-                    .disabled(isSaving)
                 } else {
                     Button(
                         recorder.isRecording ? "Stop" : "Record",
@@ -64,6 +61,7 @@ struct DevotionalAudioRecorderView: View {
         }
         .padding(28)
         .frame(width: 480, height: 360)
+        .disabled(isSaving)
         .interactiveDismissDisabled(recorder.isRecording || isSaving)
     }
 
@@ -83,11 +81,7 @@ struct DevotionalAudioRecorderView: View {
         isSaving = true
         Task {
             do {
-                let storedURL = try await model.library.storePersonalDevotionalMedia(
-                    from: sourceURL,
-                    devotionalID: devotionalID
-                )
-                onStored(storedURL)
+                try await store(sourceURL)
                 recorder.discard()
                 dismiss()
             } catch {
