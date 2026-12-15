@@ -249,7 +249,8 @@ final class StudyPaneState {
             let message = recovery.saved
                 ? "\(destination.name) was deleted, so this note was saved in My Notes."
                 : "\(destination.name) was deleted, so the empty note was discarded."
-            noteNotice = message + (recovery.droppedPictures ? " Its pictures could not be kept." : "")
+            let addition = recovery.appended ? " It was added under the existing note." : ""
+            noteNotice = message + addition + (recovery.droppedPictures ? " Its pictures could not be kept." : "")
         }
     }
 

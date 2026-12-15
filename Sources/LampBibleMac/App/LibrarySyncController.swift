@@ -66,6 +66,33 @@ final class LibrarySyncController: ObservableObject {
     /// about that module or none.
     @Published private(set) var missingFiles: [String: LampSyncFilePlan.Missing] = [:]
 
+    // Shared by every library window. Reading the queue never counts as
+    // seeing it. A launch read must not put back a notice just dismissed.
+    @Published private(set) var rescueNotice: LampRescueNotice?
+    private var noticeRead = 0
+
+    func readRescueNotices(library: LampLibrary) async {
+        noticeRead &+= 1
+        let read = noticeRead
+        do {
+            let next = try await library.pendingRescueNotices().first
+            guard read == noticeRead, next != rescueNotice else { return }
+            rescueNotice = next
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func dismissRescueNotice(id: UUID, library: LampLibrary) async {
+        guard rescueNotice?.id == id else { return }
+        do {
+            try await library.acknowledgeRescueNotice(id: id)
+            await readRescueNotices(library: library)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     @Published private(set) var modulesLeftReadOnly: [LampExactID: String] = [:]
     @Published private(set) var adoptionError: String?
     @Published private(set) var madeEditableIDs: [String]
@@ -2022,8 +2049,11 @@ extension LibrarySyncController {
             result = try await pass.run()
         } catch {
             await recoverAdoption(before, library: library)
+            // Like adoption, a rescue can commit before a later transfer fails.
+            await readRescueNotices(library: library)
             throw error
         }
+        if !result.rescued.isEmpty { await readRescueNotices(library: library) }
         if let merge = result.preferences {
             reportDisputedPreferences(merge)
         }

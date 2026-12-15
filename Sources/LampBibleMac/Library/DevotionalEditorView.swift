@@ -891,7 +891,22 @@ struct WritingEditorWindow: View {
     /// For a window restored without its value.
     @State private var blank = DevotionalEditorRequest()
 
-    private var shown: DevotionalEditorRequest { request ?? blank }
+    // Change the WindowGroup value on recovery so opening the old ID
+    // cannot find this window. Keep the live editor mounted across the
+    // change, including any typing since its save began.
+    @State private var continued: WritingEditorLocation?
+    private var shown: DevotionalEditorRequest {
+        let value = request ?? blank
+        return continued?.editor(forWindow: value) ?? value
+    }
+
+    private var selection: Binding<DevotionalEditorRequest?> {
+        Binding(get: { shown }, set: {
+            continued = nil
+            request = $0
+        })
+    }
+
     @Environment(\.dismissWindow) private var dismissWindow
     /// The editor's toolbar, kept from one writing to the next.
     @State private var chrome = WritingEditorChrome()
@@ -901,6 +916,11 @@ struct WritingEditorWindow: View {
     private var done: WritingEditorDone {
         let editing = shown
         var done = WritingEditorDone(help: "Close the editor and go back to Writing") { dismissWindow() }
+        done.recovered = { id in
+            guard shown == editing else { return }
+            continued = WritingEditorLocation(request: editing, loadedID: id)
+            request = DevotionalEditorRequest(devotionalID: id)
+        }
         // The writing deleted while open: the window closes, if it still
         // shows that editor.
         done.gone = {
@@ -915,7 +935,7 @@ struct WritingEditorWindow: View {
             // By width, so the editor beside it moves with it rather than
             // jumping once the list has gone (see `LampPaneWidth`).
             HStack(spacing: 0) {
-                WritingEditorLibrary(request: $request, selectedID: chrome.writingID(for: shown), isShown: showsLibrary)
+                WritingEditorLibrary(request: selection, selectedID: chrome.writingID(for: shown), isShown: showsLibrary)
                     .frame(width: 304)
                     // A side pane, so it recedes one step from the writing,
                     // as the in-place writing list does.
@@ -965,7 +985,7 @@ struct WritingGoneElsewhereNotice: View {
 
     static func message(moduleGone: Bool) -> String {
         moduleGone
-            ? "This module was deleted on another device. Editing this writing saves it in My Writing."
+            ? "This module was deleted on another device. Editing this writing saves it as a new item in My Writing."
             : "This writing was deleted on another device. Editing it brings it back."
     }
 
@@ -6312,9 +6332,10 @@ struct DevotionalEditorView: View, Equatable {
                 writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
             }
             do {
+                var recovery: LampWritingRecovery?
                 let outcome = try await model.saveHeldWriting(
                     devotional, reviewTexts: knownProseTexts, heldAt: heldRevision, draftEditors: draftEditors,
-                    mayPutBack: { [writingHold] in writingHold?.isReleased == false }
+                    onRecovery: { recovery = $0 }, mayPutBack: { [writingHold] in writingHold?.isReleased == false }
                 )
                 if outcome == .discarded {
                     if draftEditors?.closedHere != true {
@@ -6352,33 +6373,34 @@ struct DevotionalEditorView: View, Equatable {
                 }
                 draftEditors?.drafts.remove(LampExactID(identifier))
                 draftEditors = nil
-                if !LampExactID.same(saved.moduleID, moduleID) {
+                if let recovery {
                     if !isLeaving { await readPage() }
-                    let copy = !LampExactID.same(saved.id, identifier)
-                    let media = try RecoveredMedia(writingID: identifier, mediaJSON: mediaJSON,
-                                                   root: model.library.rootURL, copy: copy)
                     moduleID = saved.moduleID
                     isGoneElsewhere = false
-                    if copy {
-                        writingHold?.leave()
-                        writingHold?.release(leaving: .newerCopy)
-                        writingHold = nil
-                        identifier = saved.id
-                        workspace = workspace.forRecoveredCopy(
-                            from: devotional.id, files: recoveryFiles, queue: model.writingRecoveries,
-                            obligations: .shared, restores: restoresMadeHere)
-                        resetWorkspace()
-                        // An outstanding chat callback holds the old prose.
-                        prose = prose.forRecoveredCopy()
-                        agentChatTurn = nil
-                        reportedChatTurn = nil
-                        showingAgentWorkspace = false
-                    }
-                    // Clean the latest text too, retaining edits made during the save.
-                    let cleaned = media.clean(content)
-                    if cleaned != content { content = cleaned }
-                    footnotes = media.clean(footnotes)
-                    mediaJSON = media.json
+                    writingHold?.leave()
+                    writingHold?.release(leaving: .newerCopy)
+                    writingHold = nil
+                    identifier = saved.id
+                    if !isLeaving { done?.recovered?(saved.id) }
+                    workspace = workspace.forRecoveredCopy(
+                        from: devotional.id, files: recoveryFiles, queue: model.writingRecoveries,
+                        obligations: .shared, restores: restoresMadeHere)
+                    resetWorkspace()
+                    // An outstanding chat callback holds the old prose.
+                    prose = prose.forRecoveredCopy()
+                    agentChatTurn = nil
+                    reportedChatTurn = nil
+                    showingAgentWorkspace = false
+                    // Keep typing that overtook this save, with the same links
+                    // as the copy we just switched to. Never reopen the old folder.
+                    content = content == submitted[textIndex] ? saved.displayMarkdown : recovery.updatingLinks(in: content)
+                    footnotes = recovery.updatingLinks(in: footnotes)
+                    subtitle = recovery.updatingLinks(in: subtitle)
+                    summary = recovery.updatingLinks(in: summary)
+                    if title != submitted[0] { title = recovery.updatingLinks(in: title) }
+                    mediaJSON = saved.mediaJSON
+                    submitted[1] = saved.subtitle ?? ""
+                    submitted[textIndex - 1] = saved.summary ?? ""
                     submitted[textIndex] = saved.displayMarkdown
                     submitted[textIndex + 1] = saved.footnotes ?? ""
                     submitted[submitted.count - 1] = saved.mediaJSON ?? ""
@@ -6727,6 +6749,11 @@ private struct WritingDateField: View {
 struct WritingEditorLocation: Equatable {
     let request: DevotionalEditorRequest
     let loadedID: String?
+
+    func editor(forWindow value: DevotionalEditorRequest) -> DevotionalEditorRequest {
+        guard let loadedID, LampExactID.same(loadedID, value.devotionalID) else { return value }
+        return request
+    }
 
     func writingID(for editing: DevotionalEditorRequest) -> String? {
         guard LampExactID.same(request.editorIdentity, editing.editorIdentity) else { return editing.devotionalID }
@@ -7245,6 +7272,8 @@ struct WritingEditorDone {
     /// The editor's writing is gone: deleted here, or deleted elsewhere with
     /// nothing of it unsaved. The host moves on from it.
     var gone: (() -> Void)? = nil
+    /// A standalone window is also found by its system window value.
+    var recovered: ((String) -> Void)? = nil
 }
 
 /// What the editor's status bar shows of the writing, and what was last

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import LampBibleMacSupport
 @testable import LampCore
 import LampModuleKit
@@ -171,6 +172,74 @@ final class Counter: @unchecked Sendable {
 @Suite(.serialized)
 @MainActor
 struct LibrarySyncControllerPassTests {
+    @Test func rescueNoticesSurviveLaunchUntilDismissedOneAtATime() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let library = h.library
+        let verse = 43_001_001
+        try await LampLibrary.$fixedMilliseconds.withValue(20_000) {
+            _ = try await library.createEditableModule(kind: .notes, name: "Study", id: "study", renamedAt: 1_000)
+            try await library.setPersonalVerseNote(reference: verse, content: "Earlier")
+            try await library.setPersonalVerseNote(reference: verse, moduleID: "study", content: "Later")
+        }
+        let manifest = try LampSyncLibraryManifest()
+            .removing("Notes/study.lamp", at: 30_000, revision: nil)
+        h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
+        try #require(await h.controller.sync(library: library))
+        try #require(h.controller.rescueNotice?.moduleName == "Study")
+
+        // A second rescue committed before relaunch. Go straight to removal
+        // to simulate losing a picture after the export was gathered.
+        _ = try await library.createEditableModule(kind: .devotional, name: "Talks", id: "talks", renamedAt: 1_000)
+        _ = try await library.savePersonalDevotional(LampDevotional(
+            id: "old", moduleID: "talks", moduleName: "Talks", title: "Dawn",
+            content: "Lost ![Sun](lamp-media://old/sun.jpg)"))
+        _ = try await h.attach("Outline.txt", "Opening", to: "old")
+        try #require(try await library.removeEditableModuleDeletedElsewhere(
+            id: "talks", kind: .devotional, ifUnchangedSince: nil))
+        let pending = try await library.pendingRescueNotices()
+        try #require(pending.count == 2)
+        #expect(h.controller.rescueNotice == pending.first)
+        let reopened = LibrarySyncController(defaults: h.defaults, passwords: h.passwords.seam)
+        await reopened.readRescueNotices(library: library)
+        for notice in pending {
+            try #require(reopened.rescueNotice == notice)
+            #expect(try await library.pendingRescueNotices().first == notice)
+            let message = RescueNoticeBanner.message(notice)
+            if notice.kind == .notes {
+                #expect(notice.noteReferences == [verse])
+                #expect(message.contains("“Study”") && message.contains("1 note") && message.contains("My Notes"))
+                #expect(message.contains("under an existing note") && !message.contains("documents"))
+            } else {
+                #expect(notice.writingIDs.count == 1)
+                #expect(message.contains("“Talks”") && message.contains("“Dawn”") && message.contains("My Writing"))
+                #expect(message.contains("documents, review marks, sources and chats stay with the deleted module"))
+                #expect(message.contains("pictures could not be kept"))
+            }
+            #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["LAMP_RESCUE_CAPTURES"] {
+                let model = LibraryModel(library: library, defaults: h.defaults, agentApplicationSupportURL: nil)
+                if notice.kind == .notes {
+                    _ = try await library.install(from: ModuleMediaFixture.translation(id: "ONE", in: h.root))
+                }
+                await model.refreshNow()
+                let view = RescueNoticeBanner(showNote: { _ in }, showWriting: { _ in })
+                    .environmentObject(model).environmentObject(reopened).defaultAppStorage(h.defaults)
+                    .background(.bar)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                let url = URL(fileURLWithPath: path).appendingPathComponent("\(notice.moduleName).png")
+                try await EditableModuleListsTests().capture(view, size: CGSize(width: 780, height: 145),
+                                                             dark: notice.kind == .notes, to: url)
+            }
+            #endif
+            await reopened.dismissRescueNotice(id: notice.id, library: library)
+            #expect(try await !library.pendingRescueNotices().contains(notice))
+        }
+        await reopened.readRescueNotices(library: library)
+        #expect(reopened.rescueNotice == nil)
+        #expect(try await library.pendingRescueNotices().isEmpty)
+    }
+
     @Test func deviceNameLookupRunsOffTheMainThread() async {
         let name = await LibrarySyncController.deviceNameForPass {
             Thread.isMainThread ? "main thread" : "Studio"

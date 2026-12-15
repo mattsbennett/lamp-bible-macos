@@ -198,6 +198,19 @@ struct LibraryRootView: View {
         ZStack {
             if model.hasLoadedInitialContent {
                 libraryInterface
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        RescueNoticeBanner(
+                            showNote: { reference in
+                                openReferenceInCurrentTab(reference)
+                                studyPane.chooseNoteModule(LampPersonalModule.notes.id, in: model)
+                                studyPane.tool = "notes"
+                                readerSidebar = .study
+                            },
+                            showWriting: { id in
+                                requestedDevotionalID = id
+                                selection = .section(.devotionals)
+                            })
+                    }
             } else {
                 LampSplashView()
                     .transition(.opacity.animation(.easeInOut(duration: 0.28)))
@@ -2705,6 +2718,7 @@ private struct LibrarySyncSchedule: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task {
+                await syncController.readRescueNotices(library: model.library)
                 // With sync off, launch can still make installed modules editable.
                 if await syncController.syncAutomaticallyIfNeeded(library: model.library) {
                     model.refresh(quiet: true)
@@ -2740,6 +2754,90 @@ extension LibraryModel {
     func syncLocalWorkIfAppeared(using controller: LibrarySyncController) async {
         if await controller.syncLocalWorkIfAppeared(library: library) {
             await refresh(quiet: true).value
+        }
+    }
+}
+
+/// A rescue belongs to this Mac even when the next launch has sync turned off.
+struct RescueNoticeBanner: View {
+    @EnvironmentObject private var model: LibraryModel
+    @EnvironmentObject private var syncController: LibrarySyncController
+    let showNote: (Int) -> Void
+    let showWriting: (String) -> Void
+
+    static func message(_ notice: LampRescueNotice) -> String {
+        var message = "“\(notice.moduleName)” was deleted on another device. "
+        if notice.noteCount > 0 {
+            message += notice.noteCount == 1
+                ? "1 note you wrote here hadn’t synced, so it was kept in My Notes."
+                : "\(notice.noteCount) notes you wrote here hadn’t synced, so they were kept in My Notes."
+            if notice.appended {
+                message += notice.noteCount == 1
+                    ? " It was added under an existing note."
+                    : " At least one was added under an existing note."
+            }
+        } else {
+            let titles = notice.writingTitles.map { "“\($0.isEmpty ? "Untitled" : $0)”" }
+            let one = titles.count == 1
+            message += titles.formatted(.list(type: .and)) + " hadn’t synced, so "
+                + (one ? "it was kept in My Writing." : "they were kept in My Writing.")
+            if notice.workspaceStayedUnderOldID {
+                message += (one ? " Its" : " Their") + " documents, review marks, sources and chats stay with the deleted module."
+            }
+        }
+        if notice.droppedPictures { message += " Some pictures could not be kept." }
+        return message
+    }
+
+    var body: some View {
+        if let notice = syncController.rescueNotice {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: "tray.and.arrow.down")
+                let text = Text(verbatim: Self.message(notice))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .vertical) {
+                    text
+                    ScrollView { text }
+                }
+                .frame(maxHeight: 120)
+                .fixedSize(horizontal: false, vertical: true)
+                showButton(notice)
+                Button("Dismiss") {
+                    Task { await syncController.dismissRescueNotice(id: notice.id, library: model.library) }
+                }
+            }
+            .font(.callout)
+            .padding(12)
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
+            .id(notice.id)
+        }
+    }
+
+    @ViewBuilder
+    private func showButton(_ notice: LampRescueNotice) -> some View {
+        if let first = notice.writingIDs.first {
+            if notice.writingIDs.count == 1 {
+                Button("Show") { showWriting(first) }
+            } else {
+                Menu("Show") {
+                    ForEach(notice.writingIDs.indices, id: \.self) { index in
+                        let title = notice.writingTitles.indices.contains(index) ? notice.writingTitles[index] : ""
+                        Button(title.isEmpty ? "Untitled" : title) { showWriting(notice.writingIDs[index]) }
+                    }
+                }.fixedSize()
+            }
+        } else if let first = notice.noteReferences.first, !model.translations.isEmpty {
+            if notice.noteReferences.count == 1 {
+                Button("Show") { showNote(first) }
+            } else {
+                Menu("Show") {
+                    ForEach(notice.noteReferences, id: \.self) { reference in
+                        Button(model.describeVerse(reference, in: model.selectedTranslationID)) { showNote(reference) }
+                    }
+                }.fixedSize()
+            }
         }
     }
 }

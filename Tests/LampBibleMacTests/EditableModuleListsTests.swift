@@ -900,7 +900,31 @@ extension EditableModuleListsTests {
         }
     }
 
-    @Test func writingRecoveryKeepsTheIDAndDropsLostPictures() async throws {
+    @Test func recoveredWritingFollowsTheNewWindowValueWithoutReloading() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString
+            let request = DevotionalEditorRequest(devotionalID: id, moduleID: module.id)
+            let original = try await model.library.savePersonalDevotional(writing(module, id: id))
+            try await model.library.deleteEditableModule(id: module.id)
+            var recovery: LampWritingRecovery?
+            let result = try await model.saveHeldWriting(original, heldAt: original.lastModified,
+                                                         onRecovery: { recovery = $0 }, mayPutBack: { true })
+            let saved = try #require(recovery?.writing)
+            #expect(result == .saved(saved, putBack: true))
+            #expect(saved.id != id && saved.moduleID == LampPersonalModule.writing.id)
+            #expect(model.writingsPutBack[LampExactID(saved.id)]?.message ==
+                    "\(module.name) was deleted, so “Light” was saved in My Writing as a new item.")
+            let location = WritingEditorLocation(request: request, loadedID: saved.id)
+            let window = DevotionalEditorRequest(devotionalID: saved.id)
+            let editor = location.editor(forWindow: window)
+            #expect(editor.editorIdentity == request.editorIdentity)
+            #expect(location.writingID(for: editor) == saved.id)
+            let reopened = DevotionalEditorRequest(opening: id, replacing: editor)
+            #expect(location.writingID(for: location.editor(forWindow: reopened)) == id)
+        }
+    }
+
+    @Test func writingRecoveryChangesTheIDAndDropsLostPictures() async throws {
         try await withLibrary { model, _, _, module in
             let id = UUID().uuidString
             let saved = try await model.library.savePersonalDevotional(writing(module, id: id))
@@ -908,13 +932,19 @@ extension EditableModuleListsTests {
             try await model.library.deleteEditableModule(id: module.id)
             var edits = writing(module, id: id, text: "Edited ![Light](media/sun) ![](lamp-media://\(id)/sun.jpg)")
             edits.mediaJSON = #"[{"id":"sun","filename":"sun.jpg","type":"image"}]"#
-            _ = try await model.saveHeldWriting(edits, heldAt: saved.lastModified, mayPutBack: { true })
-            let recovered = try #require(try await model.library.personalDevotional(id: id))
+            let result = try await model.saveHeldWriting(edits, heldAt: saved.lastModified, mayPutBack: { true })
+            guard case .saved(let recovered, putBack: true) = result else { Issue.record("Missing copy"); return }
+            #expect(recovered.id != id && UUID(uuidString: recovered.id) != nil)
+            #expect(try await model.library.personalDevotional(id: id) == nil)
+            #expect(try await model.library.personalDevotional(id: recovered.id) == recovered)
             #expect(recovered.content == "Edited Light [Picture unavailable]")
-            #expect(recovered.mediaJSON == nil)
+            #expect(LampMediaReference.list(fromJSON: recovered.mediaJSON).isEmpty)
             #expect(model.devotionals == [recovered])
-            #expect(model.startedWritingMessage?.contains("My Writing") == true)
-            #expect(model.writingsPutBack[LampExactID(id)]?.0.contains("pictures") == true)
+            let message = "\(module.name) was deleted, so “Light” was saved in My Writing as a new item."
+                + " Its pictures and recordings could not be kept."
+            #expect(model.startedWritingMessage == message)
+            #expect(model.writingsPutBack[LampExactID(recovered.id)]?.message == message)
+            #expect(model.writingsPutBack[LampExactID(id)] == nil)
         }
     }
 
@@ -929,8 +959,15 @@ extension EditableModuleListsTests {
                 LampMediaReference(id: "sun", type: .image, filename: file.lastPathComponent, mimeType: "image/jpeg"),
                 to: nil)
             try await model.library.deleteEditableModule(id: module.id)
-            _ = try await model.saveHeldWriting(draft, heldAt: nil, mayPutBack: { true })
-            let saved = try #require(try await model.library.personalDevotional(id: id))
+            var recovery: LampWritingRecovery?
+            let result = try await model.saveHeldWriting(draft, heldAt: nil, onRecovery: { recovery = $0 },
+                                                         mayPutBack: { true })
+            guard case .saved(let saved, _) = result else { Issue.record("Missing draft"); return }
+            #expect(saved.id != id && recovery?.writing == saved)
+            #expect(try await model.library.personalDevotional(id: saved.id) == saved)
+            let copied = file.deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent(saved.id).appendingPathComponent(file.lastPathComponent)
+            #expect(try Data(contentsOf: copied) == Data([1, 2, 3]))
             #expect(saved.content == draft.content)
             #expect(LampMediaReference.list(fromJSON: saved.mediaJSON).map(\.id) == ["sun"])
             #expect(model.startedWritingMessage?.contains("pictures") == false)
@@ -949,7 +986,7 @@ extension EditableModuleListsTests {
                                                          heldAt: saved.lastModified, mayPutBack: { true })
             guard case .saved(let copy, _) = result else { Issue.record("Missing copy"); return }
             #expect(copy.id != id && copy.content == "Local")
-            #expect(model.startedWritingMessage?.contains("Both versions") == true)
+            #expect(model.startedWritingMessage == "\(module.name) was deleted, so “Light” was saved in My Writing as a new item.")
             let next = LampDevotional(id: copy.id, moduleID: copy.moduleID, moduleName: copy.moduleName,
                                       title: copy.title, content: "Next edit")
             _ = try await model.saveHeldWriting(next, heldAt: copy.lastModified, mayPutBack: { true })
