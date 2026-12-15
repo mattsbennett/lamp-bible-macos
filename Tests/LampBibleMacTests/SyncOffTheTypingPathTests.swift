@@ -35,8 +35,8 @@ struct SyncOffTheTypingPathTests {
     @Test func theSyncRecordsAreReadAndWrittenAwayFromTheMainThread() throws {
         let controller = try source("App/LibrarySyncController.swift")
         let pass = try corePass()
-        // The pass reads through `readIfAvailable`, which tells unreadable
-        // records from none (decision 0177); the controller through `load`.
+        // The pass uses `readIfAvailable` because only a readable history
+        // can establish a new path. The controller uses `load`.
         let reads = [controller, pass].flatMap { source in
             ["LampSyncFileRecords.load(", "LampSyncFileRecords.readIfAvailable("].flatMap {
                 source.components(separatedBy: $0).dropLast()

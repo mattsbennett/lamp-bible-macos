@@ -10,7 +10,7 @@ Core’s `LampLibrary` stores editable notes and writing modules as rows beside
 My Notes and My Writing. Each module syncs as its own `.lamp` file on the
 server. After applying the deletion ledgers and before gathering changes,
 the Mac asks the library to make eligible installed modules editable.
-See [decision 0176](../../lamp-bible-core/Documentation/decisions/0176-a-notes-or-writing-module-is-edited-as-rows-beside-the-collections-unless-its-file-says-it-is-read-only.md)
+See [decision 0182](../../lamp-bible-core/Documentation/decisions/0182-a-notes-or-writing-module-is-edited-as-rows-beside-the-collections-unless-its-file-says-it-is-read-only.md)
 for the file checks and merge rules.
 
 ### Module Studio
