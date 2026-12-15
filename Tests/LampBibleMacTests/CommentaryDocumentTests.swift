@@ -746,14 +746,16 @@ struct CommentaryDocumentTests {
             window.contentView?.layoutSubtreeIfNeeded()
             return (coordinator, window)
         }
-        func link() throws -> ReaderScrollLink {
-            let link = ReaderScrollLink(defaults: try #require(UserDefaults(suiteName: "CommentaryPaneTests-\(UUID().uuidString)")))
+        func link(_ defaults: UserDefaults) -> ReaderScrollLink {
+            let link = ReaderScrollLink(defaults: defaults)
             link.isLinked = true
             return link
         }
 
         // Following the reader.
-        let following = try link()
+        let followingSuite = TemporaryDefaults("CommentaryPaneTests-")
+        defer { followingSuite.remove() }
+        let following = link(followingSuite.defaults)
         let (follower, followerWindow) = try pane(following)
         var sent: [Int] = []
         let watch = following.toolAnchors.sink { sent.append($0) }
@@ -765,7 +767,9 @@ struct CommentaryDocumentTests {
         _ = followerWindow
 
         // Opening at the reader's verse.
-        let opening = try link()
+        let openingSuite = TemporaryDefaults("CommentaryPaneTests-")
+        defer { openingSuite.remove() }
+        let opening = link(openingSuite.defaults)
         opening.readerDidScroll(to: 43_002_003)
         let (opener, openerWindow) = try pane(opening)
         var opened: [Int] = []
@@ -787,7 +791,9 @@ struct CommentaryDocumentTests {
             unit("a", start: 45_008_001, order: 1, commentary: long),
             unit("b", start: 45_008_010, order: 2, commentary: long),
         ])
-        let defaults = try #require(UserDefaults(suiteName: "CommentaryPaneTests-\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("CommentaryPaneTests-")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         let scrollLink = ReaderScrollLink(defaults: defaults)
         scrollLink.isLinked = true
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 640), styleMask: [.titled], backing: .buffered, defer: false)

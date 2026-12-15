@@ -8,16 +8,12 @@ import Testing
 /// The workspace-sync setting as the controller enforces it (`decisions/0024`).
 @MainActor
 struct WorkspaceSyncSettingTests {
-    private func defaults() throws -> (UserDefaults, String) {
-        let suite = "lamp-workspace-setting-\(UUID().uuidString)"
-        return (try #require(UserDefaults(suiteName: suite)), suite)
-    }
-
     /// Turning it off is refused while sources are only on the server — they
     /// would be stranded there — and allowed once they are not.
     @Test func itCannotBeTurnedOffWhileSourcesAreOnlyOnTheServer() throws {
-        let (defaults, suite) = try defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("lamp-workspace-setting-")
+        let defaults = temporary.defaults
+        defer { temporary.remove() }
         defaults.set(true, forKey: WorkspaceFilesSync.key)
         defaults.set(
             try JSONEncoder().encode(OffloadLock(source: "webdav:https://nas/s/", account: "user:a")),
@@ -37,8 +33,9 @@ struct WorkspaceSyncSettingTests {
     /// Turning it off withdraws an offload still waiting, with no pass and no
     /// server, and the writing's pane is told why.
     @Test func turningItOffWithdrawsWaitingOffloads() async throws {
-        let (defaults, suite) = try defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("lamp-workspace-setting-")
+        let defaults = temporary.defaults
+        defer { temporary.remove() }
         defaults.set(LibrarySyncController.Provider.webDAV.rawValue, forKey: "sync.provider")
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-withdraw-\(UUID().uuidString)", isDirectory: true)
@@ -78,8 +75,9 @@ struct WorkspaceSyncSettingTests {
     /// While offloads are allowed again — workspace sync turned back on
     /// before a withdrawal ran — a waiting request is the reader's to keep.
     @Test func awithdrawalLeavesRequestsAloneOnceOffloadsAreAllowedAgain() async throws {
-        let (defaults, suite) = try defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("lamp-workspace-setting-")
+        let defaults = temporary.defaults
+        defer { temporary.remove() }
         defaults.set(LibrarySyncController.Provider.webDAV.rawValue, forKey: "sync.provider")
         defaults.set(true, forKey: WorkspaceFilesSync.key)
         let (root, workspace) = try await libraryWithAWaitingOffload()
@@ -94,8 +92,9 @@ struct WorkspaceSyncSettingTests {
     /// A withdrawal that could not be saved is said as one, not as done.
     @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"))
     func awithdrawalThatCannotBeSavedIsSaidAsSuch() async throws {
-        let (defaults, suite) = try defaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("lamp-workspace-setting-")
+        let defaults = temporary.defaults
+        defer { temporary.remove() }
         defaults.set(LibrarySyncController.Provider.webDAV.rawValue, forKey: "sync.provider")
         defaults.set(false, forKey: WorkspaceFilesSync.key)
         let (root, workspace) = try await libraryWithAWaitingOffload()

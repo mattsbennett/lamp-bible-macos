@@ -14,8 +14,9 @@ final class SyncHarness {
     nonisolated static let username = "reader"
     nonisolated static let writingID = "advent"
 
-    let suite = "lamp-pass-\(UUID().uuidString)"
-    let defaults: UserDefaults
+    private let temporary = TemporaryDefaults("lamp-pass-")
+    var suite: String { temporary.name }
+    var defaults: UserDefaults { temporary.defaults }
     let root: URL
     let library: LampLibrary
     let server: FakeWebDAVServer
@@ -30,7 +31,7 @@ final class SyncHarness {
         password: String? = SyncHarness.password, server: FakeWebDAVServer = FakeWebDAVServer()
     ) throws {
         self.server = server
-        defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = temporary.defaults
         defaults.set(LibrarySyncController.Provider.webDAV.rawValue, forKey: "sync.provider")
         defaults.set(Self.endpoint, forKey: "sync.webdav.endpoint")
         defaults.set(username, forKey: "sync.webdav.username")
@@ -86,7 +87,7 @@ final class SyncHarness {
     func tearDown() {
         server.onRequest(nil)
         _ = LampSyncRequest.takePending()
-        defaults.removePersistentDomain(forName: suite)
+        temporary.remove()
         try? FileManager.default.removeItem(at: root)
     }
 

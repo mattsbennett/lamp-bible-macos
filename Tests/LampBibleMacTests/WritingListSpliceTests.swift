@@ -18,14 +18,15 @@ struct WritingListSpliceTests {
     /// `ai` turns the AI features on, which the take-in of a requested
     /// writing is gated behind: without it that path returns before it does
     /// anything, and a test of it would pass for the wrong reason.
-    private func model(ai: Bool = false) throws -> (model: LibraryModel, root: URL) {
+    private func model(ai: Bool = false) throws -> (model: LibraryModel, root: URL, temporary: TemporaryDefaults) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-splice-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
-        let defaults = UserDefaults(suiteName: "lamp.splice.\(UUID().uuidString)")!
+        let temporary = TemporaryDefaults("lamp.splice.")
+        let defaults = temporary.defaults
         if ai { defaults.set(true, forKey: LampPreferenceDefaults.aiFeaturesKey) }
-        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil), root)
+        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil), root, temporary)
     }
 
     /// A model publishes the helper's descriptor only where it is told to.
@@ -43,7 +44,9 @@ struct WritingListSpliceTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-splice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let defaults = UserDefaults(suiteName: "lamp.splice.\(UUID().uuidString)")!
+        let temporary = TemporaryDefaults("lamp.splice.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         _ = LibraryModel(
             library: LampLibrary(rootURL: root.appendingPathComponent("Library")),
             defaults: defaults, agentApplicationSupportURL: support
@@ -73,7 +76,8 @@ struct WritingListSpliceTests {
     }
 
     @Test func aSavedWritingLandsWhereTheLibraryWouldPutIt() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
 
         for (id, title) in [("c", "Candle"), ("a", "Altar"), ("b", "Bread")] {
@@ -86,7 +90,8 @@ struct WritingListSpliceTests {
     /// A title, a date or a series decides where the library puts a writing,
     /// so an edit can move it. The row cannot simply be replaced in place.
     @Test func anEditThatMovesAWritingMovesItInTheList() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         for (id, title) in [("a", "Altar"), ("b", "Bread"), ("c", "Candle")] {
             _ = try await model.savePersonalDevotional(writing(id, title: title))
@@ -99,7 +104,8 @@ struct WritingListSpliceTests {
     }
 
     @Test func aSeriesAndADateOrderTheSameWayTheLibraryDoes() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
 
         _ = try await model.savePersonalDevotional(
@@ -125,7 +131,8 @@ struct WritingListSpliceTests {
     /// library, a pending request naming an existing writing overwrote its
     /// title and body with the ones the request carried.
     @Test func aPendingStartDoesNotOverwriteAWritingThatExists() async throws {
-        let (model, root) = try model(ai: true)
+        let (model, root, temporary) = try model(ai: true)
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appendingPathComponent("ApplicationSupport", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
@@ -165,7 +172,8 @@ struct WritingListSpliceTests {
     /// worked it out there otherwise, about 35 ms for a long writing, just
     /// as the writer took up typing again.
     @Test func aSavedWritingsRowSummaryIsReadyBeforeItIsListed() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let id = UUID().uuidString
 
@@ -177,7 +185,8 @@ struct WritingListSpliceTests {
     }
 
     @Test func aDeletedWritingLeavesTheList() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         for (id, title) in [("a", "Altar"), ("b", "Bread")] {
             _ = try await model.savePersonalDevotional(writing(id, title: title))
@@ -193,7 +202,8 @@ struct WritingListSpliceTests {
     /// "Untitled", which auto-titled drafts are — still land where the
     /// library would put them. The order ends at the id for that reason.
     @Test func writingsTiedOnEverythingKeepTheLibrarysOrder() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
 
         for id in ["b", "a", "c"] {
@@ -207,7 +217,8 @@ struct WritingListSpliceTests {
     /// device whose clock runs fast — still has its edit shown. The first
     /// version of the splice compared the two dates and kept the old body.
     @Test func anEditOfAFutureDatedWritingIsShown() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let ahead = Date().addingTimeInterval(60 * 60 * 24)
         _ = try await model.library.savePersonalDevotional(
@@ -237,7 +248,8 @@ struct WritingListSpliceTests {
     /// keeps whole seconds while the copy just saved still has its fractions,
     /// so a comparison that was not to the second dropped the newer body.
     @Test func twoSavesInOneSecondKeepTheLaterBody() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await model.savePersonalDevotional(writing("a", title: "Altar"))
 
@@ -268,7 +280,8 @@ struct WritingListSpliceTests {
     /// Deleted on another device — by sync, behind the model — an editor's
     /// save puts it back under its own id, and says so.
     @Test func aSaveAfterADeletionElsewherePutsTheWritingBack() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let id = freshID()
         let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
@@ -291,7 +304,8 @@ struct WritingListSpliceTests {
     /// A deletion elsewhere followed by a newer copy coming in: the save
     /// writes nothing over it.
     @Test func aSaveNeverWritesOverANewerCopyPutBackMeanwhile() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let id = freshID()
         let saved = try await model.savePersonalDevotional(writing(id, title: "Altar"))
@@ -312,7 +326,8 @@ struct WritingListSpliceTests {
     /// An undo finds its writings an editor holds, and those only a
     /// workspace file of it names, each once and by title where it has one.
     @MainActor @Test func anUndoFindsItsWritingsOpen() throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let made = freshID(), filed = freshID(), shut = freshID()
         let undo = LampWritingImportUndo(
@@ -385,7 +400,8 @@ struct WritingListSpliceTests {
     /// landing after the hold was given up — puts back no writing deleted
     /// meanwhile, here or elsewhere: it writes nothing.
     @Test func aSaveAfterTheHoldIsGivenUpPutsNothingBack() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let id = freshID()
         let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
@@ -404,7 +420,8 @@ struct WritingListSpliceTests {
     /// says what it had is in it; a refusal, or a writing gone, is said and
     /// nothing is taken.
     @Test func shareAndExportTakeOnlyWhatIsStored() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let id = freshID()
         _ = try await model.savePersonalDevotional(writing(id, title: "Altar"))
@@ -434,7 +451,8 @@ struct WritingListSpliceTests {
     }
 
     @Test func aLocalDeleteLeavesAModuleWritingsDeck() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let held = freshID(), mine = freshID()
         try await saveModuleWritings([held], in: model.library)
@@ -463,7 +481,8 @@ struct WritingListSpliceTests {
 
     @Test(arguments: [1, 2])
     func handImportNamesSkippedWritingsFromTheFile(count: Int) async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let incoming = [writing("a", title: "Advent"), writing("b", title: "   ")]
         try await saveModuleWritings(incoming.prefix(count).map(\.id), in: model.library)
@@ -486,7 +505,8 @@ struct WritingListSpliceTests {
     /// then the deletion, which stands for sync to carry. No editor opens
     /// the writing meanwhile.
     @Test func aDeleteClosesTheEditorAndWaitsForItsWayOut() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         // Only an upper bound: the way out's release, not the deadline, lets
         // the Delete go on.
@@ -520,7 +540,8 @@ struct WritingListSpliceTests {
     /// An editor whose way out does not finish leaves its writing: the
     /// Delete gives up, deletes nothing, says so, and lifts its bar.
     @Test func aDeleteGivesUpOnAnEditorThatDoesNotFinish() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         // Expired at once: what is tested is giving up, not the waiting.
         model.deleteWaitsForEditors = .zero
@@ -539,7 +560,8 @@ struct WritingListSpliceTests {
     /// A writing found gone leaves the list alone, not another whose id is
     /// spelled the same in another Unicode form.
     @Test func aGoneWritingTakesOnlyItsOwnRow() async throws {
-        let (model, root) = try model()
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let composed = "\u{AC00}", decomposed = "\u{1100}\u{1161}"
         let gone = try await model.savePersonalDevotional(writing(composed, title: "Gone"))

@@ -9,10 +9,30 @@ import Testing
 /// wipes, so a search never saw the next launch; and one bag of values per
 /// scene meant one search at a time. These hold the store that replaced it.
 struct SearchTabTests {
-    private func defaults(_ name: String = UUID().uuidString) -> UserDefaults {
-        let defaults = UserDefaults(suiteName: "search-tabs-\(name)")!
-        defaults.removePersistentDomain(forName: "search-tabs-\(name)")
-        return defaults
+    private func makeDefaults() -> TemporaryDefaults {
+        TemporaryDefaults("search-tabs-")
+    }
+
+    @Test func temporaryDefaultsRemoveTheirPlist() throws {
+        let temporary = makeDefaults()
+        let defaults = temporary.defaults
+        let name = temporary.name
+        let plist = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences/\(name).plist")
+        // Leave no residue even if the cleanup under test regresses.
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            defaults.synchronize()
+            _ = unlink(plist.path)
+        }
+        defaults.set(true, forKey: "probe")
+        try #require(defaults.synchronize())
+        try #require(FileManager.default.fileExists(atPath: plist.path))
+
+        temporary.remove()
+
+        #expect(defaults.persistentDomain(forName: name)?["probe"] == nil)
+        #expect(!FileManager.default.fileExists(atPath: plist.path))
     }
 
     /// Every field set to something of its own, so a field dropped on the
@@ -148,7 +168,9 @@ struct SearchTabTests {
     }
 
     @Test func tabsComeBackForTheSameWindow() {
-        let store = defaults()
+        let temporary = makeDefaults()
+        defer { temporary.remove() }
+        let store = temporary.defaults
         let session = UUID()
         var saved = SearchTabCollection(tabs: [SearchTab(query: "first"), fullyFilledTab()])
         saved.select(saved.tabs[1].id)
@@ -163,7 +185,9 @@ struct SearchTabTests {
     }
 
     @Test func aWindowResumingTakesTheLastTabsAndASecondWindowStartsFresh() {
-        let store = defaults()
+        let temporary = makeDefaults()
+        defer { temporary.remove() }
+        let store = temporary.defaults
         let first = UUID()
         SearchTabSessionStore.save(
             SearchTabCollection(tabs: [SearchTab(query: "grace")]), session: first, defaults: store
@@ -187,7 +211,9 @@ struct SearchTabTests {
     }
 
     @Test func sessionsAreRememberedMostRecentFirstAndCapped() {
-        let store = defaults()
+        let temporary = makeDefaults()
+        defer { temporary.remove() }
+        let store = temporary.defaults
         var sessions: [UUID] = []
         for index in 0..<(SearchTabSessionStore.keptSessions + 3) {
             let session = UUID()

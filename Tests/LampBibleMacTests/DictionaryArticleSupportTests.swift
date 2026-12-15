@@ -311,7 +311,9 @@ struct DictionaryArticleSupportTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installExamples(at: root)
         try await library.remove(moduleID: "example-articles")
-        let defaults = try #require(UserDefaults(suiteName: "lamp.articles.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.articles.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         let model = LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil)
         let id = "lexicon_example"
         await model.refreshNow()
@@ -341,7 +343,9 @@ struct DictionaryArticleSupportTests {
             data: Data(book.utf8), sourceFilename: "atlas.json", destinationURL: root.appendingPathComponent("atlas.lamp")
         )
         _ = try await library.install(from: file.outputURL)
-        let defaults = try #require(UserDefaults(suiteName: "lamp.articles.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.articles.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         let model = LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil)
         await model.refreshNow()
         let pane = StudyPaneState()
@@ -425,7 +429,9 @@ struct DictionaryArticleSupportTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installExamples(at: root)
-        let defaults = try #require(UserDefaults(suiteName: "lamp.articles.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.articles.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         let model = LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil)
         await model.refresh().value
         await model.restOfTheLibraryRead?.value

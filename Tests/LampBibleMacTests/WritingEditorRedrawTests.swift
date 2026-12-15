@@ -91,20 +91,22 @@ struct WritingEditorRedrawTests {
         }
     }
 
-    private func model() async throws -> (LibraryModel, URL) {
+    private func model() async throws -> (LibraryModel, URL, TemporaryDefaults) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-redraw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
-        let defaults = try #require(UserDefaults(suiteName: "lamp.redraw.\(UUID().uuidString)"))
-        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil), root)
+        let temporary = TemporaryDefaults("lamp.redraw.")
+        let defaults = temporary.defaults
+        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil), root, temporary)
     }
 
     /// A view that holds the library without watching it is not drawn when
     /// the library changes, and the value it reads through `LibraryReading`
     /// still follows the library.
     @Test func aLibraryReadingFollowsTheLibraryAndItsHolderIsLeftAlone() async throws {
-        let (model, root) = try await model()
+        let (model, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let drawings = Drawings()
         let window = window(showing: LibraryHolder(model: model, drawings: drawings).environmentObject(model))
@@ -121,9 +123,11 @@ struct WritingEditorRedrawTests {
     /// the same editor, whatever each made as starting values for its state;
     /// another writing, or another library, is not.
     @Test func editorsCompareByTheirWritingAndLibraryAlone() async throws {
-        let (model, root) = try await model()
+        let (model, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
-        let (other, otherRoot) = try await self.model()
+        let (other, otherRoot, otherTemporary) = try await self.model()
+        defer { otherTemporary.remove() }
         defer { try? FileManager.default.removeItem(at: otherRoot) }
         let request = DevotionalEditorRequest(devotionalID: "advent")
         #expect(DevotionalEditorView(request: request, model: model) == DevotionalEditorView(request: request, model: model))
@@ -307,7 +311,8 @@ struct WritingEditorRedrawTests {
     /// list, and published by the library itself it drew the main window's
     /// root, its reader and its tab bar, though none of them shows a writing.
     @Test func aSaveDrawsWhatReadsTheWritingsAndNotWhatWatchesTheLibrary() async throws {
-        let (model, root) = try await model()
+        let (model, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let drawings = Drawings()
         let window = window(showing: LibraryAndWritings(drawings: drawings).environmentObject(model))
@@ -357,7 +362,8 @@ struct WritingEditorRedrawTests {
     /// the row again; watched only through whoever made it, it kept the old
     /// title.
     @Test func aLazyRowThatLooksAWritingUpShowsItRenamed() async throws {
-        let (model, root) = try await model()
+        let (model, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await model.savePersonalDevotional(writing("lent", "Lent", "Ash."))
         let drawings = Drawings()
@@ -457,7 +463,8 @@ struct WritingEditorRedrawTests {
     /// and the counts are checked after, so a drawing too many fails the
     /// test rather than holding it up until the time limit.
     @Test func aSaveDrawsOnlyItsRowAndNoneWhileTheListIsHidden() async throws {
-        let (model, root) = try await model()
+        let (model, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await model.savePersonalDevotional(writing("a", "Altar", "A1"))
         _ = try await model.savePersonalDevotional(writing("b", "Bread", "B1"))

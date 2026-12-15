@@ -166,6 +166,7 @@ struct CommentaryAwayTests {
         let window: NSWindow
         let coordinator = CommentaryTextPane.Coordinator()
         let scrollView: CommentaryScrollView
+        private let temporary = TemporaryDefaults("CommentaryAwayTests-")
         let scrollLink: ReaderScrollLink
         let state = StudyPaneState()
 
@@ -175,7 +176,7 @@ struct CommentaryAwayTests {
             window.isReleasedWhenClosed = false
             scrollView = CommentaryScrollView(frame: try #require(window.contentView).bounds)
             window.contentView?.addSubview(scrollView)
-            scrollLink = ReaderScrollLink(defaults: try #require(UserDefaults(suiteName: "CommentaryAwayTests-\(UUID().uuidString)")))
+            scrollLink = ReaderScrollLink(defaults: temporary.defaults)
             scrollLink.isLinked = true
             coordinator.attach(to: scrollView)
             coordinator.scrollLink = scrollLink
@@ -206,6 +207,7 @@ struct CommentaryAwayTests {
         }
 
         func close() {
+            defer { temporary.remove() }
             coordinator.detach()
             window.close()
         }

@@ -8,7 +8,7 @@ import Testing
 /// (`decisions/0061`): no overlay, and nothing published that did not change.
 @MainActor
 struct QuietRefreshTests {
-    private func model() async throws -> (LibraryModel, LampLibrary, URL) {
+    private func model() async throws -> (LibraryModel, LampLibrary, URL, TemporaryDefaults) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-quiet-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -17,11 +17,12 @@ struct QuietRefreshTests {
             id: "advent", moduleID: "personal-devotionals", moduleName: "My Writing",
             title: "Advent", content: "A writing.", isEditable: true
         ))
-        let defaults = try #require(UserDefaults(suiteName: "lamp.quiet.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.quiet.")
+        let defaults = temporary.defaults
         let model = LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil)
         await model.refresh().value
         await model.restOfTheLibraryRead?.value
-        return (model, library, root)
+        return (model, library, root, temporary)
     }
 
     /// Every field the library publishes, counted as it is set.
@@ -40,7 +41,8 @@ struct QuietRefreshTests {
     }
 
     @Test func aQuietReadThatFindsNothingNewPublishesNothing() async throws {
-        let (model, _, root) = try await model()
+        let (model, _, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         var published: [String] = []
         let watching = counting(model) { published.append($0) }
@@ -53,7 +55,8 @@ struct QuietRefreshTests {
     }
 
     @Test func aQuietReadStillTakesInWhatChanged() async throws {
-        let (model, library, root) = try await model()
+        let (model, library, root, temporary) = try await model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await library.savePersonalDevotional(LampDevotional(
             id: "lent", moduleID: "personal-devotionals", moduleName: "My Writing",

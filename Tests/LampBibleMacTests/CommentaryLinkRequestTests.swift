@@ -514,6 +514,7 @@ struct CommentaryLinkRequestTests {
         let window: NSWindow
         let coordinator = CommentaryTextPane.Coordinator()
         let scrollView: CommentaryScrollView
+        private let temporary = TemporaryDefaults("CommentaryLinkRequestTests-")
         let scrollLink: ReaderScrollLink
         let state = StudyPaneState()
 
@@ -523,7 +524,7 @@ struct CommentaryLinkRequestTests {
             window.isReleasedWhenClosed = false
             scrollView = CommentaryScrollView(frame: try #require(window.contentView).bounds)
             window.contentView?.addSubview(scrollView)
-            scrollLink = ReaderScrollLink(defaults: try #require(UserDefaults(suiteName: "CommentaryLinkRequestTests-\(UUID().uuidString)")))
+            scrollLink = ReaderScrollLink(defaults: temporary.defaults)
             scrollLink.isLinked = true
             coordinator.attach(to: scrollView)
             coordinator.scrollLink = scrollLink
@@ -545,6 +546,7 @@ struct CommentaryLinkRequestTests {
         }
 
         func close() {
+            defer { temporary.remove() }
             coordinator.detach()
             window.close()
         }

@@ -36,7 +36,9 @@ struct AgentAccessPolicyFileTests {
         let libraryRoot = root.appendingPathComponent("Library", isDirectory: true)
         let library = LampLibrary(rootURL: libraryRoot)
         _ = try await library.install(from: try translation("ONE", in: root))
-        let defaults = try #require(UserDefaults(suiteName: "lamp.policy.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.policy.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         defaults.set(true, forKey: AIFeatures.key)
         let file = LampAgentAccessPolicyFile.url(libraryRootURL: libraryRoot)
 
@@ -98,7 +100,9 @@ struct AgentAccessPolicyFileTests {
             let libraryRoot = root.appendingPathComponent("Library", isDirectory: true)
             let file = LampAgentAccessPolicyFile.url(libraryRootURL: libraryRoot)
             try LampAgentAccessPolicyFile.encoded(.init(), libraryRootURL: libraryRoot).write(to: file)
-            let defaults = try #require(UserDefaults(suiteName: "lamp.revoke.\(UUID().uuidString)"))
+            let temporary = TemporaryDefaults("lamp.revoke.")
+            defer { temporary.remove() }
+            let defaults = temporary.defaults
             defaults.set(ai, forKey: AIFeatures.key)
             defaults.set(access, forKey: "agent.moduleAccess.enabled")
             let model = LibraryModel(
@@ -127,7 +131,9 @@ struct AgentAccessPolicyFileTests {
         let libraryRoot = folder.appendingPathComponent("Library", isDirectory: true)
         let library = LampLibrary(rootURL: libraryRoot)
         _ = try await library.install(from: try translation("ONE", in: root))
-        let defaults = try #require(UserDefaults(suiteName: "lamp.grant.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.grant.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         defaults.set(true, forKey: AIFeatures.key)
         let model = LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil)
         let file = LampAgentAccessPolicyFile.url(libraryRootURL: libraryRoot)

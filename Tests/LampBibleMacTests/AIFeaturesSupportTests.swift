@@ -6,24 +6,25 @@ import Testing
 /// The switch is off for a new library, on for one that already uses AI, and
 /// a stored choice always wins.
 struct AIFeaturesSupportTests {
-    private func scratch() throws -> (URL, UserDefaults, String) {
+    private func scratch() throws -> (URL, TemporaryDefaults) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("AIFeaturesSupportTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let suite = "AIFeaturesSupportTests.\(UUID().uuidString)"
-        return (root, UserDefaults(suiteName: suite)!, suite)
+        return (root, TemporaryDefaults("AIFeaturesSupportTests."))
     }
 
     @Test func aNewLibraryStaysOffAndStoresNothing() throws {
-        let (root, defaults, suite) = try scratch()
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let (root, temporary) = try scratch()
+        let defaults = temporary.defaults
+        defer { temporary.remove(); try? FileManager.default.removeItem(at: root) }
         #expect(AIFeatures.settleIfUnset(libraryRootURL: root, defaults: defaults) == false)
         #expect(defaults.object(forKey: AIFeatures.key) == nil)
     }
 
     @Test func aLibraryWithAReaderChatIsSwitchedOn() throws {
-        let (root, defaults, suite) = try scratch()
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let (root, temporary) = try scratch()
+        let defaults = temporary.defaults
+        defer { temporary.remove(); try? FileManager.default.removeItem(at: root) }
         let chat = root.appendingPathComponent("AgentWorkspaces/Reader/\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: chat, withIntermediateDirectories: true)
         #expect(AIFeatures.settleIfUnset(libraryRootURL: root, defaults: defaults))
@@ -31,8 +32,9 @@ struct AIFeaturesSupportTests {
     }
 
     @Test func aWritingWorkspaceWithoutAnAgentIsNotUse() throws {
-        let (root, defaults, suite) = try scratch()
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let (root, temporary) = try scratch()
+        let defaults = temporary.defaults
+        defer { temporary.remove(); try? FileManager.default.removeItem(at: root) }
         let folder = root.appendingPathComponent("AgentWorkspaces/Writing/gideon", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data().write(to: folder.appendingPathComponent("presentation.lampdeck"))
@@ -42,15 +44,17 @@ struct AIFeaturesSupportTests {
     }
 
     @Test func aChosenProviderIsUse() throws {
-        let (root, defaults, suite) = try scratch()
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let (root, temporary) = try scratch()
+        let defaults = temporary.defaults
+        defer { temporary.remove(); try? FileManager.default.removeItem(at: root) }
         defaults.set("claude", forKey: "reader.chat.provider")
         #expect(AIFeatures.libraryUsesAI(libraryRootURL: root, defaults: defaults))
     }
 
     @Test func aStoredChoiceWins() throws {
-        let (root, defaults, suite) = try scratch()
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let (root, temporary) = try scratch()
+        let defaults = temporary.defaults
+        defer { temporary.remove(); try? FileManager.default.removeItem(at: root) }
         defaults.set("claude", forKey: "reader.chat.provider")
         defaults.set(false, forKey: AIFeatures.key)
         #expect(AIFeatures.settleIfUnset(libraryRootURL: root, defaults: defaults) == false)
@@ -61,8 +65,9 @@ struct AIFeaturesSupportTests {
     /// the upgrade, inferring "on" from the chats would be published as this
     /// Mac's edit and override the other device's choice.
     @Test func anOffCarriedInTheSyncBaselineIsNotOverridden() throws {
-        let (root, defaults, suite) = try scratch()
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        let (root, temporary) = try scratch()
+        let defaults = temporary.defaults
+        defer { temporary.remove(); try? FileManager.default.removeItem(at: root) }
         let chat = root.appendingPathComponent("AgentWorkspaces/Reader/\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: chat, withIntermediateDirectories: true)
         let baseline = LampSharedPreferenceLedger(fields: [AIFeatures.key: .init(value: .boolean(false))])

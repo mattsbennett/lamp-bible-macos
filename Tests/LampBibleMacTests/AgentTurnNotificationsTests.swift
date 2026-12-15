@@ -83,7 +83,9 @@ struct AgentTurnNotificationsTests {
     /// A wait record to delete is kept, across launches, until its delete
     /// went or found it gone.
     @Test func waitsToClearAreKeptUntilCleared() throws {
-        let defaults = try #require(UserDefaults(suiteName: "wait-clears-\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("wait-clears-")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         AgentTurnPush.PendingClears.add("wait.a.b", in: defaults)
         AgentTurnPush.PendingClears.add("wait.a.b", in: defaults)
         AgentTurnPush.PendingClears.add("wait.a.c", in: defaults)

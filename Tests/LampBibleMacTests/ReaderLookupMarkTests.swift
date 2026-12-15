@@ -313,7 +313,8 @@ struct ReaderLookupMarkTests {
         // As the reader hands it on: with the lookup, through the library's
         // request, to its tab's study pane, which hands it back to be drawn
         // while it shows the entry.
-        let (model, root) = try Self.model()
+        let (model, root, temporary) = try Self.model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = ReaderWorkspace()
         model.requestDictionaryLookup(keys: lookup.keys, word: lookup.word, lookupMark: clicked, in: reader)
@@ -392,14 +393,15 @@ struct ReaderLookupMarkTests {
 
     // MARK: When it goes
 
-    static func model() throws -> (model: LibraryModel, root: URL) {
+    static func model() throws -> (model: LibraryModel, root: URL, temporary: TemporaryDefaults) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-lookup-mark-\(UUID().uuidString)")
-        let defaults = try #require(UserDefaults(suiteName: "lamp.lookup-mark.\(UUID().uuidString)"))
+        let temporary = TemporaryDefaults("lamp.lookup-mark.")
+        let defaults = temporary.defaults
         let model = LibraryModel(
             library: LampLibrary(rootURL: root.appendingPathComponent("Library")), defaults: defaults,
             agentApplicationSupportURL: nil
         )
-        return (model, root)
+        return (model, root, temporary)
     }
 
     private func mark(_ words: String = "the") throws -> ReaderLookupMark {
@@ -424,7 +426,8 @@ struct ReaderLookupMarkTests {
     /// The reader's lookup reaches the pane with its words: the library's
     /// request carries them, and a request from anywhere else carries none.
     @Test func theLibrarysRequestCarriesTheWords() throws {
-        let (model, root) = try Self.model()
+        let (model, root, temporary) = try Self.model()
+        defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let words = try mark()
         let reader = ReaderWorkspace(), otherTab = ReaderWorkspace()

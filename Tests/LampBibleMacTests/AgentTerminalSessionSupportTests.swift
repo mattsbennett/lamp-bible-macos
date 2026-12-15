@@ -777,9 +777,9 @@ struct AgentTerminalResumeFailureTests {
 
 struct AgentTerminalIntegrationMemoryTests {
     private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
-        let suite = "lamp-integration-memory-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("lamp-integration-memory-")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         try body(defaults)
     }
 

@@ -10,7 +10,6 @@ import Testing
 @MainActor
 struct EditableModuleListsTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    private let suite = "lamp.editable.\(UUID().uuidString)"
     private let reference = 43_001_001
     private let content = "Light shines in the darkness."
 
@@ -18,9 +17,10 @@ struct EditableModuleListsTests {
         personal: Bool = false,
         _ check: (LibraryModel, UserDefaults, LampEditableModule, LampEditableModule) async throws -> Void
     ) async throws {
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let temporary = TemporaryDefaults("lamp.editable.")
+        let defaults = temporary.defaults
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            temporary.remove()
             try? FileManager.default.removeItem(at: root)
         }
         defaults.set(true, forKey: AIFeatures.key)
@@ -49,9 +49,10 @@ struct EditableModuleListsTests {
     }
 
     @Test func installedModulesLoadWhenTheUserDatabaseCannotOpen() async throws {
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let temporary = TemporaryDefaults("lamp.editable.")
+        let defaults = temporary.defaults
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            temporary.remove()
             try? FileManager.default.removeItem(at: root)
         }
         defaults.set(true, forKey: AIFeatures.key)

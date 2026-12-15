@@ -8,9 +8,9 @@ struct LampSyncLocalFilesTests {
     /// A library this Mac has synced before keeps syncing its workspaces;
     /// a new one starts without, and the choice, once made, is kept.
     @Test func workspaceSyncDefaultsByWhetherThisMacHasSyncedBefore() throws {
-        let suite = "lamp-workspace-sync-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("lamp-workspace-sync-")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         #expect(!WorkspaceFilesSync.resolve(in: defaults, hasCompletedAPass: false))
         #expect(!WorkspaceFilesSync.resolve(in: defaults, hasCompletedAPass: true), "decided once")
         defaults.removeObject(forKey: WorkspaceFilesSync.key)

@@ -75,9 +75,9 @@ struct WritingWorkspaceTabsTests {
 
     /// The closed set is kept per writing.
     @Test func theClosedSetIsRememberedPerWriting() throws {
-        let suite = "WritingWorkspaceTabsTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("WritingWorkspaceTabsTests.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
         let store = WritingClosedTabs(defaults: defaults)
         store.setClosed(["outline.md", "notes.md"], inWriting: "one")
         store.setClosed(["other.md"], inWriting: "two")

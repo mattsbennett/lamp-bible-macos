@@ -8,6 +8,7 @@ import Testing
 @MainActor
 struct AgentCLIUpdateServiceTests {
     final class World: @unchecked Sendable {
+        let temporary = TemporaryDefaults("lamp.cliupdate.")
         private let lock = NSLock()
         private var made: [URL] = []
         /// Asked from the fetch, off the main actor, and read on it.
@@ -22,7 +23,7 @@ struct AgentCLIUpdateServiceTests {
     }
 
     private func service(_ world: World) throws -> AgentCLIUpdateService {
-        let defaults = try #require(UserDefaults(suiteName: "lamp.cliupdate.\(UUID().uuidString)"))
+        let defaults = world.temporary.defaults
         return AgentCLIUpdateService(
             defaults: defaults,
             fetch: { url in
@@ -43,6 +44,7 @@ struct AgentCLIUpdateServiceTests {
 
     @Test func aFreshAnswerAsksNothingAStaleOneAsksOnceAndRefreshForces() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         await service.check(.codex)
         #expect(world.requests.map(\.absoluteString) == ["https://api.github.com/repos/openai/codex/releases/latest"])
@@ -59,6 +61,7 @@ struct AgentCLIUpdateServiceTests {
 
     @Test func anotherSourceIsNotTakenAtItsWord() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         await service.check(.codex)
         // The same CLI now found in a Homebrew cask: GitHub's answer is not
@@ -73,6 +76,7 @@ struct AgentCLIUpdateServiceTests {
     /// check fails. "Up to date" is not kept.
     @Test func aFailureKeepsAvailableButNotUpToDate() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         await service.check(.codex)
         world.failure = URLError(.notConnectedToInternet)
@@ -80,6 +84,7 @@ struct AgentCLIUpdateServiceTests {
         #expect(service.statuses[.codex]?.buttonTitle == "Update…")
 
         let other = World()
+        defer { other.temporary.remove() }
         other.response = (Data(#"{"tag_name":"rust-v0.170.0"}"#.utf8), 200)
         let second = try self.service(other)
         await second.check(.codex)
@@ -96,6 +101,7 @@ struct AgentCLIUpdateServiceTests {
     /// "up to date".
     @Test func aFailureIsNotTurnedBackIntoUpToDate() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         world.response = (Data(#"{"tag_name":"rust-v0.170.0"}"#.utf8), 200)
         let service = try service(world)
         await service.check(.codex)
@@ -110,6 +116,7 @@ struct AgentCLIUpdateServiceTests {
     /// that was never made.
     @Test func aReadWithoutAskingClaimsNoFailure() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         await service.check(.codex, asking: false)
         #expect(world.requests.isEmpty)
@@ -120,8 +127,9 @@ struct AgentCLIUpdateServiceTests {
     /// answer and asks nothing; both end with the answer shown.
     @Test func overlappingChecksAskOnce() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let gate = Gate()
-        let defaults = try #require(UserDefaults(suiteName: "lamp.cliupdate.\(UUID().uuidString)"))
+        let defaults = world.temporary.defaults
         let service = AgentCLIUpdateService(
             defaults: defaults,
             fetch: { url in
@@ -149,6 +157,7 @@ struct AgentCLIUpdateServiceTests {
     /// The cask's own update, from its own Homebrew.
     @Test func aCaskIsUpdatedByItsOwnHomebrew() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         world.resolved = "/opt/homebrew/Caskroom/claude-code/2.1.326/claude"
         world.versionOutput = "2.1.326 (Claude Code)"
@@ -163,6 +172,7 @@ struct AgentCLIUpdateServiceTests {
     /// already learned, with no request.
     @Test func theReadAfterAnUpdateAsksNothing() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         await service.check(.codex)
         world.versionOutput = "codex-cli 0.172.0"
@@ -174,6 +184,7 @@ struct AgentCLIUpdateServiceTests {
 
     @Test func antigravityAndACLINotInstalledAreNeverAsked() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         world.versionOutput = "1.5.14"
         world.resolved = "/Users/someone/.local/bin/agy"
         let service = try service(world)
@@ -208,6 +219,7 @@ struct AgentCLIUpdateServiceTests {
     /// a check fails.
     @Test func aStableClaudeIsNeverOfferedAnUpdate() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         world.versionOutput = "2.1.332 (Claude Code)"
         world.resolved = "/Users/someone/.local/share/claude/versions/2.1.332"
         world.claudeSettings = Data(#"{"autoUpdatesChannel":"stable"}"#.utf8)
@@ -223,6 +235,7 @@ struct AgentCLIUpdateServiceTests {
     /// After the wait, a failure newer than the answer held asks again.
     @Test func aFailureNewerThanTheAnswerAsksAgainAfterTheWait() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         let service = try service(world)
         await service.check(.codex)
         world.failure = URLError(.notConnectedToInternet)
@@ -236,6 +249,7 @@ struct AgentCLIUpdateServiceTests {
 
     @Test func claudesStableChannelNeverOffersADowngrade() async throws {
         let world = World()
+        defer { world.temporary.remove() }
         world.versionOutput = "2.1.332 (Claude Code)"
         world.resolved = "/Users/someone/.local/share/claude/versions/2.1.332"
         world.claudeSettings = Data(#"{"autoUpdatesChannel":"stable"}"#.utf8)

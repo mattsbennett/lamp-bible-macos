@@ -579,9 +579,9 @@ struct ReaderChatSupportTests {
     }
 
     @Test func theRetentionSettingReadsBackAndFallsBackToTwoMonths() throws {
-        let suite = "reader-chat-retention-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temporary = TemporaryDefaults("reader-chat-retention-")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
 
         // Nothing chosen yet: the default the user asked for.
         #expect(ReaderChatWorkspaceStore.Retention.chosen(in: defaults) == .twoMonths)

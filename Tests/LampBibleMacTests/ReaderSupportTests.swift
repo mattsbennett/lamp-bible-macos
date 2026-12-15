@@ -237,13 +237,13 @@ struct ReaderSupportTests {
     }
 
     @MainActor @Test func aPlaceKeptByAnEarlierLampIsTakenUpOnce() throws {
-        let oldSuite = "reader-location-old-\(UUID().uuidString)"
-        let newSuite = "reader-location-new-\(UUID().uuidString)"
-        let old = try #require(UserDefaults(suiteName: oldSuite))
-        let new = try #require(UserDefaults(suiteName: newSuite))
+        let oldSuite = TemporaryDefaults("reader-location-old-")
+        let newSuite = TemporaryDefaults("reader-location-new-")
+        let old = oldSuite.defaults
+        let new = newSuite.defaults
         defer {
-            old.removePersistentDomain(forName: oldSuite)
-            new.removePersistentDomain(forName: newSuite)
+            oldSuite.remove()
+            newSuite.remove()
         }
         old.set("WEB", forKey: "reader.translationID")
         old.set(43, forKey: "reader.bookNumber")
