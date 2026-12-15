@@ -28,7 +28,10 @@ final class TemporaryDefaults {
         reader.arguments = ["read", name]
         reader.standardOutput = FileHandle.nullDevice
         reader.standardError = FileHandle.nullDevice
-        if (try? reader.run()) != nil { reader.waitUntilExit() }
+        // waitUntilExit pumps the run loop and can reenter main-actor tests during cleanup.
+        let exited = DispatchSemaphore(value: 0)
+        reader.terminationHandler = { _ in exited.signal() }
+        if (try? reader.run()) != nil { exited.wait() }
         _ = unlink(plist.path)
     }
 
