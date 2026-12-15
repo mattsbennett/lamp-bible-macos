@@ -35,7 +35,13 @@ struct SyncOffTheTypingPathTests {
     @Test func theSyncRecordsAreReadAndWrittenAwayFromTheMainThread() throws {
         let controller = try source("App/LibrarySyncController.swift")
         let pass = try corePass()
-        let reads = [controller, pass].flatMap { $0.components(separatedBy: "LampSyncFileRecords.load(").dropLast() }
+        // The pass reads through `readIfAvailable`, which tells unreadable
+        // records from none (decision 0177); the controller through `load`.
+        let reads = [controller, pass].flatMap { source in
+            ["LampSyncFileRecords.load(", "LampSyncFileRecords.readIfAvailable("].flatMap {
+                source.components(separatedBy: $0).dropLast()
+            }
+        }
         #expect(reads.count == 2, "the records are read \(reads.count) times")
         for before in reads {
             #expect(before.suffix(120).contains("Task.detached {"), "a read of the records is on the main thread")
