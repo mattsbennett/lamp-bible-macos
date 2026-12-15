@@ -148,7 +148,7 @@ final class LibrarySyncController: ObservableObject {
             case .leftInstalled(let reason):
                 let text = Self.wording(reason)
                 reasons[id] = text
-                left.append("\(name) (\(text))")
+                if reason != .readOnly { left.append("\(name) (\(text))") }
             }
         }
         if modulesLeftReadOnly != reasons { modulesLeftReadOnly = reasons }

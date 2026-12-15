@@ -54,7 +54,12 @@ extension LibrarySyncControllerPassTests {
         let reason = twins ? "two notes on one verse" : "the file is marked read-only"
         #expect(await h.controller.sync(library: h.library))
         #expect(h.controller.modulesLeftReadOnly[LampExactID(installed.id)] == reason)
-        #expect(h.controller.statusMessage?.contains("left read-only: Study (\(reason))") == true)
+        let status = try #require(h.controller.statusMessage)
+        if twins {
+            #expect(status.contains("left read-only: Study (\(reason))"))
+        } else {
+            #expect(!status.contains("left read-only:"))
+        }
         #expect(try await h.library.installedModuleFiles().map(\.module.id) == [installed.id])
         #expect(try await h.library.editableModules().isEmpty)
         #expect(h.defaults.object(forKey: LibrarySyncController.noticeKey) == nil)
