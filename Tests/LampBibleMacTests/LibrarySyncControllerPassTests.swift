@@ -1,6 +1,6 @@
 import Foundation
 import LampBibleMacSupport
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMac
@@ -265,6 +265,38 @@ struct LibrarySyncControllerPassTests {
 
         #expect(harness.server.paths.contains { $0.hasSuffix("/Documents/outline.md") }, "\(harness.server.paths)")
         #expect(harness.serverPath(of: "history.pdf") == nil, "\(harness.server.paths)")
+    }
+
+    @Test func aLaterLocalPickIsReportedOnlyAsSent() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let path = "Commentaries/R.lamp"
+        let remote = try CommentaryFixture.lamp(
+            id: "R", pictures: ["one.png"], in: harness.root.appendingPathComponent("remote")
+        )
+        harness.server.put(try Data(contentsOf: remote), at: path)
+        let manifest = try LampSyncLibraryManifest().recordingWrite(
+            path, revision: harness.server.revision(at: path), replacing: nil, at: 10_000
+        )
+        harness.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
+        try LampSyncFileRecords().save(toLibraryAt: harness.root)
+        let local = try CommentaryFixture.lamp(
+            id: "R", pictures: [], in: harness.root.appendingPathComponent("local")
+        )
+        _ = try await LampLibrary.$fixedMilliseconds.withValue(11_000) {
+            try await harness.library.install(from: local)
+        }
+
+        harness.defaults.set(true, forKey: "sync.automatic")
+        LampSyncRequest.wantAPass()
+        let changed = await harness.controller.syncLocalWorkIfAppeared(library: harness.library)
+
+        let status = try #require(harness.controller.statusMessage)
+        let sent = try #require(status.components(separatedBy: " — ").first { $0.hasPrefix("sent ") })
+        #expect(sent.contains("R.lamp"))
+        #expect(!status.contains("brought down"))
+        #expect(harness.controller.tookInLastPass.isEmpty)
+        #expect(!changed)
     }
 
     @Test func aMarkedUploadIsReportedByFilename() async throws {

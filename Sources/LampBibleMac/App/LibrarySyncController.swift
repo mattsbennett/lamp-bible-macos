@@ -2073,7 +2073,7 @@ extension LibrarySyncController {
         }
 
         var parts = ["Synced \(Date().formatted(date: .abbreviated, time: .shortened))"]
-        let down = outcome.installed + outcome.reconciled
+        let down = result.broughtDown
         tookInLastPass = down
         if !down.isEmpty || !outcome.deletedLocally.isEmpty { libraryChanges &+= 1 }
         parts += recordAdoption(result.adoption, before: before)
