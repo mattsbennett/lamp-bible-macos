@@ -3,7 +3,6 @@ import Foundation
 import LampBibleMacSupport
 @testable import LampCore
 import LampModuleKit
-import SQLite3
 import SwiftUI
 import Testing
 @testable import LampBibleMac
@@ -142,33 +141,25 @@ extension LibrarySyncControllerPassTests {
     }
 
     @Test(arguments: [true, false])
-    func noteSaveRefreshesCaptionsWithHandmadeHolderRow(delete: Bool) async throws {
+    func heldNoteCaptionDisappearsOnFirstEdit(delete: Bool) async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
-        _ = try await h.library.createEditableModule(kind: .notes, name: "Study", id: "study")
+        _ = try await h.library.install(from: notesFile(h))
         let reference = 1_001_001
-        let note = try #require(try await h.library.setPersonalVerseNote(
+        _ = try await h.library.saveVerseNote(LampVerseNote(
+            id: "study:1001001", moduleID: LampPersonalModule.notes.id,
             reference: reference, title: "Beginning", content: "Mine"))
-        // This hand-made holder row points to an editable note so we can check only
-        // that saving refreshes captions. Core records a legacy key the editor can't reach.
-        var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        try #require(sqlite3_open(h.root.appendingPathComponent("UserData.sqlite").path, &db) == SQLITE_OK)
-        try #require(sqlite3_exec(db, """
-            INSERT INTO items_held_elsewhere (module_id, kind, item_key, title, holder_id, holder_key)
-            VALUES ('study', 'note', 'study:1001001', 'Incoming', '\(note.moduleID)', '\(note.id)')
-            """, nil, nil, nil) == SQLITE_OK)
+        let result = try await h.library.makeInstalledModulesEditable()
+        try #require(result.map(\.verdict) == [.adopted])
         let reader = model(h)
         await reader.refreshNow()
         let study = LampExactID("study")
         try #require(reader.heldItemCaptions[study]?.text == "Beginning stays in My Notes")
         try await reader.savePersonalNote(reference: reference, title: delete ? nil : "Creation",
                                           content: delete ? "" : "Mine", verseReferences: [], footnotes: [])
-        if delete {
-            #expect(reader.heldItemCaptions.isEmpty)
-        } else {
-            #expect(reader.heldItemCaptions[study]?.text == "Creation stays in My Notes")
-        }
+        #expect(reader.heldItemCaptions.isEmpty)
+        let rows = try await h.library.verseNotes(reference: reference)
+        #expect(rows.map(\.title) == (delete ? [] : ["Creation"]))
     }
 
     @Test(arguments: [true, false])
