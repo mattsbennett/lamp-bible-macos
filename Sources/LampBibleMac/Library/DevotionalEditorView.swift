@@ -5639,7 +5639,7 @@ struct DevotionalEditorView: View, Equatable {
         // runs while the page is read, or a save already going finishes,
         // leaves the editor clean.
         let keepsBefore = keepsBegun
-        await writes.waitUntilIdle()
+        guard await writes.waitUntilIdle(for: .seconds(60)) else { return .stillSaving }
         var keptAsCopy = newerCopy != nil
         await withCheckedContinuation { (read: CheckedContinuation<Void, Never>) in
             afterPageText { read.resume() }
@@ -6213,7 +6213,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Wait for Main Prose only after the page's companion edits have been
     /// saved or reserved for recovery. A keep may itself bring more text.
     private func saveArrivedProse() async {
-        await writes.waitUntilIdle()
+        guard await writes.waitUntilIdle(for: .seconds(60)) else { return }
         for _ in 0..<1_200 where status.saveState == .saving || isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -6460,7 +6460,7 @@ struct DevotionalEditorView: View, Equatable {
         await LampPendingWrites.saveUntilLanded(
             tries: 3,
             ready: {
-                await writes.waitUntilIdle()
+                guard await writes.waitUntilIdle(for: .seconds(60)) else { return false }
                 return hasSavableContent && status.saveState != .saving && newerCopy == nil
             },
             held: { content },
@@ -7300,6 +7300,18 @@ final class WritingEditorWrites {
         for waiter in waiting { waiter.resume() }
         defer { saveRequested = false }
         return saveRequested
+    }
+
+    /// A stalled write must not hold a save, Share or window close indefinitely.
+    /// Timing out leaves the active writer and any deferred save alone.
+    func waitUntilIdle(for timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while active != nil {
+            guard ContinuousClock.now < deadline else { return false }
+            do { try await Task.sleep(until: min(deadline, .now + .milliseconds(100)), clock: .continuous) }
+            catch { return false }
+        }
+        return true
     }
 
     func waitUntilIdle() async {

@@ -1004,6 +1004,19 @@ extension EditableModuleListsTests {
         #expect(!WritingGoneElsewhereNotice.message(moduleGone: true).contains("a new item"))
     }
 
+    @Test func aTimedOutWaitLeavesTheWriterAndDeferredSaveAlone() async throws {
+        let writes = WritingEditorWrites()
+        try #require(writes.beginStorage())
+        #expect(!writes.beginSave())
+        #expect(await writes.waitUntilIdle(for: .zero) == false)
+        #expect(writes.storing)
+        #expect(writes.finish())
+        try #require(writes.beginSave())
+        #expect(await writes.waitUntilIdle(for: .zero) == false)
+        #expect(!writes.finish())
+        #expect(await writes.waitUntilIdle(for: .zero))
+    }
+
     @Test func writingSaveAndMediaStorageExcludeEachOther() throws {
         let writes = WritingEditorWrites()
         try #require(writes.beginSave())
