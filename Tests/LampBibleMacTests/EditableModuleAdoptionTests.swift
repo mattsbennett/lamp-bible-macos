@@ -142,14 +142,15 @@ extension LibrarySyncControllerPassTests {
     }
 
     @Test(arguments: [true, false])
-    func heldNoteCaptionFollowsEdits(delete: Bool) async throws {
+    func noteSaveRefreshesCaptionsWithHandmadeHolderRow(delete: Bool) async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
         _ = try await h.library.createEditableModule(kind: .notes, name: "Study", id: "study")
         let reference = 1_001_001
         let note = try #require(try await h.library.setPersonalVerseNote(
             reference: reference, title: "Beginning", content: "Mine"))
-        // Adoption can skip a legacy note key. Link to today's key so the editor can change it.
+        // This hand-made holder row points to an editable note so we can check only
+        // that saving refreshes captions. Core records a legacy key the editor can't reach.
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         try #require(sqlite3_open(h.root.appendingPathComponent("UserData.sqlite").path, &db) == SQLITE_OK)
@@ -185,7 +186,7 @@ extension LibrarySyncControllerPassTests {
             #expect(caption.text == "2 items stay in My Writing")
         } else {
             #expect(status.contains("made editable: Study (2 items stay in other modules)"))
-            #expect(caption.text == "2 items stay elsewhere")
+            #expect(caption.text == "2 items stay in other modules")
         }
         let sunset = sameHolder ? "Sunset stays in My Writing" : "Sunset stays in Daily"
         #expect(caption.details.sorted() == ["Sunrise stays in My Writing", sunset])

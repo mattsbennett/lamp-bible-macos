@@ -940,6 +940,7 @@ final class LibraryModel: ObservableObject {
                     skippedCount += result.skippedCount
                 }
                 reloadCurrentChapterStudyData()
+                await refreshHeldItemCaptions()
                 studyImportMessage = skippedCount == 0
                     ? "Imported \(importedCount) note or highlight entr\(importedCount == 1 ? "y" : "ies")."
                     : "Imported \(importedCount); kept \(skippedCount) existing entr\(skippedCount == 1 ? "y" : "ies")."
@@ -2721,7 +2722,7 @@ final class LibraryModel: ObservableObject {
             } else if items.allSatisfy({ LampExactID.same($0.holder.moduleID, first.moduleID) }) {
                 text = "\(items.count) items stay in \(first.moduleName)"
             } else {
-                text = "\(items.count) items stay elsewhere"
+                text = "\(items.count) items stay in other modules"
             }
             return HeldItemCaption(text: text, details: details)
         }
