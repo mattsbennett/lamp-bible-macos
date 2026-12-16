@@ -425,13 +425,13 @@ struct InstalledModulesView: View {
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     if case .editable(let module) = item,
-                       let captions = model.heldItemCaptions[LampExactID(module.id)], let first = captions.first {
-                        Text(captions.count == 1 ? first : "\(captions.count) items stay elsewhere")
+                       let caption = model.heldItemCaptions[LampExactID(module.id)] {
+                        Text(caption.text)
                             .font(.caption)
                             .foregroundStyle(Color.lampSecondaryText)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                            .help(captions.joined(separator: "\n"))
+                            .help(caption.details.joined(separator: "\n"))
                     }
                 }
                 Spacer(minLength: 8)

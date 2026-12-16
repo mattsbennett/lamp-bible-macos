@@ -149,7 +149,12 @@ final class LibraryWritings {
 final class LibraryModel: ObservableObject {
     @Published private(set) var modules: [LampInstalledModule] = []
     @Published private(set) var editableModules: [LampEditableModule] = []
-    @Published private(set) var heldItemCaptions: [LampExactID: [String]] = [:]
+    struct HeldItemCaption: Equatable {
+        let text: String
+        let details: [String]
+    }
+
+    @Published private(set) var heldItemCaptions: [LampExactID: HeldItemCaption] = [:]
     /// Each installed commentary's file as it stood when the library was
     /// last read, by id: what tells a commentary installed again over the
     /// same id from the one before, which `modules` may not. Published only
@@ -1580,6 +1585,7 @@ final class LibraryModel: ObservableObject {
             mediaJSON: mediaJSON
         )
         recordNote(note, reference: reference, moduleID: moduleID)
+        await refreshHeldItemCaptions()
     }
 
     func recoverNote(_ draft: LampVerseNote) async throws -> (saved: Bool, appended: Bool, droppedPictures: Bool) {
@@ -1587,6 +1593,7 @@ final class LibraryModel: ObservableObject {
         recordNote(nil, reference: draft.reference, moduleID: draft.moduleID)
         guard let recovery else { return (false, false, false) }
         recordNote(recovery.note, reference: draft.reference, moduleID: LampPersonalModule.notes.id)
+        await refreshHeldItemCaptions()
         return (true, recovery.appended, recovery.droppedPictures)
     }
 
@@ -2280,6 +2287,7 @@ final class LibraryModel: ObservableObject {
         // out. Before the read, not between it and the list being set: two
         // saves' reads are put in the list in the order they were made.
         if let fallback { await WritingRowSummaries.shared.prepare(fallback) }
+        await refreshHeldItemCaptions()
         let current: LampDevotional?
         do {
             current = try await library.heldWriting(id: id)
@@ -2702,6 +2710,24 @@ final class LibraryModel: ObservableObject {
         commentaryRevisions[LampExactID(moduleID)]
     }
 
+    private func refreshHeldItemCaptions() async {
+        guard let held = try? await library.itemsHeldElsewhere() else { return }
+        let captions = Dictionary(grouping: held) { LampExactID($0.moduleID) }.mapValues { items in
+            let details = items.map { "\($0.holder.title) stays in \($0.holder.moduleName)" }
+            let first = items[0].holder
+            let text: String
+            if items.count == 1 {
+                text = details[0]
+            } else if items.allSatisfy({ LampExactID.same($0.holder.moduleID, first.moduleID) }) {
+                text = "\(items.count) items stay in \(first.moduleName)"
+            } else {
+                text = "\(items.count) items stay elsewhere"
+            }
+            return HeldItemCaption(text: text, details: details)
+        }
+        if captions != heldItemCaptions { heldItemCaptions = captions }
+    }
+
     /// Reads what is installed, and chooses the translation a window with
     /// nowhere of its own opens. After the first read the active reader
     /// reads its chapter again, since what changed may be its notes and
@@ -2724,12 +2750,7 @@ final class LibraryModel: ObservableObject {
                 recentModuleSearches.removeAll()
                 editableModules = editable
             }
-            if let held = try? await library.itemsHeldElsewhere() {
-                let captions = Dictionary(grouping: held) { LampExactID($0.moduleID) }.mapValues { items in
-                    items.map { "\($0.holder.title) stays in \($0.holder.moduleName)" }
-                }
-                if captions != heldItemCaptions { heldItemCaptions = captions }
-            }
+            await refreshHeldItemCaptions()
             let shown = Self.installedShown(installed, heldEditable: editable.map(\.id))
             if shown != modules {
                 modules = shown

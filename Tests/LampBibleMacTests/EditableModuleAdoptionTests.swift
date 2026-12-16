@@ -3,6 +3,7 @@ import Foundation
 import LampBibleMacSupport
 @testable import LampCore
 import LampModuleKit
+import SQLite3
 import SwiftUI
 import Testing
 @testable import LampBibleMac
@@ -73,14 +74,26 @@ extension LibrarySyncControllerPassTests {
         #expect(LibrarySyncController.wording(.unreadable("details")) == "couldn't be read")
     }
 
-    private func installStudyWithHeldWriting(in h: SyncHarness) async throws {
+    private func installStudyWithHeldWriting(in h: SyncHarness, secondHolder: String? = nil) async throws {
         _ = try await h.library.savePersonalDevotional(LampDevotional(
             id: "morning", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
             title: "Sunrise", content: "Already here"))
         let entry = LampDevotional(id: "morning", moduleID: "study", moduleName: "Study",
                                    title: "Dawn", content: "Incoming")
+        var entries = [entry]
+        if let secondHolder {
+            let personal = secondHolder == LampPersonalModule.writing.id
+            if !personal {
+                _ = try await h.library.createEditableModule(kind: .devotional, name: "Daily", id: secondHolder)
+            }
+            _ = try await h.library.savePersonalDevotional(LampDevotional(
+                id: "evening", moduleID: secondHolder, moduleName: personal ? "My Writing" : "Daily",
+                title: "Sunset", content: "Already here"))
+            entries.append(LampDevotional(id: "evening", moduleID: "study", moduleName: "Study",
+                                          title: "Dusk", content: "Incoming"))
+        }
         let file = h.root.appendingPathComponent("study.lamp")
-        try LampPersonalWritingFile.archive([entry], moduleID: "study", name: "Study").write(to: file)
+        try LampPersonalWritingFile.archive(entries, moduleID: "study", name: "Study").write(to: file)
         _ = try await h.library.install(from: file)
     }
 
@@ -93,7 +106,8 @@ extension LibrarySyncControllerPassTests {
         let reader = model(h)
         await reader.refreshNow()
         #expect(reader.editableModules.map(\.id) == ["study"])
-        let expected = [LampExactID("study"): ["Sunrise stays in My Writing"]]
+        let caption = "Sunrise stays in My Writing"
+        let expected = [LampExactID("study"): LibraryModel.HeldItemCaption(text: caption, details: [caption])]
         #expect(reader.heldItemCaptions == expected)
 
         h.controller.dismissMadeEditable()
@@ -104,6 +118,77 @@ extension LibrarySyncControllerPassTests {
         await reopened.refreshNow()
         #expect(reopened.editableModules.map(\.id) == ["study"])
         #expect(reopened.heldItemCaptions == expected)
+    }
+
+    @Test(arguments: [true, false])
+    func heldWritingCaptionFollowsEdits(delete: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await installStudyWithHeldWriting(in: h)
+        try #require(await h.controller.sync(library: h.library))
+        let reader = model(h)
+        await reader.refreshNow()
+        let study = LampExactID("study")
+        try #require(reader.heldItemCaptions[study]?.text == "Sunrise stays in My Writing")
+        if delete {
+            try await reader.deletePersonalDevotional(id: "morning")
+            #expect(reader.heldItemCaptions.isEmpty)
+        } else {
+            _ = try await reader.savePersonalDevotional(LampDevotional(
+                id: "morning", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+                title: "First light", content: "Already here"))
+            #expect(reader.heldItemCaptions[study]?.text == "First light stays in My Writing")
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func heldNoteCaptionFollowsEdits(delete: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        _ = try await h.library.createEditableModule(kind: .notes, name: "Study", id: "study")
+        let reference = 1_001_001
+        let note = try #require(try await h.library.setPersonalVerseNote(
+            reference: reference, title: "Beginning", content: "Mine"))
+        // Adoption can skip a legacy note key. Link to today's key so the editor can change it.
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_open(h.root.appendingPathComponent("UserData.sqlite").path, &db) == SQLITE_OK)
+        try #require(sqlite3_exec(db, """
+            INSERT INTO items_held_elsewhere (module_id, kind, item_key, title, holder_id, holder_key)
+            VALUES ('study', 'note', 'study:1001001', 'Incoming', '\(note.moduleID)', '\(note.id)')
+            """, nil, nil, nil) == SQLITE_OK)
+        let reader = model(h)
+        await reader.refreshNow()
+        let study = LampExactID("study")
+        try #require(reader.heldItemCaptions[study]?.text == "Beginning stays in My Notes")
+        try await reader.savePersonalNote(reference: reference, title: delete ? nil : "Creation",
+                                          content: delete ? "" : "Mine", verseReferences: [], footnotes: [])
+        if delete {
+            #expect(reader.heldItemCaptions.isEmpty)
+        } else {
+            #expect(reader.heldItemCaptions[study]?.text == "Creation stays in My Notes")
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func heldWritingPluralStatusAndCard(sameHolder: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await installStudyWithHeldWriting(in: h, secondHolder: sameHolder ? LampPersonalModule.writing.id : "daily")
+        try #require(await h.controller.sync(library: h.library))
+        let status = try #require(h.controller.statusMessage)
+        let reader = model(h)
+        await reader.refreshNow()
+        let caption = try #require(reader.heldItemCaptions[LampExactID("study")])
+        if sameHolder {
+            #expect(status.contains("made editable: Study (2 items stay in My Writing)"))
+            #expect(caption.text == "2 items stay in My Writing")
+        } else {
+            #expect(status.contains("made editable: Study (2 items stay in other modules)"))
+            #expect(caption.text == "2 items stay elsewhere")
+        }
+        let sunset = sameHolder ? "Sunset stays in My Writing" : "Sunset stays in Daily"
+        #expect(caption.details.sorted() == ["Sunrise stays in My Writing", sunset])
     }
 
     private func sendHeldWriting(to h: SyncHarness) async throws {
