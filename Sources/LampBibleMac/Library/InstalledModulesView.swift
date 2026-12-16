@@ -424,6 +424,15 @@ struct InstalledModulesView: View {
                         .foregroundStyle(Color.lampSecondaryText)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                    if case .editable(let module) = item,
+                       let captions = model.heldItemCaptions[LampExactID(module.id)], let first = captions.first {
+                        Text(captions.count == 1 ? first : "\(captions.count) items stay elsewhere")
+                            .font(.caption)
+                            .foregroundStyle(Color.lampSecondaryText)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(captions.joined(separator: "\n"))
+                    }
                 }
                 Spacer(minLength: 8)
                 Button("Export \(choice.name)…", systemImage: "square.and.arrow.up") {

@@ -149,6 +149,7 @@ final class LibraryWritings {
 final class LibraryModel: ObservableObject {
     @Published private(set) var modules: [LampInstalledModule] = []
     @Published private(set) var editableModules: [LampEditableModule] = []
+    @Published private(set) var heldItemCaptions: [LampExactID: [String]] = [:]
     /// Each installed commentary's file as it stood when the library was
     /// last read, by id: what tells a commentary installed again over the
     /// same id from the one before, which `modules` may not. Published only
@@ -2722,6 +2723,12 @@ final class LibraryModel: ObservableObject {
             if editable != editableModules {
                 recentModuleSearches.removeAll()
                 editableModules = editable
+            }
+            if let held = try? await library.itemsHeldElsewhere() {
+                let captions = Dictionary(grouping: held) { LampExactID($0.moduleID) }.mapValues { items in
+                    items.map { "\($0.holder.title) stays in \($0.holder.moduleName)" }
+                }
+                if captions != heldItemCaptions { heldItemCaptions = captions }
             }
             let shown = Self.installedShown(installed, heldEditable: editable.map(\.id))
             if shown != modules {

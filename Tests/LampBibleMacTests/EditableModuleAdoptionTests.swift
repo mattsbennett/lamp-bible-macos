@@ -69,9 +69,41 @@ extension LibrarySyncControllerPassTests {
     }
 
     @Test func refusalWordingKeepsInternalDetailsOutOfTheReport() {
-        #expect(LibrarySyncController.wording(.itemsHeldElsewhere(["a", "b"])) == "2 items held by another module")
         #expect(LibrarySyncController.wording(.idRefused) == "its identifier is already in use")
         #expect(LibrarySyncController.wording(.unreadable("details")) == "couldn't be read")
+    }
+
+    private func installStudyWithHeldWriting(in h: SyncHarness) async throws {
+        _ = try await h.library.savePersonalDevotional(LampDevotional(
+            id: "morning", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+            title: "Sunrise", content: "Already here"))
+        let entry = LampDevotional(id: "morning", moduleID: "study", moduleName: "Study",
+                                   title: "Dawn", content: "Incoming")
+        let file = h.root.appendingPathComponent("study.lamp")
+        try LampPersonalWritingFile.archive([entry], moduleID: "study", name: "Study").write(to: file)
+        _ = try await h.library.install(from: file)
+    }
+
+    @Test func heldWritingCaptionSurvivesRelaunch() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await installStudyWithHeldWriting(in: h)
+        try #require(await h.controller.sync(library: h.library))
+        #expect(h.controller.statusMessage?.contains("made editable: Study (1 item stays in My Writing)") == true)
+        let reader = model(h)
+        await reader.refreshNow()
+        #expect(reader.editableModules.map(\.id) == ["study"])
+        let expected = [LampExactID("study"): ["Sunrise stays in My Writing"]]
+        #expect(reader.heldItemCaptions == expected)
+
+        h.controller.dismissMadeEditable()
+        let controller = LibrarySyncController(defaults: h.defaults, passwords: h.passwords.seam)
+        let reopened = LibraryModel(library: LampLibrary(rootURL: h.root), defaults: h.defaults,
+                                    agentApplicationSupportURL: nil)
+        reopened.installController = controller
+        await reopened.refreshNow()
+        #expect(reopened.editableModules.map(\.id) == ["study"])
+        #expect(reopened.heldItemCaptions == expected)
     }
 
     private func sendHeldWriting(to h: SyncHarness) async throws {
@@ -316,33 +348,6 @@ extension LibrarySyncControllerPassTests {
         #expect(reopened.madeEditable(in: modules).isEmpty)
         #expect(defaults.object(forKey: key) == nil)
     }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_ADOPTION_TIMING"] != nil))
-    func timeRefusedWritingModule() async throws {
-        let h = try SyncHarness()
-        defer { h.tearDown() }
-        let writings = (1...200).map {
-            LampDevotional(id: "entry-\($0)", moduleID: "daily", moduleName: "Daily",
-                           title: "Reading \($0)", content: "A short reflection for day \($0).")
-        }
-        let file = h.root.appendingPathComponent("daily.lamp")
-        try LampPersonalWritingFile.archive(writings, moduleID: "daily", name: "Daily").write(to: file)
-        _ = try await h.library.install(from: file)
-        _ = try await h.library.savePersonalDevotional(LampDevotional(
-            id: "entry-200", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
-            title: "Held", content: "Already here"))
-        try #require(try await h.library.devotionals(moduleIDs: ["daily"]).count == 200)
-        var samples: [Double] = []
-        for attempt in 1...31 {
-            let start = ContinuousClock.now
-            let result = try await h.library.makeInstalledModulesEditable()
-            let duration = start.duration(to: .now).components
-            try #require(result.map(\.verdict) == [.leftInstalled(.itemsHeldElsewhere(["entry-200"]))])
-            if attempt > 20 { samples.append(Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15) }
-        }
-        #expect(try await h.library.editableModules().isEmpty)
-        print("C9 200 writings, median ms \(samples.sorted()[5]), samples \(samples)")
-    }
 }
 
 extension LibrarySyncControllerPassTests {
@@ -356,12 +361,14 @@ extension LibrarySyncControllerPassTests {
         let capture = EditableModuleListsTests()
         for (label, names) in [
             ("one", ["John"]),
+            ("held", []),
             ("four", ["John", "Sunday School", "Psalms", "Romans"]),
             ("long", [String(repeating: "Notes from our winter study of the Gospel according to John ", count: 3)])
         ] {
             let h = try SyncHarness()
             defer { h.tearDown() }
             try await sendHeldWriting(to: h)
+            if label == "held" { try await installStudyWithHeldWriting(in: h) }
             for (index, name) in names.enumerated() {
                 _ = try await h.library.install(from: notesFile(h, id: "study-\(index)", name: name))
             }
@@ -378,10 +385,10 @@ extension LibrarySyncControllerPassTests {
                     .environmentObject(h.controller!).defaultAppStorage(h.defaults)
                 try await capture.capture(shelf, size: CGSize(width: 1050, height: 1150), dark: dark,
                                           to: out.appendingPathComponent("adoption-\(label)-\(appearance).png"))
-                if label == "one" {
+                if label == "one" || label == "held" {
                     try await capture.capture(SyncStatusLine(status: status).padding(),
                                               size: CGSize(width: 460, height: 200), dark: dark,
-                                              to: out.appendingPathComponent("sync-status-\(appearance).png"))
+                                              to: out.appendingPathComponent("sync-status-\(label == "held" ? "held-" : "")\(appearance).png"))
                 }
             }
         }

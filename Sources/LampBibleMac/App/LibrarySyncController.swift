@@ -126,13 +126,12 @@ final class LibrarySyncController: ObservableObject {
         switch reason {
         case .readOnly: "the file is marked read-only"
         case .repeatedVerse: "two notes on one verse"
-        case .itemsHeldElsewhere(let ids): "\(ids.count) \(ids.count == 1 ? "item" : "items") held by another module"
         case .idRefused: "its identifier is already in use"
         case .unreadable: "couldn't be read"
         }
     }
 
-    // A pass returns IDs alone, and can throw after committing a conversion.
+    // A pass omits module names, and can throw after committing a conversion.
     // Keep the names and distinguish a new conversion from retrying cleanup
     // of an already editable module whose installed file was left behind.
     private struct AdoptionSnapshot {
@@ -159,20 +158,35 @@ final class LibrarySyncController: ObservableObject {
     }
 
     private func recordAdoption(
-        _ adoption: [(id: String, kind: LampModuleKind, verdict: LampLibrary.EditableModuleAdoption)],
+        _ adoption: [(
+            id: String, kind: LampModuleKind, verdict: LampLibrary.EditableModuleAdoption,
+            skipped: [LampItemHeldElsewhere]
+        )],
         before: AdoptionSnapshot
     ) -> [String] {
         if adoptionError != nil { adoptionError = nil }
         var ids: [String] = []
+        var names: [String] = []
         var reasons: [LampExactID: String] = [:]
         var left: [String] = []
         for item in adoption {
             let id = LampExactID(item.id)
             let name = before.names[id] ?? item.id
-            switch item.verdict {
-            case .adopted, .adoptedInstallPending:
-                if !before.held.contains(id) { ids.append(item.id) }
-            case .leftInstalled(let reason):
+            if item.verdict.madeEditable {
+                guard !before.held.contains(id) else { continue }
+                ids.append(item.id)
+                if let first = item.skipped.first {
+                    let count = item.skipped.count
+                    let sameHolder = item.skipped.allSatisfy {
+                        LampExactID.same($0.holder.moduleID, first.holder.moduleID)
+                    }
+                    let whereHeld = sameHolder ? first.holder.moduleName : "other modules"
+                    let what = count == 1 ? "1 item stays" : "\(count) items stay"
+                    names.append("\(name) (\(what) in \(whereHeld))")
+                } else {
+                    names.append(name)
+                }
+            } else if case .leftInstalled(let reason) = item.verdict {
                 let text = Self.wording(reason)
                 reasons[id] = text
                 if reason != .readOnly { left.append("\(name) (\(text))") }
@@ -180,7 +194,6 @@ final class LibrarySyncController: ObservableObject {
         }
         if modulesLeftReadOnly != reasons { modulesLeftReadOnly = reasons }
         rememberAdoption(ids)
-        let names = ids.map { before.names[LampExactID($0)] ?? $0 }
         var parts: [String] = []
         if !names.isEmpty { parts.append("made editable: " + names.joined(separator: ", ")) }
         if !left.isEmpty { parts.append("left read-only: " + left.joined(separator: ", ")) }
@@ -246,7 +259,7 @@ final class LibrarySyncController: ObservableObject {
         let changes = libraryChanges
         do {
             let candidates = try await library.makeInstalledModulesEditable()
-            _ = recordAdoption(candidates.map { ($0.module.id, $0.module.kind, $0.verdict) }, before: before)
+            _ = recordAdoption(candidates.map { ($0.module.id, $0.module.kind, $0.verdict, $0.skipped) }, before: before)
         } catch {
             await recoverAdoption(before, library: library)
             adoptionError = "Couldn’t make installed modules editable. \(error.localizedDescription)"
