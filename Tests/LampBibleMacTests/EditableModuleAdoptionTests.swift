@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import LampBibleMacSupport
-@testable import LampCore
+@_spi(Testing) @testable import LampCore
 import LampModuleKit
 import SwiftUI
 import Testing
@@ -146,7 +146,7 @@ extension LibrarySyncControllerPassTests {
         defer { h.tearDown() }
         _ = try await h.library.install(from: notesFile(h))
         let reference = 1_001_001
-        _ = try await h.library.saveVerseNote(LampVerseNote(
+        _ = try await h.library.plantVerseNote(LampVerseNote(
             id: "study:1001001", moduleID: LampPersonalModule.notes.id,
             reference: reference, title: "Beginning", content: "Mine"))
         let result = try await h.library.makeInstalledModulesEditable()
