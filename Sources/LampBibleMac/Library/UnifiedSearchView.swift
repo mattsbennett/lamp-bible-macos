@@ -52,9 +52,6 @@ struct UnifiedSearchView: View {
     @State private var typing: Typing?
     /// The themes highlights are found by, read when the Highlights scope is.
     @State private var markThemes: [LampHighlightTheme] = []
-    /// My highlight sets, whose highlights can be removed from here; an
-    /// installed module's are not mine to remove.
-    @State private var personalHighlightSetIDs: Set<String> = []
     /// Every colour my highlights are made in, for colours no theme names.
     @State private var usedHighlightColors: Set<String> = []
 
@@ -618,8 +615,6 @@ struct UnifiedSearchView: View {
         // Read again with every search: a set or a colour can be made in
         // another window while this one stays open.
         .task(id: model.moduleSearchResults) {
-            let sets = Set(((try? await model.library.highlightSets()) ?? []).map(\.id))
-            if sets != personalHighlightSetIDs { personalHighlightSetIDs = sets }
             guard listsHighlights else { return }
             let loaded = await model.highlightThemesForSearch()
             if loaded != markThemes { markThemes = loaded }
@@ -1481,13 +1476,11 @@ struct UnifiedSearchView: View {
                 .controlSize(.small)
             }
             // A highlight found can be taken off here, without going to it.
-            if result.kind == .highlights, personalHighlightSetIDs.contains(result.moduleID),
-               let reference = result.startReference,
-               let id = result.id.split(separator: ":").last.flatMap({ Int64($0) }) {
+            if let highlight = result.personalHighlight {
                 Button("Remove Highlight", systemImage: "eraser") {
                     Task {
                         do {
-                            try await model.deleteVerseHighlight(id: id, reference: reference)
+                            try await model.deleteVerseHighlight(highlight)
                             runSearch()
                         } catch {
                             model.errorMessage = error.localizedDescription

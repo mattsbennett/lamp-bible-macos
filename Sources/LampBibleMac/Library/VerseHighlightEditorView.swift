@@ -90,7 +90,8 @@ struct VerseHighlightEditorView: View {
     }
 
     private func setName(_ setID: String) -> String {
-        setID == defaultSetID ? "My Highlights" : (sets.first { $0.id == setID }?.name ?? "")
+        if LampExactID.same(setID, defaultSetID) { return "My Highlights" }
+        return sets.first { LampExactID.same($0.id, setID) }?.name ?? ""
     }
 
     private func readerColor(_ hex: String?) -> NSColor? {
@@ -111,7 +112,7 @@ struct VerseHighlightEditorView: View {
         Task {
             defer { isWorking = false }
             do {
-                try await model.deleteVerseHighlight(id: highlight.id, reference: verse.id)
+                try await model.deleteVerseHighlight(highlight)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -159,7 +160,7 @@ struct VerseHighlightEditorView: View {
                     HStack {
                         Picker("Highlight Set", selection: $selectedSetID) {
                             Text("My Highlights").tag(defaultSetID)
-                            ForEach(sets.filter { $0.id != defaultSetID }) { set in
+                            ForEach(sets.filter { !LampExactID.same($0.id, defaultSetID) }) { set in
                                 Text(set.name).tag(set.id)
                             }
                         }
@@ -171,7 +172,7 @@ struct VerseHighlightEditorView: View {
                         // The default set is where an ordinary highlight goes,
                         // so deleting it would only mean the next highlight
                         // made it again, empty.
-                        .disabled(selectedSetID == defaultSetID)
+                        .disabled(LampExactID.same(selectedSetID, defaultSetID))
                     }
                 }
                 if !themes.isEmpty {
@@ -316,7 +317,7 @@ struct VerseHighlightEditorView: View {
             let selection = Self.selectionAfterRefresh(
                 selectedSetID, available: sets.map(\.id), defaultID: defaultSetID
             )
-            if selection != selectedSetID {
+            if !LampExactID.same(selection, selectedSetID) {
                 // A confirmation for the old set must never delete the one now chosen.
                 showingDeleteSet = false
                 selectedSetID = selection
@@ -333,12 +334,13 @@ struct VerseHighlightEditorView: View {
     }
 
     private func saveTheme() {
-        guard !selectedSetID.isEmpty else { return }
+        let setID = selectedSetID
+        guard !setID.isEmpty else { return }
         isWorking = true
         Task {
             do {
                 _ = try await model.library.saveHighlightTheme(LampHighlightTheme(
-                    setID: selectedSetID,
+                    setID: setID,
                     color: color,
                     style: style,
                     name: themeName,
@@ -379,7 +381,9 @@ struct VerseHighlightEditorView: View {
     }
 
     private func save() {
-        guard let range = selectedCharacterRange else { return }
+        guard let range = selectedCharacterRange, let translationID = model.selectedTranslationID else { return }
+        // A refresh can reset the picker while this save waits to run.
+        let setID = selectedSetID.isEmpty ? defaultSetID : selectedSetID
         isWorking = true
         Task {
             do {
@@ -389,7 +393,8 @@ struct VerseHighlightEditorView: View {
                     endOffset: range.endOffset,
                     style: style,
                     color: color,
-                    setID: selectedSetID.isEmpty ? defaultSetID : selectedSetID
+                    setID: setID,
+                    translationID: translationID
                 )
                 dismiss()
             } catch {

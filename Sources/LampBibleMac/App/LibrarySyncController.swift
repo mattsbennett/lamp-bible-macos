@@ -2035,6 +2035,7 @@ extension LibrarySyncController {
         let fileManager = self.fileManager
         let deviceName = await Self.deviceNameForPass()
         let before = await AdoptionSnapshot(library)
+        let foldsBefore = await library.highlightSetFoldCount
         let pass = LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
             workspace: workspace, defaults: defaults,
@@ -2062,7 +2063,8 @@ extension LibrarySyncController {
             result = try await pass.run()
         } catch {
             await recoverAdoption(before, library: library)
-            // Like adoption, a rescue can commit before a later transfer fails.
+            // Folds and rescues can commit before a later transfer fails.
+            if await library.highlightSetFoldCount != foldsBefore { libraryChanges &+= 1 }
             await readRescueNotices(library: library)
             throw error
         }

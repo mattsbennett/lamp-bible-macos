@@ -324,13 +324,9 @@ struct TranslationReaderView: View, Equatable {
                 )
             },
             restyle: { old, color, style in
-                try await model.deleteVerseHighlight(id: old.id, reference: old.reference)
-                try await model.saveVerseHighlight(
-                    reference: old.reference, startOffset: old.startOffset, endOffset: old.endOffset,
-                    style: style, color: color, setID: old.setID, translationID: old.translationID
-                )
+                try await model.restyleVerseHighlight(old, color: color, style: style)
             },
-            delete: { try await model.deleteVerseHighlight(id: $0.id, reference: $0.reference) },
+            delete: { try await model.deleteVerseHighlight($0) },
             openNote: { reference, quote in
                 composeNote(on: reference, quoting: quote)
             },

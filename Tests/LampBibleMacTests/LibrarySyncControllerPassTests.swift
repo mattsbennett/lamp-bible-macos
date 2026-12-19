@@ -337,6 +337,66 @@ struct LibrarySyncControllerPassTests {
         #expect(parts.contains("merged 1 duplicate highlight set"))
     }
 
+    private func duplicatedMark(_ library: LampLibrary) async throws -> LampVerseHighlight {
+        try await library.saveHighlightSet(.init(id: "phone", name: "My KJV Highlights", translationID: "KJVs"))
+        try await library.recordHighlightSetModuleID("kjv-highlights", forSet: "phone")
+        try await library.saveVerseHighlight(
+            translationID: "KJVs", reference: 43_001_001, startOffset: 0, endOffset: 4, color: "123456"
+        )
+        return try await library.saveVerseHighlight(
+            translationID: "KJVs", reference: 43_001_001, startOffset: 0, endOffset: 4, color: "123456", setID: "phone"
+        )
+    }
+
+    @Test func theReaderEditsAMarkWhoseRowTheFoldDropped() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        model.adoptActiveReader(translationID: "KJV", book: 43, chapter: 1, verse: 1, books: [], contents: .empty)
+        let translation = try ModuleMediaFixture.translation(id: "KJV", in: h.root)
+        _ = try await h.library.install(from: translation)
+        let old = try await duplicatedMark(h.library)
+        for id in ["personal-highlights:KJVs", "phone"] {
+            try await h.library.saveVerseHighlight(
+                translationID: "KJV", reference: old.reference, startOffset: 7, endOffset: 10, setID: id
+            )
+        }
+        let results = try await h.library.searchModules(
+            query: "", kinds: [.highlights], moduleIDs: ["phone"], listsHighlights: true
+        )
+        let found = try #require(results.compactMap(\.personalHighlight).first { $0.startOffset == 7 })
+        #expect(await h.controller.sync(library: h.library))
+        let joined = try #require(try await h.library.verseHighlights().first)
+        #expect(joined.id != old.id)
+        try await model.deleteVerseHighlight(found)
+        #expect(try await h.library.verseHighlights().map(\.startOffset) == [0])
+        try await model.restyleVerseHighlight(old, color: "ABCDEF", style: .highlight)
+        let marks = try await h.library.verseHighlights()
+        #expect(marks.map(\.color) == ["ABCDEF"])
+        #expect(marks.map(\.setID) == ["personal-highlights:KJVs"])
+        #expect(model.personalHighlights(for: old.reference) == marks)
+    }
+
+    @Test func aFoldRefreshesTheReaderEvenWhenTheBundleWriteFails() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        // Claim the server first so the failing write follows the gather.
+        #expect(await h.controller.sync(library: h.library))
+        _ = try await duplicatedMark(h.library)
+        let before = h.controller.libraryChanges
+        struct Down: Error {}
+        let writes = Counter()
+        h.server.onRequest { request in
+            if request.method == .put, request.path == LampSyncFolderLayout.bundlePath,
+               writes.next() == 1 { throw Down() }
+        }
+        #expect(await !h.controller.sync(library: h.library))
+        #expect(try await h.library.highlightSets().map(\.id) == ["personal-highlights:KJVs"])
+        #expect(h.controller.libraryChanges > before)
+        #expect(await h.controller.sync(library: h.library))
+        #expect(try await h.library.verseHighlights().map(\.color) == ["123456"])
+    }
+
     /// A whole pass runs against the fake, and the next finds nothing to
     /// write: what every other test here stands on.
     @Test func anEmptyLibrarySyncsAndASecondPassWritesNothing() async throws {

@@ -1636,8 +1636,8 @@ final class LibraryModel: ObservableObject {
         // on the page and the command looked as though it had done nothing.
         // A module's highlights are not this reader's and are left alone.
         guard let color else {
-            for id in Set((highlightsByReference[reference] ?? []).map(\.setID)) {
-                try await library.deleteVerseHighlights(setID: id, reference: reference)
+            for id in Set((highlightsByReference[reference] ?? []).map { LampExactID($0.setID) }) {
+                try await library.deleteVerseHighlights(setID: id.string, reference: reference)
             }
             guard selectedTranslationID == translationID else { return }
             highlightsByReference.removeValue(forKey: reference)
@@ -1648,17 +1648,14 @@ final class LibraryModel: ObservableObject {
             setID: setID,
             reference: reference
         )
-        let retainedHighlights = (highlightsByReference[reference] ?? [])
-            .filter { $0.setID != setID }
-        let highlight = try await library.saveVerseHighlight(
+        try await library.saveVerseHighlight(
             translationID: translationID,
             reference: reference,
             startOffset: 0,
             endOffset: textLength,
             color: color
         )
-        guard selectedTranslationID == translationID else { return }
-        highlightsByReference[reference] = retainedHighlights + [highlight]
+        try await reloadHighlights(reference, translationID: translationID)
     }
 
     func saveVerseHighlight(
@@ -1686,6 +1683,11 @@ final class LibraryModel: ObservableObject {
         // may be named by its new one.
         guard let selected = selectedTranslationID,
               LampTranslationID.sameTranslation(selected, translationID) else { return }
+        if !LampExactID.same(highlight.setID, setID) {
+            // The fold may have moved or joined other rows still on screen.
+            try await reloadHighlights(reference, translationID: translationID)
+            return
+        }
         highlightsByReference[reference, default: []].append(highlight)
         highlightsByReference[reference]?.sort {
             ($0.startOffset, $0.endOffset, $0.id) < ($1.startOffset, $1.endOffset, $1.id)
@@ -1699,10 +1701,10 @@ final class LibraryModel: ObservableObject {
     /// it with nothing in it.
     func deleteHighlightSet(id: String) async throws {
         let original = LampTranslationID.original(selectedTranslationID ?? "")
-        guard id != "personal-highlights:\(original)" else { return }
+        guard !LampExactID.same(id, "personal-highlights:\(original)") else { return }
         try await library.deleteHighlightSet(id: id)
         for (reference, highlights) in highlightsByReference {
-            let kept = highlights.filter { $0.setID != id }
+            let kept = highlights.filter { !LampExactID.same($0.setID, id) }
             if kept.isEmpty {
                 highlightsByReference.removeValue(forKey: reference)
             } else {
@@ -1711,12 +1713,28 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func deleteVerseHighlight(id: Int64, reference: Int) async throws {
-        try await library.deleteVerseHighlight(id: id)
-        highlightsByReference[reference]?.removeAll { $0.id == id }
-        if highlightsByReference[reference]?.isEmpty == true {
-            highlightsByReference.removeValue(forKey: reference)
-        }
+    // A fold can keep the survivor's identical row. Address the mark by
+    // key and reread the verse because a move can also join an existing mark.
+    func restyleVerseHighlight(
+        _ old: LampVerseHighlight, color: String, style: LampHighlightStyle
+    ) async throws {
+        try await library.moveVerseHighlight(from: old.key, to: .init(
+            setID: old.setID, reference: old.reference, startOffset: old.startOffset,
+            endOffset: old.endOffset, style: style, color: color
+        ))
+        try await reloadHighlights(old.reference, translationID: old.translationID)
+    }
+
+    func deleteVerseHighlight(_ highlight: LampVerseHighlight) async throws {
+        try await library.deleteVerseHighlight(key: highlight.key)
+        try await reloadHighlights(highlight.reference, translationID: highlight.translationID)
+    }
+
+    private func reloadHighlights(_ reference: Int, translationID: String) async throws {
+        let marks = try await library.verseHighlights(translationID: translationID, reference: reference)
+        guard let selectedTranslationID,
+              LampTranslationID.sameTranslation(selectedTranslationID, translationID) else { return }
+        highlightsByReference[reference] = marks.isEmpty ? nil : marks
     }
 
     func openReading(_ reading: LampPlanReading) {
