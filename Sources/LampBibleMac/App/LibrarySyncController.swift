@@ -39,9 +39,15 @@ final class LibrarySyncController: ObservableObject {
     /// What core's editable-install checks ask a pass for.
     private(set) var tookInLastPass: [String] = []
     @Published private(set) var errorMessage: String?
-    /// Writings two devices changed at the same moment, waiting for someone to
-    /// say which version they meant. Sync keeps this Mac's copy until then.
-    @Published private(set) var conflicts: [LampSyncConflict] = []
+    /// Each button keeps the exact copies behind its previews, even during a refresh.
+    struct Conflict: Identifiable {
+        let preview: LampSyncConflict
+        let copies: LampSyncConflictCopies
+        var id: LampExactID { LampExactID(preview.id) }
+    }
+
+    @Published private(set) var conflicts: [Conflict] = []
+    private static let staleConflict = "The copies changed, so your choice wasn’t applied."
     /// Set when the server still holds an archive: this library can move to
     /// the per-file layout, or — if only another device ever synced here —
     /// be joined. Offered rather than done, because a Mac that joins
@@ -1641,19 +1647,43 @@ final class LibrarySyncController: ObservableObject {
     /// underneath the settings pane whenever a run brings a new disagreement
     /// home or the writing behind an old one is deleted.
     func refreshConflicts(library: LampLibrary) async {
-        conflicts = (try? await library.pendingSyncConflicts()) ?? []
+        do {
+            conflicts = try await library.pendingSyncConflictPairs().map {
+                Conflict(preview: $0.conflict, copies: $0.copies)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     /// Keep one version. The kept copy is dated later than both, so the next
     /// run publishes it and the other device stops offering its own.
     func resolve(
-        _ conflict: LampSyncConflict,
+        _ conflict: Conflict,
         keeping side: LampSyncConflict.Side,
         library: LampLibrary
     ) async {
         do {
-            _ = try await library.resolveSyncConflict(id: conflict.id, keeping: side)
-            errorMessage = nil
+            let id = conflict.preview.id
+            let applied: Bool
+            switch conflict.copies {
+            case .devotional:
+                applied = try await library.resolveWritingConflict(
+                    id: id, matching: conflict.copies, keeping: side
+                ) != nil
+            case .note(let here, let there):
+                let note = side == .thisDevice ? here : there
+                let edit = LampLibrary.VerseNoteEdit(
+                    title: note.title, content: note.content, verseReferences: note.verseReferences,
+                    footnotes: note.footnotes, mediaJSON: note.mediaJSON
+                )
+                if edit.isEmpty {
+                    applied = try await library.resolveNoteConflictByDeleting(id: id, matching: conflict.copies)
+                } else {
+                    applied = try await library.resolveNoteConflict(id: id, matching: conflict.copies, saving: edit) != nil
+                }
+            }
+            errorMessage = applied ? nil : Self.staleConflict
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1661,9 +1691,10 @@ final class LibrarySyncController: ObservableObject {
     }
 
     /// Stop asking, and leave this Mac's copy as it is.
-    func dismiss(_ conflict: LampSyncConflict, library: LampLibrary) async {
+    func dismiss(_ conflict: Conflict, library: LampLibrary) async {
         do {
-            try await library.discardSyncConflict(id: conflict.id)
+            let applied = try await library.discardSyncConflict(id: conflict.preview.id, matching: conflict.copies)
+            errorMessage = applied ? nil : Self.staleConflict
         } catch {
             errorMessage = error.localizedDescription
         }

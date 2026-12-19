@@ -438,6 +438,76 @@ struct LibrarySyncControllerPassTests {
         #expect(model.personalHighlights(for: reference, in: "ESV").isEmpty)
     }
 
+    @Test(arguments: [LampSyncConflict.Kind.devotional, .note], [false, true])
+    func aClickAfterAPassReplacesTheOtherCopyReloadsWithoutWriting(
+        kind: LampSyncConflict.Kind, dismiss: Bool
+    ) async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let peer = try SyncHarness(server: mac.server)
+        defer { peer.tearDown() }
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        func save(_ library: LampLibrary, _ text: String) async throws {
+            switch kind {
+            case .devotional:
+                try await library.savePersonalDevotional(LampDevotional(
+                    id: "shared", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+                    title: "Shared", content: text, created: date, lastModified: date
+                ), preserveLastModified: true)
+            case .note:
+                try await library.saveVerseNote(LampVerseNote(
+                    id: "personal-notes:43003016", reference: 43_003_016, content: text, lastModified: date
+                ), preserveLastModified: true)
+            }
+        }
+        try await save(mac.library, "Here")
+        try await save(peer.library, "Shown")
+        let file = mac.root.appendingPathComponent("shown.lamp")
+        try await peer.library.exportPersonalModule(kind == .note ? .notes : .writing, format: .lamp, to: file)
+        _ = try await mac.library.setAsideSyncConflicts(from: file)
+        await mac.controller.refreshConflicts(library: mac.library)
+        let shown = try #require(mac.controller.conflicts.first)
+        try #require(shown.preview.otherDevicePreview == "Shown")
+        try await save(peer.library, "Replacement")
+        _ = await peer.controller.sync(library: peer.library)
+        // Run the pass through another controller so only the click can
+        // refresh the list that still shows the first incoming copy.
+        let server = mac.server
+        let pass = LibrarySyncController(
+            defaults: mac.defaults, passwords: mac.passwords.seam,
+            makeWebDAVStore: { server.store(at: $0, credentials: $1) }
+        )
+        _ = await pass.sync(library: mac.library)
+        try #require(mac.controller.conflicts.first?.copies == shown.copies)
+        let latest = try #require(try await mac.library.pendingSyncConflictPairs().first)
+        try #require(latest.conflict.otherDevicePreview == "Replacement")
+        let ledger = try await mac.library.personalDeletionLedger()
+        if dismiss {
+            await mac.controller.dismiss(shown, library: mac.library)
+        } else {
+            await mac.controller.resolve(shown, keeping: .otherDevice, library: mac.library)
+        }
+        #expect(mac.controller.errorMessage == "The copies changed, so your choice wasn’t applied.")
+        #expect(mac.controller.conflicts.first?.copies == latest.copies)
+        #expect(try await mac.library.syncConflictCopies(id: shown.preview.id) == latest.copies)
+        #expect(try await mac.library.personalDeletionLedger() == ledger)
+        let refreshed = try #require(mac.controller.conflicts.first)
+        if dismiss {
+            await mac.controller.dismiss(refreshed, library: mac.library)
+        } else {
+            await mac.controller.resolve(refreshed, keeping: .otherDevice, library: mac.library)
+        }
+        #expect(mac.controller.conflicts.isEmpty)
+        #expect(mac.controller.errorMessage == nil)
+        let expected = dismiss ? "Here" : "Replacement"
+        switch kind {
+        case .devotional:
+            #expect(try await mac.library.heldWriting(id: "shared")?.content == expected)
+        case .note:
+            #expect(try await mac.library.verseNotes(reference: 43_003_016).first?.content == expected)
+        }
+    }
+
     /// A whole pass runs against the fake, and the next finds nothing to
     /// write: what every other test here stands on.
     @Test func anEmptyLibrarySyncsAndASecondPassWritesNothing() async throws {

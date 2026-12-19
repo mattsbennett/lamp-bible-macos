@@ -1454,11 +1454,11 @@ private struct ReaderSettingsView: View {
 
                     if !syncController.conflicts.isEmpty {
                         Section("Needs Your Decision") {
-                            Text(SyncConflictSummary.text(for: syncController.conflicts))
+                            Text(SyncConflictSummary.text(for: syncController.conflicts.map(\.preview)))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             ForEach(syncController.conflicts) { conflict in
-                                SyncConflictRow(conflict: conflict) { side in
+                                SyncConflictRow(conflict: conflict.preview) { side in
                                     Task {
                                         await syncController.resolve(
                                             conflict, keeping: side, library: model.library
