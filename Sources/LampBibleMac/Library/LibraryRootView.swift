@@ -47,6 +47,10 @@ private extension LampDeepLinkSection {
         case .quizzes: "Quizzes"
         case .search: "Search"
         case .modules: "Modules"
+        case .decks: "Presentations"
+        // The sidebar has no Dictionaries & Lexicons section, so a link to
+        // it opens the Reader.
+        case .dictionaries: "Reader"
         }
     }
 }
