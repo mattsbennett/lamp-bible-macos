@@ -438,6 +438,36 @@ struct LibrarySyncControllerPassTests {
         #expect(model.personalHighlights(for: reference, in: "ESV").isEmpty)
     }
 
+    @Test func failedConflictRefreshKeepsTheListAndThePassError() async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let writing = LampDevotional(
+            id: "shared", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+            title: "Shared", content: "Here", created: date, lastModified: date
+        )
+        try await mac.library.savePersonalDevotional(writing, preserveLastModified: true)
+        let file = mac.root.appendingPathComponent("shown.lamp")
+        try LampPersonalWritingFile.archive([writing.withContent("There")]).write(to: file)
+        _ = try await mac.library.setAsideSyncConflicts(from: file)
+        await mac.controller.refreshConflicts(library: mac.library)
+        let shown = try #require(mac.controller.conflicts.first)
+
+        // A directory in place of the database makes every refresh fail.
+        let broken = LampLibrary(rootURL: mac.root.appendingPathComponent("broken"))
+        try FileManager.default.createDirectory(
+            at: broken.rootURL.appendingPathComponent("UserData.sqlite"), withIntermediateDirectories: true
+        )
+        await mac.controller.refreshConflicts(library: broken)
+        #expect(mac.controller.errorMessage != nil)
+        #expect(mac.controller.conflicts.map(\.copies) == [shown.copies])
+
+        mac.passwords.unreadable = true
+        #expect(await mac.controller.sync(library: broken) == false)
+        #expect(mac.controller.errorMessage == LampSyncErrorText.sentence(for: KeychainLocked()))
+        #expect(mac.controller.conflicts.map(\.copies) == [shown.copies])
+    }
+
     @Test(arguments: [LampSyncConflict.Kind.devotional, .note], [false, true])
     func aClickAfterAPassReplacesTheOtherCopyReloadsWithoutWriting(
         kind: LampSyncConflict.Kind, dismiss: Bool

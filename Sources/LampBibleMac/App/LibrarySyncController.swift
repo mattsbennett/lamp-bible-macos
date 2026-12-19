@@ -1652,7 +1652,7 @@ final class LibrarySyncController: ObservableObject {
                 Conflict(preview: $0.conflict, copies: $0.copies)
             }
         } catch {
-            errorMessage = error.localizedDescription
+            if errorMessage == nil { errorMessage = error.localizedDescription }
         }
     }
 
