@@ -1303,7 +1303,7 @@ final class LibrarySyncController: ObservableObject {
         return plans != current
     }
 
-    private var libraryChanges: UInt64 = 0
+    private(set) var libraryChanges: UInt64 = 0
 
     /// The bundle's revision when this Mac last looked, or nil when it has
     /// not looked since its own write.
@@ -2118,7 +2118,15 @@ extension LibrarySyncController {
         var parts = ["Synced \(Date().formatted(date: .abbreviated, time: .shortened))"]
         let down = result.broughtDown
         tookInLastPass = down
-        if !down.isEmpty || !outcome.deletedLocally.isEmpty { libraryChanges &+= 1 }
+        let folds = result.foldedHighlightSets
+        if !down.isEmpty || !outcome.deletedLocally.isEmpty || !folds.isEmpty {
+            // A fold brings nothing down, but it retires a set ID the
+            // reader holds and needs to remove a mark.
+            libraryChanges &+= 1
+        }
+        if !folds.isEmpty {
+            parts.append("merged \(folds.count) duplicate highlight \(folds.count == 1 ? "set" : "sets")")
+        }
         parts += recordAdoption(result.adoption, before: before)
         if !skippedItems.isEmpty {
             let titles = skippedItems.map { $0.title.isEmpty ? "Untitled" : $0.title }

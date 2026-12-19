@@ -247,7 +247,10 @@ struct VerseHighlightEditorView: View {
         }
         .padding(24)
         .frame(minWidth: 680, minHeight: 500)
-        .task { await loadSets() }
+        // Read again after a pass, which can fold the chosen set away. The
+        // model says so: a reader tab's own host is not given the sync
+        // controller.
+        .task(id: model.highlightSets) { await loadSets() }
         .onChange(of: selectedSetID) { _, _ in Task { await loadThemes() } }
         .confirmationDialog(
             "Delete this highlight set?",
@@ -298,11 +301,26 @@ struct VerseHighlightEditorView: View {
         }
     }
 
+    static func selectionAfterRefresh(
+        _ selected: String, available: [String], defaultID: String
+    ) -> String {
+        available.contains(where: { LampExactID.same($0, selected) }) ? selected : defaultID
+    }
+
     private func loadSets() async {
         guard let translationID = model.selectedTranslationID else { return }
         do {
-            sets = try await model.library.highlightSets(translationID: translationID)
-            if selectedSetID.isEmpty { selectedSetID = defaultSetID }
+            let refreshed = try await model.library.highlightSets(translationID: translationID)
+            guard !Task.isCancelled else { return }
+            sets = refreshed
+            let selection = Self.selectionAfterRefresh(
+                selectedSetID, available: sets.map(\.id), defaultID: defaultSetID
+            )
+            if selection != selectedSetID {
+                // A confirmation for the old set must never delete the one now chosen.
+                showingDeleteSet = false
+                selectedSetID = selection
+            }
             await loadThemes()
         } catch {
             errorMessage = error.localizedDescription

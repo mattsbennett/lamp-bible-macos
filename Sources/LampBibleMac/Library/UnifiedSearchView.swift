@@ -360,8 +360,8 @@ struct UnifiedSearchView: View {
         }
         if kind == nil || kind == .highlights {
             values += translations.map {
-                .init(id: "personal-highlights:\($0.id)", name: "My \($0.abbreviation ?? $0.name) Highlights",
-                      kind: .highlights)
+                .init(id: "personal-highlights:\(LampTranslationID.original($0.id))",
+                      name: "My \($0.abbreviation ?? $0.name) Highlights", kind: .highlights)
             }
             // A set the reader made. Its module ID is a UUID, so without this
             // it could not be chosen at all — only its translation's default

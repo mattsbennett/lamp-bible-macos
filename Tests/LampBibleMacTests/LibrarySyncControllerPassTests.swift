@@ -308,6 +308,35 @@ struct LibrarySyncControllerPassTests {
 
     // MARK: The harness itself
 
+    /// A fold downloads nothing, so only its own count tells the reader to
+    /// read again.
+    @Test func aLocalHighlightFoldRefreshesTheReaderWithoutADownload() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let library = h.library
+        let primary = try await library.ensureDefaultHighlightSet(translationID: "KJVs")
+        let phone = try await library.saveHighlightSet(
+            LampHighlightSet(name: "My KJV Highlights", translationID: "KJVs")
+        )
+        try await library.recordHighlightSetModuleID("kjv-highlights", forSet: phone.id)
+        for (offset, setID) in [primary.id, phone.id].enumerated() {
+            try await library.saveVerseHighlight(
+                translationID: "KJVs", reference: 43_001_001, startOffset: offset * 5,
+                endOffset: offset * 5 + 4, setID: setID
+            )
+        }
+        let before = h.controller.libraryChanges
+        #expect(await h.controller.sync(library: library))
+        #expect(h.controller.tookInLastPass.isEmpty)
+        let sets = try await library.highlightSets()
+        #expect(sets.map(\.id) == [primary.id])
+        let marks = try await library.verseHighlights(setIDs: [primary.id])
+        #expect(marks.map(\.startOffset).sorted() == [0, 5])
+        #expect(h.controller.libraryChanges > before)
+        let parts = h.controller.statusMessage?.components(separatedBy: " — ") ?? []
+        #expect(parts.contains("merged 1 duplicate highlight set"))
+    }
+
     /// A whole pass runs against the fake, and the next finds nothing to
     /// write: what every other test here stands on.
     @Test func anEmptyLibrarySyncsAndASecondPassWritesNothing() async throws {

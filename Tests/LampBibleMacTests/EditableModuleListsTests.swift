@@ -119,6 +119,44 @@ struct EditableModuleListsTests {
         }
     }
 
+    @Test func aRenamedTranslationKeepsItsDefaultHighlightSetOnDelete() async throws {
+        let temporary = TemporaryDefaults("lamp.highlights.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        temporary.defaults.set("ESV", forKey: "reader.translationID")
+        let library = LampLibrary(rootURL: root)
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        #expect(model.selectedTranslationID == "ESV")
+        let primary = try await library.ensureDefaultHighlightSet(translationID: "ESV")
+        #expect(primary.id == "personal-highlights:ESVs")
+        let other = try await library.saveHighlightSet(LampHighlightSet(name: "Study", translationID: "ESV"))
+        try await model.deleteHighlightSet(id: primary.id)
+        try await model.deleteHighlightSet(id: other.id)
+        let sets = try await library.highlightSets()
+        #expect(sets.map(\.id) == [primary.id])
+    }
+
+    @Test func aRenamedTranslationOffersItsOriginalHighlightIDInSearch() {
+        let choices = UnifiedSearchView.moduleChoices(
+            kind: .highlights, modules: [], hidden: [], editable: [],
+            translations: [.init(id: "ESV", kind: .translation, name: "ESV")], highlightSets: []
+        )
+        #expect(choices.map(\.id) == ["personal-highlights:ESVs"])
+    }
+
+    @Test func theHighlightEditorFallsBackToTheDefaultWhenItsSetIsGone() {
+        func selection(_ id: String) -> String {
+            VerseHighlightEditorView.selectionAfterRefresh(
+                id, available: ["study", "other"], defaultID: "personal-highlights:KJVs"
+            )
+        }
+        #expect(selection("other") == "other")
+        #expect(selection("folded") == "personal-highlights:KJVs")
+        #expect(selection("") == "personal-highlights:KJVs")
+    }
+
     @Test func theSearchFilterOffersModulesOfTheKind() async throws {
         try await withLibrary { _, _, notes, writing in
             @MainActor func choices(_ kind: LampModuleKind?) -> [String: String] {

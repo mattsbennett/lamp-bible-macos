@@ -1698,7 +1698,8 @@ final class LibraryModel: ObservableObject {
     /// highlight goes, so removing it would mean the next highlight recreated
     /// it with nothing in it.
     func deleteHighlightSet(id: String) async throws {
-        guard id != "personal-highlights:\(selectedTranslationID ?? "")" else { return }
+        let original = LampTranslationID.original(selectedTranslationID ?? "")
+        guard id != "personal-highlights:\(original)" else { return }
         try await library.deleteHighlightSet(id: id)
         for (reference, highlights) in highlightsByReference {
             let kept = highlights.filter { $0.setID != id }
