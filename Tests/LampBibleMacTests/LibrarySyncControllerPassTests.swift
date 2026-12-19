@@ -397,6 +397,47 @@ struct LibrarySyncControllerPassTests {
         #expect(try await h.library.verseHighlights().map(\.color) == ["123456"])
     }
 
+    @Test func aFoldInAFailedRemoteCheckStillRefreshesTheReader() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        h.controller.remoteCheckQuiet = 0
+        #expect(await h.controller.sync(library: h.library))
+        #expect(await !h.controller.syncRemoteChangesIfAny(library: h.library), "the first look takes the mark")
+        _ = try await duplicatedMark(h.library)
+        let path = LampSyncFolderLayout.bundlePath
+        h.server.put(try #require(h.server.data(at: path)), at: path)
+        struct Down: Error {}
+        h.server.onRequest { request in
+            if request.method == .put, request.path == path { throw Down() }
+        }
+        #expect(await h.controller.syncRemoteChangesIfAny(library: h.library))
+        #expect(h.controller.errorMessage != nil)
+        #expect(try await h.library.highlightSets().map(\.id) == ["personal-highlights:KJVs"])
+    }
+
+    @Test func aMarkRemovedInAnotherTranslationsSearchLeavesEveryPage() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let reference = 43_001_001
+        _ = try await h.library.install(from: ModuleMediaFixture.translation(id: "KJV", in: h.root))
+        model.adoptActiveReader(translationID: "KJV", book: 43, chapter: 1, verse: 1, books: [], contents: .empty)
+        for offset in [0, 6] {
+            try await model.saveVerseHighlight(
+                reference: reference, startOffset: offset, endOffset: offset + 4,
+                style: .highlight, color: "123456", setID: "personal-highlights:KJVs", translationID: "KJV"
+            )
+        }
+        let marks = model.personalHighlights(for: reference, in: "KJV")
+        #expect(marks.map(\.startOffset) == [0, 6])
+        // The front window turns to another translation without reading it.
+        model.adoptActiveReader(translationID: "ESV", book: 43, chapter: 1, verse: 1, books: [], contents: .empty)
+        try await model.deleteVerseHighlight(marks[0])
+        #expect(model.personalHighlights(for: reference, in: "KJV").map(\.startOffset) == [6])
+        #expect(model.personalHighlights(for: reference, in: "ESV").isEmpty)
+    }
+
     /// A whole pass runs against the fake, and the next finds nothing to
     /// write: what every other test here stands on.
     @Test func anEmptyLibrarySyncsAndASecondPassWritesNothing() async throws {

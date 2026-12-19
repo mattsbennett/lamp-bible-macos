@@ -1513,8 +1513,8 @@ final class LibrarySyncController: ObservableObject {
     /// answer with the revision it held before the write for a short time,
     /// which reads as somebody else's change and would start a pass answering
     /// our own.
-    /// Returns whether a pass ran, so a caller only reloads when there is
-    /// something new to show.
+    /// Returns whether there may be something new to show: a pass ran, or one
+    /// failed after it had already merged highlight sets.
     @discardableResult
     func syncRemoteChangesIfAny(library: LampLibrary) async -> Bool {
         guard !isSyncing,
@@ -1538,6 +1538,7 @@ final class LibrarySyncController: ObservableObject {
             lastSeenBundleRevision = revision
             return false
         }
+        let changes = libraryChanges
         guard !LampSyncConditionalWrite.namesSameRevision(revision, seen ?? "") else {
             // The bundle has not moved, but a module file can still have.
             guard await listedFoldersHaveWork(library: library) else { return false }
@@ -1545,9 +1546,10 @@ final class LibrarySyncController: ObservableObject {
             // A pass that did not run has acted on nothing: the next probe
             // asks again.
             if !ran { workActedOn = nil }
-            return ran
+            return ran || libraryChanges != changes
         }
-        return await sync(library: library)
+        let ran = await sync(library: library)
+        return ran || libraryChanges != changes
     }
 
     /// Refuses a pass that would reach the server holding the offloads any

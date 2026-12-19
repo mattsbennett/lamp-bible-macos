@@ -1732,9 +1732,14 @@ final class LibraryModel: ObservableObject {
 
     private func reloadHighlights(_ reference: Int, translationID: String) async throws {
         let marks = try await library.verseHighlights(translationID: translationID, reference: reference)
-        guard let selectedTranslationID,
-              LampTranslationID.sameTranslation(selectedTranslationID, translationID) else { return }
-        highlightsByReference[reference] = marks.isEmpty ? nil : marks
+        func isOurs(_ id: String) -> Bool { LampTranslationID.sameTranslation(id, translationID) }
+        let shown = highlightsByReference[reference] ?? []
+        // Another window can draw this translation while a search here edits
+        // its mark. A translation no page has loaded stays out.
+        guard selectedTranslationID.map(isOurs) == true || shown.contains(where: { isOurs($0.translationID) })
+        else { return }
+        let updated = shown.filter { !isOurs($0.translationID) } + marks
+        highlightsByReference[reference] = updated.isEmpty ? nil : updated
     }
 
     func openReading(_ reading: LampPlanReading) {
