@@ -2267,7 +2267,7 @@ extension LibraryRootView {
             ))
             items.append(CommandPaletteItem(
                 id: "lookup:\(key)", group: .suggested, title: "Look Up \(key)",
-                detail: "Dictionary",
+                detail: "Lexicon",
                 systemImage: "character.book.closed", perform: { _ in go(to: .dictionary(key, word: nil)) }
             ))
         }
@@ -2443,7 +2443,7 @@ extension LibraryRootView {
         ]
         for (tool, title, image) in [
             ("commentary", "Commentary", "text.book.closed"), ("verse", "Verse", "text.quote"),
-            ("notes", "Notes", "note.text"), ("dictionary", "Dictionary", "character.book.closed"),
+            ("notes", "Notes", "note.text"), ("dictionary", "Lexicon", "character.book.closed"),
         ] {
             items.append(CommandPaletteItem(
                 id: "command:study-\(tool)", group: .commands, title: "Show \(title)",

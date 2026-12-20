@@ -101,6 +101,10 @@ struct BookInlineText: View {
         selectFootnote: (BookReaderFootnote) -> Void,
         openWeb: @escaping @MainActor (URL) -> Void
     ) -> OpenURLAction.Result {
+        if actions.opensDictionaryURLs, let place = DictionaryArticlePlace(url: url) {
+            actions.open(place.link) {}
+            return .handled
+        }
         let link = BookTextLink(url: url)
         if case .place(let place, let web) = link {
             // A see-note citation falls back to its own preview; a link to

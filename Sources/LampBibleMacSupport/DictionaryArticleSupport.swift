@@ -49,81 +49,35 @@ public struct DictionaryArticlePlace: Hashable, Sendable {
     }
 }
 
-public enum DictionaryPaneSearch {
-    public struct Plan: Hashable, Sendable {
-        public let entries: Set<LampExactID>
-        public let articles: Set<LampExactID>
-    }
+/// Only the shelf's visible lexicons can answer a reader lookup. A saved
+/// preference or picker selection can outlive the module it referred to.
+public struct DictionaryPaneSearch: Hashable, Sendable {
+    public let entries: Set<LampExactID>
 
-    public static func plan(query: String, picked: String?, visible: [String], defaults: [String]) -> Plan {
-        let all = Set(visible.map(LampExactID.init))
-        let selected = picked.map { Set([LampExactID($0)]) }
-        return Plan(
-            entries: selected ?? (defaults.isEmpty ? all : Set(defaults.map(LampExactID.init))),
-            articles: LampStrongsKey.typedKey(query) == nil ? (selected ?? all) : []
-        )
-    }
-
-    public enum Row: Identifiable, Sendable {
-        case entry(LampDictionaryResult)
-        case article(LampModuleSearchResult, DictionaryArticlePlace)
-
-        public enum ID: Hashable, Sendable {
-            case entry(LampExactID, LampExactID)
-            case article(DictionaryArticlePlace)
-        }
-
-        public var id: ID {
-            switch self {
-            case .entry(let entry): .entry(LampExactID(entry.moduleID), LampExactID(entry.entryID))
-            case .article(_, let place): .article(place)
-            }
+    public init(shelf: LampDictionaryShelf, picked: String?, defaults: [String]) {
+        let visible = Set(shelf.lexicons.map(\.id))
+        if let picked, visible.contains(LampExactID(picked)) {
+            entries = [LampExactID(picked)]
+        } else {
+            let preferred = visible.intersection(defaults.map(LampExactID.init))
+            entries = preferred.isEmpty ? visible : preferred
         }
     }
 
-    public static func search(_ query: String, plan: Plan, library: LampLibrary) async throws -> [Row] {
-        // Both core searches take Set<String>, which merges IDs that differ only in Unicode normalization.
-        let entries = try await library.searchDictionaries(query: query, moduleIDs: Set(plan.entries.map(\.string)), limit: 100)
+    public var moduleIDs: Set<String> { Set(entries.map(\.string)) }
+
+    public func search(_ query: String, library: LampLibrary, limit: Int = 100) async throws -> [LampDictionaryResult] {
+        guard !entries.isEmpty else { return [] }
+        let matches = try await library.searchDictionaries(query: query, moduleIDs: moduleIDs, limit: limit)
         try Task.checkCancellation()
-        guard !plan.articles.isEmpty else { return entries.map(Row.entry) }
-        let articles = try await library.searchDictionaryArticles(
-            query: query, moduleIDs: Set(plan.articles.map(\.string)), limit: 100
-        )
-        try Task.checkCancellation()
-        return combined(entries: entries, articles: articles, query: query)
+        return matches.filter { entries.contains(LampExactID($0.moduleID)) }
     }
 
-    public static func combined(
-        entries: [LampDictionaryResult], articles: [LampModuleSearchResult], query: String
-    ) -> [Row] {
-        // Keep the existing entry order when there is nothing to merge.
-        guard !articles.isEmpty else { return entries.map(Row.entry) }
-        let kept = LampModuleSearch.entriesBesideArticles(entries, articles: articles, module: \.moduleID, key: \.key)
-        let parsed = LampSearchQuery(query)
-        // Give the merge the same names, excerpts and streams as library Search.
-        let pairs: [(row: Row, hit: LampModuleSearchResult)] = kept.map { entry in
-            let senses = entry.everySense
-            let definition = senses.map {
-                [$0.partOfSpeech, $0.gloss, $0.definition ?? $0.shortDefinition].compactMap { $0 }.joined(separator: ": ")
-            }.joined(separator: " • ")
-            let hit = LampModuleSearchResult(
-                id: entry.id, kind: .dictionary, moduleID: entry.moduleID, moduleName: entry.moduleName,
-                title: entry.lemma, subtitle: entry.transliteration,
-                snippet: parsed.markedSnippet(definition.isEmpty ? entry.key : definition),
-                holdsPhrase: parsed.holdsPhrase(definition), entryKey: entry.key,
-                glosses: LampModuleSearch.glossNames(of: senses)
-            )
-            return (.entry(entry), hit)
-        } + articles.compactMap { hit in
-            guard let place = DictionaryArticlePlace(searchHit: hit) else { return nil }
-            return (.article(hit, place), hit)
-        }
-        return LampModuleSearch.ranked(
-            pairs, by: parsed, limit: 100,
-            named: { [$0.hit.title, $0.hit.subtitle ?? ""] + $0.hit.glosses },
-            shown: { [$0.hit.snippet] }, holdingPhrase: { $0.hit.holdsPhrase },
-            from: { ($0.hit.kind.rawValue, LampModuleSearch.turnStream(of: $0.hit)) }
-        ).map(\.row)
+    public func exact(_ keys: [String], library: LampLibrary) async throws -> [LampDictionaryResult] {
+        guard !entries.isEmpty else { return [] }
+        let matches = try await library.dictionaryEntries(keys: keys, moduleIDs: moduleIDs)
+        try Task.checkCancellation()
+        return matches.filter { entries.contains(LampExactID($0.moduleID)) }
     }
 }
 

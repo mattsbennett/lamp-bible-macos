@@ -182,7 +182,7 @@ final class StudyPaneState {
     }
 
     func pinBesideReader(_ item: LampPinnedItem) {
-        guard item.kind == .bibleDictionaryEntry else { return }
+        guard item.dictionaryPlace != nil else { return }
         apply(.pin(item))
         column = .study
     }
@@ -614,6 +614,19 @@ struct StudyInspectorView: View {
 
             Divider()
 
+            if case .tool(let tool) = pane.study.showing {
+                HStack(spacing: 6) {
+                    Image(systemName: tool == .lexicon ? "hand.tap" : "link")
+                        .foregroundStyle(Color.accentColor)
+                    Text(tool.followLine).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+                .padding(.horizontal, StudyPaneMetrics.contentInset)
+                .padding(.vertical, 9)
+                Divider()
+            }
+
             switch pane.study.showing {
             case .pinned(let item):
                 StudyPinnedItemView(item: item)
@@ -622,7 +635,7 @@ struct StudyInspectorView: View {
                 // Back returns to it as it was left — scrolled where it was —
                 // rather than looking the word up again.
                 ZStack {
-                    DictionaryInspectorView(
+                    LexiconInspector(
                         query: $pane.dictionaryQuery,
                         lookup: $pane.dictionaryLookup,
                         analyse: { pane.analysisKeys = [$0] }
@@ -649,7 +662,7 @@ struct StudyInspectorView: View {
                     pane.lookUp(DictionaryLookup(keys: keys, word: word, subKeys: subKeys))
                 }
             case .tool(.notes):
-                NotesInspectorView()
+                NotesInspectorView().modifier(StudyNoteLinks())
             case .tool(.commentary):
                 CommentaryInspectorView()
             }
@@ -694,7 +707,7 @@ struct StudyInspectorView: View {
     private var scrollLinkHelp: String {
         if case .pinned = pane.study.showing { return "Pinned items don’t follow the passage" }
         guard tabSupportsScrollLink else {
-            return "Dictionary lookups don’t follow the reader"
+            return "Lexicon follows a tapped word"
         }
         return scrollLink.isLinked
             ? "Stop this panel following the reader"
@@ -2184,7 +2197,7 @@ struct DictionaryLookup: Equatable {
 
 private struct DictionarySearchRequest: Hashable {
     let query: String
-    let plan: DictionaryPaneSearch.Plan
+    let plan: DictionaryPaneSearch
 }
 
 extension DictionaryPaneSearch {
@@ -2197,10 +2210,12 @@ extension DictionaryPaneSearch {
 
 private struct DictionaryLookupRequestKey: Hashable {
     let keys: [String]
+    /// Two words with the same key can lead to different headwords.
+    let word: String?
     /// Part of the request: H1254A and H1254B find the same entries and open
     /// them at different places.
     let subKeys: [String]
-    let moduleIDs: Set<String>
+    let moduleIDs: Set<LampExactID>
 }
 
 /// One source lexicon key and its exact entries, including entries reached
@@ -2256,11 +2271,50 @@ private struct DictionaryPickLanding: Equatable {
     }
 }
 
+private extension LampDictionaryResult {
+    var lexiconRowID: [LampExactID] { [LampExactID(moduleID), LampExactID(entryID)] }
+}
+
 private extension LampInstalledModule {
     var exactDictionaryID: LampExactID { LampExactID(id) }
 }
 
+private struct LexiconInspector: View {
+    @EnvironmentObject private var model: LibraryModel
+    @Binding var query: String
+    @Binding var lookup: DictionaryLookup?
+    let analyse: (String) -> Void
+    @State private var loaded: (inventory: DictionaryBrowser.Inventory, catalog: DictionaryCatalog?)?
+
+    var body: some View {
+        let inventory = model.dictionaryInventory
+        Group {
+            if let loaded, loaded.inventory == inventory {
+                if let catalog = loaded.catalog {
+                    DictionaryInspectorView(catalog: catalog, query: $query, lookup: $lookup, analyse: analyse)
+                } else {
+                    ContentUnavailableView("Lexicons Unavailable", systemImage: "character.book.closed")
+                        .studyPaneState()
+                }
+            } else {
+                ProgressView().studyPaneState()
+            }
+        }
+        .task(id: inventory) {
+            let catalog = try? await model.dictionaryCatalog(for: inventory)
+            guard !Task.isCancelled, inventory == model.dictionaryInventory else { return }
+            loaded = (inventory, catalog)
+        }
+    }
+}
+
 private struct DictionaryInspectorView: View {
+    let catalog: DictionaryCatalog
+    private var lexicons: [LampInstalledModule] {
+        let ids = Set(catalog.shelf.lexicons.map(\.id))
+        return model.dictionaries.filter { ids.contains($0.exactDictionaryID) }
+    }
+
     @EnvironmentObject private var model: LibraryModel
     @Environment(StudyPaneState.self) private var studyPane
     @Binding var query: String
@@ -2274,8 +2328,7 @@ private struct DictionaryInspectorView: View {
     @AppStorage("studyInspector.greekDictionaryModuleID") private var preferredGreekModuleID = ""
     @AppStorage("studyInspector.hebrewDictionaryModuleID") private var preferredHebrewModuleID = ""
     @State private var moduleID: LampExactID?
-    @State private var results: [DictionaryPaneSearch.Row] = []
-    @State private var singleBrowsableID: DictionaryBrowseKey?
+    @State private var results: [LampDictionaryResult] = []
 
     @State private var sections: [DictionaryKeySection] = []
     @State private var errorMessage: String?
@@ -2299,30 +2352,21 @@ private struct DictionaryInspectorView: View {
 
     private var searchRequest: DictionarySearchRequest {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let plan = DictionaryPaneSearch.plan(
-            query: trimmed, picked: overrideModuleID, visible: model.dictionaries.map(\.id),
-            defaults: DictionaryPaneSearch.defaults(for: [trimmed], dictionary: defaultDictionaryID(for:))
-        )
-        return DictionarySearchRequest(query: query, plan: plan)
+        return DictionarySearchRequest(query: query, plan: searchPlan(for: [trimmed]))
     }
 
     private var lookupRequest: DictionaryLookupRequestKey? {
         lookup.map {
             DictionaryLookupRequestKey(
-                keys: $0.keys,
+                keys: $0.keys, word: $0.word,
                 subKeys: $0.subKeys,
-                moduleIDs: activeDictionaryIDs(for: $0.keys)
+                moduleIDs: searchPlan(for: $0.keys).entries
             )
         }
     }
 
-    private var singleDictionary: DictionaryBrowseKey? {
-        guard lookup == nil, model.dictionaries.count == 1, let only = model.dictionaries.first else { return nil }
-        return model.dictionaryBrowseKey(only.id)
-    }
-
     private var overrideModuleID: String? {
-        guard let moduleID, model.dictionaries.contains(where: { LampExactID($0.id) == moduleID }) else { return nil }
+        guard let moduleID, lexicons.contains(where: { LampExactID($0.id) == moduleID }) else { return nil }
         return moduleID.string
     }
 
@@ -2338,16 +2382,16 @@ private struct DictionaryInspectorView: View {
                     }
 
                 HStack(spacing: 8) {
-                    if model.dictionaries.count > 1 || (singleBrowsableID != nil && singleBrowsableID == singleDictionary) {
-                        Picker("Dictionary", selection: Binding(
+                    if lexicons.count > 1 {
+                        Picker("Lexicon", selection: Binding(
                             get: { overrideModuleID.map(LampExactID.init) },
                             set: {
                                 studyPane.cancelArticleRead()
                                 moduleID = $0
                             }
                         )) {
-                            Text("Default Dictionaries").tag(LampExactID?.none)
-                            ForEach(model.dictionaries, id: \.exactDictionaryID) { dictionary in
+                            Text("Default Lexicons").tag(LampExactID?.none)
+                            ForEach(lexicons, id: \.exactDictionaryID) { dictionary in
                                 Text(dictionary.name).tag(Optional(dictionary.exactDictionaryID))
                             }
                         }
@@ -2401,15 +2445,6 @@ private struct DictionaryInspectorView: View {
         }
         .onChange(of: searchRequest, initial: true) { _, request in
             showRecentSearch(request)
-        }
-        .task(id: singleDictionary) { [singleDictionary] in
-            // Even the only dictionary needs a picker if it has a browse list.
-            guard let singleDictionary else { singleBrowsableID = nil; return }
-            let page = try? await LampDictionaryArticleList.page(
-                library: model.library, moduleID: singleDictionary.moduleID.string, after: nil
-            )
-            guard !Task.isCancelled else { return }
-            singleBrowsableID = page?.divisions.isEmpty == false ? singleDictionary : nil
         }
         .task(id: lookupRequest) {
             await loadLookup()
@@ -2576,11 +2611,11 @@ private struct DictionaryInspectorView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.dictionaries.isEmpty {
+        if lexicons.isEmpty {
             ContentUnavailableView(
-                "No Dictionary Installed",
+                "No Lexicon Installed",
                 systemImage: "character.book.closed",
-                description: Text("Install a dictionary .lamp module from the Modules section.")
+                description: Text("Install a lexicon .lamp module from the Modules section.")
             )
             .studyPaneState()
         } else if let errorMessage {
@@ -2595,7 +2630,7 @@ private struct DictionaryInspectorView: View {
             // is still false for the first render after a lookup arrives — its
             // `.task` has not run yet. `sections` is empty at that moment too,
             // and `[].allSatisfy` is vacuously true, so the branch below used to
-            // announce "Not in Any Dictionary" before the search had begun. When
+            // announce "Not in Any Lexicon" before the search had begun. When
             // the lookup is what opens the study column, that wrong answer is what
             // you watch slide in, replaced by real entries a moment later.
             //
@@ -2607,9 +2642,9 @@ private struct DictionaryInspectorView: View {
                     .studyPaneState()
             } else if sections.allSatisfy({ $0.entries.isEmpty && $0.mentions.isEmpty }) {
                 ContentUnavailableView(
-                    "Not in Any Dictionary",
+                    "Not in Any Lexicon",
                     systemImage: "character.book.closed",
-                    description: Text("No installed dictionary has an entry for \(lookupKeyList).")
+                    description: Text("No installed lexicon has an entry for \(lookupKeyList).")
                 )
                 .studyPaneState()
             } else {
@@ -2659,6 +2694,10 @@ private struct DictionaryInspectorView: View {
                                     }
                                 }
                             }
+                            if headwordEntry != nil, let word = (displayedLookup ?? lookup)?.word {
+                                LexiconBridge(word: word, catalog: catalog)
+                                    .id(word)
+                            }
                         }
                         .padding(StudyPaneMetrics.contentInset)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2685,12 +2724,7 @@ private struct DictionaryInspectorView: View {
                 }
             }
         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if let overrideModuleID {
-                DictionaryBrowseList(moduleID: overrideModuleID) { emptyDictionary }
-                    .id(model.dictionaryBrowseKey(overrideModuleID))
-            } else {
-                emptyDictionary
-            }
+            emptyDictionary
         } else if isAwaitingSearch, results.isEmpty {
             // Same reasoning as the lookup above: "no results" is only true once a
             // search has actually run, and this one is debounced by 200 ms. With
@@ -2704,34 +2738,13 @@ private struct DictionaryInspectorView: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(results) { row in
-                        switch row {
-                        case .article(let hit, let place):
-                            Button {
-                                studyPane.openArticle(place, library: model.library)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(hit.title).font(.headline)
-                                    Text(hit.moduleName).font(.caption).foregroundStyle(.secondary)
-                                    Text.lampMarked(hit.snippet)
-                                        .font(.system(size: dictionaryFontSize, design: typeface.design))
-                                        .lineSpacing(dictionaryLineSpacing)
+                    ForEach(results, id: \.lexiconRowID) { result in
+                        dictionaryResult(result)
+                            .contextMenu {
+                                if let key = LampStrongsKey.typedKey(result.key), !key.hasPrefix("TH") {
+                                    Button("Analyse \(key)", systemImage: "chart.bar.xaxis") { analyse(key) }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                        case .entry(let result):
-                            dictionaryResult(result)
-                                .contextMenu {
-                                    if let key = LampStrongsKey.typedKey(result.key),
-                                       !key.hasPrefix("TH") {
-                                        Button("Analyse \(key)", systemImage: "chart.bar.xaxis") {
-                                            analyse(key)
-                                        }
-                                    }
-                                }
-                        }
                     }
                 }
                 .padding(StudyPaneMetrics.contentInset)
@@ -2743,7 +2756,7 @@ private struct DictionaryInspectorView: View {
 
     private var emptyDictionary: some View {
         ContentUnavailableView(
-            "Dictionary Lookup",
+            "Lexicon Lookup",
             systemImage: "character.book.closed",
             description: Text("Click a linked word in the reader, or search by English word, lemma, transliteration, or key such as G3056.")
         )
@@ -2799,15 +2812,15 @@ private struct DictionaryInspectorView: View {
         count == 1 ? "Referenced by 1 other entry" : "Referenced by \(count) other entries"
     }
 
-    private func activeDictionaryIDs(for terms: [String]) -> Set<String> {
-        if let overrideModuleID { return [overrideModuleID] }
-
-        let defaults = DictionaryPaneSearch.defaults(for: terms, dictionary: defaultDictionaryID(for:))
-        return defaults.isEmpty ? Set(model.dictionaries.map(\.id)) : Set(defaults)
+    private func searchPlan(for terms: [String]) -> DictionaryPaneSearch {
+        DictionaryPaneSearch(
+            shelf: catalog.shelf, picked: overrideModuleID,
+            defaults: DictionaryPaneSearch.defaults(for: terms, dictionary: defaultDictionaryID(for:))
+        )
     }
 
     private func defaultDictionaryID(for language: BiblicalOriginalLanguage) -> String? {
-        let compatibleModules = model.dictionaries.filter {
+        let compatibleModules = lexicons.filter {
             $0.biblicalOriginalLanguage == language
         }
         let preferredID = switch language {
@@ -2834,7 +2847,7 @@ private struct DictionaryInspectorView: View {
     /// Loads a lookup in two passes: the definitions the word actually has, then
     /// the entries that merely cite it.
     ///
-    /// The second pass is a full-text search across every installed dictionary and
+    /// The second pass is a full-text search across the selected lexicons and
     /// costs about as much as everything else combined, but it only feeds a
     /// disclosure group that starts collapsed. Waiting for it before showing
     /// anything meant the pane finished arriving before it had a word in it.
@@ -2872,16 +2885,13 @@ private struct DictionaryInspectorView: View {
         do {
             for key in lookup.keys {
                 try Task.checkCancellation()
-                let dictionaryIDs = activeDictionaryIDs(for: [key])
+                let plan = searchPlan(for: [key])
                 // Through the model, so this picks up the query already started by
                 // the click that asked for the lookup.
                 let mappedKeys = try await model.lexiconMappings(sourceKey: key)
                 let exactKeys = [key, StrongsKey.normalized(key)] + mappedKeys
                 exactKeysByKey[key] = Set(exactKeys.map { $0.uppercased() })
-                let exactEntries = try await model.library.dictionaryEntries(
-                    keys: exactKeys,
-                    moduleIDs: dictionaryIDs
-                )
+                let exactEntries = try await plan.exact(exactKeys, library: model.library)
                 // The lettered number says where in these to open: a sense
                 // that names it, else the entry its own mapping row names.
                 var pick: LampSubMeaning.Pick?
@@ -2923,11 +2933,7 @@ private struct DictionaryInspectorView: View {
             for section in loaded {
                 try Task.checkCancellation()
                 let key = section.id
-                let matches = try await model.library.searchDictionaries(
-                    query: key,
-                    moduleIDs: activeDictionaryIDs(for: [key]),
-                    limit: 60
-                )
+                let matches = try await searchPlan(for: [key]).search(key, library: model.library, limit: 60)
                 var seenEntryIDs = Set<String>()
                 let entries = (section.entries + matches.filter { StrongsKey.matches($0.key, key) })
                     .filter { seenEntryIDs.insert($0.id).inserted }
@@ -2984,7 +2990,7 @@ private struct DictionaryInspectorView: View {
     /// Puts a search made lately back on screen at once.
     private func showRecentSearch(_ request: DictionarySearchRequest) {
         guard lookup == nil, completedSearchRequest != request,
-              let recent = studyPane.recents.value(for: request, as: [DictionaryPaneSearch.Row].self)
+              let recent = studyPane.recents.value(for: request, as: [LampDictionaryResult].self)
         else { return }
         errorMessage = nil
         results = recent
@@ -3005,7 +3011,7 @@ private struct DictionaryInspectorView: View {
         }
         let request = searchRequest
         if completedSearchRequest == request,
-           studyPane.recents.value(for: request, as: [DictionaryPaneSearch.Row].self) != nil {
+           studyPane.recents.value(for: request, as: [LampDictionaryResult].self) != nil {
             return
         }
         errorMessage = nil
@@ -3013,7 +3019,7 @@ private struct DictionaryInspectorView: View {
             try await Task.sleep(for: .milliseconds(200))
             // Assigned only once there is an answer, so the rows already up stay
             // put between keystrokes instead of flashing away and back.
-            let rows = try await DictionaryPaneSearch.search(trimmedQuery, plan: request.plan, library: model.library)
+            let rows = try await request.plan.search(trimmedQuery, library: model.library)
             guard !Task.isCancelled, lookup == nil, request == searchRequest else { return }
             results = rows
             studyPane.recents.keep(rows, for: request)
@@ -3025,77 +3031,6 @@ private struct DictionaryInspectorView: View {
             results = []
         }
         completedSearchRequest = request
-    }
-}
-
-private struct DictionaryBrowseList<Empty: View>: View {
-    let moduleID: String
-    @ViewBuilder let empty: () -> Empty
-    @EnvironmentObject private var model: LibraryModel
-    @Environment(StudyPaneState.self) private var pane
-    @State private var browse = LampDictionaryArticleList()
-    @State private var requested: LampDictionaryReader.BrowseCursor?
-    @State private var started = false
-    @State private var error: String?
-
-    var body: some View {
-        Group {
-            if let error {
-                ContentUnavailableView("Browse Failed", systemImage: "exclamationmark.triangle", description: Text(error))
-                    .studyPaneState()
-            } else if !started {
-                ProgressView().studyPaneState()
-            } else if browse.divisions.isEmpty {
-                empty()
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ForEach(browse.divisions) { division in
-                            Section {
-                                ForEach(division.articles) { row in
-                                    Button {
-                                        pane.openArticle(DictionaryArticlePlace(row), library: model.library)
-                                    } label: {
-                                        Text(row.title)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.vertical, 6)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .onAppear {
-                                        if row.id == browse.divisions.last?.articles.last?.id, let next = browse.next {
-                                            requested = next
-                                        }
-                                    }
-                                }
-                            } header: {
-                                if let name = division.id {
-                                    Text(name.string)
-                                        .font(.headline)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.vertical, 6)
-                                        .background(.bar)
-                                }
-                            }
-                        }
-                    }
-                    .padding(StudyPaneMetrics.contentInset)
-                }
-            }
-        }
-        .task(id: requested) {
-            let cursor = requested
-            guard !started || (cursor != nil && cursor == browse.next) else { return }
-            do {
-                let page = try await LampDictionaryArticleList.page(library: model.library, moduleID: moduleID, after: cursor)
-                guard !Task.isCancelled, requested == cursor else { return }
-                browse.append(page)
-                started = true
-            } catch {
-                guard !Task.isCancelled, requested == cursor else { return }
-                self.error = error.localizedDescription
-            }
-        }
     }
 }
 
@@ -4074,6 +4009,8 @@ private struct CommentaryInspectorView: View {
     /// The chapter as drawn, built away from the main thread.
     @State private var document: CommentaryDocument?
     /// The passage previewed, and the translation it is in, set together.
+    @State private var peek: StudyPeek?
+    @State private var peekAnchor = CGRect.zero
     @State private var preview: CommentaryShownPreview?
     @State private var previewAnchor = CGRect.zero
     /// The way into the reader's book's front matter.
@@ -4559,6 +4496,13 @@ private struct CommentaryInspectorView: View {
         _ link: LampApplicationLink, at rect: CGRect, cited: ScriptureAnnotationLink? = nil,
         otherwise: @escaping @MainActor () -> Void
     ) {
+        if let place = DictionaryArticlePlace(link: link) {
+            studyPane.openStudyEntry(place, model: model, command: BookLinkActions.commandClick, show: {
+                peekAnchor = rect
+                peek = $0
+            }, otherwise: otherwise)
+            return
+        }
         // Bound to this tab's pane, whose link it is: Back, another
         // commentary, a verse chosen or a newer link overtakes it, and its
         // tab no longer on screen drops it (Codex, round 3).
@@ -4843,6 +4787,12 @@ private struct CommentaryInspectorView: View {
             followed: { studyPane.supersedeLinks() },
             landing: studyPane.placeLanding
         )
+        .background {
+            Color.clear.popover(
+                item: $peek,
+                attachmentAnchor: peekAnchor == .zero ? .rect(.bounds) : .rect(.rect(peekAnchor))
+            ) { StudyPeekPopover(entry: $0) }
+        }
         // On a view of its own, so it and the reference preview
         // each have a popover.
         .background {
@@ -4862,6 +4812,7 @@ private struct CommentaryInspectorView: View {
                 // A note's places open as the pane's text's do, the note
                 // put away.
                 .environment(\.bookLinkActions, BookLinkActions(
+                    opensDictionaryURLs: true,
                     open: { link, otherwise in
                         shownNote = nil
                         openPlace(link, at: noteAnchor, otherwise: otherwise)
@@ -6004,10 +5955,20 @@ private struct StrongsTagButton: View {
     let key: String
     let lemma: String?
     let open: () -> Void
+    @EnvironmentObject private var model: LibraryModel
+    @Environment(StudyPaneState.self) private var pane
     @State private var isShowingEntry = false
 
     var body: some View {
-        Button(key) { isShowingEntry.toggle() }
+        Button(key) {
+            let route = StudyEntryRoute.decide(insidePin: false, command: BookLinkActions.commandClick, kind: .lexicon)
+            if route == .pin {
+                pane.pinStrongs(key, library: model.library)
+            } else {
+                pane.supersedeLinks()
+                isShowingEntry.toggle()
+            }
+        }
             .font(.body.monospacedDigit())
             // A Strong's number is a link, but of one kind, kept apart
             // from the verse references it sits among.
@@ -6028,7 +5989,7 @@ private struct DictionaryReferencePopover: View {
     @EnvironmentObject private var model: LibraryModel
     let link: LampDictionaryLink
     let preferredModuleID: String?
-    /// What Open in Dictionary does: the library's lookup, unless the one
+    /// What Open in Lexicon does: the library's lookup, unless the one
     /// opening this has a pane of its own to send it to.
     var openInDictionary: (() -> Void)?
     /// The panel's text, whatever opened this: see `StudyPanelText`.
@@ -6067,7 +6028,7 @@ private struct DictionaryReferencePopover: View {
                     ContentUnavailableView(
                         "Entry Unavailable",
                         systemImage: "character.book.closed",
-                        description: Text("No installed dictionary contains \(link.key).")
+                        description: Text("No installed lexicon contains \(link.key).")
                     )
                     .frame(minHeight: 150)
                 } else {
@@ -6080,6 +6041,9 @@ private struct DictionaryReferencePopover: View {
                                     typeface: panel.typeface,
                                     lineSpacing: panel.lineSpacing
                                 )
+                                if openInDictionary != nil {
+                                    StudyPeekActions(item: result.lexiconPin)
+                                }
                                 if result.id != results.last?.id { Divider() }
                             }
                         }
@@ -6093,7 +6057,7 @@ private struct DictionaryReferencePopover: View {
 
             HStack {
                 Spacer()
-                Button("Open in Dictionary", systemImage: "character.book.closed") {
+                Button("Open in Lexicon", systemImage: "character.book.closed") {
                     if let openInDictionary {
                         openInDictionary()
                     } else {
@@ -6261,11 +6225,20 @@ private struct DictionaryPopoverEntryView: View {
     }
 }
 
+extension LampStudyPane.Tool {
+    var followLine: String {
+        switch self {
+        case .commentary, .verse, .notes: "Follows the verse"
+        case .lexicon: "Follows a tapped word"
+        }
+    }
+}
+
 struct StudyToolPicker: View {
     let pane: StudyPaneState
 
     static let tools: [(id: LampStudyPane.Tool, title: String)] = [
-        (.commentary, "Commentary"), (.verse, "Verse"), (.notes, "Notes"), (.lexicon, "Dictionary")
+        (.commentary, "Commentary"), (.verse, "Verse"), (.notes, "Notes"), (.lexicon, "Lexicon")
     ]
 
     var body: some View {

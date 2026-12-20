@@ -90,41 +90,48 @@ struct DictionaryArticleSupportTests {
                 BookAnchorLanding(blockIndex: 5, child: BookAnchorChildScrollID(block: 5, child: 2)))
     }
 
-    @Test func wordsAskAllVisibleArticlesButOnlyDefaultEntries() {
+    @Test func lexiconSearchExcludesHeadwordsEvenAsDefaultsOrPicks() {
+        let greek = LampDictionarySource(moduleID: "greek", name: "Greek", isHeadword: false)
+        let hebrew = LampDictionarySource(moduleID: "hebrew", name: "Hebrew", isHeadword: false)
+        let words = LampDictionarySource(moduleID: "words", name: "Words", isHeadword: true)
+        let shelf = LampDictionaryShelf([greek, hebrew, words])
         let defaults = DictionaryPaneSearch.defaults(for: ["grace"]) { $0.rawValue }
-        let visible = ["greek", "hebrew", "headwords"]
-        let word = DictionaryPaneSearch.plan(query: "grace", picked: nil, visible: visible, defaults: defaults)
-        #expect(word.entries == [LampExactID("greek"), LampExactID("hebrew")])
-        #expect(word.articles == Set(visible.map(LampExactID.init)))
-        let picked = DictionaryPaneSearch.plan(query: "grace", picked: "headwords", visible: visible, defaults: defaults)
-        #expect(picked.entries == [LampExactID("headwords")])
-        #expect(picked.articles == picked.entries)
-        let none = DictionaryPaneSearch.plan(query: "grace", picked: nil, visible: visible, defaults: [])
-        #expect(none.entries == word.articles)
+        let both = Set([greek.id, hebrew.id])
+        #expect(DictionaryPaneSearch(shelf: shelf, picked: nil, defaults: defaults).entries == both)
+        #expect(DictionaryPaneSearch(shelf: shelf, picked: "words", defaults: []).entries == both)
+        #expect(DictionaryPaneSearch(shelf: shelf, picked: "hebrew", defaults: defaults).entries == [hebrew.id])
+        let alone = LampDictionaryShelf([words])
+        #expect(DictionaryPaneSearch(shelf: alone, picked: nil, defaults: ["words"]).entries.isEmpty)
     }
 
-    @Test func strongsLookupsAndTypedKeysStayWithTheirLexicons() {
-        let lookup = DictionaryPaneSearch.defaults(for: ["G26"]) { $0.rawValue }
-        #expect(lookup == ["greek"])
-        for picked in [nil, "headwords"] {
-            let plan = DictionaryPaneSearch.plan(query: "G26", picked: picked, visible: ["greek", "headwords"], defaults: lookup)
-            #expect(plan.entries == [LampExactID(picked ?? "greek")])
-            #expect(plan.articles.isEmpty)
-        }
-    }
-
-    @Test func anArticleReplacesOnlyItsOwnEntryAndRanksByTitle() {
-        let key = "café"
-        let place = Place(moduleID: "one", key: key)
-        let hit = LampModuleSearchResult(id: "hit", kind: .dictionary, moduleID: "one", moduleName: "One",
-                                         title: "Cafe", snippet: "words", entryKey: key, place: place.link)
-        func entry(_ module: String, _ key: String) -> LampDictionaryResult {
-            LampDictionaryResult(entryID: key, moduleID: module, moduleName: module, key: key, lemma: "Other", senses: [])
-        }
-        let entries = [entry("one", key), entry("two", key), entry("one", "cafe\u{301}")]
-        let rows = DictionaryPaneSearch.combined(entries: entries, articles: [hit], query: "Cafe")
-        #expect(rows.map(\.id) == [.article(place), .entry(LampExactID("two"), LampExactID(key)),
-                                   .entry(LampExactID("one"), LampExactID("cafe\u{301}"))])
+    @MainActor @Test func strongsKeepsLanguageMappingAndExactKeyLookup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let json = #"""
+        {"meta":{"schemaVersion":"3.0","id":"greek","type":"dictionary","name":"Greek","keyType":"strongs","language":"greek"},
+         "entries":[{"key":"G26","lemma":"ἀγάπη","senses":[{"id":"1","definition":"love"}]},
+                    {"key":"G27","lemma":"other","senses":[{"id":"1","definition":"See G26."}]}]}
+        """#
+        let compiled = try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "greek.json",
+                                                       destinationURL: root.appendingPathComponent("greek.lamp"))
+        _ = try await library.install(from: compiled.outputURL)
+        let shelf = LampDictionaryShelf(try await library.dictionarySourceFiles().map(\.source))
+        let defaults = DictionaryPaneSearch.defaults(for: ["G0026"]) { $0.rawValue }
+        #expect(defaults == ["greek"])
+        let plan = DictionaryPaneSearch(shelf: shelf, picked: nil, defaults: defaults)
+        #expect(plan.moduleIDs == ["greek"])
+        let exact = try await plan.exact(["G0026"], library: library)
+        #expect(exact.map(\.key) == ["G26"])
+        let temporary = TemporaryDefaults("lamp.verse.pin.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        pane.tool = "verse"
+        pane.pinStrongs("G0026", library: library)
+        await pane.articleTask?.value
+        let item = try #require(pane.study.pinned)
+        #expect(item.kind == .lexiconEntry)
+        #expect(item.dictionaryPlace == Place(moduleID: "greek", key: "G26"))
     }
 
     private func installExamples(at root: URL) async throws -> LampLibrary {
@@ -144,7 +151,7 @@ struct DictionaryArticleSupportTests {
         return library
     }
 
-    @MainActor @Test func pinnedLinksFollowBibleEntriesAndLeaveLexiconsToDictionaries() async throws {
+    @MainActor @Test func pinnedLinksFollowBibleEntriesAndOpenLexiconInThePane() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installExamples(at: root)
@@ -160,11 +167,10 @@ struct DictionaryArticleSupportTests {
         let pin = try #require(original).dictionaryPin
         pane.pinBesideReader(pin)
         var shown: DictionaryArticlePage?
-        var opened: LampApplicationLink?
         var missing = false
         func follow(_ place: Place) {
-            pane.followPinnedArticle(
-                place, model: model, show: { shown = $0 }, openPlace: { opened = $0 }, otherwise: { missing = true }
+            pane.openStudyEntry(
+                place, model: model, command: false, show: { shown = $0.page }, otherwise: { missing = true }
             )
         }
         follow(second)
@@ -177,7 +183,10 @@ struct DictionaryArticleSupportTests {
         #expect(pane.recentPins.entries == [page.dictionaryPin, pin])
         follow(lexicon)
         await pane.articleTask?.value
-        #expect(opened == lexicon.link)
+        #expect(pane.study.showing == .tool(.lexicon))
+        #expect(pane.article?.place == lexicon)
+        #expect(pane.study.backSteps == [pin])
+        pane.apply(.showPinned)
         #expect(pane.study.pinned == page.dictionaryPin)
         #expect(!missing)
         follow(Place(moduleID: "example-articles", key: "absent"))
@@ -536,7 +545,7 @@ struct DictionaryArticleSupportTests {
         #expect(Place(last) == Place(moduleID: "pages", key: "last"))
     }
 
-    @MainActor @Test func searchAndThePaneFindArticleWordsByPlace() async throws {
+    @MainActor @Test func librarySearchFindsArticlesThatLexiconExcludes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installExamples(at: root)
@@ -552,13 +561,64 @@ struct DictionaryArticleSupportTests {
             await task.value
             #expect(model.moduleSearchResults.compactMap(Place.init(searchHit:)) == [wanted])
         }
-        let plan = DictionaryPaneSearch.plan(query: "Nazareth", picked: nil, visible: ["example-articles", "lexicon_example"],
-                                             defaults: ["lexicon_example"])
-        let rows = try await DictionaryPaneSearch.search("Nazareth", plan: plan, library: library)
-        #expect(rows.map(\.id) == [.article(wanted)])
-        if case .article(let hit, _) = rows.first {
-            #expect(hit.snippet.contains("<mark>Nazareth</mark>"))
+        let catalog = try await model.dictionaryCatalog(for: model.dictionaryInventory)
+        let plan = DictionaryPaneSearch(shelf: catalog.shelf, picked: nil, defaults: [])
+        #expect(try await plan.search("Nazareth", library: library).isEmpty)
+        let unfiltered = try await library.searchDictionaries(query: "Synagogue")
+        #expect(unfiltered.contains { $0.moduleID == "example-articles" })
+        #expect(try await plan.search("Synagogue", library: library).isEmpty)
+        #expect(try await plan.search("word", library: library).map(\.moduleID) == ["lexicon_example"])
+        #expect(try await plan.exact(["synagogue"], library: library).isEmpty)
+    }
+
+    @Test func bridgeUsesFilingKeyAndOpensTheStoredEntry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let json = #"""
+        {"meta":{"schemaVersion":"3.1","id":"words","type":"dictionary","name":"Words","keyType":"headword","language":"english"},
+         "entries":[{"key":"article-1","lemma":"ʾĀDÔN","blocks":[{"type":"paragraph","content":{"text":"Lord."}}]}]}
+        """#
+        let file = try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "words.json",
+                                                  destinationURL: root.appendingPathComponent("words.lamp"))
+        _ = try await library.install(from: file.outputURL)
+        let sources = try await library.dictionarySourceFiles()
+        let catalog = DictionaryCatalog(sources, hidden: [])
+        let found = await catalog.bridge(for: "adon")
+        let match = try #require(found)
+        #expect(match.title == "ʾĀDÔN")
+        #expect(match.place == Place(moduleID: "words", key: "article-1"))
+        #expect(try await DictionaryArticlePage.read(match.place, library: library)?.title == match.title)
+        let hidden = DictionaryCatalog(sources, hidden: [LampExactID("words")])
+        #expect(await hidden.bridge(for: "adon") == nil)
+    }
+
+    @MainActor @Test func toolClickKeepsThePinAndCommandClickReplacesIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.peek.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        let original = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "example-articles", key: "temple", title: "Temple")
+        let place = Place(moduleID: "example-articles", key: "synagogue")
+        pane.pinBesideReader(original)
+        for tool in LampStudyPane.Tool.allCases {
+            pane.apply(.showTool(tool))
+            var peek: StudyPeek?
+            pane.openStudyEntry(place, model: model, command: false, show: { peek = $0 })
+            await pane.articleTask?.value
+            #expect(peek?.id == place)
+            #expect(pane.study.showing == .tool(tool))
+            #expect(pane.study.pinned == original)
+            #expect(pane.recentPins.entries == [original])
         }
+        pane.openStudyEntry(place, model: model, command: true, show: { _ in Issue.record("Unexpected peek") })
+        await pane.articleTask?.value
+        #expect(pane.study.pinned?.dictionaryPlace == place)
+        #expect(pane.study.backSteps == [original])
     }
 
     @Test func anOlderDictionaryStillOpensItsSensesAlone() async throws {

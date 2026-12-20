@@ -10,6 +10,13 @@ import SwiftUI
 /// be once it has looked — whether a book still has the section is a read.
 /// The default opens nothing, so the text opens every link its own way.
 struct BookLinkActions {
+    @MainActor static var commandClick: Bool {
+        (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.command)
+    }
+
+    /// A reader host handles direct dictionary URLs as well as the
+    /// structured targets encoded by BookTextLink.
+    var opensDictionaryURLs = false
     var open: @MainActor (_ link: LampApplicationLink, _ otherwise: @escaping @MainActor () -> Void) -> Void = {
         $1()
     }
@@ -31,4 +38,11 @@ struct BookLinkActions {
 
 extension EnvironmentValues {
     @Entry var bookLinkActions = BookLinkActions()
+}
+
+extension DictionaryArticlePlace {
+    init?(url: URL) {
+        guard let link = LampApplicationLink(url: url) else { return nil }
+        self.init(link: link)
+    }
 }

@@ -269,6 +269,26 @@ struct StudyPinnedItemTests {
         #expect(tabs.selectedID == (selected ? a : b))
     }
 
+    @Test func toolLinesNameWhatEachToolFollows() {
+        #expect(LampStudyPane.Tool.commentary.followLine == "Follows the verse")
+        #expect(LampStudyPane.Tool.verse.followLine == "Follows the verse")
+        #expect(LampStudyPane.Tool.notes.followLine == "Follows the verse")
+        #expect(LampStudyPane.Tool.lexicon.followLine == "Follows a tapped word")
+    }
+
+    @Test func dictionaryClickRouting() throws {
+        for kind in [LampDictionarySource.Kind.dictionary, .lexicon] {
+            #expect(StudyEntryRoute.decide(insidePin: false, command: false, kind: kind) == .peek)
+            #expect(StudyEntryRoute.decide(insidePin: false, command: true, kind: kind) == .pin)
+        }
+        for command in [false, true] {
+            #expect(StudyEntryRoute.decide(insidePin: true, command: command, kind: .dictionary) == .follow)
+            #expect(StudyEntryRoute.decide(insidePin: true, command: command, kind: .lexicon) == .lexicon)
+        }
+        let url = try #require(URL(string: "lampbible://dictionary?module=djg&entry=bethany"))
+        #expect(DictionaryArticlePlace(url: url) == DictionaryArticlePlace(moduleID: "djg", key: "bethany"))
+    }
+
     @Test func savedDictionaryToolOpensLexicon() {
         let temporary = TemporaryDefaults("lamp.pin.tool.")
         defer { temporary.remove() }
@@ -276,7 +296,7 @@ struct StudyPinnedItemTests {
         pane.adopt(ReaderTabSidebar(pane: .study, studyTool: "dictionary"), defaultTool: "verse")
         #expect(pane.study.showing == .tool(.lexicon))
         #expect(pane.tool == "dictionary")
-        #expect(StudyToolPicker.tools.map(\.id).contains(.lexicon))
+        #expect(StudyToolPicker.tools.first { $0.id == .lexicon }?.title == "Lexicon")
         pane.pinBesideReader(first)
         pane.tool = "dictionary"
         #expect(pane.study.showing == .tool(.lexicon))

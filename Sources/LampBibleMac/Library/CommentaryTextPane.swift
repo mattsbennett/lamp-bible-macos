@@ -1113,9 +1113,8 @@ struct CommentaryTextWriter {
     ///
     /// - emphasis as italic or bold, small capitals as small capitals;
     /// - a cited passage linked as the pane links every reference, opening
-    ///   its preview; a link to the web at its address; a link whose only
-    ///   target is a place is plain words (opening one from the pane is
-    ///   not in this cut);
+    ///   its preview, a web link at its address and a place in the pane
+    ///   through the same actions as a hosted block;
     /// - an original-language word underlined in its colour, as the book
     ///   reader draws one;
     /// - a note's marker as its number, raised and small, by the owner's
@@ -2012,6 +2011,10 @@ struct CommentaryTextPane: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+            if let place = DictionaryArticlePlace(url: url) {
+                openPlace?(place.link, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView), nil) {}
+                return true
+            }
             if url.scheme?.lowercased() == "lamp-book" {
                 // A place, as the pane writes it (`BookTextLink.place`); an
                 // address naming no real place opens nothing.

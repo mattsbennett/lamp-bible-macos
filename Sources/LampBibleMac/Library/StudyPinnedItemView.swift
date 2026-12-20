@@ -7,7 +7,7 @@ import SwiftUI
 
 extension LampPinnedItem {
     var dictionaryPlace: DictionaryArticlePlace? {
-        guard kind == .bibleDictionaryEntry else { return nil }
+        guard kind == .bibleDictionaryEntry || kind == .lexiconEntry else { return nil }
         return DictionaryArticlePlace(moduleID: moduleID, key: key)
     }
 }
@@ -97,7 +97,7 @@ struct StudyPinControl: View {
             Divider()
         }
         Section("Recent") {
-            let other = recent.filter { $0.kind == .bibleDictionaryEntry && $0.id != pane.study.pinned?.id }
+            let other = recent.filter { $0.dictionaryPlace != nil && $0.id != pane.study.pinned?.id }
             if other.isEmpty { Text("No other pins") }
             ForEach(other) { item in
                 Button("\(item.title) — \(source(item))") {
@@ -112,35 +112,6 @@ struct StudyPinControl: View {
                 Button("Open in Dictionaries") { references.openPlace(place.link) }
             }
             Button("Unpin") { pane.apply(.unpin) }
-        }
-    }
-}
-
-extension StudyPaneState {
-    /// Resolve the entry before changing the pin. A missing link leaves Back
-    /// intact, and a link to a lexicon opens in Dictionaries.
-    func followPinnedArticle(
-        _ place: DictionaryArticlePlace, model: LibraryModel,
-        show: @escaping @MainActor (DictionaryArticlePage) -> Void,
-        openPlace: @escaping @MainActor (LampApplicationLink) -> Void,
-        otherwise: @escaping @MainActor () -> Void
-    ) {
-        let lookup = beginLink()
-        let inventory = model.dictionaryInventory
-        articleTask = Task { [weak self] in
-            let catalog = try? await model.dictionaryCatalog(for: inventory)
-            guard !Task.isCancelled else { return }
-            let page = try? await DictionaryArticlePage.read(place, library: model.library)
-            guard !Task.isCancelled, let self, isLinkWanted(lookup),
-                  case .pinned = study.showing, !study.isChatOpen else { return }
-            articleTask = nil
-            guard inventory == model.dictionaryInventory, let catalog, let page else { otherwise(); return }
-            guard catalog.bibleDictionaryIDs.contains(page.place.moduleID) else {
-                openPlace(page.place.link)
-                return
-            }
-            apply(.follow(page.dictionaryPin))
-            show(page)
         }
     }
 }
@@ -184,7 +155,7 @@ struct StudyPinnedItemView: View {
             .padding(.horizontal, StudyPaneMetrics.contentInset)
             .padding(.vertical, 9)
             Divider()
-            if let page, page.dictionaryPin.id == item.id {
+            if let page, item.dictionaryPlace?.sameEntry(as: page.place) == true {
                 article(page).id(item.id)
             } else if load == .unavailable(request) {
                 ContentUnavailableView("Dictionaries Unavailable", systemImage: "character.book.closed")
@@ -203,7 +174,7 @@ struct StudyPinnedItemView: View {
             let catalog = try? await model.dictionaryCatalog(for: request.inventory)
             guard !Task.isCancelled else { return }
             guard let place = item.dictionaryPlace, let catalog,
-                  catalog.bibleDictionaryIDs.contains(place.moduleID) else {
+                  catalog.bibleDictionaryIDs.contains(place.moduleID) == (item.kind == .bibleDictionaryEntry) else {
                 page = nil
                 load = .missing(request, catalog: catalog)
                 return
@@ -215,7 +186,7 @@ struct StudyPinnedItemView: View {
                 load = .loaded(request)
                 visit = 0
             }
-            guard let page, catalog.shelf.dictionaries.contains(where: { $0.id != place.moduleID }),
+            guard item.kind == .bibleDictionaryEntry, let page, catalog.shelf.dictionaries.contains(where: { $0.id != place.moduleID }),
                   case .dictionaries(let index) = try? await catalog.load(.allDictionaries),
                   !Task.isCancelled else { return }
             others = index.entry(named: page.title)?.headwords.filter { !$0.place.sameEntry(as: place) } ?? []
@@ -243,7 +214,7 @@ struct StudyPinnedItemView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .environment(\.bookLinkActions, actions)
                 .environment(\.insidePinnedArticle, true)
-                .environment(\.dictionaryLinkKind, .dictionary)
+                .environment(\.dictionaryLinkKind, item.kind == .lexiconEntry ? .lexicon : .dictionary)
                 .background(ScrollMemoryLink(memory: pane.scrollMemory, passage: page.place.scrollPassage))
             }
             .task(id: visit) {
@@ -256,15 +227,16 @@ struct StudyPinnedItemView: View {
     }
 
     private var actions: BookLinkActions {
-        BookLinkActions(open: { link, otherwise in
+        BookLinkActions(opensDictionaryURLs: true, open: { link, otherwise in
             if let place = DictionaryArticlePlace(link: link) {
-                pane.followPinnedArticle(place, model: model, show: { destination in
+                pane.openStudyEntry(place, model: model, command: BookLinkActions.commandClick, show: { entry in
+                    let destination = entry.page
                     pane.scrollMemory.cancelRestore()
                     load = .loaded(Request(id: destination.dictionaryPin.id, inventory: model.dictionaryInventory))
                     others = []
                     page = destination
                     visit += 1
-                }, openPlace: references.openPlace, otherwise: otherwise)
+                }, otherwise: otherwise)
             } else {
                 pane.openArticleReference(link, model: model, openPlace: references.openPlace, otherwise: otherwise)
             }

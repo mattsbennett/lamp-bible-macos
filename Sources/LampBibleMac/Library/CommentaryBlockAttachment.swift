@@ -70,7 +70,7 @@ struct CommentaryBlockActions {
     /// the pane, never by the text's own popover, which needs the app's
     /// library in its environment and has none in a hosted block.
     var linkActions: BookLinkActions {
-        var actions = BookLinkActions()
+        var actions = BookLinkActions(opensDictionaryURLs: true)
         actions.previewPassage = previewPassage
         actions.open = openPlace
         actions.openCitation = openCitation

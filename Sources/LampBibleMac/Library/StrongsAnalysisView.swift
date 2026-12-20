@@ -5069,8 +5069,6 @@ struct StudyAnalysisView: View {
                 Button {
                     keys.removeLast()
                 } label: {
-                    // "Back to", as every back row in the app says. It also
-                    // settles "Dictionary" alone, which is the tab above it.
                     Label("Back to \(backTitle)", systemImage: "chevron.left")
                 }
                 .buttonStyle(.borderless)
@@ -5131,12 +5129,12 @@ struct StudyAnalysisView: View {
 
     private var backHelp: String {
         // Says more than the button's own words, not the same again.
-        keys.count > 1 ? "Back to the analysis of \(backTitle)" : "Back to the dictionary entry"
+        keys.count > 1 ? "Back to the analysis of \(backTitle)" : "Back to the lexicon entry"
     }
 
     /// The key Back returns to, or the entry when this is the first.
     private var backTitle: String {
-        keys.count > 1 ? keys[keys.count - 2] : "Dictionary"
+        keys.count > 1 ? keys[keys.count - 2] : "Lexicon"
     }
 
     private func occurrenceRow(

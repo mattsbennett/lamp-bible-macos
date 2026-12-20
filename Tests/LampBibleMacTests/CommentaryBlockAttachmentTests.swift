@@ -749,3 +749,38 @@ struct CommentaryBlockAttachmentTests {
         #expect(!pane.switchedToTextKit1)
     }
 }
+
+extension CommentaryBlockAttachmentTests {
+    @Test func dictionaryLinksInCommentaryReachThePane() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/PEEK_John.json")
+        let archive = try LampModuleCompiler().compile(
+            data: Data(contentsOf: source), sourceFilename: source.lastPathComponent,
+            destinationURL: root.appendingPathComponent("PEEK_John.lamp")
+        )
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        _ = try await library.install(from: archive.outputURL)
+        let pages = try await library.commentaryPages(bookNumber: 43, chapterNumber: 11)
+        let document = CommentaryDocument.build(title: "John 11", pages: pages, style: style)
+        let range = (document.text.string as NSString).range(of: "Bethany")
+        try #require(range.location != NSNotFound)
+        let written = try #require(document.text.attribute(.link, at: range.location, effectiveRange: nil) as? URL)
+        let place = DictionaryArticlePlace(moduleID: "djg", key: "bethany")
+        #expect(BookTextLink(url: written) == .place(place.link, web: nil))
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        var opened: [LampApplicationLink] = []
+        pane.coordinator.openPlace = { link, _, _, _ in opened.append(link) }
+        let url = try #require(place.link.placeURL)
+        for link in [written, url] {
+            #expect(pane.coordinator.textView(pane.textView, clickedOnLink: link, at: 0))
+            let actions = CommentaryBlockActions(openPlace: { pane.coordinator.openPlace($0, otherwise: $1) })
+            _ = BookInlineText.follow(link, footnotes: [], actions: actions.linkActions,
+                                      preview: { _ in }, selectFootnote: { _ in }, openWeb: { _ in })
+        }
+        #expect(opened == Array(repeating: place.link, count: 4))
+    }
+}

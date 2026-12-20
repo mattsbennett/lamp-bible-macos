@@ -1,0 +1,28 @@
+{
+  "meta": {
+    "schemaVersion": "2.3",
+    "id": "PEEK_John",
+    "type": "commentary",
+    "seriesAbbrev": "PEEK",
+    "seriesFull": "Study Links",
+    "title": "Study Links on John"
+  },
+  "book": "John",
+  "bookNumber": 43,
+  "chapters": [{
+    "chapter": 11,
+    "verses": [{
+      "sv": 43011001,
+      "blocks": [{
+        "type": "paragraph",
+        "content": {
+          "text": "Bethany was the home of Lazarus and his sisters.",
+          "annotations": [
+            {"type":"link","start":0,"end":7,"data":{"target":{"kind":"dictionary","module":"djg","entry":"bethany"}}},
+            {"type":"link","start":24,"end":31,"data":{"target":{"kind":"dictionary","module":"djg","entry":"lazarus"}}}
+          ]
+        }
+      }]
+    }]
+  }]
+}

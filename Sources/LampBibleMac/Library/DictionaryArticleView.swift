@@ -209,6 +209,8 @@ struct DictionaryArticleReader: View {
 struct DictionaryArticleView: View {
     let page: DictionaryArticlePage
     var pane: StudyPaneState?
+    var isPreview = false
+    @State private var peek: StudyPeek?
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.readerReferenceActions) private var referenceActions
     @Environment(\.bookLinkActions) private var hostActions
@@ -233,7 +235,10 @@ struct DictionaryArticleView: View {
                 DictionaryResultView(result: page.entry, showsSummary: false, fontSize: size,
                                      lineSpacing: spacing, typeface: typeface)
             }
-            ForEach(page.document.decoded.blocks.indices, id: \.self) { index in
+            let indices = page.document.decoded.blocks.indices
+            let start = max(0, page.landing.blockIndex)
+            let shown = isPreview ? indices.dropFirst(start).prefix(4) : indices
+            ForEach(shown, id: \.self) { index in
                 BookContentBlockView(
                     block: page.document.decoded.blocks[index], document: page.document,
                     moduleID: page.entry.moduleID, libraryRootURL: model.library.rootURL,
@@ -249,13 +254,15 @@ struct DictionaryArticleView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
         .sheet(item: $presentedImage) { $0 }
-        .environment(\.bookLinkActions, pane == nil ? hostActions : BookLinkActions(open: { link, otherwise in
+        .environment(\.bookLinkActions, pane == nil ? hostActions : BookLinkActions(opensDictionaryURLs: true, open: { link, otherwise in
             guard let pane else { otherwise(); return }
             if let place = DictionaryArticlePlace(link: link) {
-                pane.openArticle(place, library: model.library, otherwise: otherwise)
+                pane.openStudyEntry(place, model: model, command: BookLinkActions.commandClick,
+                                    show: { peek = $0 }, otherwise: otherwise)
             } else {
                 pane.openArticleReference(link, model: model, openPlace: referenceActions.openPlace, otherwise: otherwise)
             }
         }, followed: { pane?.supersedeLinks() }))
+        .popover(item: $peek) { StudyPeekPopover(entry: $0) }
     }
 }
