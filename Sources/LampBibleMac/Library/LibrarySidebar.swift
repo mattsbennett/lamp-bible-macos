@@ -47,20 +47,13 @@ enum LibrarySection: String, CaseIterable, Hashable {
 enum LibrarySelection: Hashable {
     case section(LibrarySection)
 
-    static func groupToExpand(for selection: Self?) -> LampLibraryPlace.GroupID? {
-        guard case let .section(section) = selection else { return nil }
-        switch section.place.group {
-        case .readingAndStudy, .myWork: return section.place.group
-        case .top, .modules: return nil
-        }
+    static func expansion(
+        for selection: Self?, readingAndStudy: Bool, myWork: Bool
+    ) -> (readingAndStudy: Bool, myWork: Bool) {
+        guard case let .section(section) = selection else { return (readingAndStudy, myWork) }
+        let group = section.place.group
+        return (readingAndStudy || group == .readingAndStudy, myWork || group == .myWork)
     }
-}
-
-/// The system heading grey fades into the sidebar, especially in dark mode.
-func sidebarHeading(_ title: String) -> some View {
-    Text(title)
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(Color.lampSecondaryText)
 }
 
 struct LibrarySidebar: View {
@@ -68,8 +61,15 @@ struct LibrarySidebar: View {
     let aiEnabled: Bool
     @Binding var showingRecoveryCopies: Bool
     @Environment(\.openWindow) private var openWindow
-    @AppStorage("library.readingAndStudyExpanded") private var readingAndStudyExpanded = true
-    @AppStorage("library.myWorkExpanded") private var myWorkExpanded = true
+    @Binding var readingAndStudyExpanded: Bool
+    @Binding var myWorkExpanded: Bool
+
+    /// The system heading grey fades into the sidebar, especially in dark mode.
+    static func sidebarHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.lampSecondaryText)
+    }
 
     var body: some View {
         // Keep the actions below the scrolling rows on the same sidebar tint.
@@ -91,13 +91,6 @@ struct LibrarySidebar: View {
                 }
             }
             .listStyle(.sidebar)
-            .onChange(of: selection) { _, selected in
-                switch LibrarySelection.groupToExpand(for: selected) {
-                case .readingAndStudy: readingAndStudyExpanded = true
-                case .myWork: myWorkExpanded = true
-                case .top, .modules, nil: break
-                }
-            }
             .scrollContentBackground(.hidden)
 
             Divider()
@@ -134,7 +127,7 @@ struct LibrarySidebar: View {
             }
         } header: {
             LampDisclosureHeading(isExpanded: isExpanded) {
-                sidebarHeading(group.title ?? "")
+                Self.sidebarHeading(group.title ?? "")
             }
         }
     }

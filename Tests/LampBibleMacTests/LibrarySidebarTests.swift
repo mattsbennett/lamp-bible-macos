@@ -31,13 +31,25 @@ struct LibrarySidebarTests {
         #expect(LibrarySection(link: link) == expected)
     }
 
-    @Test func selectionRevealsOnlyItsCollapsibleGroup() {
-        #expect(LibrarySelection.groupToExpand(for: .section(.books)) == .readingAndStudy)
-        #expect(LibrarySelection.groupToExpand(for: .section(.quizzes)) == .readingAndStudy)
-        #expect(LibrarySelection.groupToExpand(for: .section(.devotionals)) == .myWork)
-        #expect(LibrarySelection.groupToExpand(for: .section(.presentations)) == .myWork)
-        #expect(LibrarySelection.groupToExpand(for: .section(.reader)) == nil)
-        #expect(LibrarySelection.groupToExpand(for: .section(.modules)) == nil)
-        #expect(LibrarySelection.groupToExpand(for: nil) == nil)
+    @Test(arguments: [false, true], [false, true])
+    func selectionRevealsOnlyItsCollapsibleGroup(readingAndStudy: Bool, myWork: Bool) {
+        func check(_ selection: LibrarySelection?, study expectedStudy: Bool, work expectedWork: Bool) {
+            let expanded = LibrarySelection.expansion(
+                for: selection, readingAndStudy: readingAndStudy, myWork: myWork
+            )
+            #expect(expanded.readingAndStudy == expectedStudy)
+            #expect(expanded.myWork == expectedWork)
+        }
+
+        check(.section(.books), study: true, work: myWork)
+        check(.section(.plans), study: true, work: myWork)
+        check(.section(.quizzes), study: true, work: myWork)
+        check(.section(.devotionals), study: readingAndStudy, work: true)
+        check(.section(.presentations), study: readingAndStudy, work: true)
+        check(.section(.reader), study: readingAndStudy, work: myWork)
+        check(.section(.today), study: readingAndStudy, work: myWork)
+        check(.section(.search), study: readingAndStudy, work: myWork)
+        check(.section(.modules), study: readingAndStudy, work: myWork)
+        check(nil, study: readingAndStudy, work: myWork)
     }
 }

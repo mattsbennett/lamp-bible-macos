@@ -29,6 +29,8 @@ struct XcodeProjectSourcesTests {
         #expect(heading.contains(".frame(maxWidth: .infinity"))
         #expect(heading.contains(".contentShape(Rectangle())"))
         #expect(heading.contains(".buttonStyle(.plain)"))
+        #expect(heading.contains(".accessibilityHidden(true)"))
+        #expect(heading.contains(".accessibilityAddTraits(.isHeader)"))
     }
 
     /// Every disclosure opens on its whole heading, not on the triangle.

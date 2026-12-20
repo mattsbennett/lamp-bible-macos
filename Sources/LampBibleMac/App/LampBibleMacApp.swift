@@ -550,7 +550,7 @@ private struct ReaderSettingsView: View {
                     settingsLink(.studySidebar)
                     settingsLink(.readingPlans)
                 } header: {
-                    sidebarHeading("Reading")
+                    LibrarySidebar.sidebarHeading("Reading")
                 }
 
                 Section {
@@ -558,7 +558,7 @@ private struct ReaderSettingsView: View {
                     settingsLink(.writing)
                     settingsLink(.devotionalsAndQuizzes)
                 } header: {
-                    sidebarHeading("Content")
+                    LibrarySidebar.sidebarHeading("Content")
                 }
 
                 Section {
@@ -566,7 +566,7 @@ private struct ReaderSettingsView: View {
                     settingsLink(.sync)
                     settingsLink(.updates)
                 } header: {
-                    sidebarHeading("Services")
+                    LibrarySidebar.sidebarHeading("Services")
                 }
             }
             .navigationTitle("Settings")
@@ -1969,13 +1969,13 @@ enum ReaderSettingsSection: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .reader: LampLibraryPlace.reader.systemImage
-        case .books: LampLibraryPlace.books.systemImage
+        case .books: "books.vertical"
         case .studySidebar: "sidebar.right"
-        case .modules: LampLibraryPlace.modules.systemImage
+        case .modules: "shippingbox"
         case .devotionalsAndQuizzes: LampLibraryPlace.quizzes.systemImage
-        case .writing: LampLibraryPlace.writing.systemImage
+        case .writing: "square.and.pencil"
         case .aiAndAgents: "sparkles"
-        case .readingPlans: LampLibraryPlace.plans.systemImage
+        case .readingPlans: "calendar"
         case .sync: "arrow.triangle.2.circlepath"
         case .updates: "arrow.down.circle"
         }

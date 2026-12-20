@@ -534,12 +534,14 @@ struct LampDisclosureHeading<Label: View>: View {
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .frame(width: LampDisclosureStyle.chevronWidth)
+                    .accessibilityHidden(true)
                 label
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(.isHeader)
         .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
         .accessibilityHint(isExpanded ? "Hides what is inside" : "Shows what is inside")
     }

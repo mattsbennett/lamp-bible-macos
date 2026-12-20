@@ -37,6 +37,8 @@ struct LibraryRootView: View {
     /// The window's own: its reader and its study pane scroll together,
     /// and another window's must not move them.
     @StateObject private var scrollLink = ReaderScrollLink()
+    @AppStorage("library.readingAndStudyExpanded") private var readingAndStudyExpanded = true
+    @AppStorage("library.myWorkExpanded") private var myWorkExpanded = true
     @State private var selection: LibrarySelection? = .section(.reader)
     /// The search's own query, so the reader's reference field can hand words
     /// to it. The same key the search reads, in the same scene.
@@ -156,7 +158,7 @@ struct LibraryRootView: View {
                             },
                             showWriting: { id in
                                 requestedDevotionalID = id
-                                selection = .section(.devotionals)
+                                select(.devotionals)
                             })
                     }
             } else {
@@ -204,7 +206,7 @@ struct LibraryRootView: View {
             TipTapEditorPool.shared.prewarm(libraryRootURL: model.library.rootURL, compact: false)
             #if DEBUG || LAMP_MEASURE
             LampMeasure.libraryLoaded(root: model.library.rootURL, openWindow: openWindow) {
-                selection = .section(.devotionals)
+                select(.devotionals)
             }
             #endif
         }
@@ -267,7 +269,8 @@ struct LibraryRootView: View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             LibrarySidebar(
                 selection: $selection, aiEnabled: aiFeaturesEnabled,
-                showingRecoveryCopies: $showingRecoveryCopies
+                showingRecoveryCopies: $showingRecoveryCopies,
+                readingAndStudyExpanded: $readingAndStudyExpanded, myWorkExpanded: $myWorkExpanded
             )
         } detail: {
             detail
@@ -292,7 +295,7 @@ struct LibraryRootView: View {
         .focusedSceneValue(\.commandPaletteAction, { showingCommandPalette.toggle() })
         .focusedSceneValue(\.newWritingAction, { startNewWriting() })
         // A modifier of its own: this body is at the type-checker's limit.
-        .modifier(ShowPresentationsReceiver { selection = .section(.presentations) })
+        .modifier(ShowPresentationsReceiver { select(.presentations) })
         .modifier(CommandPaletteToggleReceiver(isPalettePresented: $showingCommandPalette))
         .modifier(AgentTurnRouteReceiver(showReaderChat: showReaderChat))
         .overlay(alignment: .top) {
@@ -355,7 +358,7 @@ struct LibraryRootView: View {
             }
             Button("Open in Lamp Bible") {
                 workspace.openReference(request.startReference, translationID: nil)
-                selection = .section(.reader)
+                select(.reader)
                 externalBibleRequest = nil
             }
             Button("Cancel", role: .cancel) { externalBibleRequest = nil }
@@ -383,7 +386,8 @@ struct LibraryRootView: View {
             showSearch(SearchTab(query: key, kind: .translation, strongsKey: key))
             workspace.requestedStrongsKey = nil
         }
-        .onChange(of: selection) { _, _ in
+        .onChange(of: selection) { _, selected in
+            revealGroup(for: selected)
             cancelArticleNavigation()
         }
         .onChange(of: workspace.currentLocation) { _, location in
@@ -462,6 +466,20 @@ struct LibraryRootView: View {
         return "Refreshing Library…"
     }
 
+    private func select(_ section: LibrarySection) {
+        selection = .section(section)
+        // Re-selecting a section after folding its group doesn't trigger onChange.
+        revealGroup(for: selection)
+    }
+
+    private func revealGroup(for selected: LibrarySelection?) {
+        let expanded = LibrarySelection.expansion(
+            for: selected, readingAndStudy: readingAndStudyExpanded, myWork: myWorkExpanded
+        )
+        if expanded.readingAndStudy != readingAndStudyExpanded { readingAndStudyExpanded = expanded.readingAndStudy }
+        if expanded.myWork != myWorkExpanded { myWorkExpanded = expanded.myWork }
+    }
+
     private func isReaderSelection(_ selection: LibrarySelection?) -> Bool {
         switch selection {
         case .section(.reader):
@@ -507,7 +525,7 @@ struct LibraryRootView: View {
         switch deepLink {
         case .reader(let reference, let translationID):
             workspace.openReference(reference, translationID: translationID)
-            selection = .section(.reader)
+            select(.reader)
         case .reading(let reference, let endReference, let openExternal):
             let chosenApp = UserDefaults.standard.string(forKey: "plans.externalBibleApp")
                 .flatMap(ExternalBibleApplication.init(rawValue:))
@@ -527,7 +545,7 @@ struct LibraryRootView: View {
                 NSWorkspace.shared.open(destination)
             } else {
                 workspace.openReference(reference, translationID: nil)
-                selection = .section(.reader)
+                select(.reader)
             }
         case .dictionaryArticle(let link):
             go(to: .dictionaryArticle(link))
@@ -540,19 +558,19 @@ struct LibraryRootView: View {
             if let moduleID {
                 go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
             } else {
-                selection = .section(.books)
+                select(.books)
             }
         case .commentary(let link):
             go(to: .commentary(.link(link)))
         case .writing(let id):
             // A link from one imported writing to another.
             requestedDevotionalID = id
-            selection = .section(.devotionals)
+            select(.devotionals)
         case .section(let section):
-            selection = .section(LibrarySection(link: section))
+            select(LibrarySection(link: section))
         case .moduleFile(let url):
             model.install([url])
-            selection = .section(.modules)
+            select(.modules)
         case .dataFile(let url):
             model.openDataFile(url)
         }
@@ -568,7 +586,7 @@ struct LibraryRootView: View {
     /// silently dropped — found by a Codex review of the tabs, 2026-11-11.
     private func showSearch(_ tab: SearchTab) {
         searchTabs.show(tab)
-        selection = .section(.search)
+        select(.search)
     }
 
     /// What ⌘T does here, or nil where it does nothing.
@@ -663,7 +681,7 @@ struct LibraryRootView: View {
         recordTabSidebar()
         let added = readerTabs.addBlank()
         showReaderTab(added, at: nil)
-        selection = .section(.reader)
+        select(.reader)
     }
 
     /// Copies the tab that was asked for, which is not always the open one.
@@ -679,7 +697,7 @@ struct LibraryRootView: View {
         recordTabSidebar()
         guard let location = readerTabs.duplicate(id) else { return }
         showReaderTab(readerTabs.selectedID, at: location)
-        selection = .section(.reader)
+        select(.reader)
     }
 
     private func renameReaderTab(_ id: UUID, to name: String?) {
@@ -693,7 +711,7 @@ struct LibraryRootView: View {
         recordTabSidebar()
         let added = readerTabs.add(location: location)
         showReaderTab(added, at: location)
-        selection = .section(.reader)
+        select(.reader)
     }
 
     /// Puts a tab on screen. A kept tab is shown as it was left, at once; any
@@ -749,7 +767,7 @@ struct LibraryRootView: View {
         recordTabSidebar()
         let location = readerTabs.select(id)
         showReaderTab(id, at: location)
-        selection = .section(.reader)
+        select(.reader)
     }
 
     private func closeReaderTab(_ id: UUID) {
@@ -823,7 +841,7 @@ struct LibraryRootView: View {
               let tab = readerTabs.tabs.first(where: { $0.chatID == chat }) else { return false }
         selectReaderTab(tab.id)
         // Set here as well: choosing the tab already open changes nothing.
-        selection = .section(.reader)
+        select(.reader)
         readerSidebar = .chat
         return true
     }
@@ -905,7 +923,7 @@ struct LibraryRootView: View {
 
     private func openReferenceInCurrentTab(_ reference: Int) {
         workspace.openReference(reference)
-        selection = .section(.reader)
+        select(.reader)
     }
 
     private func openReferenceInNewTab(_ reference: Int) {
@@ -934,7 +952,7 @@ struct LibraryRootView: View {
         activatedMode.activeReadingID = lastReadingID
         planReadingMode = activatedMode
         showReaderTab(readerTabs.selectedID, at: lastLocation)
-        selection = .section(.reader)
+        select(.reader)
     }
 
     private func updateActivePlanReading(for location: ReaderLocation?) {
@@ -1751,17 +1769,17 @@ struct LibraryRootView: View {
             TodayView(
                 readerPlace: todayReaderPlace,
                 showImporter: { showingImporter = true },
-                showPlans: { selection = .section(.plans) },
+                showPlans: { select(.plans) },
                 openReading: openPlanReading,
                 openAllReadings: openAllPlanReadings,
-                continueReading: { selection = .section(.reader) },
+                continueReading: { select(.reader) },
                 openQuiz: { moduleID in
                     requestedQuizModuleID = moduleID
-                    selection = .section(.quizzes)
+                    select(.quizzes)
                 },
                 openWriting: { id in
                     requestedDevotionalID = id
-                    selection = .section(.devotionals)
+                    select(.devotionals)
                 }
             )
         case .section(.plans):
@@ -1779,7 +1797,7 @@ struct LibraryRootView: View {
                 showImporter: { showingImporter = true },
                 openReference: { reference in
                     workspace.openReference(reference)
-                    selection = .section(.reader)
+                    select(.reader)
                 }
             )
         case .section(.devotionals):
@@ -1789,13 +1807,13 @@ struct LibraryRootView: View {
                 showImporter: { showingImporter = true },
                 openReference: { reference in
                     workspace.openReference(reference)
-                    selection = .section(.reader)
+                    select(.reader)
                 }
             )
         case .section(.presentations):
             PresentationsLibraryView(openWriting: { id in
                 requestedDevotionalID = id
-                selection = .section(.devotionals)
+                select(.devotionals)
             })
         case .section(.quizzes):
             QuizzesView(
@@ -1803,7 +1821,7 @@ struct LibraryRootView: View {
                 showImporter: { showingImporter = true },
                 openReference: { reference in
                     workspace.openReference(reference)
-                    selection = .section(.reader)
+                    select(.reader)
                 }
             )
         case .section(.search):
@@ -1812,7 +1830,7 @@ struct LibraryRootView: View {
                 showImporter: { showingImporter = true },
                 openReference: { reference, translationID in
                     workspace.openReference(reference, translationID: translationID)
-                    selection = .section(.reader)
+                    select(.reader)
                 },
                 // The same routes the palette and links take, so a result
                 // opens alike from Search and from ⌘K.
@@ -1987,13 +2005,13 @@ extension LibraryRootView {
     /// A new writing, edited in place in Writing, as one begun there is.
     private func startNewWriting() {
         requestedNewWriting = DevotionalEditorRequest()
-        selection = .section(.devotionals)
+        select(.devotionals)
     }
 
     private func openArticle(_ place: DictionaryArticlePlace, otherwise: @escaping @MainActor () -> Void = {}) {
         studyPane.openArticle(place, library: model.library, show: {
             readerSidebar = .study
-            selection = .section(.reader)
+            select(.reader)
         }, otherwise: otherwise)
     }
 
@@ -2017,7 +2035,7 @@ extension LibraryRootView {
             switch placement {
             case .here:
                 workspace.openHistoryLocation(location)
-                selection = .section(.reader)
+                select(.reader)
             case .newTab:
                 openReaderTab(at: location)
             case .newWindow:
@@ -2037,13 +2055,13 @@ extension LibraryRootView {
             model.requestDictionaryLookup(keys: [key], word: word)
             studyPane.tool = "dictionary"
             readerSidebar = .study
-            selection = .section(.reader)
+            select(.reader)
         case .commentary(let target):
             followCommentary(target)
         case .search(let words):
             workspace.requestedSearch = words
         case .section(let section):
-            selection = .section(section)
+            select(section)
         case .book(let moduleID, let sectionID, let anchor):
             // Cleared, then asked for on the next turn: Books follows a
             // change in what is asked for, and asking for the book it was
@@ -2051,7 +2069,7 @@ extension LibraryRootView {
             requestedBookID = nil
             requestedBookSectionID = nil
             requestedBookAnchor = nil
-            selection = .section(.books)
+            select(.books)
             DispatchQueue.main.async {
                 requestedBookAnchor = anchor
                 requestedBookID = moduleID
@@ -2059,13 +2077,13 @@ extension LibraryRootView {
             }
         case .writing(let id):
             requestedDevotionalID = id
-            selection = .section(.devotionals)
+            select(.devotionals)
         case .plan(let id):
             requestedPlanID = id
-            selection = .section(.plans)
+            select(.plans)
         case .quiz(let moduleID):
             requestedQuizModuleID = moduleID
-            selection = .section(.quizzes)
+            select(.quizzes)
         case .deck(let id):
             openWindow(id: "slide-studio", value: SlideStudioRequest(deckID: id))
         case .settings(let section):
@@ -2126,7 +2144,7 @@ extension LibraryRootView {
                     studyPane.tool = "commentary"
                     readerSidebar = .study
                 }
-                selection = .section(.reader)
+                select(.reader)
             },
             defaultTranslation: { model.selectedTranslationID ?? model.translations.first?.id },
             arrivals: commentaryLinkArrivals
@@ -2366,11 +2384,11 @@ extension LibraryRootView {
             CommandPaletteItem(
                 id: "command:back", group: .commands, title: "Go Back",
                 systemImage: "chevron.backward", keywords: ["Previous place", "History"],
-                perform: { _ in workspace.goBackInHistory(); selection = .section(.reader) }
+                perform: { _ in workspace.goBackInHistory(); select(.reader) }
             ),
             CommandPaletteItem(
                 id: "command:forward", group: .commands, title: "Go Forward",
-                systemImage: "chevron.forward", perform: { _ in workspace.goForwardInHistory(); selection = .section(.reader) }
+                systemImage: "chevron.forward", perform: { _ in workspace.goForwardInHistory(); select(.reader) }
             ),
             CommandPaletteItem(
                 id: "command:hide-study", group: .commands, title: "Hide Study Tools",
@@ -2387,7 +2405,7 @@ extension LibraryRootView {
                 perform: { _ in
                     studyPane.tool = tool
                     readerSidebar = .study
-                    selection = .section(.reader)
+                    select(.reader)
                 }
             ))
         }
@@ -2398,7 +2416,7 @@ extension LibraryRootView {
                 systemImage: "bubble.left.and.bubble.right", keywords: ["AI", "Ask", "Chat"],
                 perform: { _ in
                     readerSidebar = .chat
-                    selection = .section(.reader)
+                    select(.reader)
                 }
             ))
         }
@@ -2410,7 +2428,7 @@ extension LibraryRootView {
                 systemImage: "character.book.closed", keywords: [translation.name, "Translation", "Switch"],
                 perform: { _ in
                     workspace.selectTranslation(translation.id)
-                    selection = .section(.reader)
+                    select(.reader)
                 }
             ))
         }
