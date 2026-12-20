@@ -9,6 +9,27 @@ import Testing
 struct DictionaryArticleSupportTests {
     private typealias Place = DictionaryArticlePlace
 
+    @Test func filteringKeepsTheOpenArticleUntilAnotherRowIsChosen() {
+        func row(_ title: String) -> DictionaryListing.Row {
+            .init(title: title, words: [.init(moduleID: "words", key: title, title: title)])
+        }
+        let ark = row("Ark"), ash = row("Ash")
+        let both = DictionaryListing.Group(id: 2, block: nil, letter: "A", rows: [ark, ash])
+        let onlyArk = DictionaryListing.Group(id: 2, block: nil, letter: "A", rows: [ark])
+        let match = DictionaryListing.selection(in: [both], current: ash, linked: nil, saved: ark.id)
+        #expect(match.row?.id == ash.id)
+        #expect(match.group == 2)
+        let hidden = DictionaryListing.selection(in: [onlyArk], current: ash, linked: nil, saved: nil)
+        #expect(hidden.row?.id == ash.id)
+        #expect(hidden.group == nil)
+        let empty = DictionaryListing.selection(in: [], current: ash, linked: nil, saved: nil)
+        #expect(empty.row?.id == ash.id)
+        let chosen = DictionaryListing.selection(in: [both], current: ark, linked: nil, saved: ash.id)
+        #expect(chosen.row?.id == ark.id)
+        let initial = DictionaryListing.selection(in: [both], current: nil, linked: nil, saved: nil)
+        #expect(initial.row?.id == ark.id)
+    }
+
     @Test func dictionaryIndexFitsTheListHeight() {
         let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
         let step = DictionaryIndexItem.rowHeight

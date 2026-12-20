@@ -150,6 +150,20 @@ enum DictionaryListing: Sendable {
         var startsBlock = false
     }
 
+    static func selection(in groups: [Group], current: Row?, linked: DictionaryArticlePlace?,
+                          saved: DictionaryArticlePlace?) -> (row: Row?, group: Int?) {
+        if let place = linked ?? current?.id ?? saved {
+            for group in groups {
+                if let row = group.rows.first(where: { $0.words.contains { $0.place.sameEntry(as: place) } }) {
+                    return (row, group.id)
+                }
+            }
+        }
+        // Filtering can hide the open article. Keep its detail without scrolling to another row.
+        if let current { return (current, nil) }
+        return (groups.first?.rows.first, groups.first?.id)
+    }
+
     func groups(matching filter: String) async throws -> [Group] {
         try Task.checkCancellation()
         switch self {
@@ -402,9 +416,10 @@ struct DictionariesView: View {
         }
         .task(id: browser.ready(query)) { [ready = browser.ready(query)] in
             guard !Task.isCancelled, let ready, ready == query else { return }
+            let sameSource = browser.showing(ready)
             await browser.apply(ready)
             guard !Task.isCancelled, browser.displayed == ready, ready == query else { return }
-            selectRow()
+            selectRow(keepingCurrent: sameSource)
         }
     }
 
@@ -462,23 +477,16 @@ struct DictionariesView: View {
         return browser.catalog?.shelf.lexicons.contains { scope == .source($0.id) } == true
     }
 
-    private func selectRow() {
-        let place = linkedPage?.place ?? URL(string: lastArticle)
+    private func selectRow(keepingCurrent: Bool = true) {
+        let saved = URL(string: lastArticle)
             .flatMap { LampApplicationLink(url: $0) }.flatMap(DictionaryArticlePlace.init(link:))
-        if let place {
-            for group in browser.groups {
-                if let found = group.rows.first(where: { row in row.words.contains { $0.place.sameEntry(as: place) } }) {
-                    selection = found
-                    scrollTarget = RowTarget(group: group.id, place: found.id)
-                    return
-                }
-            }
-        }
-        if linkedPage != nil, filter.isEmpty { return }
-        link = nil
-        selection = browser.groups.first?.rows.first
-        if let first = browser.groups.first, let selection {
-            scrollTarget = RowTarget(group: first.id, place: selection.id)
+        let result = DictionaryListing.selection(
+            in: browser.groups, current: keepingCurrent || linkedPage != nil ? selection : nil,
+            linked: linkedPage?.place, saved: saved
+        )
+        selection = result.row
+        if let group = result.group, let row = result.row {
+            scrollTarget = RowTarget(group: group, place: row.id)
         }
     }
 
@@ -565,7 +573,8 @@ struct DictionariesView: View {
                         .scrollTargetLayout(isEnabled: starts.count > 1)
                     }
                     .onScrollTargetVisibilityChange(idType: RowTarget.self, threshold: 0.01) { visible in
-                        topGroup = visible.map(\.group).min()
+                        let first = visible.lazy.map(\.group).min()
+                        if topGroup != first { topGroup = first }
                     }
                     .onChange(of: scrollTarget, initial: true) { _, target in
                         if let target { proxy.scrollTo(target, anchor: .center) }
