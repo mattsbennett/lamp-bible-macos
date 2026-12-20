@@ -68,8 +68,8 @@ struct PresentationsLibraryView: View {
             if hasLoaded, entries.isEmpty {
                 LampEmptyState(
                     systemImage: "rectangle.stack",
-                    caption: "Presentations",
-                    title: "No Presentations Yet",
+                    caption: LampLibraryPlace.decks.displayName,
+                    title: "No Decks Yet",
                     message: "Decks you build from your writing, or begin here, are kept here, ready to edit or present."
                 ) {
                     Button("New Deck", systemImage: "plus", action: newDeck)
@@ -109,7 +109,7 @@ struct PresentationsLibraryView: View {
                 }
             }
         }
-        .navigationTitle("Presentations")
+        .navigationTitle(LampLibraryPlace.decks.displayName)
         .searchable(text: $query, placement: .toolbar, prompt: "Find a deck")
         .toolbar {
             ToolbarItemGroup {
@@ -298,7 +298,7 @@ struct PresentationsLibraryView: View {
 
 
 extension Notification.Name {
-    /// Shows the library window's Presentations section: Slide Studio's way
+    /// Shows the library window's Decks section: Slide Studio's way
     /// back to every deck.
     static let lampShowPresentations = Notification.Name("lampShowPresentations")
 }

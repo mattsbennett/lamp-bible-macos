@@ -335,7 +335,7 @@ struct SlideStudioView: View {
 
     @State private var decks: [LampPresentationDeck] = []
     /// The decks in the deck menu's order: most recently changed first, as
-    /// the Presentations section sorts them. Read when the decks change,
+    /// the Decks section sorts them. Read when the decks change,
     /// not on every redraw of the window.
     @State private var menuDeckIDs: [String] = []
     /// The decks the menu's order was read for: read again when they change.
@@ -616,7 +616,7 @@ struct SlideStudioView: View {
         return ordered + decks.filter { !menuDeckIDs.contains($0.id) }
     }
 
-    /// Brings the library window forward on Presentations, opening one if
+    /// Brings the library window forward on Decks, opening one if
     /// none is open.
     private func showAllPresentations() {
         if let library = CommandPaletteWindows.frontmostLibrary() {
@@ -1050,7 +1050,7 @@ struct SlideStudioView: View {
                 .labelsHidden()
                 Divider()
                 // The way back to every deck, in the library window.
-                Button("Show All Presentations", systemImage: "rectangle.stack") {
+                Button("Show All Decks", systemImage: "rectangle.stack") {
                     showAllPresentations()
                 }
             } label: {

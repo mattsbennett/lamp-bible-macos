@@ -8,62 +8,6 @@ import LampModuleKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum LibrarySection: String, CaseIterable, Identifiable, Hashable {
-    case today = "Today"
-    case reader = "Reader"
-    case books = "Books"
-    case plans = "Reading Plans"
-    case devotionals = "Writing"
-    case presentations = "Presentations"
-    case quizzes = "Quizzes"
-    case search = "Search"
-    case modules = "Modules"
-
-    var id: Self { self }
-
-    var systemImage: String {
-        switch self {
-        case .today: "calendar"
-        case .reader: "book"
-        case .books: "book.closed"
-        case .plans: "checklist"
-        case .devotionals: "sun.max"
-        case .presentations: "rectangle.stack"
-        case .quizzes: "questionmark.bubble"
-        case .search: "magnifyingglass"
-        case .modules: "square.stack.3d.up"
-        }
-    }
-}
-
-private extension LampDeepLinkSection {
-    var displayName: String {
-        switch self {
-        case .today: "Today"
-        case .reader: "Reader"
-        case .books: "Books"
-        case .plans: "Reading Plans"
-        case .devotionals: "Writing"
-        case .quizzes: "Quizzes"
-        case .search: "Search"
-        case .modules: "Modules"
-        case .decks: "Presentations"
-        // The sidebar has no Dictionaries & Lexicons section, so a link to
-        // it opens the Reader.
-        case .dictionaries: "Reader"
-        }
-    }
-}
-
-/// Where the sidebar is pointing.
-///
-/// Translations were listed here too, and choosing one simply switched the
-/// reader's translation — the same thing the reader's own picker does, in a
-/// list whose other rows are places to go rather than things to set.
-private enum LibrarySelection: Hashable {
-    case section(LibrarySection)
-}
-
 struct LibraryRootView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -322,62 +266,12 @@ struct LibraryRootView: View {
     /// A sidebar group's name, in the readable secondary grey: the system's
     /// own sidebar headings were the faintest text in the window, most of all
     /// in dark.
-    private func sidebarHeading(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Color.lampSecondaryText)
-    }
-
     private var libraryInterface: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            // The footer below the list rather than inset over it: inset, the
-            // rows scroll under it in a short window, and it needed a ground
-            // of its own to hide them, a different colour from the sidebar.
-            // Here the list stops above it and both sit on the one tint.
-            VStack(spacing: 0) {
-                List(selection: $selection) {
-                    Section {
-                        ForEach(LibrarySection.allCases.filter { $0 != .modules }) { section in
-                            Label(section.rawValue, systemImage: section.systemImage)
-                                .tag(LibrarySelection.section(section))
-                        }
-                    } header: {
-                        sidebarHeading("Study")
-                    }
-
-                    Section {
-                        Label(LibrarySection.modules.rawValue, systemImage: LibrarySection.modules.systemImage)
-                            .tag(LibrarySelection.section(.modules))
-                    } header: {
-                        sidebarHeading("Library")
-                    }
-                }
-                // The list's own ground hidden so the tint reaches the material
-                // rather than sitting on a colour the list painted over it.
-                .scrollContentBackground(.hidden)
-
-                Button {
-                    showingRecoveryCopies = true
-                } label: {
-                    Label("Recovery Copies…", systemImage: "clock.arrow.circlepath")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .help("Recover unsaved text or copies of writings no longer in the library")
-
-                Button {
-                    openWindow(id: "add-to-library")
-                } label: {
-                    Label("Import or Create…", systemImage: "plus.square.on.square")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding()
-            }
-            .background(Color.lampSidebarTint)
-            .navigationTitle("Lamp Bible")
-            .navigationSplitViewColumnWidth(min: 210, ideal: 235, max: 300)
+            LibrarySidebar(
+                selection: $selection, aiEnabled: aiFeaturesEnabled,
+                showingRecoveryCopies: $showingRecoveryCopies
+            )
         } detail: {
             detail
         }
@@ -658,7 +552,7 @@ struct LibraryRootView: View {
             requestedDevotionalID = id
             selection = .section(.devotionals)
         case .section(let section):
-            selection = .section(LibrarySection(rawValue: section.displayName) ?? .reader)
+            selection = .section(LibrarySection(link: section))
         case .moduleFile(let url):
             model.install([url])
             selection = .section(.modules)
@@ -2403,7 +2297,7 @@ extension LibraryRootView {
             items.append(CommandPaletteItem(
                 id: "writing:\(writing.id)", group: .open, title: writing.title,
                 detail: writing.isEditable ? "Writing" : "Writing · \(writing.moduleName)",
-                systemImage: "sun.max", perform: { _ in go(to: .writing(writing.id)) }
+                systemImage: LampLibraryPlace.writing.systemImage, perform: { _ in go(to: .writing(writing.id)) }
             ))
         }
         for deck in decks {
@@ -2425,10 +2319,11 @@ extension LibraryRootView {
             ))
         }
         items += paletteCommands()
-        for section in LibrarySection.allCases {
+        for place in LibrarySection.groups(aiEnabled: aiFeaturesEnabled).flatMap(\.places) {
+            guard let section = LibrarySection(place: place) else { continue }
             items.append(CommandPaletteItem(
-                id: "section:\(section.rawValue)", group: .sections, title: section.rawValue,
-                systemImage: section.systemImage, perform: { _ in go(to: .section(section)) }
+                id: "section:\(section.rawValue)", group: .sections, title: place.displayName,
+                systemImage: place.systemImage, perform: { _ in go(to: .section(section)) }
             ))
         }
         for section in ReaderSettingsSection.allCases {
@@ -2562,7 +2457,7 @@ extension LibraryRootView {
         for writing in writings {
             items.append(CommandPaletteItem(
                 id: "recent-writing:\(writing.id)", group: .recent, title: writing.title, detail: "Writing",
-                systemImage: "sun.max", perform: { _ in go(to: .writing(writing.id)) }
+                systemImage: LampLibraryPlace.writing.systemImage, perform: { _ in go(to: .writing(writing.id)) }
             ))
         }
         return items
@@ -2582,7 +2477,7 @@ extension LibraryRootView {
         case .dictionary: "character.book.closed"
         case .commentary: "text.book.closed"
         case .book: "book.closed"
-        case .devotional: "sun.max"
+        case .devotional: LampLibraryPlace.writing.systemImage
         case .notes: "note.text"
         case .plan: "checklist"
         case .highlights: "highlighter"
@@ -2630,7 +2525,7 @@ enum CommandPaletteWindows {
     /// request is stale, so a window opened later for another reason
     /// doesn't inherit it.
     static var paletteRequestedForNextWindow: Date?
-    /// The same for Slide Studio's Show All Presentations.
+    /// The same for Slide Studio's Show All Decks.
     static var presentationsRequestedForNextWindow: Date?
 
     static func target() -> NSWindow? {
@@ -2689,8 +2584,8 @@ enum CommandPaletteWindows {
 }
 
 
-/// Slide Studio's "Show All Presentations": the library window it names
-/// shows its Presentations section, and no other.
+/// Slide Studio's "Show All Decks": the library window it names
+/// shows its Decks section, and no other.
 private struct ShowPresentationsReceiver: ViewModifier {
     let show: () -> Void
     @State private var host = CommandPaletteWindows.Host()
