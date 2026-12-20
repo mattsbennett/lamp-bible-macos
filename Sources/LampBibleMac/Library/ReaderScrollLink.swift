@@ -47,6 +47,12 @@ final class ReaderScrollLink: ObservableObject {
         isLinked = defaults.object(forKey: Self.defaultsKey) as? Bool ?? true
     }
 
+    func switchReader(from leaving: ReaderWorkspace, to shown: ReaderWorkspace) {
+        leaving.savedReaderAnchor = currentReaderAnchor
+        currentReaderAnchor = shown.savedReaderAnchor
+        reset()
+    }
+
     func readerDidScroll(to reference: Int?) {
         guard let reference else { return }
         currentReaderAnchor = reference
@@ -133,6 +139,47 @@ final class ReaderScrollLink: ObservableObject {
 // which is what "FocusedValue update tried to update multiple times per frame"
 // means. The object is the same instance every time, so nothing re-publishes.
 
+/// A covered tool keeps its exact offset unless its rows or the reader's
+/// place changed. A selection follows even with scroll linking turned off.
+struct CoveredStudyPosition<Document: Equatable> {
+    let document: Document
+    let anchor: Int?
+    let focus: Int?
+
+    @MainActor
+    func destination(on document: Document, link: ReaderScrollLink, focus: Int?) -> Int? {
+        if link.isLinked, !link.isSuspended, anchor != link.currentReaderAnchor,
+           let current = link.currentReaderAnchor { return current }
+        if self.focus != focus, let focus { return focus }
+        return self.document != document ? link.currentReaderAnchor ?? focus : nil
+    }
+}
+
+/// Verse and Notes can acquire their first rows while Chat is up. Only
+/// a pane that has actually been visible has a scroll position to keep.
+enum VersePanePosition {
+    case new, visible, covered(CoveredStudyPosition<[VerseAnchor]>)
+
+    @MainActor
+    mutating func update(isOnScreen: Bool, anchors: [VerseAnchor], focus: Int?, link: ReaderScrollLink) -> Int? {
+        guard isOnScreen else {
+            if case .visible = self {
+                self = .covered(CoveredStudyPosition(document: anchors, anchor: link.currentReaderAnchor, focus: focus))
+            }
+            return nil
+        }
+        let reference: Int?
+        switch self {
+        case .new: reference = link.currentReaderAnchor ?? focus
+        case .visible: return nil
+        case .covered(let saved): reference = saved.destination(on: anchors, link: link, focus: focus)
+        }
+        self = .visible
+        guard let reference else { return nil }
+        return VerseAnchorResolver.anchor(for: reference, in: anchors)?.reference
+    }
+}
+
 /// Wraps a verse-anchored study panel in the reader's scroll link.
 ///
 /// Children must carry `.id(Int)` matching an anchor's `reference`; anything else
@@ -157,6 +204,7 @@ struct VerseAnchoredScrollView<Content: View>: View {
     /// reader on screen nor speak for it.
     @Environment(StudyPaneState.self) private var pane: StudyPaneState?
     private var isOnScreen: Bool { pane?.isStudyOnScreen ?? true }
+    @State private var position = VersePanePosition.new
     @State private var isAdoptingReaderPosition = true
     @State private var pendingInitialAnchor: Int?
     @State private var visibleAnchors: [Int] = []
@@ -216,30 +264,25 @@ struct VerseAnchoredScrollView<Content: View>: View {
                 guard isOnScreen else { return }
                 scroll(proxy, to: reference)
             }
-            .task {
-                // Out of sight, it neither adopts the reader's place nor tells
-                // the window's link anything; shown, it reports as it scrolls.
-                guard isOnScreen else {
+            .task(id: isOnScreen) {
+                guard !Task.isCancelled, pane?.isOnScreen != false else { return }
+                let target = position.update(
+                    isOnScreen: isOnScreen, anchors: anchors, focus: focusedReference, link: scrollLink
+                )
+                guard let target else {
+                    pendingInitialAnchor = nil
                     isAdoptingReaderPosition = false
                     return
                 }
-                // A newly mounted tool has not subscribed to the reader's last
-                // PassthroughSubject event. Adopt the durable reader position
-                // before its initial visibility report can become authoritative.
                 scrollLink.prepareForStudyPaneChange()
                 isAdoptingReaderPosition = true
-                guard let target = resolvedAnchor(
-                    for: scrollLink.currentReaderAnchor ?? focusedReference
-                ) else {
-                    isAdoptingReaderPosition = false
-                    return
-                }
                 pendingInitialAnchor = target
 
                 // Give the scroll targets one layout pass, then keep suppressing
                 // their setup reports until the requested target becomes visible.
                 await Task.yield()
-                if isOnScreen { proxy.scrollTo(target, anchor: .top) }
+                guard !Task.isCancelled, isOnScreen else { return }
+                proxy.scrollTo(target, anchor: .top)
 
                 // `scrollTo` can be a no-op when the target was already visible,
                 // in which case SwiftUI sends no second visibility callback. End

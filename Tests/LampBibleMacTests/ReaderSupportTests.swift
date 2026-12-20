@@ -282,6 +282,64 @@ struct ReaderSupportTests {
         #expect(!secondReader.isOnScreen && !secondPane.isOnScreen)
     }
 
+    @MainActor @Test func verseAndNotesCatchUpOnlyWhenTheirPlaceChanges() {
+        let temporary = TemporaryDefaults("lamp.verse.cover.")
+        defer { temporary.remove() }
+        let link = ReaderScrollLink(defaults: temporary.defaults)
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let verse = [VerseAnchor(reference: 10), VerseAnchor(reference: 11), VerseAnchor(reference: 12)]
+        let notes = [VerseAnchor(reference: 10), VerseAnchor(reference: 11, endReference: 13)]
+        for rows in [verse, notes] {
+            var position = VersePanePosition.new
+            func show(_ column: ReaderSidebar, focus: Int? = nil, anchors: [VerseAnchor]? = nil) -> Int? {
+                pane.column = column
+                return position.update(isOnScreen: pane.isStudyOnScreen, anchors: anchors ?? rows, focus: focus, link: link)
+            }
+            link.isLinked = true
+            link.readerDidScroll(to: 10)
+            #expect(show(.chat) == nil)
+            #expect(show(.study) == 10)
+            #expect(show(.chat) == nil)
+            #expect(show(.study) == nil)
+            #expect(show(.chat) == nil)
+            link.readerDidScroll(to: 12)
+            #expect(show(.study) == rows.last?.reference)
+            #expect(show(.chat) == nil)
+            link.isLinked = false
+            link.readerDidScroll(to: 11)
+            #expect(show(.study) == nil)
+            #expect(show(.chat) == nil)
+            #expect(show(.study, focus: 10) == 10)
+            #expect(show(.chat, focus: 10) == nil)
+            #expect(show(.study, focus: 10, anchors: [VerseAnchor(reference: 11)]) == 11)
+        }
+    }
+
+    @MainActor @Test func switchingReadersKeepsEachAnchorAndOnlyAnnouncesArrival() throws {
+        let temporary = TemporaryDefaults("lamp.reader.switch.")
+        defer { temporary.remove() }
+        let link = ReaderScrollLink(defaults: temporary.defaults)
+        let pool = ReaderTabPool()
+        let first = pool.currentID
+        let reader = pool.current
+        let pane = pool.currentStudyPane
+        let appearance = try #require(pane.studyAppearance)
+        final class Changes { var count = 0 }
+        let changes = Changes()
+        withObservationTracking { _ = pane.isStudyOnScreen } onChange: { changes.count += 1 }
+        link.readerDidScroll(to: 43_011_001)
+        let other = pool.show(UUID()).workspace
+        link.switchReader(from: reader, to: other)
+        #expect(changes.count == 0)
+        #expect(pane.studyAppearance == nil)
+        #expect(link.currentReaderAnchor == nil)
+        link.readerDidScroll(to: 43_011_035)
+        link.switchReader(from: other, to: pool.show(first).workspace)
+        #expect(pane.studyAppearance != appearance)
+        #expect(changes.count == 1)
+        #expect(link.currentReaderAnchor == 43_011_001)
+    }
+
     @Test func normalizesReminderTime() {
 
         let reminder = ReadingReminderConfiguration(isEnabled: true, hour: 26, minute: -2)

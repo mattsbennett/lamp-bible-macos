@@ -93,6 +93,8 @@ final class ReaderWorkspace: ObservableObject {
     /// Read live, not published: a reader kept out of sight is never handed
     /// a new view, and what the window shares belongs to the one on screen.
     var isOnScreen = true
+    /// The window's last reader anchor when this tab went out of sight.
+    var savedReaderAnchor: Int?
     /// A plan reading's chapters as the reader read them, which the
     /// toolbar reads aloud and moves through.
     @Published var planReadingChapters: [LampChapter] = []

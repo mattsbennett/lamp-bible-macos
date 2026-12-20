@@ -1382,6 +1382,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// is where the pane starts, not a selection to follow.
         private var focusedReference: Int?
         private var hasSeenFocus = false
+        private var covered: CoveredStudyPosition<CommentaryDocument.Key>?
         /// The passage the pane last moved itself to, held at the top until a
         /// person scrolls, clicks or types in the pane. TextKit moves the
         /// view itself in its layout passes, and does not always keep what
@@ -1473,6 +1474,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             scrollView.documentView = textView
             self.textView = textView
 
+            scrollView.didUnhide = { [weak self] in self?.resumeLayoutAhead() }
             scrollView.userScrollDidBegin = { [weak self] in self?.userScrollDidBegin() }
             scrollView.userScrollContinues = { [weak self] in self?.userScrollContinues() }
             let clip = scrollView.contentView
@@ -1521,18 +1523,43 @@ struct CommentaryTextPane: NSViewRepresentable {
             document: CommentaryDocument, readerSync: CommentaryReaderSync?, focusedReference: Int?,
             landing: CommentaryPlaceLanding?
         ) {
+            guard isOnScreen else {
+                // Only the active tab owns the window's anchor. A kept tab
+                // can still receive a view update while another tab is up.
+                if pane?.isOnScreen == true, covered == nil, let key = self.document?.key {
+                    covered = CoveredStudyPosition(
+                        document: key, anchor: scrollLink?.currentReaderAnchor, focus: self.focusedReference
+                    )
+                }
+                return
+            }
             let syncChanged = update(readerSync: readerSync)
-            // The selected verse first, so a chapter shown before the reader
-            // has reported a position still opens at it.
-            follow(focusedReference)
-            let shownNew = show(document)
-            if syncChanged, !shownNew { readerSyncDidChange() }
+            let destination: Int?
+            if let covered, let scrollLink {
+                self.covered = nil
+                self.focusedReference = focusedReference
+                resumeLayoutAhead()
+                destination = document.key.standsApart ? nil
+                    : covered.destination(on: document.key, link: scrollLink, focus: focusedReference)
+            } else {
+                // The selected verse first, so a chapter shown before the
+                // reader has reported a position still opens at it.
+                follow(focusedReference)
+                destination = nil
+            }
+            if !show(document, adopting: destination) {
+                if let destination {
+                    adoptReaderPosition(at: destination)
+                } else if syncChanged {
+                    readerSyncDidChange()
+                }
+            }
             land(landing)
         }
 
         /// Shows `document`; whether it was another than the one up.
         @discardableResult
-        func show(_ document: CommentaryDocument) -> Bool {
+        func show(_ document: CommentaryDocument, adopting reference: Int? = nil) -> Bool {
             guard document.key != self.document?.key, let textView, let scrollView else { return false }
             let sameChapter = self.document.map {
                 $0.key.title == document.key.title && $0.key.unitIDs == document.key.unitIDs
@@ -1549,7 +1576,7 @@ struct CommentaryTextPane: NSViewRepresentable {
                 textView.setSelectedRanges(textView.selectedRanges, affinity: textView.selectionAffinity, stillSelecting: false)
             }
             textView.updateToolTipUnderPointer()
-            if sameChapter {
+            if sameChapter, reference == nil {
                 // Only the type changed: the same words stay at the top.
                 if let pinnedAnchor { scroll(to: pinnedAnchor) } else { restoreTop() }
             } else {
@@ -1557,7 +1584,7 @@ struct CommentaryTextPane: NSViewRepresentable {
                 topOffset = 0
                 topLineInset = 0
                 moveItself { scrollView.contentView.scroll(to: .zero) }
-                adoptReaderPosition()
+                adoptReaderPosition(at: reference)
             }
             layOutAhead(throughEnd: true)
             return true
@@ -1570,7 +1597,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// (`StudyPaneState.returnToReader`), not on the reader's top edge:
         /// a verse chosen again changed no selection for the pane to see
         /// (found by Codex).
-        private func adoptReaderPosition() {
+        private func adoptReaderPosition(at destination: Int?) {
             guard isOnScreen, followsReader, let scrollLink, let document else { return }
             // The landing is a verse of the reader's, so it is asked by the
             // reader's chapter: a document drawn from the chapters another
@@ -1578,7 +1605,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             let readerChapter = document.key.reader.map { $0.book * 1_000_000 + $0.chapter * 1_000 + 1 }
             let landing = pane?.takeCommentaryLanding(inChapterOf: readerChapter ?? document.anchors.first?.reference)
             scrollLink.prepareForStudyPaneChange()
-            guard let reference = landing ?? scrollLink.currentReaderAnchor ?? focusedReference,
+            guard let reference = landing ?? destination ?? scrollLink.currentReaderAnchor ?? focusedReference,
                   let target = target(forReader: reference) else { return }
             scroll(to: target)
             adopt(target)
@@ -1922,7 +1949,14 @@ struct CommentaryTextPane: NSViewRepresentable {
             return last
         }
 
+        private func resumeLayoutAhead() {
+            guard layoutCursor != nil || wholeCursor != nil else { return }
+            layoutGeneration += 1
+            scheduleLayoutAhead(generation: layoutGeneration)
+        }
+
         private func scheduleLayoutAhead(generation: Int, after delay: TimeInterval = 0) {
+            guard isOnScreen, generation == layoutGeneration else { return }
             guard delay > 0 else {
                 RunLoop.main.perform(inModes: [.default]) { [weak self] in
                     MainActor.assumeIsolated { self?.layOutSomeAhead(generation: generation) }
@@ -1942,8 +1976,9 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard var start = layoutCursor ?? wholeCursor else { return }
             // Never in a frame a person is scrolling through, nor for a tab
             // kept out of sight, which waits until it is shown.
-            guard !isLiveScrolling, isOnScreen else {
-                scheduleLayoutAhead(generation: generation, after: isOnScreen ? 0.1 : 0.5)
+            guard isOnScreen else { return }
+            guard !isLiveScrolling else {
+                scheduleLayoutAhead(generation: generation, after: 0.1)
                 return
             }
             // A person may have scrolled past where this had reached: carry
@@ -2380,6 +2415,13 @@ final class CommentaryScroller: NSScroller {
 }
 
 final class CommentaryScrollView: NSScrollView {
+    var didUnhide: (() -> Void)?
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        didUnhide?()
+    }
+
     var userScrollDidBegin: (() -> Void)?
     var userScrollContinues: (() -> Void)?
 

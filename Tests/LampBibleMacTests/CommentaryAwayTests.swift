@@ -198,24 +198,61 @@ struct CommentaryAwayTests {
         host.rootView = content()
         host.layoutSubtreeIfNeeded()
         let scroll = try #require(commentary(in: host))
-        link.readerAnchors.send(39_004_002)
+        link.readerDidScroll(to: 39_004_002)
         let top = scroll.contentView.bounds.minY
         try #require(top > 0)
 
-        pane.column = .chat
-        host.rootView = content()
-        host.layoutSubtreeIfNeeded()
-        #expect(commentary(in: host) === scroll)
-        link.readerAnchors.send(39_004_005)
-        #expect(scroll.contentView.bounds.minY == top)
+        // Leave a particular line at the top, not a verse heading.
+        scroll.userScrollDidBegin?()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: top + 83))
+        let line = scroll.contentView.bounds.minY
+        try #require(line > top)
+        func showChat(_ open: Bool) {
+            pane.column = open ? .chat : .study
+            host.rootView = content()
+            host.layoutSubtreeIfNeeded()
+            #expect(commentary(in: host) === scroll)
+        }
+        let text = try #require(scroll.documentView as? NSTextView)
+        try #require(window.makeFirstResponder(text))
+        showChat(true)
+        #expect(window.firstResponder !== text)
+        showChat(false)
+        #expect(scroll.contentView.bounds.minY == line)
 
-        pane.closeChat()
-        host.rootView = content()
-        host.layoutSubtreeIfNeeded()
-        #expect(commentary(in: host) === scroll)
-        #expect(scroll.contentView.bounds.minY == top)
-        link.readerAnchors.send(39_004_005)
-        #expect(scroll.contentView.bounds.minY > top)
+        showChat(true)
+        link.readerUserScrollDidBegin()
+        link.readerDidScroll(to: 39_004_005)
+        #expect(scroll.contentView.bounds.minY == line)
+        showChat(false)
+        #expect(scroll.contentView.bounds.minY > line)
+    }
+
+    @Test func commentaryOpensANewChapterAtTheReadersVerseAfterChat() throws {
+        let pane = try Pane()
+        defer { pane.close() }
+        let previous = CommentaryDocument.build(
+            title: "Malachi 3", pages: [LampCommentaryPage(units: [
+                unit("three", chapter: 3, start: 39_003_001, order: 1)
+            ])], style: style
+        )
+        let chapter = malachi4()
+        func update(_ document: CommentaryDocument) {
+            pane.coordinator.apply(document: document, readerSync: nil, focusedReference: nil, landing: nil)
+        }
+        pane.scrollLink.readerDidScroll(to: 39_003_001)
+        update(previous)
+        pane.state.column = .chat
+        update(previous)
+        pane.scrollLink.readerDidScroll(to: 39_004_005)
+        update(chapter)
+        let text = try #require(pane.scrollView.documentView as? NSTextView)
+        #expect(text.string.hasPrefix(previous.text.string))
+        pane.state.closeChat()
+        update(chapter)
+        #expect(text.string.hasPrefix(chapter.text.string))
+        let atFive = try #require(chapter.target(for: 39_004_005).flatMap(chapter.location(of:)))
+        #expect(try pane.topOffset() == atFive)
     }
 
     /// The pane in a window never put on screen.

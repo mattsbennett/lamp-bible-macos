@@ -131,11 +131,16 @@ final class StudyPaneState {
     /// it opens again after it was let go.
     @ObservationIgnored let scrollMemory: ReaderScrollMemory
     /// Whether this pane's tab is the one on screen, set by the window's
-    /// `ReaderTabPool`. A pane out of sight is kept as it was, never handed a
-    /// new view, so this is read live: what the window shares — a word looked
-    /// up, the reader's scrolling — belongs to the pane on screen alone.
-    var isOnScreen = true {
-        didSet { if !isOnScreen { cancelArticleRead() } }
+    /// `ReaderTabPool`. Callbacks read this live. The host updates the
+    /// incoming inspector and leaves the outgoing one laid out as it is.
+    @ObservationIgnored var isOnScreen = true {
+        didSet {
+            if !isOnScreen {
+                cancelArticleRead()
+            } else if !oldValue {
+                appearance += 1
+            }
+        }
     }
 
     @ObservationIgnored let recentPins: LampRecentPins
@@ -165,8 +170,38 @@ final class StudyPaneState {
         }
     }
 
+    /// A tool that deferred a read in a hidden tab can resume when the
+    /// tab returns. Only arriving publishes a change.
+    private(set) var appearance = 0
+    var studyAppearance: Int? {
+        let current = appearance
+        return isOnScreen && !study.isChatOpen ? current : nil
+    }
+
     /// Only the uncovered pane takes part in the window's scroll link.
-    var isStudyOnScreen: Bool { isOnScreen && !study.isChatOpen }
+    var isStudyOnScreen: Bool { studyAppearance != nil }
+
+    func showsChat(chatID: UUID?, fallback: ReaderSidebar) -> Bool {
+        chatID != nil && (column ?? fallback) == .chat
+    }
+
+    func ensureSelectedTabHasChat(in tabs: inout ReaderTabCollection, aiEnabled: Bool, start: () -> UUID) {
+        guard aiEnabled, column == .chat, tabs.selectedTab?.chatID == nil else { return }
+        tabs.updateSelected(chatID: start())
+    }
+
+    func applyAISetting(enabled: Bool) {
+        if !enabled { closeChat() }
+    }
+
+    func adoptTabSidebar(_ sidebar: ReaderTabSidebar, adoptingPane: Bool, defaultTool: String, aiEnabled: Bool) {
+        if adoptingPane {
+            adopt(sidebar, defaultTool: defaultTool, aiEnabled: aiEnabled)
+        } else {
+            // A kept tab can have been out of sight when AI was turned off.
+            applyAISetting(enabled: aiEnabled)
+        }
+    }
 
     func toggleChat(aiEnabled: Bool) {
         if column == .chat {
@@ -579,7 +614,7 @@ struct StudyInspectorView: View {
     /// The tab's reader, to tell whether this is the pane a lookup is for.
     @EnvironmentObject private var reader: ReaderWorkspace
     @Environment(StudyPaneState.self) private var pane
-    @Binding var isPresented: Bool
+    let isPresented: Bool
     /// Writes the pane back to its tab once typing in the dictionary has
     /// paused. Called from here because only this view watches the field;
     /// the window watching it would redraw at every keystroke.
@@ -651,7 +686,7 @@ struct StudyInspectorView: View {
                 // rather than looking the word up again.
                 ZStack {
                     LexiconInspector(
-                        visible: isPresented && pane.isStudyOnScreen,
+                        appearance: isPresented ? pane.studyAppearance : nil,
                         query: $pane.dictionaryQuery,
                         lookup: $pane.dictionaryLookup,
                         analyse: { pane.analysisKeys = [$0] }
@@ -2326,7 +2361,12 @@ final class LexiconCatalog {
 }
 
 private struct LexiconInspector: View {
-    let visible: Bool
+    private struct Request: Equatable {
+        let appearance: Int
+        let inventory: DictionaryBrowser.Inventory
+    }
+
+    let appearance: Int?
     @EnvironmentObject private var model: LibraryModel
     @Binding var query: String
     @Binding var lookup: DictionaryLookup?
@@ -2347,8 +2387,8 @@ private struct LexiconInspector: View {
                 ProgressView().studyPaneState()
             }
         }
-        .task(id: visible ? inventory : nil) {
-            guard visible else { return }
+        .task(id: appearance.map { Request(appearance: $0, inventory: inventory) }) {
+            guard appearance != nil else { return }
             await catalogs.appear(inventory) { try await model.dictionaryCatalog(for: inventory) }
         }
     }
@@ -4002,7 +4042,7 @@ private struct CommentaryInspectorView: View {
     @EnvironmentObject private var reader: ReaderWorkspace
     @Environment(StudyPaneState.self) private var studyPane
     @Environment(\.readerReferenceActions) private var referenceActions
-    /// The request `pages` answers, when it was put up from the recent ones.
+    /// The request answered by the pages on screen or in the recent cache.
     @State private var shownRequest: CommentaryChapterRequest?
     @AppStorage("studyInspector.commentaryModuleID") private var preferredModuleID = ""
     @AppStorage("commentary.fontSize") private var fontSize = LampTextScale.commentaryText.defaultValue
@@ -4119,6 +4159,8 @@ private struct CommentaryInspectorView: View {
     }
 
     var body: some View {
+        let visible = studyPane.isStudyOnScreen
+        let chapter = visible ? request : nil
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if model.commentaries.count > 1 {
@@ -4178,14 +4220,15 @@ private struct CommentaryInspectorView: View {
         }
         // The way into the reader's book's front matter, read once a
         // commentary and book: a chapter of the same book reads nothing.
-        .task(id: entryKey) {
+        .task(id: visible ? entryKey : nil) {
+            guard visible else { return }
             let library = model.library
             await entry.show(entryKey) { moduleID, bookNumber in
                 try await library.commentaryFrontMatterSections(moduleID: moduleID, bookNumber: bookNumber)
             }
         }
-        .task(id: frontMatterRequest) { await loadFrontMatter() }
-        .task(id: awayRequest) { await loadAway() }
+        .task(id: visible ? frontMatterRequest : nil) { if visible { await loadFrontMatter() } }
+        .task(id: visible ? awayRequest : nil) { if visible { await loadAway() } }
         // A note sent from outside the pane (a link Lamp is opened with,
         // Search, a book) is at home where the reader's chapter shows it.
         .onChange(of: studyPane.commentaryPlace) { _, _ in
@@ -4205,13 +4248,14 @@ private struct CommentaryInspectorView: View {
             )
         }
         // The reader's numbering, read once a translation and revision.
-        .task(id: numberingKey) {
-            guard let key = numberingKey, let translationID = reader.chapter?.translationID else { return }
+        .task(id: visible ? numberingKey : nil) {
+            guard visible, let key = numberingKey, let translationID = reader.chapter?.translationID else { return }
             let read = await CommentaryNumberings.read(key, translationID: translationID, library: model.library)
             guard !Task.isCancelled, key == numberingKey else { return }
             numbering = (key, read)
         }
-        .onChange(of: readerSyncKey, initial: true) { _, key in
+        .onChange(of: visible ? readerSyncKey : nil, initial: true) { _, key in
+            guard let key else { return }
             guard let numbering = readerNumbering, let book = key.book, let chapter = key.chapter else {
                 readerSync = nil
                 return
@@ -4225,7 +4269,8 @@ private struct CommentaryInspectorView: View {
         }
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
-        .onChange(of: request, initial: true) { _, request in
+        .onChange(of: chapter, initial: true) { _, request in
+            guard let request else { return }
             // The reader arriving at a chapter that shows the note the pane
             // is away at takes it home, landed on the note (the owner's call).
             if !request.awaitsNumbering {
@@ -4234,6 +4279,7 @@ private struct CommentaryInspectorView: View {
                     drawn: homeDrawn
                 )
             }
+            guard shownRequest != request else { return }
             guard let recent = studyPane.recents.value(for: request, as: CommentaryRead.self) else {
                 shownRequest = nil
                 return
@@ -4248,7 +4294,8 @@ private struct CommentaryInspectorView: View {
             isLoading = false
             shownRequest = request
         }
-        .task(id: request) {
+        .task(id: chapter) {
+            guard let request = chapter else { return }
             guard request.bookNumber != nil, request.chapterNumber != nil,
                   let moduleID = request.moduleID else {
                 pages = []
@@ -4279,14 +4326,17 @@ private struct CommentaryInspectorView: View {
                 unitsContent = read.content
                 unitsReader = request.readerChapter
                 pagesRequest = request
+                shownRequest = request
                 studyPane.recents.keep(read, for: request)
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
                 pages = []
             }
             isLoading = false
         }
-        .task(id: documentKey) {
+        .task(id: visible ? documentKey : nil) {
+            guard visible else { return }
             let key = documentKey
             guard !units.isEmpty else { return }
             if let kept = CommentaryDocumentCache.document(for: key) {
@@ -4301,7 +4351,7 @@ private struct CommentaryInspectorView: View {
             // Kept even when the chapter moved on meanwhile, so coming back
             // to it finds it built; shown only if it is still the one up.
             CommentaryDocumentCache.keep(built)
-            if built.key == documentKey { document = built }
+            if !Task.isCancelled, built.key == documentKey { document = built }
         }
     }
 

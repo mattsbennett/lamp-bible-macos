@@ -230,6 +230,7 @@ struct LibraryRootView: View {
         // Turning AI off uncovers the study pane. Turning it on lets the
         // tabs take up their chats as they would at launch.
         .onChange(of: aiFeaturesEnabled) { _, enabled in
+            studyPane.applyAISetting(enabled: enabled)
             if enabled {
                 guard hasRestoredReaderTabs else { return }
                 // Swept only before this window first takes up its chats, as
@@ -239,8 +240,6 @@ struct LibraryRootView: View {
                 }
                 adoptRestoredChats()
                 ensureSelectedTabHasChat()
-            } else {
-                studyPane.closeChat()
             }
         }
         .environmentObject(workspace)
@@ -731,7 +730,7 @@ struct LibraryRootView: View {
         let wasOpen = studyPane.isOpen
         let (shown, isNew) = readerPool.show(id)
         // The window's shared stores, for the tab now on screen.
-        scrollLink.reset()
+        scrollLink.switchReader(from: leaving, to: shown)
         readerLexicalHoverStore.configure(isDetailsEnabled: StrongsKey.hasAnnotations(
             (shown.chapter?.verses ?? []).lazy.flatMap { $0.annotations }.map(\.strongs)
         ))
@@ -760,6 +759,9 @@ struct LibraryRootView: View {
             // read again quietly, and tell the library where the window is.
             shown.refreshQuietly()
         }
+        // Two consecutive Chat tabs have the same sidebar value, even
+        // when the second is a duplicate with no conversation of its own.
+        ensureSelectedTabHasChat()
     }
 
     private func selectReaderTab(_ id: UUID) {
@@ -814,11 +816,10 @@ struct LibraryRootView: View {
     /// none, which is how a chat is taken up: on opening the pane, never on
     /// making a tab, so a tab nobody chats in leaves nothing behind.
     private func ensureSelectedTabHasChat() {
-        guard aiFeaturesEnabled, hasRestoredReaderTabs, readerSidebar == .chat,
-              readerTabs.selectedTab?.chatID == nil else { return }
-        readerTabs.updateSelected(
-            chatID: OpenReaderChats.start(libraryRootURL: model.library.rootURL)
-        )
+        guard hasRestoredReaderTabs else { return }
+        studyPane.ensureSelectedTabHasChat(in: &readerTabs, aiEnabled: aiFeaturesEnabled) {
+            OpenReaderChats.start(libraryRootURL: model.library.rootURL)
+        }
     }
 
     /// Puts the open tab on another conversation, chosen from the list.
@@ -873,11 +874,11 @@ struct LibraryRootView: View {
     private func tabSidebarContent(for id: UUID) -> AnyView {
         guard let reader = readerPool.workspace(for: id),
               let pane = readerPool.studyPane(for: id) else { return AnyView(EmptyView()) }
-        let showsChat = aiFeaturesEnabled && (pane.column ?? lastReaderSidebar) == .chat
-        let chatID = showsChat ? readerTabs.tabs.first(where: { $0.id == id })?.chatID : nil
+        let chatID = aiFeaturesEnabled ? readerTabs.tabs.first(where: { $0.id == id })?.chatID : nil
+        let showsChat = pane.showsChat(chatID: chatID, fallback: lastReaderSidebar)
         return AnyView(ReaderSidebarContent(showsChat: showsChat) {
             StudyInspectorView(
-                isPresented: showingStudyInspector,
+                isPresented: pane.column == .study,
                 recordTypedQuery: recordTabSidebar,
                 readerTranslationID: reader.selectedTranslationID,
                 choosePin: { select(.dictionaries) }
@@ -896,6 +897,7 @@ struct LibraryRootView: View {
             if let chatID {
                 ReaderChatSidebarView(
                     chatID: chatID,
+                    isHidden: !showsChat,
                     resume: resumeChat,
                     backTo: pane.study.showing,
                     close: pane.closeChat,
@@ -914,12 +916,9 @@ struct LibraryRootView: View {
     /// Shows the open tab's column: open or shut, on its pane and its tool.
     private func adoptTabSidebar(adoptingPane: Bool = true, wasOpen: Bool = false) {
         let sidebar = readerTabs.selectedTab?.sidebar ?? ReaderTabSidebar()
-        if adoptingPane {
-            studyPane.adopt(sidebar, defaultTool: lastStudyTool, aiEnabled: aiFeaturesEnabled)
-        } else if !aiFeaturesEnabled {
-            // A kept tab can have been out of sight when AI was turned off.
-            studyPane.closeChat()
-        }
+        studyPane.adoptTabSidebar(
+            sidebar, adoptingPane: adoptingPane, defaultTool: lastStudyTool, aiEnabled: aiFeaturesEnabled
+        )
         if studyPane.isOpen != wasOpen {
             readerSidebarSwitchesInstantly = true
         }
@@ -1869,25 +1868,63 @@ struct LibraryRootView: View {
 /// The column open beside the reader, when one is. Kept with each tab.
 typealias ReaderSidebar = ReaderTabSidebar.Pane
 
-/// Keep the same scroll views under Chat. A tab opened directly on Chat
-/// postpones building its study tools until they are first shown.
+/// Build each side on first use. Both scroll positions and the unsent
+/// message belong to the mounted views for the lifetime of this column.
 struct ReaderSidebarContent<Study: View, Chat: View>: View {
     let showsChat: Bool
     @ViewBuilder let study: () -> Study
     @ViewBuilder let chat: () -> Chat
     @State private var hasShownStudy = false
+    @State private var hasShownChat = false
 
     var body: some View {
         ZStack {
             if hasShownStudy || !showsChat {
                 study()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .opacity(showsChat ? 0 : 1)
                     .disabled(showsChat)
                     .allowsHitTesting(!showsChat)
                     .accessibilityHidden(showsChat)
                     .onAppear { hasShownStudy = true }
             }
-            if showsChat { chat() }
+            if hasShownChat || showsChat {
+                // Both sides share the stack: each fills it from the top, or
+                // a side shorter than the column would sit in its middle.
+                chat()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .opacity(showsChat ? 1 : 0)
+                    .disabled(!showsChat)
+                    .allowsHitTesting(showsChat)
+                    .accessibilityHidden(!showsChat)
+                    .onAppear { hasShownChat = true }
+            }
+        }
+        .background(SidebarFocus(showsChat: showsChat))
+    }
+}
+
+/// Both sides live in this tab's sidebar hosting view. On a switch, resign
+/// its editor or text selection without disturbing focus in the reader.
+private struct SidebarFocus: NSViewRepresentable {
+    let showsChat: Bool
+
+    final class Marker: NSView {
+        var showsChat: Bool?
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ view: Marker, context: Context) {
+        defer { view.showsChat = showsChat }
+        guard let previous = view.showsChat, previous != showsChat,
+              let window = view.window, let responder = window.firstResponder as? NSView else { return }
+        var host = view.superview
+        while let ancestor = host, !(ancestor is NSHostingView<AnyView>) {
+            host = ancestor.superview
+        }
+        if let host, responder.isDescendant(of: host) {
+            window.makeFirstResponder(nil)
         }
     }
 }

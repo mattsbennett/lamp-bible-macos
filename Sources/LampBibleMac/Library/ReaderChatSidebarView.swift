@@ -33,6 +33,7 @@ struct ReaderChatSidebarView: View {
     /// Which chat this pane is on. Handed in by the window, which took it up
     /// from the library; see `OpenReaderChats`.
     let chatID: UUID
+    let isHidden: Bool
     /// Puts this tab on another chat, or on a new one for nil. The window
     /// owns the move, since it is the tab's chat that changes.
     let resume: (UUID?) -> Void
@@ -382,6 +383,7 @@ struct ReaderChatSidebarView: View {
                 // The setup row names the provider and whether it is
                 // connected, so the chat's own header does not say it again.
                 .identityShownByHost()
+                .hiddenByHost(isHidden)
                 .onConnectionChanged { state in providerConnection = state }
                 // Named by the passage the tab is on, and led back to by
                 // the chat, which one of this window's tabs holds.

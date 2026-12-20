@@ -178,6 +178,109 @@ struct StudyPinnedItemTests {
         #expect(pane.study.showing == .pinned(first))
     }
 
+    @Test func aSecondChatTabOpensItsOwnConversation() throws {
+        let temporary = TemporaryDefaults("lamp.chat.duplicate.")
+        defer { temporary.remove() }
+        var tabs = ReaderTabCollection(initialLocation: location)
+        let original = UUID()
+        tabs.updateSelected(chatID: original)
+        tabs.updateSelected(sidebar: ReaderTabSidebar(pane: .chat, studyTool: "notes"))
+        let originalID = tabs.selectedID
+        _ = tabs.duplicate(originalID)
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        pane.adoptTabSidebar(try #require(tabs.selectedTab).sidebar, adoptingPane: true, defaultTool: "verse", aiEnabled: true)
+        #expect(pane.column == .chat)
+        #expect(!pane.showsChat(chatID: tabs.selectedTab?.chatID, fallback: .chat))
+        let started = UUID()
+        pane.ensureSelectedTabHasChat(in: &tabs, aiEnabled: true) { started }
+        #expect(tabs.selectedTab?.chatID == started)
+        #expect(pane.showsChat(chatID: tabs.selectedTab?.chatID, fallback: .study))
+        pane.ensureSelectedTabHasChat(in: &tabs, aiEnabled: true) { UUID() }
+        #expect(tabs.chatIDs == [original, started])
+
+        // A Chat-to-Chat switch sends no sidebar change. Check the
+        // window calls this on selection even when that observer is idle.
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/Library/LibraryRootView.swift")
+        let root = try String(contentsOf: source, encoding: .utf8)
+        let show = try #require(root.components(separatedBy: "private func showReaderTab(").dropFirst().first)
+            .components(separatedBy: "private func ")[0]
+        #expect(show.contains("ensureSelectedTabHasChat()"))
+    }
+
+    @Test func turningAIOffUncoversTheLivePaneAndTheKeptTabWhenChosen() {
+        let temporary = TemporaryDefaults("lamp.chat.disable.")
+        defer { temporary.remove() }
+        let live = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let kept = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        live.pinBesideReader(first)
+        kept.pinBesideReader(second)
+        live.column = .chat
+        kept.column = .chat
+        kept.isOnScreen = false
+        live.applyAISetting(enabled: false)
+        #expect(live.column == .study)
+        #expect(live.study.showing == .pinned(first))
+        #expect(kept.column == .chat)
+        kept.isOnScreen = true
+        kept.adoptTabSidebar(ReaderTabSidebar(), adoptingPane: false, defaultTool: "verse", aiEnabled: false)
+        #expect(kept.column == .study)
+        #expect(kept.study.showing == .pinned(second))
+    }
+
+    private struct DraftField: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSTextView { NSTextView() }
+        func updateNSView(_ view: NSTextView, context: Context) {}
+    }
+
+    @Test func chatKeepsItsDraftFieldAcrossBackAndReopen() throws {
+        let temporary = TemporaryDefaults("lamp.chat.draft.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let id = UUID()
+        func content() -> AnyView {
+            AnyView(ReaderSidebarContent(showsChat: pane.showsChat(chatID: id, fallback: .study)) {
+                Text("Study")
+            } chat: {
+                DraftField()
+            })
+        }
+        func field(in view: NSView) -> NSTextView? {
+            if let field = view as? NSTextView { return field }
+            for child in view.subviews {
+                if let field = field(in: child) { return field }
+            }
+            return nil
+        }
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 410, height: 640),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        pane.column = .study
+        let host = NSHostingView(rootView: content())
+        host.sizingOptions = []
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        #expect(field(in: host) == nil)
+        pane.toggleChat(aiEnabled: true)
+        host.rootView = content()
+        host.layoutSubtreeIfNeeded()
+        let draft = try #require(field(in: host))
+        draft.string = "What does this mean?"
+        try #require(window.makeFirstResponder(draft))
+        pane.closeChat()
+        host.rootView = content()
+        host.layoutSubtreeIfNeeded()
+        #expect(window.firstResponder !== draft)
+        #expect(field(in: host) === draft)
+        pane.toggleChat(aiEnabled: true)
+        host.rootView = content()
+        host.layoutSubtreeIfNeeded()
+        #expect(field(in: host) === draft)
+        #expect(field(in: host)?.string == "What does this mean?")
+    }
+
     @Test func unchangedPaneKeepsThePendingLink() {
         let temporary = TemporaryDefaults("lamp.pin.link.")
         defer { temporary.remove() }
