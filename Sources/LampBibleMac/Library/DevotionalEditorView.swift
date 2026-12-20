@@ -6151,7 +6151,12 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private var recoveryFiles: WorkspaceRecoveryFiles {
-        WorkspaceRecoveryFiles(workspace: workspaceURL, writingID: identifier, localRoot: model.writingRecoveryRoot)
+        WorkspaceRecoveryFiles(
+            workspace: workspaceURL, writingID: identifier, localRoot: model.writingRecoveryRoot,
+            writingExists: { [weak model] id in
+                model?.devotionals.contains { $0.isEditable && LampExactID.same($0.id, id) } == true
+            }
+        )
     }
 
     private func leaveEditor(finished: @escaping () async -> Void = {}) {
@@ -7716,9 +7721,12 @@ final class WritingWorkspaceDocuments {
                         try await task.value
                         if let copy { try? FileManager.default.removeItem(at: copy) }
                     } catch {
-                        let directions = copy == nil
-                            ? "The discarded version is in history as recovered typing."
-                            : "Lamp saved a copy of the discarded version. " + WorkspaceRecoveryFiles.recoveryDirections
+                        let directions: String
+                        if copy != nil, let recovery {
+                            directions = "Lamp saved a copy of the discarded version. " + recovery.recoveryDirections
+                        } else {
+                            directions = "The discarded version is in history as recovered typing."
+                        }
                         self.operationError = "History couldn’t be updated. " + directions
                     }
                 }

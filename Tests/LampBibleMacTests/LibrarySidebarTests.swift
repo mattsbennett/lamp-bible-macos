@@ -3,6 +3,34 @@ import Testing
 @testable import LampBibleMac
 
 struct LibrarySidebarTests {
+    @Test func commandsWaitForTheirOwnLibraryInterface() {
+        var loading = PendingLibraryCommands()
+        var other = PendingLibraryCommands()
+        loading.request(.presentations)
+        loading.request(.palette)
+        loading.request(.recovery)
+        #expect(loading.takeReady(interfaceMounted: false, sheetAttached: false).isEmpty)
+        #expect(other.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
+        let ready = loading.takeReady(interfaceMounted: true, sheetAttached: false)
+        #expect(ready == [.presentations, .palette, .recovery])
+        #expect(loading.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
+    }
+
+    @Test func recoveryWaitsForTheSheetToClose() {
+        var commands = PendingLibraryCommands()
+        commands.request(.recovery)
+        commands.request(.recovery)
+        commands.request(.palette)
+        commands.request(.palette)
+        commands.request(.presentations)
+        let ready = commands.takeReady(interfaceMounted: true, sheetAttached: true)
+        #expect(ready == [.presentations])
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: true).isEmpty)
+        let afterClose = commands.takeReady(interfaceMounted: true, sheetAttached: false)
+        #expect(afterClose == [.recovery])
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func groupsMatchThePlacesWithMacViews(aiEnabled: Bool) {
         let available: Set<LampLibraryPlace> = [

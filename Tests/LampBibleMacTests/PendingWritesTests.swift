@@ -570,8 +570,10 @@ struct PendingWritesTests {
         #expect(try editor.history(hand).map(\.afterMarkdown) == ["Hand opened"])
     }
 
-    @Test func anIndependentCopyCanBeReadWithHistoryStillBroken() async throws {
+    @Test(arguments: [false, true])
+    func anIndependentCopyCanBeReadWithHistoryStillBroken(writingExists: Bool) async throws {
         let editor = try ExitEditor()
+        editor.writingExists = writingExists
         defer { editor.remove() }
         let path = "notes/é.rst"
         let url = try editor.open(path, typed: "Recovered", byHand: true)
@@ -581,7 +583,9 @@ struct PendingWritesTests {
         await editor.finish()
         #expect(try Data(contentsOf: url) == Data("External".utf8))
         #expect(try await editor.copies(path).sorted() == ["Original", "Recovered"])
-        #expect(editor.issues.contains { $0.contains("history") })
+        let issue = try #require(editor.issues.first { $0.contains("history") })
+        #expect(issue.contains("File › Recovery Copies") == !writingExists)
+        #expect(issue.contains("Recovery Copies from the Workspace menu (folder icon) in the writing’s toolbar") == writingExists)
         #expect(try await editor.copies("notes/e\u{301}.rst").isEmpty)
         let different = WorkspaceRecoveryFiles(workspace: editor.workspace, writingID: "e\u{301}", localRoot: editor.local)
         let other = await different.copies(for: path) { Issue.record(Comment(rawValue: $0)) }
@@ -1139,8 +1143,12 @@ private final class ExitEditor {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     var local: URL { root.appendingPathComponent("local") }
     var workspace: URL { root.appendingPathComponent("workspace", isDirectory: true) }
+    var writingExists = true
     var files: WorkspaceRecoveryFiles {
-        WorkspaceRecoveryFiles(workspace: workspace, writingID: "é", localRoot: local)
+        WorkspaceRecoveryFiles(
+            workspace: workspace, writingID: "é", localRoot: local,
+            writingExists: { [writingExists] _ in writingExists }
+        )
     }
     let writes = LampPendingWrites()
     private let beforeRecording: @MainActor () async -> Void

@@ -30,12 +30,18 @@ struct XcodeProjectSourcesTests {
         #expect(action.contains(#"openWindow(id: "reader")"#))
 
         let root = try source("Library/LibraryRootView.swift")
-        #expect(root.contains(".modifier(LibraryCommandReceiver(showingRecoveryCopies: $showingRecoveryCopies)"))
+        let afterSplash = try #require(root.components(separatedBy: "LampSplashView()").dropFirst().first)
+            .components(separatedBy: "model.start()")[0]
+        #expect(afterSplash.contains(".modifier(LibraryCommandReceiver("))
+        #expect(root.contains(".onAppear { interfaceMounted = true }"))
+        #expect(root.contains(".onChange(of: interfaceMounted)"))
         #expect(root.contains("CommandPaletteWindows.recoveryRequestedForNextWindow = nil"))
         #expect(root.contains("post(name: .lampShowRecoveryCopies, object: window)"))
         let receiver = try #require(root.components(separatedBy: "publisher(for: .lampShowRecoveryCopies)").dropFirst().first)
-            .components(separatedBy: "\n            }")[0]
+        #expect(receiver.contains("receive(.recovery, from: note)"))
         #expect(receiver.contains("target === host.window"))
+        #expect(receiver.contains("NSWindow.didEndSheetNotification"))
+        #expect(receiver.contains("window.attachedSheet != nil"))
         #expect(receiver.contains("showingRecoveryCopies = true"))
         #expect(root.contains(".sheet(isPresented: $showingRecoveryCopies) {\n            WorkspaceRecoverySheet(source: .library("))
     }
@@ -47,6 +53,8 @@ struct XcodeProjectSourcesTests {
             .components(separatedBy: ".background(Color.lampSidebarTint)")[0]
         #expect(sidebar.contains(".background(Color.lampSidebarTint)"))
         #expect(footer.contains("Import or Create…"))
+        #expect(footer.components(separatedBy: "Button {")[0].contains(".padding(.horizontal)"))
+        #expect(footer.contains(".buttonStyle(.plain)\n            .padding()"))
         #expect(!sidebar.contains("Recovery Copies"))
     }
 

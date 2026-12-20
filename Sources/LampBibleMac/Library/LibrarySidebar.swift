@@ -93,7 +93,7 @@ struct LibrarySidebar: View {
             .scrollContentBackground(.hidden)
 
             Divider()
-                .padding([.horizontal, .bottom])
+                .padding(.horizontal)
 
             Button {
                 openWindow(id: "add-to-library")

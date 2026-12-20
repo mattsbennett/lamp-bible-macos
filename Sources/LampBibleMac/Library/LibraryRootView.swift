@@ -47,6 +47,7 @@ struct LibraryRootView: View {
     @State private var externalBibleRequest: ExternalBibleRequest?
     @State private var showingImporter = false
     @State private var showingRecoveryCopies = false
+    @State private var interfaceMounted = false
     @State private var showingStudyDataImporter = false
     @State private var readerTabs = ReaderTabCollection()
     @State private var hasRestoredReaderTabs = false
@@ -148,6 +149,8 @@ struct LibraryRootView: View {
         ZStack {
             if model.hasLoadedInitialContent {
                 libraryInterface
+                    .onAppear { interfaceMounted = true }
+                    .onDisappear { interfaceMounted = false }
                     .safeAreaInset(edge: .top, spacing: 0) {
                         RescueNoticeBanner(
                             showNote: { reference in
@@ -168,6 +171,12 @@ struct LibraryRootView: View {
                     .zIndex(1)
             }
         }
+        // The splash already belongs to a library window. Route commands
+        // here until the split view can present them.
+        .modifier(LibraryCommandReceiver(
+            interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
+            isPalettePresented: $showingCommandPalette, showPresentations: { select(.presentations) }
+        ))
         // Kept outside the branch above so the library still loads while the
         // splash is what's on screen.
         .onAppear {
@@ -294,8 +303,6 @@ struct LibraryRootView: View {
         .focusedSceneValue(\.commandPaletteAction, { showingCommandPalette.toggle() })
         .focusedSceneValue(\.newWritingAction, { startNewWriting() })
         // A modifier of its own: this body is at the type-checker's limit.
-        .modifier(LibraryCommandReceiver(showingRecoveryCopies: $showingRecoveryCopies) { select(.presentations) })
-        .modifier(CommandPaletteToggleReceiver(isPalettePresented: $showingCommandPalette))
         .modifier(AgentTurnRouteReceiver(showReaderChat: showReaderChat))
         .overlay(alignment: .top) {
             if showingCommandPalette {
@@ -2506,27 +2513,6 @@ private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-/// ⌘K when the menu found no focused value to call (see LampBibleCommands):
-/// the library window it names answers, so one press opens one palette.
-private struct CommandPaletteToggleReceiver: ViewModifier {
-    @Binding var isPalettePresented: Bool
-    @State private var host = CommandPaletteWindows.Host()
-
-    func body(content: Content) -> some View {
-        content
-            .background {
-                CommandPaletteWindows.Registrar(host: host)
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .lampToggleCommandPalette)) { note in
-                if let target = note.object as? NSWindow, target === host.window {
-                    isPalettePresented.toggle()
-                }
-            }
-    }
-}
-
 /// The library windows open now, so ⌘K can name one when the menu has no
 /// focused value to call: the key window if it is a library, otherwise the
 /// frontmost library, brought forward; with none open, the next one to
@@ -2608,11 +2594,36 @@ enum CommandPaletteWindows {
 }
 
 
+/// One window's requests. Repeated opens coalesce and two toggles cancel.
+struct PendingLibraryCommands {
+    enum Command { case presentations, palette, recovery }
+    private var pending: Set<Command> = []
+
+    mutating func request(_ command: Command) {
+        if command == .palette && pending.contains(command) {
+            pending.remove(command)
+        } else {
+            pending.insert(command)
+        }
+    }
+
+    mutating func takeReady(interfaceMounted: Bool, sheetAttached: Bool) -> Set<Command> {
+        guard interfaceMounted else { return [] }
+        var ready = pending
+        if sheetAttached { ready.remove(.recovery) }
+        pending.subtract(ready)
+        return ready
+    }
+}
+
 /// Only the library window named by the command responds.
 private struct LibraryCommandReceiver: ViewModifier {
+    let interfaceMounted: Bool
     @Binding var showingRecoveryCopies: Bool
+    @Binding var isPalettePresented: Bool
     let showPresentations: () -> Void
     @State private var host = CommandPaletteWindows.Host()
+    @State private var pending = PendingLibraryCommands()
 
     func body(content: Content) -> some View {
         content
@@ -2621,14 +2632,36 @@ private struct LibraryCommandReceiver: ViewModifier {
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
+            .onChange(of: interfaceMounted) { _, _ in presentReadyCommands() }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowPresentations)) { note in
-                if let target = note.object as? NSWindow, target === host.window { showPresentations() }
+                receive(.presentations, from: note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .lampToggleCommandPalette)) { note in
+                receive(.palette, from: note)
             }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowRecoveryCopies)) { note in
-                if let target = note.object as? NSWindow, target === host.window {
-                    showingRecoveryCopies = true
-                }
+                receive(.recovery, from: note)
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
+                guard let window = note.object as? NSWindow, window === host.window else { return }
+                // Let AppKit detach the old sheet before checking for another.
+                DispatchQueue.main.async { presentReadyCommands() }
+            }
+    }
+
+    private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {
+        guard let target = note.object as? NSWindow, target === host.window else { return }
+        if command == .recovery && showingRecoveryCopies { return }
+        pending.request(command)
+        presentReadyCommands()
+    }
+
+    private func presentReadyCommands() {
+        guard let window = host.window else { return }
+        let ready = pending.takeReady(interfaceMounted: interfaceMounted, sheetAttached: window.attachedSheet != nil)
+        if ready.contains(.presentations) { showPresentations() }
+        if ready.contains(.palette) { isPalettePresented.toggle() }
+        if ready.contains(.recovery) { showingRecoveryCopies = true }
     }
 }
 
