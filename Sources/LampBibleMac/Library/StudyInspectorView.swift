@@ -135,6 +135,7 @@ final class StudyPaneState {
     /// incoming inspector and leaves the outgoing one laid out as it is.
     @ObservationIgnored var isOnScreen = true {
         didSet {
+            if oldValue != isOnScreen { writingTabOnScreen = isOnScreen }
             if !isOnScreen {
                 cancelArticleRead()
             } else if !oldValue {
@@ -142,6 +143,10 @@ final class StudyPaneState {
             }
         }
     }
+
+    // Only the pinned web page needs a redraw on departure as well as arrival.
+    private var writingTabOnScreen = true
+    var showsPinnedWriting: Bool { writingTabOnScreen && column == .study }
 
     @ObservationIgnored let recentPins: LampRecentPins
     private(set) var study = LampStudyPane()

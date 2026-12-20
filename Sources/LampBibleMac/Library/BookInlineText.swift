@@ -105,9 +105,9 @@ struct BookInlineText: View {
             actions.open(place.link) {}
             return .handled
         }
-        if actions.opensBookURLs, let destination = LampApplicationLink(url: url),
+        if let fallback = actions.bookURLFallback, let destination = LampApplicationLink(url: url),
            case .book(.some, .some, _) = destination {
-            actions.open(destination) {}
+            actions.open(destination) { fallback(destination) }
             return .handled
         }
         let link = BookTextLink(url: url)

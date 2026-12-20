@@ -41,9 +41,10 @@ struct RequestStudyPinButton: View {
     @Environment(\.openWindow) private var openWindow
     static let request = Notification.Name("lamp.requestStudyPin")
 
+    @State private var standaloneTarget: CommandPaletteWindows.Host?
+
     var body: some View {
-        Button("Pin Beside Reader", systemImage: "pin") {
-            guard let item else { return }
+        PinBesideReaderButton(item: item, pane: (host ?? standaloneTarget)?.pane) { item in
             if let window = host?.window ?? CommandPaletteWindows.frontmostLibrary() {
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
@@ -53,8 +54,41 @@ struct RequestStudyPinButton: View {
                 openWindow(id: "reader")
             }
         }
-        .disabled(item == nil)
-        .help("Pin Beside Reader")
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .onAppear { updateTarget() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            updateTarget()
+        }
+    }
+
+    private func updateTarget() {
+        if host == nil { standaloneTarget = CommandPaletteWindows.frontmostHost() }
+    }
+}
+
+struct PinBesideReaderButton: View {
+    let item: LampPinnedItem?
+    let pane: StudyPaneState?
+    let pin: (LampPinnedItem) -> Void
+
+    var replacementLine: String? { item.flatMap { pane?.replacementLine(for: $0) } }
+
+    func requestPin() {
+        if let item { pin(item) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button("Pin Beside Reader", systemImage: "pin", action: requestPin)
+                .disabled(item == nil)
+                .help("Pin Beside Reader")
+            if let replacementLine {
+                Text(replacementLine).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(replacementLine)
+            }
+        }
     }
 }
 
@@ -143,7 +177,8 @@ struct StudyPinControl: View {
 
     static func source(_ item: LampPinnedItem, modules: [LampInstalledModule]) -> String {
         switch item.kind {
-        case .bookSection: "Book"
+        case .bookSection:
+            modules.first { $0.kind == .book && LampExactID($0.id) == item.id.moduleID }?.name ?? item.moduleID
         case .writing: LampLibraryPlace.writing.displayName
         case .bibleDictionaryEntry, .lexiconEntry, .unknown:
             modules.first { $0.kind == .dictionary && LampExactID($0.id) == item.id.moduleID }?.name ?? item.moduleID
@@ -171,6 +206,9 @@ struct StudyPinControl: View {
             Divider()
             if let place = item.dictionaryPlace {
                 Button("Open in Dictionaries") { references.openPlace(place.link) }
+            }
+            if let link = item.writingLink(in: model.devotionals) {
+                Button("Open in Writing") { references.openPlace(link) }
             }
             Button("Unpin") { pane.apply(.unpin) }
         }
@@ -350,7 +388,7 @@ extension StudyPaneState {
         showBook: @escaping @MainActor (PinnedBookPage, BookAnchorLanding) -> Void,
         showEntry: @escaping @MainActor (StudyPeek) -> Void
     ) -> BookLinkActions {
-        BookLinkActions(opensDictionaryURLs: true, opensBookURLs: true, open: { [self] link, otherwise in
+        BookLinkActions(opensDictionaryURLs: true, bookURLFallback: references.openPlace, open: { [self] link, otherwise in
             if case .book(let module?, let section?, let anchor) = link {
                 followBookSection(moduleID: module, sectionID: section, anchor: anchor, model: model,
                                   show: showBook, otherwise: otherwise)

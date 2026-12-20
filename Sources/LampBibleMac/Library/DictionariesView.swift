@@ -697,6 +697,7 @@ struct OtherDictionary: View {
 }
 
 private struct DictionaryBody: View {
+    @Environment(StudyPaneState.self) private var pane
     let place: DictionaryArticlePlace
     var initial: DictionaryArticlePage?
     let lexicon: Bool
@@ -719,7 +720,8 @@ private struct DictionaryBody: View {
                     }
                     .id(-1)
                     if let pin {
-                        PinBesideReaderButton(item: page.dictionaryPin, pin: pin)
+                        PinBesideReaderButton(item: page.dictionaryPin, pane: pane, pin: pin)
+                            .buttonStyle(.lampProminent)
                     }
                     Divider()
                     DictionaryArticleView(page: page)
@@ -738,23 +740,6 @@ private struct DictionaryBody: View {
             guard !Task.isCancelled else { return }
             page = read
             missing = read == nil
-        }
-    }
-}
-
-private struct PinBesideReaderButton: View {
-    let item: LampPinnedItem
-    let pin: (LampPinnedItem) -> Void
-    @Environment(StudyPaneState.self) private var pane
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button("Pin Beside Reader", systemImage: "pin") { pin(item) }
-                .buttonStyle(.lampProminent)
-            if let line = pane.replacementLine(for: item) {
-                Text(line).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 }

@@ -40,9 +40,9 @@ struct PinnedBookPage: Sendable {
             LampExactID($0.id) == request.module
         }) else { return nil }
         try Task.checkCancellation()
-        guard let section = try await library.bookSections(moduleID: id).first(where: {
-            LampExactID($0.sectionID) == request.section && LampExactID($0.moduleID) == request.module
-        }) else { return nil }
+        guard let section = try await library.bookSection(
+            moduleID: id, sectionID: request.section.string
+        ) else { return nil }
         try Task.checkCancellation()
         return Self(request: request, book: book, section: section, document: BookSectionReaderDocument(
             sectionID: section.id, moduleID: id, contentJSON: section.contentJSON,

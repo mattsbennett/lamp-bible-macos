@@ -11,6 +11,10 @@ extension LampPinnedItem {
         return Self(kind: .writing, moduleID: moduleID, key: id, title: name.isEmpty ? "Untitled" : name)
     }
 
+    func writingLink(in writings: [LampDevotional]) -> LampApplicationLink? {
+        writing(in: writings).map { .writing(id: $0.id) }
+    }
+
     func writing(in writings: [LampDevotional]) -> LampDevotional? {
         guard kind == .writing else { return nil }
         return writings.first { LampExactID.same($0.id, key) && LampExactID.same($0.moduleID, moduleID) }
@@ -23,12 +27,12 @@ extension LampDevotional {
     /// The library's saved text, including while a window owns the editable page.
     @MainActor
     func readingPage(
-        root: URL, size: Double, typeface: ProseTypeface, text: String,
+        root: URL, size: Double, typeface: ProseTypeface, text: String, isVisible: Bool,
         ready: @escaping (TipTapEditorCoordinator) -> Void = { _ in }
     ) -> TipTapEditorView {
         TipTapEditorView(
             markdownContent: .constant(text), fontSize: size, mediaScopeID: id,
-            libraryRootURL: root, isVisible: true, mediaReferences: mediaReferences,
+            libraryRootURL: root, isVisible: isVisible, mediaReferences: mediaReferences,
             viewMode: .read, footnoteClicks: .popover, proseTypeface: typeface,
             onCoordinatorReady: ready
         )
@@ -37,6 +41,7 @@ extension LampDevotional {
 
 struct PinnedWritingView: View {
     let item: LampPinnedItem
+    @Environment(StudyPaneState.self) private var pane
     @EnvironmentObject private var model: LibraryModel
     @State private var finishedInitialRead = false
     @AppStorage("devotional.fontSize") private var fontSize = LampTextScale.writingReadingText.defaultValue
@@ -62,8 +67,14 @@ struct PinnedWritingView: View {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("This writing has no text yet.").foregroundStyle(.secondary).studyPaneState()
                 } else {
-                    writing.readingPage(root: model.library.rootURL, size: fontSize, typeface: typeface, text: text)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Dismantling the representable returns its page to the pool.
+                    let page = writing.readingPage(
+                        root: model.library.rootURL, size: fontSize, typeface: typeface,
+                        text: text, isVisible: pane.showsPinnedWriting
+                    )
+                    if page.isVisible {
+                        page.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
         } else if model.devotionalsRevision == 0 && !finishedInitialRead {

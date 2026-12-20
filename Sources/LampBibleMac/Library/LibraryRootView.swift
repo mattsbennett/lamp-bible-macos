@@ -1233,6 +1233,8 @@ struct LibraryRootView: View {
                 case .book(let moduleID?, let sectionID, let anchor):
                     // A book's section, from a commentary's link: Books, here.
                     go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
+                case .writing(let id):
+                    go(to: .writing(id))
                 case .dictionaryEntry:
                     go(to: .dictionaryArticle(link))
                 case .commentaryPassage, .commentaryFrontMatter:
@@ -2612,7 +2614,7 @@ private extension String {
 /// does nothing is worse than a greyed one.
 @MainActor
 enum CommandPaletteWindows {
-    private static let windows = NSHashTable<NSWindow>.weakObjects()
+    private static let windows = NSMapTable<NSWindow, Host>.weakToWeakObjects()
     /// When ⌘K, finding no library window, opened one: the first to
     /// register within a few seconds opens its palette. Past that the
     /// request is stale, so a window opened later for another reason
@@ -2624,18 +2626,23 @@ enum CommandPaletteWindows {
     static var pinForNextWindow: LampPinnedItem?
 
     static func target() -> NSWindow? {
-        if let key = NSApp.keyWindow, windows.contains(key) { return key }
-        return NSApp.orderedWindows.first { windows.contains($0) && $0.isVisible }
+        if let key = NSApp.keyWindow, windows.object(forKey: key) != nil { return key }
+        return NSApp.orderedWindows.first { windows.object(forKey: $0) != nil && $0.isVisible }
     }
 
     /// The frontmost library window, a minimised one included.
     static func frontmostLibrary() -> NSWindow? {
-        NSApp.orderedWindows.first { windows.contains($0) }
-            ?? NSApp.windows.first { windows.contains($0) && $0.isMiniaturized }
+        NSApp.orderedWindows.first { windows.object(forKey: $0) != nil }
+            ?? NSApp.windows.first { windows.object(forKey: $0) != nil && $0.isMiniaturized }
     }
 
-    final class Host {
-        weak var window: NSWindow?
+    static func frontmostHost() -> Host? {
+        frontmostLibrary().flatMap { windows.object(forKey: $0) }
+    }
+
+    @Observable final class Host {
+        @ObservationIgnored weak var window: NSWindow?
+        weak var pane: StudyPaneState?
     }
 
     struct Registrar: NSViewRepresentable {
@@ -2648,7 +2655,7 @@ enum CommandPaletteWindows {
                 super.viewDidMoveToWindow()
                 host?.window = window
                 guard let window else { return }
-                CommandPaletteWindows.windows.add(window)
+                CommandPaletteWindows.windows.setObject(host, forKey: window)
                 if let requested = CommandPaletteWindows.recoveryRequestedForNextWindow {
                     CommandPaletteWindows.recoveryRequestedForNextWindow = nil
                     if Date().timeIntervalSince(requested) < 5 {
@@ -2691,6 +2698,13 @@ enum CommandPaletteWindows {
 struct PendingLibraryCommands {
     enum Command { case presentations, palette, recovery }
     private var pending: Set<Command> = []
+    private(set) var pendingPin: LampPinnedItem?
+
+    mutating func requestPin(_ item: LampPinnedItem, ready: Bool, pin: (LampPinnedItem) -> Void) {
+        guard ready else { pendingPin = item; return }
+        pendingPin = nil
+        pin(item)
+    }
 
     mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
         if command == .recovery && sheetAttached { beep() }
@@ -2717,8 +2731,6 @@ private struct LibraryCommandReceiver: ViewModifier {
     let pane: StudyPaneState
     let tabsReady: Bool
     let pin: (LampPinnedItem) -> Void
-    @State private var pendingPin: LampPinnedItem?
-    @State private var replacing: LampPinnedItem?
     @Binding var isPalettePresented: Bool
     let showPresentations: () -> Void
     @State private var host = CommandPaletteWindows.Host()
@@ -2732,25 +2744,16 @@ private struct LibraryCommandReceiver: ViewModifier {
                     .accessibilityHidden(true)
             }
             .environment(\.studyPinHost, host)
+            .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in host.pane = pane }
             .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in
                 guard let window = note.object as? NSWindow, window === host.window,
                       let item = note.userInfo?["item"] as? LampPinnedItem else { return }
                 requestPin(item)
             }
             .onChange(of: tabsReady && interfaceMounted, initial: true) { _, ready in
-                guard ready, let item = pendingPin ?? CommandPaletteWindows.pinForNextWindow else { return }
-                pendingPin = nil
+                guard ready, let item = pending.pendingPin ?? CommandPaletteWindows.pinForNextWindow else { return }
                 CommandPaletteWindows.pinForNextWindow = nil
                 requestPin(item)
-            }
-            .confirmationDialog(
-                "Pin \(replacing?.title ?? "") Beside Reader?",
-                isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
-                presenting: replacing
-            ) { item in
-                Button("Pin Beside Reader") { pin(item) }
-            } message: { item in
-                Text(pane.replacementLine(for: item) ?? "")
             }
             .onChange(of: interfaceMounted) { _, _ in presentReadyCommands() }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowPresentations)) { note in
@@ -2770,9 +2773,7 @@ private struct LibraryCommandReceiver: ViewModifier {
     }
 
     private func requestPin(_ item: LampPinnedItem) {
-        guard tabsReady && interfaceMounted else { pendingPin = item; return }
-        if pane.replacementLine(for: item) != nil { replacing = item }
-        else { pin(item) }
+        pending.requestPin(item, ready: tabsReady && interfaceMounted, pin: pin)
     }
 
     private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {

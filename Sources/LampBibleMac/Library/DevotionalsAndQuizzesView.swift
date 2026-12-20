@@ -1319,7 +1319,7 @@ struct DevotionalsView: View {
             } else {
                 devotional.readingPage(
                     root: model.library.rootURL, size: devotionalFontSize, typeface: devotionalTypeface,
-                    text: shownFileText(of: devotional)
+                    text: shownFileText(of: devotional), isVisible: true
                 ) { coordinator in
                     previewFind.attach(coordinator)
                 }

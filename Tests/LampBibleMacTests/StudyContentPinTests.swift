@@ -2,6 +2,7 @@ import Foundation
 import LampBibleMacSupport
 import LampCore
 import LampModuleKit
+import Observation
 import Testing
 @testable import LampBibleMac
 
@@ -73,7 +74,11 @@ struct StudyContentPinTests {
         }
     }
 
-    @Test func recentNamesBothKindsAndCanReopenThem() {
+    @Test func recentNamesBothKindsAndCanReopenThem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await Self.installAtlas(at: root)
+        let modules = try await library.installedModules()
         let temporary = TemporaryDefaults("lamp.pin.recent.")
         defer { temporary.remove() }
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
@@ -85,12 +90,29 @@ struct StudyContentPinTests {
         pane.pinBesideReader(article)
         let recent = StudyPinControl.otherPins(pane.recentPins.entries, current: pane.study.pinned)
         #expect(recent == [writing, villages])
-        #expect(recent.map { StudyPinControl.source($0, modules: []) } == ["Writing", "Book"])
+        #expect(recent.map { StudyPinControl.source($0, modules: modules) } == ["Writing", "A Bible Atlas"])
         for pin in [villages, writing] {
             pane.apply(.chooseRecent(pin.id, from: pane.recentPins.entries))
             #expect(pane.study.showing == .pinned(pin))
         }
         #expect(pane.study.backSteps.first == villages)
+    }
+
+    @Test func pinButtonExplainsAndImmediatelyReplacesEitherKind() {
+        let temporary = TemporaryDefaults("lamp.pin.replace.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        pane.pinBesideReader(villages)
+        var commands = PendingLibraryCommands()
+        for (item, previous) in [(Self.writing.writingPin, villages), (villages, Self.writing.writingPin)] {
+            let button = PinBesideReaderButton(item: item, pane: pane) { requested in
+                commands.requestPin(requested, ready: true, pin: pane.pinBesideReader)
+            }
+            #expect(button.replacementLine == "Replaces \(previous.title), which stays in Recent.")
+            button.requestPin()
+            #expect(pane.study.showing == .pinned(item))
+            #expect(button.replacementLine == nil)
+        }
     }
 
     @Test func readingAPinNeverClaimsOrEditsTheWriting() throws {
@@ -106,8 +128,27 @@ struct StudyContentPinTests {
         let pin = writing.writingPin
         #expect(pin == LampPinnedItem(kind: .writing, moduleID: "mine", key: id, title: "Why Jesus Waited"))
         let saved = try #require(pin.writing(in: [writing]))
-        let page = saved.readingPage(root: FileManager.default.temporaryDirectory, size: 16,
-                                     typeface: .readerDefault, text: saved.displayMarkdown)
+        let temporary = TemporaryDefaults("lamp.pin.visibility.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        pane.pinBesideReader(pin)
+        func readingPage() -> TipTapEditorView {
+            saved.readingPage(root: FileManager.default.temporaryDirectory, size: 16,
+                              typeface: .readerDefault, text: saved.displayMarkdown, isVisible: pane.showsPinnedWriting)
+        }
+        final class Changes { var count = 0 }
+        let changes = Changes()
+        withObservationTracking { _ = readingPage().isVisible } onChange: { changes.count += 1 }
+        pane.isOnScreen = false
+        #expect(changes.count == 1)
+        #expect(!readingPage().isVisible)
+        pane.isOnScreen = true
+        #expect(readingPage().isVisible)
+        pane.toggleChat(aiEnabled: true)
+        #expect(!readingPage().isVisible)
+        pane.closeChat()
+        let page = readingPage()
+        #expect(page.isVisible)
         #expect(page.viewMode == .read)
         #expect(page.documentKey == nil)
         page.markdownContent = "changed"
@@ -128,6 +169,7 @@ struct StudyContentPinTests {
         let pin = writing.writingPin
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
         pane.pinBesideReader(pin)
+        #expect(pin.writingLink(in: model.devotionals) == .writing(id: writing.id))
         #expect(pin.writing(in: model.devotionals)?.displayMarkdown == Self.writing.content)
         let updated = LampDevotional(id: writing.id, moduleID: writing.moduleID, moduleName: writing.moduleName,
                                      title: writing.title, content: "New text", isEditable: true)
@@ -135,6 +177,7 @@ struct StudyContentPinTests {
         #expect(pin.writing(in: model.devotionals)?.displayMarkdown == "New text")
         try await model.deletePersonalDevotional(id: writing.id)
         #expect(pin.writing(in: model.devotionals) == nil)
+        #expect(pin.writingLink(in: model.devotionals) == nil)
         let other = LampDevotional(id: writing.id, moduleID: "other", moduleName: "Other", title: "Other", content: "")
         #expect(pin.writing(in: [other]) == nil)
         #expect(LampPinnedItem.writing(moduleID: "other", id: "é", title: "").writing(in: [
@@ -165,8 +208,11 @@ struct StudyContentPinTests {
         pane.pinBesideReader(first.section.bookPin)
         var landed: BookAnchorLanding?
         var fallback = false
+        var opened: [LampApplicationLink] = []
         let actions = pane.pinnedLinks(
-            model: model, references: ReaderReferenceActions(owner: nil, openInCurrent: { _ in }, openInNewTab: { _ in }),
+            model: model, references: ReaderReferenceActions(
+                owner: nil, openInCurrent: { _ in }, openInNewTab: { _ in }, openPlace: { opened.append($0) }
+            ),
             showBook: { _, landing in landed = landing }, showEntry: { _ in Issue.record("Unexpected article") }
         )
         func click(_ url: URL) {
@@ -192,9 +238,17 @@ struct StudyContentPinTests {
         await pane.articleTask?.value
         #expect(fallback)
         #expect(pane.study.showing == .pinned(villages))
+        #expect(opened.isEmpty)
+        for module in ["atlas", "missing"] {
+            click(try #require(URL(string: "lampbible://books?module=\(module)&section=gone")))
+            await pane.articleTask?.value
+            #expect(opened.last == .book(moduleID: module, sectionID: "gone", anchor: nil))
+            #expect(pane.study.showing == .pinned(villages))
+        }
         click(try #require(URL(string: "lampbible://books?module=atlas&section=bethany")))
         await pane.articleTask?.value
         #expect(pane.study.showing == .pinned(bethany))
+        #expect(opened.count == 2)
         try await library.remove(moduleID: "atlas")
         await model.refreshNow()
         #expect(PinnedBookPage.Request(moduleID: "atlas", sectionID: "bethany", model: model) == nil)
