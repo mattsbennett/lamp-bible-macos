@@ -6,9 +6,12 @@ import LampModuleKit
 import SwiftUI
 
 extension LampPinnedItem {
-    var bookPassage: String {
-        "book." + [moduleID, key].map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
+    private var passageID: String {
+        [moduleID, key].map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
     }
+
+    var bookPassage: String { "book." + passageID }
+    var writingPassage: String { "writing." + passageID }
 
     var dictionaryPlace: DictionaryArticlePlace? {
         guard kind == .bibleDictionaryEntry || kind == .lexiconEntry else { return nil }
@@ -19,7 +22,11 @@ extension LampPinnedItem {
 extension LampStudyPane {
     var pinPassage: String? {
         guard case .pinned(let item) = showing else { return nil }
-        return item.kind == .bookSection ? item.bookPassage : item.dictionaryPlace?.scrollPassage
+        switch item.kind {
+        case .bookSection: return item.bookPassage
+        case .writing: return item.writingPassage
+        default: return item.dictionaryPlace?.scrollPassage
+        }
     }
 }
 
@@ -37,6 +44,7 @@ extension EnvironmentValues {
 /// A standalone book or writing window sends the request to one library window.
 struct RequestStudyPinButton: View {
     let item: LampPinnedItem?
+    var inToolbar = false
     @Environment(\.studyPinHost) private var host
     @Environment(\.openWindow) private var openWindow
     static let request = Notification.Name("lamp.requestStudyPin")
@@ -44,7 +52,7 @@ struct RequestStudyPinButton: View {
     @State private var standaloneTarget: CommandPaletteWindows.Host?
 
     var body: some View {
-        PinBesideReaderButton(item: item, pane: (host ?? standaloneTarget)?.pane) { item in
+        PinBesideReaderButton(item: item, pane: (host ?? standaloneTarget)?.pane, inToolbar: inToolbar) { item in
             if let window = host?.window ?? CommandPaletteWindows.frontmostLibrary() {
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
@@ -70,9 +78,15 @@ struct RequestStudyPinButton: View {
 struct PinBesideReaderButton: View {
     let item: LampPinnedItem?
     let pane: StudyPaneState?
+    var inToolbar = false
     let pin: (LampPinnedItem) -> Void
 
     var replacementLine: String? { item.flatMap { pane?.replacementLine(for: $0) } }
+
+    var buttonHelp: String {
+        if inToolbar, let replacementLine { return "Pin Beside Reader\n\(replacementLine)" }
+        return "Pin Beside Reader"
+    }
 
     func requestPin() {
         if let item { pin(item) }
@@ -82,8 +96,8 @@ struct PinBesideReaderButton: View {
         VStack(alignment: .leading, spacing: 2) {
             Button("Pin Beside Reader", systemImage: "pin", action: requestPin)
                 .disabled(item == nil)
-                .help("Pin Beside Reader")
-            if let replacementLine {
+                .help(buttonHelp)
+            if !inToolbar, let replacementLine {
                 Text(replacementLine).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(replacementLine)

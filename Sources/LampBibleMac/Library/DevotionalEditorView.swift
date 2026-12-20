@@ -6988,9 +6988,8 @@ struct WritingEditorToolbar: ToolbarContent {
             ToolbarItem { WritingReviewToolbarControl(chrome: chrome) }
         }
         ToolbarItem {
-            RequestStudyPinButton(item: chrome.pin)
+            RequestStudyPinButton(item: chrome.pin, inToolbar: true)
                 .controlSize(.small)
-                .frame(maxWidth: 260, alignment: .leading).fixedSize()
                 .fittingToolbarLabel()
         }
         ToolbarItem { WritingDeckToolbarControl(chrome: chrome) }

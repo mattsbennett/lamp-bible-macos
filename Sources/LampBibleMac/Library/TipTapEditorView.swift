@@ -92,6 +92,7 @@ struct TipTapEditorView: NSViewRepresentable {
     /// an editor whose binding moves between documents, which must not read
     /// one document's page into the next one's binding.
     var documentKey: String?
+    var pinScroll: ReaderScrollMemory.WritingPin?
     var onCoordinatorReady: (TipTapEditorCoordinator) -> Void
 
     func makeCoordinator() -> TipTapEditorCoordinator {
@@ -117,6 +118,7 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.onContentChanged = bindingUpdater
         coordinator.currentText = bindingReader
         coordinator.documentKey = documentKey
+        coordinator.pinScroll = pinScroll
         coordinator.usesCompactLayout = compactLayout
         coordinator.setViewMode(viewMode)
         coordinator.usesLineBreaks = lineBreaks
@@ -471,6 +473,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
     private var hasPainted = false
+    var pinScroll: ReaderScrollMemory.WritingPin?
+    private var waitingForPinOffset = false
+    private var pinOffset: Double?
 
     init(mediaScopeID: String, richMediaIDs: Set<String> = []) {
         self.mediaScopeID = mediaScopeID
@@ -567,7 +572,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// Hidden until the page shows this editor's own text: a pooled page holds
     /// the last document until then, and nothing should be typed into that.
     private func updateVisibility() {
-        webView?.isHidden = !(hostWantsVisible && hasPainted && hasLoadedContent)
+        let visible = hostWantsVisible && hasPainted && hasLoadedContent && !waitingForPinOffset
+        if visible, let y = pinOffset {
+            pinOffset = nil
+            evaluate("window.scrollTo(0, \(y))")
+        }
+        webView?.isHidden = !visible
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -617,6 +627,16 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         needsFreshHistory = true
         lastSelection = nil
         page.owner = self
+        if let pinScroll {
+            // A quick return can beat the last page's answer.
+            waitingForPinOffset = true
+            PageReleaseReads.shared.whenSettled(pinScroll.readKey) { [weak self] in
+                guard let self, self.page != nil else { return }
+                self.pinOffset = pinScroll.offset
+                self.waitingForPinOffset = false
+                self.updateVisibility()
+            }
+        }
         if page.isReady { becomeReady() }
         if page.hasPainted {
             markPainted()
@@ -637,6 +657,18 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     func detach() {
         guard let page else { return }
         let wasLoaded = hasLoadedContent
+        if let pinScroll, wasLoaded, hasPainted, !waitingForPinOffset {
+            // Queue the read before the pool clears the document. WebKit
+            // executes both scripts in order, even if the page is reused.
+            let reads = PageReleaseReads.shared
+            let key = pinScroll.readKey
+            let token = reads.begin(key)
+            page.webView.evaluateJavaScript("window.scrollY") { result, _ in
+                guard reads.isOwed(key, token) else { return }
+                if let y = result as? Double { pinScroll.save(y) }
+                reads.end(key, token)
+            }
+        }
         page.owner = nil
         self.page = nil
         webView = nil

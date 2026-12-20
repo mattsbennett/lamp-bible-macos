@@ -710,13 +710,7 @@ final class ReaderScrollMemory {
         let place = Place(passage: scrollPassage, y: scrollView.contentView.bounds.origin.y)
         if let pinPassage {
             guard scrollPassage == pinPassage else { return }
-            var saved = pins(for: tab)
-            guard saved.first?.passage != pinPassage || saved.first?.y != place.y else { return }
-            saved.removeAll { $0.passage == pinPassage }
-            saved.insert(place, at: 0)
-            if let data = try? JSONEncoder().encode(Array(saved.prefix(LampStudyPane.backLimit + 1))) {
-                defaults.set(data, forKey: key(for: tab) + ".pins")
-            }
+            savePin(place, tab: tab)
             return
         }
         guard places[tab]?.passage != place.passage || places[tab]?.y != place.y else { return }
@@ -724,6 +718,41 @@ final class ReaderScrollMemory {
         if let data = try? JSONEncoder().encode(place) {
             defaults.set(data, forKey: key(for: tab))
         }
+    }
+
+    private func savePin(_ place: Place, tab: UUID) {
+        var saved = pins(for: tab)
+        guard saved.first?.passage != place.passage || saved.first?.y != place.y else { return }
+        saved.removeAll { $0.passage == place.passage }
+        saved.insert(place, at: 0)
+        if let data = try? JSONEncoder().encode(Array(saved.prefix(LampStudyPane.backLimit + 1))) {
+            defaults.set(data, forKey: key(for: tab) + ".pins")
+        }
+    }
+
+    /// WebKit answers after the pane may already be showing another pin.
+    @MainActor struct WritingPin {
+        let memory: ReaderScrollMemory
+        let tab: UUID
+        let passage: String
+
+        var readKey: String { "scroll.\(tab).\(passage)" }
+
+        var offset: Double? {
+            guard memory.currentTab == tab, memory.pinPassage == passage else { return nil }
+            memory.pending = nil
+            return memory.pins(for: tab).first { $0.passage == passage }?.y
+        }
+
+        func save(_ y: Double) {
+            guard memory.currentTab == tab else { return }
+            memory.savePin(Place(passage: passage, y: y), tab: tab)
+        }
+    }
+
+    func writingPin(passage: String) -> WritingPin? {
+        guard let currentTab, passage == pinPassage else { return nil }
+        return WritingPin(memory: self, tab: currentTab, passage: passage)
     }
 
     /// Records the open tab's place once a scroll has settled, so quitting
@@ -754,6 +783,7 @@ final class ReaderScrollMemory {
     }
 
     func forget(tab: UUID) {
+        if currentTab == tab { currentTab = nil }
         defaults.removeObject(forKey: key(for: tab) + ".pins")
         places[tab] = nil
         defaults.removeObject(forKey: key(for: tab))

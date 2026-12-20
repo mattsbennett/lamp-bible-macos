@@ -127,15 +127,14 @@ final class StudyPaneState {
     /// about a megabyte.
     @ObservationIgnored let recentAnalyses: StudyPaneRecents
     @ObservationIgnored let recentArticles: StudyPaneRecents
-    /// Where this tab's dictionary entry or analysis was scrolled, for when
-    /// it opens again after it was let go.
+    /// Where this tab's pin or analysis was scrolled when it was let go.
     @ObservationIgnored let scrollMemory: ReaderScrollMemory
     /// Whether this pane's tab is the one on screen, set by the window's
     /// `ReaderTabPool`. Callbacks read this live. The host updates the
     /// incoming inspector and leaves the outgoing one laid out as it is.
     @ObservationIgnored var isOnScreen = true {
         didSet {
-            if oldValue != isOnScreen { writingTabOnScreen = isOnScreen }
+            if oldValue != isOnScreen { showsPinnedWriting = isOnScreen }
             if !isOnScreen {
                 cancelArticleRead()
             } else if !oldValue {
@@ -144,9 +143,8 @@ final class StudyPaneState {
         }
     }
 
-    // Only the pinned web page needs a redraw on departure as well as arrival.
-    private var writingTabOnScreen = true
-    var showsPinnedWriting: Bool { writingTabOnScreen && column == .study }
+    // Chat covers the page in place. Only leaving the tab gives it back.
+    private(set) var showsPinnedWriting = true
 
     @ObservationIgnored let recentPins: LampRecentPins
     private(set) var study = LampStudyPane()

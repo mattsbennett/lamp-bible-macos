@@ -28,13 +28,14 @@ extension LampDevotional {
     @MainActor
     func readingPage(
         root: URL, size: Double, typeface: ProseTypeface, text: String, isVisible: Bool,
+        pinScroll: ReaderScrollMemory.WritingPin? = nil,
         ready: @escaping (TipTapEditorCoordinator) -> Void = { _ in }
     ) -> TipTapEditorView {
         TipTapEditorView(
             markdownContent: .constant(text), fontSize: size, mediaScopeID: id,
             libraryRootURL: root, isVisible: isVisible, mediaReferences: mediaReferences,
             viewMode: .read, footnoteClicks: .popover, proseTypeface: typeface,
-            onCoordinatorReady: ready
+            pinScroll: pinScroll, onCoordinatorReady: ready
         )
     }
 }
@@ -66,15 +67,13 @@ struct PinnedWritingView: View {
                 let text = writing.displayMarkdown
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("This writing has no text yet.").foregroundStyle(.secondary).studyPaneState()
-                } else {
-                    // Dismantling the representable returns its page to the pool.
-                    let page = writing.readingPage(
+                } else if pane.showsPinnedWriting {
+                    writing.readingPage(
                         root: model.library.rootURL, size: fontSize, typeface: typeface,
-                        text: text, isVisible: pane.showsPinnedWriting
+                        text: text, isVisible: true,
+                        pinScroll: pane.scrollMemory.writingPin(passage: item.writingPassage)
                     )
-                    if page.isVisible {
-                        page.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         } else if model.devotionalsRevision == 0 && !finishedInitialRead {

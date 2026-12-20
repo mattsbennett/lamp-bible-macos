@@ -3,7 +3,9 @@ import LampBibleMacSupport
 import LampCore
 import LampModuleKit
 import Observation
+import SwiftUI
 import Testing
+import WebKit
 @testable import LampBibleMac
 
 @MainActor
@@ -54,7 +56,11 @@ struct StudyContentPinTests {
         pane.record(in: &tabs)
         let b = tabs.add(location: location)
         pane.adopt(try #require(tabs.selectedTab).sidebar, defaultTool: "verse")
+        pane.scrollMemory.track(tab: b)
         pane.pinBesideReader(Self.writing.writingPin)
+        let passage = Self.writing.writingPin.writingPassage
+        let scroll = try #require(pane.scrollMemory.writingPin(passage: passage))
+        scroll.save(617)
         pane.record(in: &tabs)
         tabs.select(a)
         pane.adopt(try #require(tabs.selectedTab).sidebar, defaultTool: "verse")
@@ -72,6 +78,13 @@ struct StudyContentPinTests {
             #expect(fresh.study.showing == .pinned(expected))
             #expect(fresh.study.backSteps.isEmpty)
         }
+        #expect(!fresh.scrollMemory.prepare(tab: a))
+        #expect(fresh.scrollMemory.prepare(tab: b))
+        let reopened = try #require(fresh.scrollMemory.writingPin(passage: passage))
+        #expect(reopened.offset == 617)
+        fresh.scrollMemory.forget(tab: b)
+        reopened.save(900)
+        #expect(!fresh.scrollMemory.prepare(tab: b))
     }
 
     @Test func recentNamesBothKindsAndCanReopenThem() async throws {
@@ -109,9 +122,13 @@ struct StudyContentPinTests {
                 commands.requestPin(requested, ready: true, pin: pane.pinBesideReader)
             }
             #expect(button.replacementLine == "Replaces \(previous.title), which stays in Recent.")
+            var toolbar = button
+            toolbar.inToolbar = true
+            #expect(toolbar.buttonHelp == "Pin Beside Reader\nReplaces \(previous.title), which stays in Recent.")
             button.requestPin()
             #expect(pane.study.showing == .pinned(item))
             #expect(button.replacementLine == nil)
+            #expect(toolbar.buttonHelp == "Pin Beside Reader")
         }
     }
 
@@ -145,7 +162,7 @@ struct StudyContentPinTests {
         pane.isOnScreen = true
         #expect(readingPage().isVisible)
         pane.toggleChat(aiEnabled: true)
-        #expect(!readingPage().isVisible)
+        #expect(readingPage().isVisible)
         pane.closeChat()
         let page = readingPage()
         #expect(page.isVisible)
@@ -255,5 +272,108 @@ struct StudyContentPinTests {
         #expect(pane.study.showing == .pinned(bethany))
         pane.apply(.unpin)
         #expect(pane.study.pinned == nil)
+    }
+}
+
+extension TipTapReviewMarksPageTests {
+    private func pages(in view: NSView) -> [TipTapWebView] {
+        if let page = view as? TipTapWebView { return [page] }
+        return view.subviews.flatMap { pages(in: $0) }
+    }
+
+    private func displayedPage(in host: NSView) async throws -> TipTapWebView {
+        host.layoutSubtreeIfNeeded()
+        let page = try #require(pages(in: host).first)
+        let editor = try #require(page.page)
+        try await waitUntil("the writing has painted and loaded") {
+            host.layoutSubtreeIfNeeded()
+            return editor.isUnfitForReuse || editor.owner == nil
+                || (editor.owner?.hasLoadedContent == true && !page.isHidden)
+        }
+        try #require(editor.isReady, "The bundled writing page must load in WebKit")
+        try #require(editor.owner?.hasLoadedContent == true)
+        try #require(!page.isHidden)
+        return page
+    }
+
+    private func withScrolledPin(
+        _ check: (StudyPaneState, NSHostingView<AnyView>, @MainActor () -> AnyView, TipTapWebView) async throws -> Void
+    ) async throws {
+        let temporary = TemporaryDefaults("lamp.pin.page.")
+        defer { temporary.remove() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let sample = StudyContentPinTests.writing
+        let writing = try await model.savePersonalDevotional(LampDevotional(
+            id: sample.id, moduleID: sample.moduleID, moduleName: sample.moduleName, title: sample.title,
+            content: String(repeating: sample.content + "\n\n", count: 100), isEditable: true
+        ))
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let tab = UUID()
+        pane.scrollMemory.track(tab: tab)
+        pane.pinBesideReader(writing.writingPin)
+        func content() -> AnyView {
+            AnyView(ReaderSidebarContent(showsChat: pane.column == .chat) {
+                StudyPinnedItemView(item: writing.writingPin).environment(pane).environmentObject(model)
+            } chat: {
+                Text("Chat")
+            })
+        }
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 410, height: 640),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: content())
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        defer {
+            pane.scrollMemory.forget(tab: tab)
+            for page in pages(in: host) { page.page?.markUnfitForReuse() }
+            host.rootView = AnyView(EmptyView())
+            host.layoutSubtreeIfNeeded()
+            window.close()
+        }
+        let page = try await displayedPage(in: host)
+        let offset = await evaluate(page, "window.scrollTo(0, 617); window.scrollY") as? Double
+        try #require(offset == 617)
+        try await check(pane, host, content, page)
+    }
+
+    @Test func chatKeepsThePinnedWritingPageAndItsScroll() async throws {
+        try await withScrolledPin { pane, host, content, page in
+            let owner = try #require(page.page?.owner)
+            pane.toggleChat(aiEnabled: true)
+            host.rootView = content()
+            host.layoutSubtreeIfNeeded()
+            #expect(pages(in: host).first === page)
+            #expect(page.page?.owner === owner)
+            pane.closeChat()
+            host.rootView = content()
+            let returned = try await displayedPage(in: host)
+            #expect(returned === page)
+            #expect(returned.page?.owner === owner)
+            #expect(await evaluate(returned, "window.scrollY") as? Double == 617)
+        }
+    }
+
+    @Test func switchingTabsReleasesThePinnedWritingPageAndRestoresItsScroll() async throws {
+        try await withScrolledPin { pane, host, _, page in
+            let owner = try #require(page.page?.owner)
+            _ = holdingGiveUps {
+                pane.isOnScreen = false
+                host.isHidden = true
+                host.layoutSubtreeIfNeeded()
+            }
+            #expect(pages(in: host).count == 0)
+            #expect(owner.page == nil)
+            pane.isOnScreen = true
+            host.isHidden = false
+            let returned = try await displayedPage(in: host)
+            #expect(returned.page?.owner !== owner)
+            #expect(await evaluate(returned, "window.scrollY") as? Double == 617)
+        }
     }
 }
