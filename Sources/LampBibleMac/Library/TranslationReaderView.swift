@@ -18,7 +18,6 @@ struct TranslationReaderView: View, Equatable {
     /// changes.
     let workspace: ReaderWorkspace
     @EnvironmentObject private var scrollLink: ReaderScrollLink
-    @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
     @AppStorage("reader.fontSize") private var fontSize = LampTextScale.readerText.defaultValue
     @AppStorage("reader.lineSpacing") private var lineSpacing = LampTextScale.readerLineSpacing.defaultValue
     @AppStorage("reader.typeface") private var typeface = ProseTypeface.readerDefault
@@ -71,12 +70,6 @@ struct TranslationReaderView: View, Equatable {
         }
     }
 
-    private var showingReaderChat: Bool {
-        get { aiFeaturesEnabled && readerSidebar == .chat }
-        nonmutating set {
-            if newValue, aiFeaturesEnabled { readerSidebar = .chat } else if readerSidebar == .chat { readerSidebar = nil }
-        }
-    }
     /// What the translation prints beside the passage on screen, by verse:
     /// its notes, where each belongs, and its cross-references. Read a
     /// chapter at a time after the text is drawn, since most reading never

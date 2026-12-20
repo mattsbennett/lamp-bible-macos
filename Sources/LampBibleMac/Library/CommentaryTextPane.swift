@@ -1425,7 +1425,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// with the top edge `topLineInset` below that line's top.
         private var topOffset = 0
         private var topLineInset: CGFloat = 0
-        private var isOnScreen: Bool { pane?.isOnScreen ?? true }
+        private var isOnScreen: Bool { pane?.isStudyOnScreen ?? true }
         /// Whether the pane shows the reader's chapter, and so takes part in
         /// the scroll link. Front matter stands apart from the reader: it
         /// neither follows the reader nor leads it, and leaves the link as

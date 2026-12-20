@@ -156,7 +156,7 @@ struct VerseAnchoredScrollView<Content: View>: View {
     /// the window's, and a pane kept out of sight must neither follow the
     /// reader on screen nor speak for it.
     @Environment(StudyPaneState.self) private var pane: StudyPaneState?
-    private var isOnScreen: Bool { pane?.isOnScreen ?? true }
+    private var isOnScreen: Bool { pane?.isStudyOnScreen ?? true }
     @State private var isAdoptingReaderPosition = true
     @State private var pendingInitialAnchor: Int?
     @State private var visibleAnchors: [Int] = []
@@ -239,7 +239,7 @@ struct VerseAnchoredScrollView<Content: View>: View {
                 // Give the scroll targets one layout pass, then keep suppressing
                 // their setup reports until the requested target becomes visible.
                 await Task.yield()
-                proxy.scrollTo(target, anchor: .top)
+                if isOnScreen { proxy.scrollTo(target, anchor: .top) }
 
                 // `scrollTo` can be a no-op when the target was already visible,
                 // in which case SwiftUI sends no second visibility callback. End
@@ -280,7 +280,7 @@ struct VerseAnchoredScrollView<Content: View>: View {
     }
 
     private func scroll(_ proxy: ScrollViewProxy, to reference: Int?) {
-        guard let anchor = resolvedAnchor(for: reference) else { return }
+        guard isOnScreen, let anchor = resolvedAnchor(for: reference) else { return }
         proxy.scrollTo(anchor, anchor: .top)
     }
 

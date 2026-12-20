@@ -165,6 +165,21 @@ final class StudyPaneState {
         }
     }
 
+    /// Only the uncovered pane takes part in the window's scroll link.
+    var isStudyOnScreen: Bool { isOnScreen && !study.isChatOpen }
+
+    func toggleChat(aiEnabled: Bool) {
+        if column == .chat {
+            closeChat()
+        } else if aiEnabled {
+            column = .chat
+        }
+    }
+
+    func closeChat() {
+        if column == .chat { column = .study }
+    }
+
     /// The reader and command palette address tools by their saved IDs.
     var tool: String {
         get { study.tool.rawValue }
@@ -6226,6 +6241,15 @@ private struct DictionaryPopoverEntryView: View {
 }
 
 extension LampStudyPane.Tool {
+    var title: String {
+        switch self {
+        case .commentary: "Commentary"
+        case .verse: "Verse"
+        case .notes: "Notes"
+        case .lexicon: "Lexicon"
+        }
+    }
+
     var followLine: String {
         switch self {
         case .commentary, .verse, .notes: "Follows the verse"
@@ -6237,9 +6261,7 @@ extension LampStudyPane.Tool {
 struct StudyToolPicker: View {
     let pane: StudyPaneState
 
-    static let tools: [(id: LampStudyPane.Tool, title: String)] = [
-        (.commentary, "Commentary"), (.verse, "Verse"), (.notes, "Notes"), (.lexicon, "Lexicon")
-    ]
+    static let tools = LampStudyPane.Tool.allCases.map { (id: $0, title: $0.title) }
 
     var body: some View {
         UnderlinedTabs(

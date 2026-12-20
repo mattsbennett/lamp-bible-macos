@@ -127,15 +127,6 @@ struct LibraryRootView: View {
         )
     }
 
-    private var showingReaderChat: Binding<Bool> {
-        Binding(
-            get: { aiFeaturesEnabled && readerSidebar == .chat },
-            set: {
-                if $0, aiFeaturesEnabled { readerSidebar = .chat } else if readerSidebar == .chat { readerSidebar = nil }
-            }
-        )
-    }
-
     /// A new writing asked for from the menu or the palette, for Writing to
     /// take up and edit in place.
     @State private var requestedNewWriting: DevotionalEditorRequest?
@@ -236,8 +227,8 @@ struct LibraryRootView: View {
             SearchTabSessionStore.save(tabs, session: readerSession)
         }
         .onChange(of: readerSidebar) { _, _ in ensureSelectedTabHasChat() }
-        // Turned off, the chat's column closes; turned on, old chats are
-        // swept and the tabs take up theirs, as they would at launch.
+        // Turning AI off uncovers the study pane. Turning it on lets the
+        // tabs take up their chats as they would at launch.
         .onChange(of: aiFeaturesEnabled) { _, enabled in
             if enabled {
                 guard hasRestoredReaderTabs else { return }
@@ -248,8 +239,8 @@ struct LibraryRootView: View {
                 }
                 adoptRestoredChats()
                 ensureSelectedTabHasChat()
-            } else if readerSidebar == .chat {
-                readerSidebar = nil
+            } else {
+                studyPane.closeChat()
             }
         }
         .environmentObject(workspace)
@@ -878,23 +869,13 @@ struct LibraryRootView: View {
         readerTabs.forgetChats(lost)
     }
 
-    /// A tab's side pane: its chat, or its study tools on its own pane state.
-    /// Asked only for the tab on screen (`ReaderTabHosts`), so the window's
-    /// column state is that tab's.
+    /// Each kept tab owns its study view and the conversation that covers it.
     private func tabSidebarContent(for id: UUID) -> AnyView {
         guard let reader = readerPool.workspace(for: id),
               let pane = readerPool.studyPane(for: id) else { return AnyView(EmptyView()) }
-        if aiFeaturesEnabled,
-           (readerSidebar ?? lastReaderSidebar) == .chat,
-           let chat = readerTabs.tabs.first(where: { $0.id == id })?.chatID {
-            return AnyView(ReaderChatSidebarView(
-                chatID: chat,
-                resume: resumeChat,
-                close: { readerSidebar = nil },
-                reader: reader
-            ))
-        }
-        return AnyView(
+        let showsChat = aiFeaturesEnabled && (pane.column ?? lastReaderSidebar) == .chat
+        let chatID = showsChat ? readerTabs.tabs.first(where: { $0.id == id })?.chatID : nil
+        return AnyView(ReaderSidebarContent(showsChat: showsChat) {
             StudyInspectorView(
                 isPresented: showingStudyInspector,
                 recordTypedQuery: recordTabSidebar,
@@ -907,13 +888,21 @@ struct LibraryRootView: View {
             // the pane shows, on screen or kept out of sight.
             .environmentObject(reader)
             .environment(pane)
-            // A passage the pane opens outside the plan reading on screen
-            // leaves plan mode first, as the reader's own note panel does
-            // (found by Codex).
+            // A passage outside the plan reading leaves plan mode first.
             .environment(\.readerReferenceActions, windowReferenceActions.leavingPlan(
                 { planReadingMode }, leavePlan: { planReadingMode = nil }
             ))
-        )
+        } chat: {
+            if let chatID {
+                ReaderChatSidebarView(
+                    chatID: chatID,
+                    resume: resumeChat,
+                    backTo: pane.study.showing,
+                    close: pane.closeChat,
+                    reader: reader
+                )
+            }
+        })
     }
 
     /// Writes the column as it stands into the open tab.
@@ -927,13 +916,13 @@ struct LibraryRootView: View {
         let sidebar = readerTabs.selectedTab?.sidebar ?? ReaderTabSidebar()
         if adoptingPane {
             studyPane.adopt(sidebar, defaultTool: lastStudyTool, aiEnabled: aiFeaturesEnabled)
+        } else if !aiFeaturesEnabled {
+            // A kept tab can have been out of sight when AI was turned off.
+            studyPane.closeChat()
         }
-        // A tab left on chat opens with its column shut while AI is off.
-        let pane = sidebar.pane == .chat && !aiFeaturesEnabled ? nil : sidebar.pane
-        if (pane != nil) != wasOpen {
+        if studyPane.isOpen != wasOpen {
             readerSidebarSwitchesInstantly = true
         }
-        readerSidebar = pane
     }
 
     private func openReferenceInCurrentTab(_ reference: Int) {
@@ -1500,13 +1489,13 @@ struct LibraryRootView: View {
             // reader mentions a chat at all.
             if aiFeaturesEnabled {
                 Button {
-                    showingReaderChat.wrappedValue.toggle()
+                    studyPane.toggleChat(aiEnabled: aiFeaturesEnabled)
                 } label: {
                     Label("Chat", systemImage: "bubble.left.and.bubble.right")
                 }
                 .fittingToolbarLabel()
                 .accessibilityLabel("Reader Chat")
-                .help(showingReaderChat.wrappedValue ? "Hide Reader Chat" : "Show Reader Chat")
+                .help(readerSidebar == .chat ? studyPane.study.showing.chatBackLabel : "Show Reader Chat")
                 .keyboardShortcut("j", modifiers: [.command, .shift])
             }
 
@@ -1879,6 +1868,29 @@ struct LibraryRootView: View {
 
 /// The column open beside the reader, when one is. Kept with each tab.
 typealias ReaderSidebar = ReaderTabSidebar.Pane
+
+/// Keep the same scroll views under Chat. A tab opened directly on Chat
+/// postpones building its study tools until they are first shown.
+struct ReaderSidebarContent<Study: View, Chat: View>: View {
+    let showsChat: Bool
+    @ViewBuilder let study: () -> Study
+    @ViewBuilder let chat: () -> Chat
+    @State private var hasShownStudy = false
+
+    var body: some View {
+        ZStack {
+            if hasShownStudy || !showsChat {
+                study()
+                    .opacity(showsChat ? 0 : 1)
+                    .disabled(showsChat)
+                    .allowsHitTesting(!showsChat)
+                    .accessibilityHidden(showsChat)
+                    .onAppear { hasShownStudy = true }
+            }
+            if showsChat { chat() }
+        }
+    }
+}
 
 /// Content that takes no updates while it is out of sight, and is brought up to
 /// date as it comes back into view. Without it the reader's tab bar and frame

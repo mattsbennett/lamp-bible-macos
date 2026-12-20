@@ -87,6 +87,59 @@ struct StudyPinnedItemTests {
         #expect(StudyPinnedItemView.Load.missing(changed, catalog: empty) == .loaded(changed))
     }
 
+    @Test func chatNamesTheCoveredToolEvenWithAPin() {
+        var study = LampStudyPane().applying(.pin(first)).pane
+        for (tool, expected) in [(LampStudyPane.Tool.commentary, "Back to Commentary"),
+                                 (.verse, "Back to Verse"), (.notes, "Back to Notes"), (.lexicon, "Back to Lexicon")] {
+            study = study.applying(.showTool(tool)).pane.applying(.openChat).pane
+            #expect(study.showing.chatBackLabel == expected)
+        }
+    }
+
+    @Test func chatNamesTheCurrentPin() {
+        let study = LampStudyPane().applying(.pin(second)).pane.applying(.pin(first)).pane
+        #expect(study.applying(.openChat).pane.showing.chatBackLabel == "Back to Bethany")
+    }
+
+    @Test func chatToggleGivesBackTheSamePane() {
+        let temporary = TemporaryDefaults("lamp.chat.toggle.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        pane.toggleChat(aiEnabled: false)
+        #expect(pane.column == nil)
+        pane.toggleChat(aiEnabled: true)
+        #expect(pane.column == .chat)
+        pane.toggleChat(aiEnabled: true)
+        #expect(pane.column == .study)
+        #expect(pane.study.showing == .tool(.commentary))
+
+        pane.pinBesideReader(first)
+        pane.pinBesideReader(second)
+        let before = pane.study
+        pane.toggleChat(aiEnabled: true)
+        #expect(pane.column == .chat)
+        pane.toggleChat(aiEnabled: true)
+        #expect(pane.column == .study)
+        #expect(pane.study == before)
+        pane.column = nil
+        #expect(!pane.isOpen)
+    }
+
+    @Test func savedChatOverAToolReopensOnThatToolWithAIOff() {
+        let temporary = TemporaryDefaults("lamp.chat.restore.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let saved = ReaderTabSidebar(pane: .chat, studyTool: "dictionary")
+        pane.adopt(saved, defaultTool: "notes", aiEnabled: false)
+        #expect(pane.column == .study)
+        #expect(pane.study.showing == .tool(.lexicon))
+        pane.adopt(saved, defaultTool: "notes", aiEnabled: true)
+        #expect(pane.column == .chat)
+        pane.closeChat()
+        #expect(pane.column == .study)
+        #expect(pane.study.showing == .tool(.lexicon))
+    }
+
     @Test func adoptingChatWithAIOffRevealsThePin() {
         let temporary = TemporaryDefaults("lamp.pin.chat.")
         defer { temporary.remove() }

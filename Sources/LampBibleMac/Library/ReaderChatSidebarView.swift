@@ -5,6 +5,15 @@ import LampBibleMacSupport
 #endif
 import SwiftUI
 
+extension LampStudyPane.Showing {
+    var chatBackLabel: String {
+        switch self {
+        case .tool(let tool): "Back to \(tool.title)"
+        case .pinned(let item): "Back to \(item.title)"
+        }
+    }
+}
+
 struct ReaderChatSidebarView: View {
     @EnvironmentObject private var libraryModel: LibraryModel
     @Environment(\.openSettings) private var openSettings
@@ -35,6 +44,7 @@ struct ReaderChatSidebarView: View {
     /// The writings started from this chat, read from beside its transcript.
     @State private var startedWritings: [ReaderChatWritingCopy.Started] = []
     @State private var isReplying = false
+    let backTo: LampStudyPane.Showing
     let close: () -> Void
     /// The reader of the tab this chat belongs to. A question is prepared
     /// with that tab's place when it is sent, which for a queued one is
@@ -259,16 +269,22 @@ struct ReaderChatSidebarView: View {
                         resume(chosen)
                     }
                 }
-                Button("Close Chat", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(ChatControlButtonStyle())
-                    .help("Close reader chat")
             }
             .padding(.leading, 12)
             .padding(.trailing, 10)
             // The writing assistant's setup row is this height, so the two
             // chats' headers are one thing, wherever each is met.
             .frame(height: LampMetrics.paneHeaderHeight)
+            Divider()
+
+            Button(backTo.chatBackLabel, systemImage: "chevron.left", action: close)
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.lampText)
+                .lineLimit(1)
+                .help(backTo.chatBackLabel)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, StudyPaneMetrics.contentInset)
+                .padding(.vertical, 9)
             Divider()
 
             if showsSetup {

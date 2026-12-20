@@ -4,6 +4,7 @@ import Foundation
 import LampBibleMacSupport
 import LampCore
 import LampModuleKit
+import SwiftUI
 import Testing
 @testable import LampBibleMac
 
@@ -158,6 +159,63 @@ struct CommentaryAwayTests {
             title: "Malachi 4", pages: [page], style: style,
             away: away ? CommentaryUnitPage(moduleID: "NIC", bookNumber: 39, chapterNumber: 4) : nil
         )
+    }
+
+    @Test func chatKeepsCommentaryMountedAndAtItsScrollPosition() throws {
+        let temporary = TemporaryDefaults("lamp.chat.scroll.")
+        defer { temporary.remove() }
+        let link = ReaderScrollLink(defaults: temporary.defaults)
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let document = malachi4()
+        func content() -> AnyView {
+            AnyView(ReaderSidebarContent(showsChat: pane.column == .chat) {
+                CommentaryTextPane(document: document, focusedReference: nil, scrollLink: link,
+                                   pane: pane, openLink: { _, _ in })
+            } chat: {
+                Text("Chat")
+            })
+        }
+        func commentary(in view: NSView) -> CommentaryScrollView? {
+            if let scroll = view as? CommentaryScrollView { return scroll }
+            for child in view.subviews {
+                if let scroll = commentary(in: child) { return scroll }
+            }
+            return nil
+        }
+
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 410, height: 640),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        pane.column = .chat
+        let host = NSHostingView(rootView: content())
+        host.sizingOptions = []
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        #expect(commentary(in: host) == nil)
+
+        pane.closeChat()
+        host.rootView = content()
+        host.layoutSubtreeIfNeeded()
+        let scroll = try #require(commentary(in: host))
+        link.readerAnchors.send(39_004_002)
+        let top = scroll.contentView.bounds.minY
+        try #require(top > 0)
+
+        pane.column = .chat
+        host.rootView = content()
+        host.layoutSubtreeIfNeeded()
+        #expect(commentary(in: host) === scroll)
+        link.readerAnchors.send(39_004_005)
+        #expect(scroll.contentView.bounds.minY == top)
+
+        pane.closeChat()
+        host.rootView = content()
+        host.layoutSubtreeIfNeeded()
+        #expect(commentary(in: host) === scroll)
+        #expect(scroll.contentView.bounds.minY == top)
+        link.readerAnchors.send(39_004_005)
+        #expect(scroll.contentView.bounds.minY > top)
     }
 
     /// The pane in a window never put on screen.
