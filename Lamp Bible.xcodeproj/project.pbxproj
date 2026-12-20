@@ -124,6 +124,7 @@
 		A1000000000000000000B805 /* BookInlineText.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B805 /* BookInlineText.swift */; };
 		A1000000000000000000DA51 /* DictionaryArticleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DA51 /* DictionaryArticleView.swift */; };
 		A10000000000000000B1B1E5 /* BiblesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000B1B1E5 /* BiblesView.swift */; };
+		A10000000000000000C011E5 /* CommentariesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000C011E5 /* CommentariesView.swift */; };
 		A10000000000000000B1B1E6 /* NotesAndHighlightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000B1B1E6 /* NotesAndHighlightsView.swift */; };
 		A10000000000000000B1B1E7 /* ChatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000B1B1E7 /* ChatsView.swift */; };
 		A1000000000000000000DB57 /* DictionariesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB57 /* DictionariesView.swift */; };
@@ -327,6 +328,7 @@
 		B1000000000000000000B805 /* BookInlineText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BookInlineText.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000DA51 /* DictionaryArticleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DictionaryArticleView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000B1B1E5 /* BiblesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BiblesView.swift; sourceTree = SOURCE_ROOT; };
+		B10000000000000000C011E5 /* CommentariesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/CommentariesView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000B1B1E6 /* NotesAndHighlightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/NotesAndHighlightsView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000B1B1E7 /* ChatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/ChatsView.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000DB57 /* DictionariesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DictionariesView.swift; sourceTree = SOURCE_ROOT; };
@@ -646,6 +648,7 @@
 				B1000000000000000000B805 /* BookInlineText.swift */,
 				B1000000000000000000DA51 /* DictionaryArticleView.swift */,
 				B10000000000000000B1B1E5 /* BiblesView.swift */,
+				B10000000000000000C011E5 /* CommentariesView.swift */,
 				B10000000000000000B1B1E6 /* NotesAndHighlightsView.swift */,
 				B10000000000000000B1B1E7 /* ChatsView.swift */,
 				B1000000000000000000DB57 /* DictionariesView.swift */,
@@ -1017,6 +1020,7 @@
 				A1000000000000000000B805 /* BookInlineText.swift in Sources */,
 				A1000000000000000000DA51 /* DictionaryArticleView.swift in Sources */,
 				A10000000000000000B1B1E5 /* BiblesView.swift in Sources */,
+				A10000000000000000C011E5 /* CommentariesView.swift in Sources */,
 				A10000000000000000B1B1E6 /* NotesAndHighlightsView.swift in Sources */,
 				A10000000000000000B1B1E7 /* ChatsView.swift in Sources */,
 				A1000000000000000000DB57 /* DictionariesView.swift in Sources */,

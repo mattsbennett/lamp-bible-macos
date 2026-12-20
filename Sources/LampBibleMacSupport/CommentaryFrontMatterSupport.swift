@@ -78,7 +78,7 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     /// The place, while its commentary is installed, ids by their bytes;
     /// otherwise the reader's chapter. The place's commentary is the pane's
     /// while it shows, whichever the pane's preference names (the owner's
-    /// call, M4: only the picker writes the preference). The place stands
+    /// call, M4: only a commentary choice writes the preference). The place stands
     /// whether or not the reader has a chapter, and whichever chapter it has.
     ///
     /// A note is away only where the pane at home would not show it: in
@@ -139,11 +139,15 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     /// The commentary the pane shows, in its installed spelling: a place's
     /// while it shows (`resolve`), else the one `preferred` names
     /// (`activeCommentaryID`).
-    public static func paneCommentaryID(place: CommentaryPlace?, preferred: String, installed: [String]) -> String? {
+    /// An installed cross-reference collection can be a link's destination
+    /// even when it isn't one of the picker's choices.
+    public static func paneCommentaryID(
+        place: CommentaryPlace?, preferred: String, installed: [String], choices: [String]? = nil
+    ) -> String? {
         if let place, isShown(place, installed: installed) {
             return installed.first { LampExactID($0) == LampExactID(place.moduleID) }
         }
-        return activeCommentaryID(preferred: preferred, installed: installed)
+        return activeCommentaryID(preferred: preferred, installed: choices ?? installed)
     }
 
     /// The commentary the pane reads, in its installed spelling: the one
@@ -184,7 +188,7 @@ public struct CommentaryPlaceLanding: Equatable, Sendable {
 public enum CommentaryReturnReason: Equatable, Sendable {
     /// The pane's own Back.
     case back
-    /// Another commentary chosen in the pane's picker.
+    /// A commentary chosen in the pane or on the shelf.
     case commentaryPicked
     /// A verse chosen on purpose: clicked, its number clicked, or Show Study
     /// Tools on it, whether or not it was the verse already selected. The

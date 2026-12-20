@@ -451,10 +451,8 @@ final class StudyPaneState {
         // to go (Codex, round 2). The reader arriving is a link's own end.
         if reason != .readerArrived { supersedeLinks() }
         guard let place = commentaryPlace else {
-            // Not away: a verse chosen now is where the reader is, and a
-            // landing still waiting from an earlier choice (one whose tool
-            // was Notes, say) is not where to go (found by Codex).
-            if case .verseChosen = reason {
+            // A new verse or commentary choice supersedes any pending landing.
+            if reason == .commentaryPicked || reason.landingVerse != nil {
                 commentaryLanding = nil
                 placeLanding = nil
             }
@@ -4060,7 +4058,8 @@ private struct CommentaryInspectorView: View {
     /// the preference names (`activeModuleID`).
     private var paneModuleID: String? {
         CommentaryPaneContent.paneCommentaryID(
-            place: studyPane.commentaryPlace, preferred: preferredModuleID, installed: model.commentaries.map(\.id)
+            place: studyPane.commentaryPlace, preferred: preferredModuleID,
+            installed: model.commentaries.map(\.id), choices: model.commentaryChoices.map(\.id)
         )
     }
 
@@ -4068,7 +4067,7 @@ private struct CommentaryInspectorView: View {
     /// competing voices, and with the panel grouped by verse there is no running
     /// order that keeps any one commentary readable.
     private var activeModuleID: String? {
-        CommentaryPaneContent.activeCommentaryID(preferred: preferredModuleID, installed: model.commentaries.map(\.id))
+        CommentaryPaneContent.activeCommentaryID(preferred: preferredModuleID, installed: model.commentaryChoices.map(\.id))
     }
 
     /// The whole chapter loads at once, deliberately: a panel that only held the
@@ -4127,17 +4126,18 @@ private struct CommentaryInspectorView: View {
         let chapter = visible ? request : nil
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if model.commentaries.count > 1 {
+                let choices = model.commentaryChoices
+                if choices.count > 1, choices.contains(where: { LampExactID.same($0.id, paneModuleID) }) {
                     Picker("Commentary", selection: Binding(
                         // The commentary shown: a place's while away.
                         get: { paneModuleID ?? "" },
                         set: { chosen in
                             guard chosen != paneModuleID else { return }
-                            preferredModuleID = chosen
+                            model.setDefaultCommentary(chosen)
                             studyPane.returnToReader(because: .commentaryPicked, installedCommentaryIDs: model.commentaries.map(\.id))
                         }
                     )) {
-                        ForEach(model.commentaries) { commentary in
+                        ForEach(choices) { commentary in
                             Text(commentaryName(commentary)).tag(commentary.id)
                         }
                     }
@@ -4340,7 +4340,8 @@ private struct CommentaryInspectorView: View {
     /// What the pane shows: a front-matter place it was sent to, or the
     /// reader's chapter (`CommentaryPaneContent.resolve`).
     private var paneContent: CommentaryPaneContent {
-        .resolve(
+        guard paneModuleID != nil else { return .noCommentary }
+        return .resolve(
             place: studyPane.commentaryPlace, homeModuleID: activeModuleID,
             installedModuleIDs: model.commentaries.map(\.id), hasChapter: reader.chapter != nil,
             shown: request.pages,

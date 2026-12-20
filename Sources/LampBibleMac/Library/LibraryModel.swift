@@ -347,8 +347,17 @@ final class LibraryModel: ObservableObject {
         visibleModules(kind: .dictionary)
     }
 
+    /// Links can also open cross-reference collections stored as commentaries.
     var commentaries: [LampInstalledModule] {
         visibleModules(kind: .commentary)
+    }
+
+    var commentaryChoices: [LampInstalledModule] {
+        LampCommentaryShelf.choices(commentaries)
+    }
+
+    func setDefaultCommentary(_ moduleID: String) {
+        defaults.set(moduleID, forKey: "studyInspector.commentaryModuleID")
     }
 
     var planModules: [LampInstalledModule] {

@@ -1890,6 +1890,13 @@ struct LibraryRootView: View {
                 // Duplicating the same passage doesn't fire the location observer.
                 readerTabs.updateSelected(location: workspace.currentLocation)
             }
+        case .section(.commentaries):
+            CommentariesView(shelf: LampCommentaryShelf(model.commentaries)) { row, action in
+                _ = commentaryLinkArrivals.arrive()
+                action.open(row, in: workspace, pane: studyPane, model: model,
+                            leavePlan: { planReadingMode = nil }, select: select)
+            }
+            .disabled(!hasRestoredReaderTabs)
         case .section(.dictionaries):
             DictionariesView(
                 browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch,

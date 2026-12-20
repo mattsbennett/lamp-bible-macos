@@ -1661,7 +1661,7 @@ private struct ReaderSettingsView: View {
     }
 
     private var enabledCommentaryModules: [LampInstalledModule] {
-        commentaryModules.filter(isEnabled)
+        LampCommentaryShelf.choices(commentaryModules.filter(isEnabled))
     }
 
     private func modules(of kind: LampModuleKind) -> [LampInstalledModule] {

@@ -7,6 +7,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
     case reader = "Reader"
     case bibles = "Bibles"
     case dictionaries = "Dictionaries"
+    case commentaries = "Commentaries"
     case books = "Books"
     case plans = "Reading Plans"
     case devotionals = "Writing"
@@ -25,6 +26,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
         case .bibles: .bibles
         case .books: .books
         case .dictionaries: .dictionaries
+        case .commentaries: .commentaries
         case .plans: .plans
         case .quizzes: .quizzes
         case .devotionals: .writing

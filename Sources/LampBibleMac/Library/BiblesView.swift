@@ -17,42 +17,46 @@ enum BibleOpen {
 struct BiblesView: View {
     let shelf: LampBibleShelf
     let open: (String, BibleOpen) -> Void
-    @Environment(\.openWindow) private var openWindow
-    private let place = LampLibraryPlace.bibles
+    var body: some View {
+        ModuleShelf(place: .bibles, isEmpty: shelf.sections.isEmpty, emptyTitle: "No Bibles",
+                    emptyMessage: "Add a translation or show a hidden one in Modules.") {
+            ForEach(shelf.sections) { section in
+                ModuleShelfHeading(title: section.title)
+                ForEach(section.rows) { row in
+                    Divider()
+                    Button { open(row.moduleID, .here) } label: {
+                        ModuleShelfRow(abbreviation: row.abbreviation ?? row.moduleID, name: row.name,
+                                       coverage: row.coverageLine, tagsStrongs: row.tagsStrongs)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Open in New Tab", systemImage: "plus.square.on.square") {
+                            open(row.moduleID, .newTab)
+                        }
+                        Divider()
+                        ModuleShelfInfo(moduleID: row.moduleID)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ModuleShelf<Content: View>: View {
+    let place: LampLibraryPlace
+    let isEmpty: Bool
+    let emptyTitle: String
+    let emptyMessage: String
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
         Group {
-            if shelf.sections.isEmpty {
-                ContentUnavailableView(
-                    "No Bibles", systemImage: place.systemImage,
-                    description: Text("Add a translation or show a hidden one in Modules.")
-                )
+            if isEmpty {
+                ContentUnavailableView(emptyTitle, systemImage: place.systemImage, description: Text(emptyMessage))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(shelf.sections) { section in
-                            Text(section.title)
-                                .font(.title2.weight(.semibold))
-                                .accessibilityAddTraits(.isHeader)
-                                .padding(.top, 24)
-                                .padding(.bottom, 8)
-                            ForEach(section.rows) { row in
-                                Divider()
-                                Button { open(row.moduleID, .here) } label: {
-                                    BibleRow(row: row)
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("Open in New Tab", systemImage: "plus.square.on.square") {
-                                        open(row.moduleID, .newTab)
-                                    }
-                                    Divider()
-                                    Button("Get Info", systemImage: "info.circle") {
-                                        openWindow(id: "module-info", value: ModuleInfoRequest(moduleID: row.moduleID))
-                                    }
-                                }
-                            }
-                        }
+                        content()
                     }
                     .padding(.horizontal, 32)
                     .padding(.bottom, 32)
@@ -66,26 +70,52 @@ struct BiblesView: View {
     }
 }
 
-private struct BibleRow: View {
-    let row: LampBibleShelf.Row
+struct ModuleShelfInfo: View {
+    let moduleID: String
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Get Info", systemImage: "info.circle") {
+            openWindow(id: "module-info", value: ModuleInfoRequest(moduleID: moduleID))
+        }
+    }
+}
+
+struct ModuleShelfHeading: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.title2.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
+    }
+}
+
+struct ModuleShelfRow: View {
+    let abbreviation: String
+    let name: String
+    let coverage: String?
+    var tagsStrongs = false
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 16) {
-            Text(row.abbreviation ?? row.moduleID)
+            Text(abbreviation)
                 .font(.system(size: 16, weight: .semibold, design: .serif))
                 .frame(width: 88, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                Text(row.name)
+                Text(name)
                     .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
-                if let coverage = row.coverageLine {
+                if let coverage {
                     Text(coverage)
                         .font(.system(size: LampMetrics.listDetailSize))
                         .foregroundStyle(Color.lampSecondaryText)
                 }
             }
             Spacer(minLength: 0)
-            if row.tagsStrongs { StrongsBadge() }
+            if tagsStrongs { StrongsBadge() }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(10)
