@@ -29,7 +29,39 @@ public enum LampLibraryAddition {
     }
 
     public static func isModule(_ url: URL) -> Bool {
-        url.pathExtension.lowercased() == "lamp"
+        url.pathExtension.lowercased() == "lamp" || LampModuleBundle.isBundle(url)
+    }
+
+    private struct BundleFailure: LocalizedError {
+        let file: URL
+        let cause: Error
+
+        var errorDescription: String? {
+            LampLibraryAddition.installFailure(cause, file: file)
+        }
+    }
+
+    /// The caller keeps the folder until installation ends, even on a partial failure.
+    public static func unpackingBundles(_ urls: [URL], into folder: URL) throws -> [URL] {
+        var files: [URL] = []
+        for (index, url) in urls.enumerated() {
+            guard LampModuleBundle.isBundle(url) else {
+                files.append(url)
+                continue
+            }
+            let scope = LampSecurityScope(url)
+            defer { scope.end() }
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                // Each bundle numbers its own member directories from zero.
+                let destination = folder.appendingPathComponent(String(index), isDirectory: true)
+                let contents = try LampModuleBundle.Contents(fileAt: url)
+                files += try contents.unpack(into: destination)
+            } catch {
+                throw BundleFailure(file: url, cause: error)
+            }
+        }
+        return files
     }
 
     public static func route(_ urls: [URL]) -> Route {

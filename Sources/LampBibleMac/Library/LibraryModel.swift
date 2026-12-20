@@ -726,7 +726,9 @@ final class LibraryModel: ObservableObject {
     /// importer, is read there instead. Which pane someone was standing in is
     /// not something the file has to agree with.
     @discardableResult
-    func install(_ urls: [URL]) -> Task<Void, Never>? {
+    func install(
+        _ urls: [URL], temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> Task<Void, Never>? {
         guard !isImporting else { return nil }
         switch LampLibraryAddition.route(urls) {
         case .readBible(let url):
@@ -745,7 +747,14 @@ final class LibraryModel: ObservableObject {
                 var current: URL?
                 var failure: String?
                 do {
-                    for url in lampURLs {
+                    let scratch = temporaryDirectory.appendingPathComponent(
+                        "lamp-bundle-\(UUID().uuidString)", isDirectory: true
+                    )
+                    defer { try? FileManager.default.removeItem(at: scratch) }
+                    let files = try await Task.detached(priority: .userInitiated) {
+                        try LampLibraryAddition.unpackingBundles(lampURLs, into: scratch)
+                    }.value
+                    for url in files {
                         current = url
                         let installation: LampModuleInstallation
                         if let installController {

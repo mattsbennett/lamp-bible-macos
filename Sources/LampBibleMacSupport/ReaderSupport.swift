@@ -876,6 +876,10 @@ public enum LampDeepLink: Equatable, Sendable {
     case dataFile(URL)
 
     public init?(url: URL) {
+        if LampModuleBundle.isBundle(url) {
+            self = .moduleFile(url)
+            return
+        }
         guard let link = LampApplicationLink(url: url) else { return nil }
         switch link {
         case .verse(let reference, _, let translationID):
