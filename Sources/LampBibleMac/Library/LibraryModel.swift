@@ -719,7 +719,8 @@ final class LibraryModel: ObservableObject {
         activeReader?.reload()
     }
 
-    /// Installs finished `.lamp` modules, and says what it installed.
+    /// Installs finished `.lamp` modules, loose or inside `.lampbundle` files,
+    /// and says what it installed.
     ///
     /// A file that is not a module is not turned away over its extension: a
     /// Bible in another format, chosen here rather than in the Bible
@@ -744,18 +745,20 @@ final class LibraryModel: ObservableObject {
                 // What became of the pictures a module carried inside it,
                 // which core places before the module goes in.
                 var media = LampLibraryAddition.MediaTally()
-                var current: URL?
+                var unknownEntries = 0
+                var current: String?
                 var failure: String?
                 do {
                     let scratch = temporaryDirectory.appendingPathComponent(
                         "lamp-bundle-\(UUID().uuidString)", isDirectory: true
                     )
                     defer { try? FileManager.default.removeItem(at: scratch) }
-                    let files = try await Task.detached(priority: .userInitiated) {
+                    let unpacked = try await Task.detached(priority: .userInitiated) {
                         try LampLibraryAddition.unpackingBundles(lampURLs, into: scratch)
                     }.value
-                    for url in files {
-                        current = url
+                    unknownEntries = unpacked.unknownEntries
+                    for url in unpacked.files {
+                        current = unpacked.displayName(for: url)
                         let installation: LampModuleInstallation
                         if let installController {
                             installation = try await installController.installReporting(from: url, library: library)
@@ -779,10 +782,10 @@ final class LibraryModel: ObservableObject {
                        let held = try? await library.editableModules().first(where: {
                            LampBookMediaFiles.fileSystemKey($0.id) == LampBookMediaFiles.fileSystemKey(id)
                        }) {
-                        failure = "Couldn't install \(current.lastPathComponent): you already have an editable module named \(held.name)."
+                        failure = "Couldn't install \(current): you already have an editable module named \(held.name)."
                             + " To replace it, delete that module first."
                     } else {
-                        failure = current.map { LampLibraryAddition.installFailure(error, file: $0) }
+                        failure = current.map { LampLibraryAddition.installFailure(error, fileName: $0) }
                             ?? error.localizedDescription
                     }
                 }
@@ -795,7 +798,7 @@ final class LibraryModel: ObservableObject {
                 // installed is installed, and the error names the one that
                 // was not.
                 moduleInstallMessage = LampLibraryAddition.installSummary(
-                    installed, media: media, notModules: others
+                    installed, media: media, notModules: others, unknownEntries: unknownEntries
                 )
                 isImporting = false
             }

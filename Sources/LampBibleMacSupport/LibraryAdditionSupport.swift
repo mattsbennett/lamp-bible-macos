@@ -41,12 +41,23 @@ public enum LampLibraryAddition {
         }
     }
 
+    public struct UnpackedModules: Sendable {
+        public fileprivate(set) var files: [URL] = []
+        public fileprivate(set) var unknownEntries = 0
+        fileprivate var bundleNames: [URL: String] = [:]
+
+        public func displayName(for file: URL) -> String {
+            guard let bundle = bundleNames[file] else { return file.lastPathComponent }
+            return "\(file.lastPathComponent) in \(bundle)"
+        }
+    }
+
     /// The caller keeps the folder until installation ends, even on a partial failure.
-    public static func unpackingBundles(_ urls: [URL], into folder: URL) throws -> [URL] {
-        var files: [URL] = []
+    public static func unpackingBundles(_ urls: [URL], into folder: URL) throws -> UnpackedModules {
+        var result = UnpackedModules()
         for (index, url) in urls.enumerated() {
             guard LampModuleBundle.isBundle(url) else {
-                files.append(url)
+                result.files.append(url)
                 continue
             }
             let scope = LampSecurityScope(url)
@@ -56,12 +67,17 @@ public enum LampLibraryAddition {
                 // Each bundle numbers its own member directories from zero.
                 let destination = folder.appendingPathComponent(String(index), isDirectory: true)
                 let contents = try LampModuleBundle.Contents(fileAt: url)
-                files += try contents.unpack(into: destination)
+                let members = try contents.unpack(into: destination)
+                result.files += members
+                result.unknownEntries += contents.unknownEntries
+                for member in members {
+                    result.bundleNames[member] = url.lastPathComponent
+                }
             } catch {
                 throw BundleFailure(file: url, cause: error)
             }
         }
-        return files
+        return result
     }
 
     public static func route(_ urls: [URL]) -> Route {
@@ -86,7 +102,8 @@ public enum LampLibraryAddition {
     public static func installSummary(
         _ installed: [LampInstalledModule],
         media: MediaTally = MediaTally(),
-        notModules: [URL] = []
+        notModules: [URL] = [],
+        unknownEntries: Int = 0
     ) -> String? {
         guard !installed.isEmpty else { return nil }
         var sentence = installed.count == 1
@@ -100,6 +117,11 @@ public enum LampLibraryAddition {
             sentence += notModules.count == 1
                 ? " \(names) isn’t a Lamp module and was left alone — a Bible in another format comes in through Import a Bible."
                 : " \(names) aren’t Lamp modules and were left alone — Bibles in other formats come in through Import a Bible."
+        }
+        if unknownEntries > 0 {
+            sentence += unknownEntries == 1
+                ? " 1 item needs a newer Lamp."
+                : " \(unknownEntries) items need a newer Lamp."
         }
         return sentence
     }
@@ -196,13 +218,24 @@ public enum LampLibraryAddition {
 
     /// What to say when `file` could not be installed.
     ///
-    /// Core refuses the first three before writing anything, so they say
+    /// Bundles are unpacked before any module is installed. For individual
+    /// modules, core refuses the first three before writing anything, so they say
     /// the file wasn't added, and that it changed nothing: only that file,
     /// since others chosen with it may have gone in. Any other error may
     /// come after some writes (the database in, the module file not), so it
     /// says only that installing couldn't finish, with core's sentence.
     public static func installFailure(_ error: Error, file: URL) -> String {
-        let name = quoted(file.lastPathComponent)
+        if LampModuleBundle.isBundle(file) {
+            return """
+                \(quoted(file.lastPathComponent)) wasn’t added. \(error.localizedDescription) \
+                This file changed nothing in your library.
+                """
+        }
+        return installFailure(error, fileName: file.lastPathComponent)
+    }
+
+    public static func installFailure(_ error: Error, fileName: String) -> String {
+        let name = quoted(fileName)
         switch error as? LampLibraryError {
         case .invalidModuleMedia(let reason)?:
             return """

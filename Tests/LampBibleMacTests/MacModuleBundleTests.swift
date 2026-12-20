@@ -42,7 +42,7 @@ struct MacModuleBundleTests {
         let loose = root.appendingPathComponent("Loose.lamp")
         let urls = try LampLibraryAddition.unpackingBundles(
             [first, loose, second], into: root.appendingPathComponent("scratch")
-        )
+        ).files
         try #require(urls.count == 3)
         #expect(urls.map(\.lastPathComponent) == ["Book.lamp", "Loose.lamp", "Book.lamp"])
         #expect(urls[1] == loose)
@@ -59,6 +59,48 @@ struct MacModuleBundleTests {
         }
     }
 
+    private func series(_ id: String, in root: URL) throws -> URL {
+        let url = root.appendingPathComponent("Series\(id).lampbundle")
+        let book = try ModuleMediaFixture.book(id: id, pictures: [], in: root)
+        let extra = root.appendingPathComponent("Extra.lamp")
+        try Data("{}".utf8).write(to: extra)
+        try LampModuleBundle.write([(book, "Book.lamp"), (extra, "Extra.lamp")], to: url)
+        return url
+    }
+
+    @Test(arguments: [1, 2])
+    func reportsUnknownEntriesAcrossBundles(count: Int) async throws {
+        try await withLibrary { model, root in
+            let bundles = try (1...count).map { index in
+                let url = try series("Book\(index)", in: root)
+                // Rename the entry in both ZIP headers without changing offsets or body CRCs.
+                var data = try Data(contentsOf: url)
+                for _ in 0..<2 {
+                    let range = try #require(data.range(of: Data("Extra.lamp".utf8)))
+                    data.replaceSubrange(range, with: "Extra.json".utf8)
+                }
+                try data.write(to: url)
+                return url
+            }
+            let task = try #require(model.install(bundles, temporaryDirectory: root))
+            await task.value
+            #expect(model.errorMessage == nil)
+            #expect(try await model.library.installedModules().count == count)
+            let notice = count == 1 ? "1 item needs a newer Lamp." : "2 items need a newer Lamp."
+            #expect(model.moduleInstallMessage?.hasSuffix(notice) == true)
+        }
+    }
+
+    @Test func failedMemberNamesItsBundleAndKeepsFirstBook() async throws {
+        try await withLibrary { model, root in
+            let url = try series("A", in: root)
+            let task = try #require(model.install([url], temporaryDirectory: root))
+            await task.value
+            #expect(try await model.library.installedModules().map(\.id) == ["A"])
+            #expect(model.errorMessage?.contains("Extra.lamp in SeriesA.lampbundle") == true)
+        }
+    }
+
     @Test func damagedBundleNamesTheFileAndInstallsNothing() async throws {
         try await withLibrary { model, root in
             let good = try bundle("One.lampbundle", members: [("A", "A.lamp")], in: root)
@@ -67,9 +109,10 @@ struct MacModuleBundleTests {
             let task = try #require(model.install([good, bad], temporaryDirectory: root))
             await task.value
             #expect(try await model.library.installedModules().isEmpty)
-            #expect(model.errorMessage == LampLibraryAddition.installFailure(
-                LampModuleBundle.ReadError.damaged, file: bad
-            ))
+            #expect(model.errorMessage == """
+                “Broken.lampbundle” wasn’t added. This module bundle is damaged and can't be opened. \
+                This file changed nothing in your library.
+                """)
         }
     }
 
