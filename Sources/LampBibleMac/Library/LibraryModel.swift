@@ -389,6 +389,11 @@ final class LibraryModel: ObservableObject {
 
     var readerLocation: ReaderLocation? { currentReaderLocation }
 
+    // The Mac keeps both the documents and their marks under the library root.
+    static func makeLibrary(rootURL: URL? = nil, bundledModulesArchiveURL: URL?) -> LampLibrary {
+        LampLibrary(rootURL: rootURL, bundledModulesArchiveURL: bundledModulesArchiveURL, movesWritingFiles: true)
+    }
+
     /// `agentApplicationSupportURL` is where the helper's descriptor is
     /// published. A test's model passes nil: given the real one, a model
     /// over a throwaway library withdrew the reader's own descriptor on every
@@ -399,7 +404,7 @@ final class LibraryModel: ObservableObject {
         agentApplicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
     ) {
         self.agentApplicationSupportURL = agentApplicationSupportURL
-        let resolvedLibrary = library ?? LampLibrary(
+        let resolvedLibrary = library ?? Self.makeLibrary(
             bundledModulesArchiveURL: LampBundledModules.archiveURL
         )
         let settingsRecoveryError: Error?

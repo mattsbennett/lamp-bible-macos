@@ -45,7 +45,7 @@ final class SyncHarness {
         root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("lamp-pass-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        library = LampLibrary(rootURL: root)
+        library = LibraryModel.makeLibrary(rootURL: root, bundledModulesArchiveURL: nil)
         // An offload needs the volume's file identities, and the sweep must
         // stay out of a test that has not asked for it.
         try #require(LampSyncIdentityTrust.trustsIdentity(ofVolumeAt: root))
