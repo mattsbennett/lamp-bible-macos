@@ -59,7 +59,10 @@ struct LibraryRootView: View {
     /// Whether this window is picking up where the app left off, which decides
     /// whether it opens on the last tabs any window saved or on a fresh one.
     @State private var isResumingReaderSession = false
-    @State private var readerSidebar: ReaderSidebar?
+    private var readerSidebar: ReaderSidebar? {
+        get { studyPane.column }
+        nonmutating set { studyPane.column = newValue }
+    }
     /// Whether AI features are shown (`AIFeatures`). Off, the reader's chat
     /// has no button, no shortcut and no pane, and no conversation is taken
     /// up or started; the chats on disk are kept for when it is on again.
@@ -408,8 +411,8 @@ struct LibraryRootView: View {
             if let sidebar { lastReaderSidebar = sidebar }
             recordTabSidebar()
         }
-        .onChange(of: studyPane.tool) { _, tool in
-            lastStudyTool = tool
+        .onChange(of: studyPane.study) { previous, study in
+            if previous.tool != study.tool { lastStudyTool = study.tool.rawValue }
             recordTabSidebar()
         }
         .onChange(of: studyPane.dictionaryLookup) { _, _ in
@@ -734,6 +737,7 @@ struct LibraryRootView: View {
         leaving.readAloud.stop()
         if leaving.isChoosingPassage { leaving.isChoosingPassage = false }
         if readerLexicalHoverStore.details != nil { readerLexicalHoverStore.details = nil }
+        let wasOpen = studyPane.isOpen
         let (shown, isNew) = readerPool.show(id)
         // The window's shared stores, for the tab now on screen.
         scrollLink.reset()
@@ -743,7 +747,7 @@ struct LibraryRootView: View {
         // The tab's column, open or shut, on its pane. Its pane's state is
         // its own and kept with it; a tab new to the pool takes it up from
         // what the tab saved.
-        adoptTabSidebar(adoptingPane: isNew)
+        adoptTabSidebar(adoptingPane: isNew, wasOpen: wasOpen)
         // The library's reader before it reads, since only that one is
         // mirrored: if this window's reader was it, or the window is in
         // front, or no reader is yet — not a window behind.
@@ -783,7 +787,7 @@ struct LibraryRootView: View {
         let wasSelected = readerTabs.selectedID == id
         let chat = readerTabs.tabs.first { $0.id == id }?.chatID
         if wasSelected { readerTabs.updateSelected(location: workspace.currentLocation) }
-        let destination = readerTabs.close(id)
+        let destination = studyPane.closeTab(id, in: &readerTabs)
         readerPool.workspace(for: id)?.scrollMemory.forget(tab: id)
         readerPool.studyPane(for: id)?.scrollMemory.forget(tab: id)
         if let chat { letGoOfChat(chat) }
@@ -894,7 +898,8 @@ struct LibraryRootView: View {
             StudyInspectorView(
                 isPresented: showingStudyInspector,
                 recordTypedQuery: recordTabSidebar,
-                readerTranslationID: reader.selectedTranslationID
+                readerTranslationID: reader.selectedTranslationID,
+                choosePin: { select(.dictionaries) }
             )
             .environmentObject(model)
             .environmentObject(scrollLink)
@@ -914,16 +919,16 @@ struct LibraryRootView: View {
     /// Writes the column as it stands into the open tab.
     private func recordTabSidebar() {
         guard hasRestoredReaderTabs else { return }
-        readerTabs.updateSelected(sidebar: studyPane.sidebar(pane: readerSidebar))
+        studyPane.record(in: &readerTabs)
     }
 
     /// Shows the open tab's column: open or shut, on its pane and its tool.
-    private func adoptTabSidebar(adoptingPane: Bool = true) {
+    private func adoptTabSidebar(adoptingPane: Bool = true, wasOpen: Bool = false) {
         let sidebar = readerTabs.selectedTab?.sidebar ?? ReaderTabSidebar()
         if adoptingPane { studyPane.adopt(sidebar, defaultTool: lastStudyTool) }
         // A tab left on chat opens with its column shut while AI is off.
         let pane = sidebar.pane == .chat && !aiFeaturesEnabled ? nil : sidebar.pane
-        if (pane != nil) != (readerSidebar != nil) {
+        if (pane != nil) != wasOpen {
             readerSidebarSwitchesInstantly = true
         }
         readerSidebar = pane
@@ -947,6 +952,7 @@ struct LibraryRootView: View {
 
     private func openAllPlanReadings(_ mode: PlanReadingMode) {
         readerTabs.updateSelected(location: workspace.currentLocation)
+        recordTabSidebar()
         var lastLocation: ReaderLocation?
         var lastReadingID = mode.activeReadingID
         for reading in mode.readings {
@@ -1592,20 +1598,21 @@ struct LibraryRootView: View {
                                 .environmentObject(kept)
                             )
                         }
+                        @Bindable var tabPane = readerPool.studyPane(for: id) ?? studyPane
                         return AnyView(
                             TranslationReaderView(
                                 model: model,
                                 workspace: kept,
                                 isShown: isShown,
                                 planReadingMode: $planReadingMode,
-                                readerSidebar: $readerSidebar,
+                                readerSidebar: $tabPane.column,
                                 lexicalHoverStore: readerLexicalHoverStore,
                                 isSidebarTransitioning: isReaderSidebarTransitioning,
                                 showImporter: { showingImporter = true }
                             )
                             .equatable()
                             .environmentObject(kept)
-                            .environment(readerPool.studyPane(for: id) ?? studyPane)
+                            .environment(tabPane)
                         )
                     }
                     .frame(width: readerSize.width, height: readerSize.height, alignment: .topLeading)
@@ -1849,8 +1856,16 @@ struct LibraryRootView: View {
             )
             .environment(\.bookLinkActions, articleLinks)
         case .section(.dictionaries):
-            DictionariesView(browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch)
-                .environment(\.bookLinkActions, articleLinks)
+            DictionariesView(
+                browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch,
+                pinBesideReader: { item in
+                    studyPane.pinBesideReader(item)
+                    recordTabSidebar()
+                    select(.reader)
+                }
+            )
+            .environment(studyPane)
+            .environment(\.bookLinkActions, articleLinks)
         case .section(.modules):
             InstalledModulesView(showImporter: { showingImporter = true })
         case nil:
@@ -1895,8 +1910,7 @@ enum StudyInspectorMetrics {
     /// up its tabs once the chart button joined it.
     static let defaultWidth = 484.0
     /// Narrow enough to leave the reader its page, wide enough for the study
-    /// panes' own controls. The tab bar shows its five tabs from about 390pt,
-    /// and below that the same choice as a pop-up menu.
+    /// panes' own controls. The tools fold into a menu before the pin shrinks.
     static let minimumWidth = 364.0
     static let maximumWidth = 580.0
 

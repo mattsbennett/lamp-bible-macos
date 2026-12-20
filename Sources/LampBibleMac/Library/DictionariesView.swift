@@ -49,9 +49,31 @@ private actor DictionaryPages {
 struct DictionaryCatalog: Sendable {
     let shelf: LampDictionaryShelf
     let files: [LampExactID: URL]
+    let bibleDictionaryIDs: Set<LampExactID>
+
+    // Pins and the shelf share the bounded index for this inventory. Following
+    // a link needs one headword, not another scan of every dictionary file.
+    private let merged = MergedIndex()
+    private actor MergedIndex {
+        var index: LampDictionaryIndex?
+
+        func read(_ sources: [LampDictionarySource], pages: DictionaryPages) async throws -> LampDictionaryIndex {
+            if let index { return index }
+            let result = try await LampDictionaryIndex.load(sources, entries: { source, cursor in
+                try await pages.entries(source, cursor)
+            }, page: { source, cursor in
+                try await pages.articles(source, cursor)
+            })
+            try Task.checkCancellation()
+            if result.unreadable.isEmpty { index = result }
+            return result
+        }
+    }
 
     init(_ sources: [(source: LampDictionarySource, url: URL)], hidden: Set<LampExactID>) {
         shelf = LampDictionaryShelf(sources.map(\.source), hidden: hidden)
+        // A link can open a hidden source outside the shelf's visible scope.
+        bibleDictionaryIDs = Set(sources.compactMap { $0.source.kind == .dictionary ? $0.source.id : nil })
         files = Dictionary(sources.map { ($0.source.id, $0.url) }, uniquingKeysWith: { first, _ in first })
     }
 
@@ -66,11 +88,8 @@ struct DictionaryCatalog: Sendable {
             return .lexicon(list)
         }
         let sources = shelf.dictionaries.filter { scope == .allDictionaries || scope == .source($0.id) }
-        return .dictionaries(try await LampDictionaryIndex.load(sources, entries: { source, cursor in
-            try await pages.entries(source, cursor)
-        }, page: { source, cursor in
-            try await pages.articles(source, cursor)
-        }))
+        let index = scope == .allDictionaries ? merged : MergedIndex()
+        return .dictionaries(try await index.read(sources, pages: pages))
     }
 }
 
@@ -194,7 +213,7 @@ enum DictionaryListing: Sendable {
     }
 }
 
-private extension LampDictionaryIndex.Headword {
+extension LampDictionaryIndex.Headword {
     var place: DictionaryArticlePlace { DictionaryArticlePlace(moduleID: moduleID, key: key) }
 }
 
@@ -335,6 +354,7 @@ struct DictionariesView: View {
     let browser: DictionaryBrowser
     @Binding var requestedArticle: DictionaryArticlePage?
     let search: (SearchTab) -> Void
+    let pinBesideReader: (LampPinnedItem) -> Void
     @EnvironmentObject private var model: LibraryModel
     @AppStorage("dictionaries.scope") private var stored = ""
     @AppStorage("dictionaries.article") private var lastArticle = ""
@@ -616,18 +636,20 @@ struct DictionariesView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let linkedPage {
-                        DictionaryBody(place: linkedPage.place, initial: linkedPage, lexicon: isLexicon)
-                    } else {
-                        DictionaryBody(place: row.id, lexicon: isLexicon)
-                    }
+                    let place = linkedPage?.place ?? row.id
+                    let dictionary = browser.catalog?.bibleDictionaryIDs.contains(place.moduleID) == true
+                    DictionaryBody(
+                        place: place, initial: linkedPage, lexicon: !dictionary,
+                        pin: dictionary ? pinBesideReader : nil
+                    )
+                    .id(place)
                     let others = row.others(beside: linkedPage?.place ?? row.id)
                     ForEach(others.indices, id: \.self) { index in
                         let word = others[index]
                         Divider()
                         OtherDictionary(word: word, name: browser.catalog?.shelf.dictionaries.first {
                             $0.id == LampExactID(word.moduleID)
-                        }?.name ?? word.moduleID)
+                        }?.name ?? word.moduleID, pin: pinBesideReader)
                         .id(word.place)
                     }
                 }
@@ -644,14 +666,15 @@ struct DictionariesView: View {
     }
 }
 
-private struct OtherDictionary: View {
+struct OtherDictionary: View {
     let word: LampDictionaryIndex.Headword
     let name: String
+    var pin: ((LampPinnedItem) -> Void)?
     @State private var expanded = false
 
     var body: some View {
         DisclosureGroup(name, isExpanded: $expanded) {
-            if expanded { DictionaryBody(place: word.place, lexicon: false) }
+            if expanded { DictionaryBody(place: word.place, lexicon: false, pin: pin) }
         }
         .disclosureGroupStyle(LampDisclosureStyle())
     }
@@ -661,6 +684,7 @@ private struct DictionaryBody: View {
     let place: DictionaryArticlePlace
     var initial: DictionaryArticlePage?
     let lexicon: Bool
+    var pin: ((LampPinnedItem) -> Void)?
     @EnvironmentObject private var model: LibraryModel
     @State private var page: DictionaryArticlePage?
     @State private var missing = false
@@ -678,6 +702,9 @@ private struct DictionaryBody: View {
                                              ? Color.lampOriginalLanguage : .primary)
                     }
                     .id(-1)
+                    if let pin {
+                        PinBesideReaderButton(item: page.dictionaryPin, pin: pin)
+                    }
                     Divider()
                     DictionaryArticleView(page: page)
                 }
@@ -694,6 +721,23 @@ private struct DictionaryBody: View {
             guard !Task.isCancelled else { return }
             page = read
             missing = read == nil
+        }
+    }
+}
+
+private struct PinBesideReaderButton: View {
+    let item: LampPinnedItem
+    let pin: (LampPinnedItem) -> Void
+    @Environment(StudyPaneState.self) private var pane
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button("Pin Beside Reader", systemImage: "pin") { pin(item) }
+                .buttonStyle(.lampSecondary)
+            if let line = pane.replacementLine(for: item) {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

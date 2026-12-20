@@ -94,12 +94,6 @@ extension EnvironmentValues {
     }
 }
 
-/// Where one window's study pane is: the tool showing and what the dictionary
-/// was asked. The window loads it from the tab being read and writes it back
-/// to that tab, so each tab keeps its own.
-///
-/// Observed per property, so a view that only sets the tool — the reader,
-/// opening a verse's notes — is not redrawn as the dictionary is typed into.
 /// Results a study tool looked up lately, most recent last, by what was
 /// asked. Nothing observes it: it is read when a tool is asked for something,
 /// and written when an answer arrives.
@@ -144,21 +138,56 @@ final class StudyPaneState {
         didSet { if !isOnScreen { cancelArticleRead() } }
     }
 
-    init(recents: StudyPaneRecents? = nil, recentAnalyses: StudyPaneRecents? = nil, recentArticles: StudyPaneRecents? = nil) {
+    @ObservationIgnored let recentPins: LampRecentPins
+    private(set) var study = LampStudyPane()
+    private(set) var isOpen = false
+
+    init(
+        recents: StudyPaneRecents? = nil, recentAnalyses: StudyPaneRecents? = nil,
+        recentArticles: StudyPaneRecents? = nil, defaults: UserDefaults = ReaderTabSessionStore.store
+    ) {
         self.recents = recents ?? StudyPaneRecents(capacity: 24)
         self.recentAnalyses = recentAnalyses ?? StudyPaneRecents(capacity: 4)
         self.recentArticles = recentArticles ?? StudyPaneRecents(capacity: 4)
+        recentPins = LampRecentPins(defaults: defaults)
     }
-    var tool = "commentary" {
-        // Another tool shown: the dictionary no longer stands beside the
-        // words, and coming back to it does not mark them again.
-        didSet {
-            if tool != "dictionary" {
-                lookupMark = nil
-                cancelArticleRead()
+
+    var column: ReaderSidebar? {
+        get { isOpen ? (study.isChatOpen ? .chat : .study) : nil }
+        set {
+            isOpen = newValue != nil
+            if study.isChatOpen != (newValue == .chat) {
+                apply(newValue == .chat ? .openChat : .closeChat)
             }
+            if !isOpen { cancelArticleRead() }
         }
     }
+
+    /// The reader and command palette address tools by their saved IDs.
+    var tool: String {
+        get { study.tool.rawValue }
+        set { apply(.showTool(LampStudyPane.Tool(rawValue: newValue) ?? .commentary)) }
+    }
+
+    func apply(_ action: LampStudyPane.Action) {
+        let change = study.applying(action)
+        supersedeLinks()
+        study = change.pane
+        if study.showing != .tool(.lexicon) { dropLookupMark() }
+        recentPins.record(change.toRecord)
+    }
+
+    func pinBesideReader(_ item: LampPinnedItem) {
+        guard item.kind == .bibleDictionaryEntry else { return }
+        apply(.pin(item))
+        column = .study
+    }
+
+    func replacementLine(for item: LampPinnedItem) -> String? {
+        guard let previous = study.applying(.pin(item)).replaced else { return nil }
+        return "Replaces \(previous.title), which stays in Recent."
+    }
+
     /// A verse whose note was asked for from the reader (Add Note), opened
     /// ready to write rather than as the one-line prompt an empty note is.
     var noteToCompose: Int?
@@ -374,7 +403,8 @@ final class StudyPaneState {
 
     /// Whether the commentary pane shows a place now, apart from the reader.
     func isAway(installedCommentaryIDs: [String]) -> Bool {
-        CommentaryPaneContent.isShown(commentaryPlace, installed: installedCommentaryIDs)
+        study.showing == .tool(.commentary)
+            && CommentaryPaneContent.isShown(commentaryPlace, installed: installedCommentaryIDs)
     }
 
     /// Sends the commentary pane to a front-matter section, from its top:
@@ -454,8 +484,8 @@ final class StudyPaneState {
     /// `defaultTool`, and one saved with a tool since removed — the
     /// translation tab, which side by side replaced — on the commentary.
     func adopt(_ sidebar: ReaderTabSidebar, defaultTool: String) {
-        let chosen = sidebar.studyTool ?? defaultTool
-        tool = StudyToolPicker.toolIDs.contains(chosen) ? chosen : "commentary"
+        study = sidebar.studyPane(defaultTool: defaultTool)
+        isOpen = sidebar.pane != nil
         clearArticles()
         dictionaryQuery = sidebar.dictionaryQuery
         dictionaryLookup = sidebar.dictionaryKeys.isEmpty
@@ -472,7 +502,7 @@ final class StudyPaneState {
         clearArticles()
         dictionaryLookup = lookup
         analysisKeys = []
-        tool = "dictionary"
+        apply(.showTool(.lexicon))
         lookupMark = mark
     }
 
@@ -493,7 +523,7 @@ final class StudyPaneState {
     /// was made with is still the one up. A query typed in its place drops
     /// the lookup, and with it the mark.
     func shownLookupMark(isStudyShown: Bool) -> ReaderLookupMark? {
-        guard isStudyShown, tool == "dictionary", dictionaryLookup != nil else { return nil }
+        guard isStudyShown, study.showing == .tool(.lexicon), dictionaryLookup != nil else { return nil }
         return lookupMark
     }
 
@@ -503,16 +533,23 @@ final class StudyPaneState {
         if lookupMark != nil { lookupMark = nil }
     }
 
-    /// This pane as a tab keeps it, with the column showing `pane`.
-    func sidebar(pane: ReaderTabSidebar.Pane?) -> ReaderTabSidebar {
-        ReaderTabSidebar(
-            pane: pane,
-            studyTool: tool,
+    /// Every write, including a delayed typed query, snapshots the whole pane.
+    func record(in tabs: inout ReaderTabCollection) {
+        var sidebar = ReaderTabSidebar(
             dictionaryQuery: dictionaryQuery,
             dictionaryKeys: dictionaryLookup?.keys ?? [],
             dictionaryWord: dictionaryLookup?.word,
             analysisKeys: analysisKeys
         )
+        sidebar.setStudyPane(study, isOpen: isOpen)
+        tabs.updateSelected(sidebar: sidebar)
+    }
+
+    func closeTab(_ id: UUID, in tabs: inout ReaderTabCollection) -> ReaderLocation? {
+        if id == tabs.selectedID { record(in: &tabs) }
+        let closed = tabs.closeWithRecent(id)
+        recentPins.record(closed.toRecord)
+        return closed.location
     }
 }
 
@@ -530,22 +567,22 @@ struct StudyInspectorView: View {
     /// The translation this window's reader is in, which an analysis opened
     /// here lists the verses of.
     var readerTranslationID: String?
+    let choosePin: () -> Void
 
     private static let scrollLinkButtonWidth: CGFloat = 16
 
-    /// The dictionary answers a query, not a verse, so there is nothing for it to
-    /// keep in step with the reader.
+    /// Only tools that follow the verse can scroll with the reader.
     private var tabSupportsScrollLink: Bool {
-        pane.tool != "dictionary"
+        if case .tool(let tool) = pane.study.showing { return tool != .lexicon }
+        return false
     }
 
     var body: some View {
         @Bindable var pane = pane
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                StudyToolPicker(selection: $pane.tool)
-
-                Spacer(minLength: 8)
+                StudyToolPicker(pane: pane)
+                Spacer(minLength: 0)
 
                 Button {
                     scrollLink.isLinked.toggle()
@@ -560,6 +597,9 @@ struct StudyInspectorView: View {
                 .frame(width: Self.scrollLinkButtonWidth)
                 .disabled(!tabSupportsScrollLink)
                 .help(scrollLinkHelp)
+
+                Divider().frame(height: 18)
+                StudyPinControl(choose: choosePin)
             }
             .padding(.horizontal, StudyPaneMetrics.contentInset)
             // The reader chat takes this column in its place, and its setup
@@ -569,8 +609,10 @@ struct StudyInspectorView: View {
 
             Divider()
 
-            switch pane.tool {
-            case "dictionary":
+            switch pane.study.showing {
+            case .pinned(let item):
+                StudyPinnedItemView(item: item)
+            case .tool(.lexicon):
                 // The entry stays built beneath an analysis opened over it, so
                 // Back returns to it as it was left — scrolled where it was —
                 // rather than looking the word up again.
@@ -595,15 +637,15 @@ struct StudyInspectorView: View {
                         )
                     }
                 }
-            case "verse":
+            case .tool(.verse):
                 VerseInspectorView { keys, word, subKeys in
                     // The dictionary pane seeds the field from the lookup itself;
                     // clearing the query here would read as the user typing.
                     pane.lookUp(DictionaryLookup(keys: keys, word: word, subKeys: subKeys))
                 }
-            case "notes":
+            case .tool(.notes):
                 NotesInspectorView()
-            default:
+            case .tool(.commentary):
                 CommentaryInspectorView()
             }
         }
@@ -618,7 +660,7 @@ struct StudyInspectorView: View {
         }
         .task(id: pane.dictionaryQuery) {
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
-            recordTypedQuery()
+            if pane.isOnScreen { recordTypedQuery() }
         }
         .onAppear {
             // Inspector content can exist while its column is hidden. Leave the
@@ -645,6 +687,7 @@ struct StudyInspectorView: View {
     }
 
     private var scrollLinkHelp: String {
+        if case .pinned = pane.study.showing { return "Pinned items don’t follow the passage" }
         guard tabSupportsScrollLink else {
             return "Dictionary lookups don’t follow the reader"
         }
@@ -4864,9 +4907,11 @@ private struct CommentaryInspectorView: View {
     }
 }
 
-/// Shared annotated prose renderer for commentary and dictionary content. Tapping
-/// an inline scripture or dictionary-key annotation opens its matching preview.
+/// Annotated prose in commentary and dictionary senses. A pinned entry follows
+/// a link in place and sends a scripture reference to the reader.
 private struct ScriptureLinkedText: View {
+    @Environment(\.insidePinnedArticle) private var insidePin
+    @Environment(\.bookLinkActions) private var articleActions
     @Environment(\.lampSearchHighlight) private var searchHighlight
     let text: String
     let links: [LampScriptureLink]
@@ -4918,7 +4963,14 @@ private struct ScriptureLinkedText: View {
                 switch url.host {
                 case "read":
                     guard let link = LampScriptureLink(previewURL: url) else { return .systemAction }
-                    preview = .scripture(link)
+                    if insidePin, let passage = ScriptureAnnotationLink(
+                        startReference: link.startReference, endReference: link.endReference
+                    ) {
+                        articleActions.followed()
+                        articleActions.previewPassage?(passage)
+                    } else {
+                        preview = .scripture(link)
+                    }
                     return .handled
                 case LampScriptureLink.passageListHost:
                     let passages = LampScriptureLink.passages(fromListURL: url)
@@ -4934,7 +4986,12 @@ private struct ScriptureLinkedText: View {
                     let link = availableLinks.first {
                         $0.key.caseInsensitiveCompare(key) == .orderedSame
                     } ?? LampDictionaryLink(key: key)
-                    preview = .dictionary(link, moduleID: dictionaryModuleID)
+                    if insidePin, let dictionaryModuleID {
+                        let place = DictionaryArticlePlace(moduleID: dictionaryModuleID, key: key)
+                        articleActions.open(place.link) { preview = .dictionary(link, moduleID: dictionaryModuleID) }
+                    } else {
+                        preview = .dictionary(link, moduleID: dictionaryModuleID)
+                    }
                     return .handled
                 default:
                     return .systemAction
@@ -5026,7 +5083,7 @@ private struct ScriptureLinkedText: View {
                 var label = AttributedString(link.inlineLabel)
                 if let url = link.inlineURL {
                     label.link = url
-                    label.foregroundColor = .lampOriginalLanguage
+                    label.foregroundColor = insidePin ? .lampLink : .lampOriginalLanguage
                 }
                 result.append(label)
             }
@@ -5046,7 +5103,7 @@ private struct ScriptureLinkedText: View {
     /// the original-language purple for a word in a lexicon — a Strong's
     /// number such as the one a derivation comes from — as the phone draws it.
     private func markLink(_ run: inout AttributedSubstring, toWord: Bool = false) {
-        run.foregroundColor = toWord ? .lampOriginalLanguage : .lampLink
+        run.foregroundColor = toWord && !insidePin ? .lampOriginalLanguage : .lampLink
     }
 
     private func attributedRange(
@@ -6200,36 +6257,21 @@ private struct DictionaryPopoverEntryView: View {
     }
 }
 
-/// The study column's tabs, named and underlined, as the Reader's tab rank and
-/// the writing editor's are.
-///
-/// This was a segmented `Picker`, twice over. A hosted `NSSegmentedControl`
-/// draws at the width its labels want however little it is offered, and wants
-/// a different width depending on which is selected — so the strip grew, shrank
-/// and spilled over the scroll-link button as tabs were chosen. Drawing it in
-/// equal shares fixed that, and showed the pattern for what it was: four words
-/// of very different lengths each given the room of the longest, 336pt of
-/// header for 218pt of text, which did not fit a column dragged narrow.
-///
-/// Each tab is the width of its own word now, which the narrowest column holds
-/// with room over. Nothing reflows as the selection moves, since
-/// what marks it is the colour and the rule beneath rather than a heavier
-/// weight that would make the word wider.
 struct StudyToolPicker: View {
-    @Binding var selection: String
+    let pane: StudyPaneState
 
-    private static let tools: [(id: String, title: String)] = [
-        ("commentary", "Commentary"),
-        ("verse", "Verse"),
-        ("notes", "Notes"),
-        ("dictionary", "Dictionary"),
+    static let tools: [(id: LampStudyPane.Tool, title: String)] = [
+        (.commentary, "Commentary"), (.verse, "Verse"), (.notes, "Notes"), (.lexicon, "Dictionary")
     ]
 
-    static var toolIDs: [String] { tools.map(\.id) }
-
     var body: some View {
-        UnderlinedTabs(label: "Study Tool", items: Self.tools, selection: $selection)
-            .font(.body)
+        UnderlinedTabs(
+            label: "Study Tool", items: Self.tools,
+            selection: Binding(get: { pane.study.tool }, set: { pane.apply(.showTool($0)) }),
+            spacing: pane.study.pinned == nil ? 18 : 12,
+            showsSelection: pane.study.showing == .tool(pane.study.tool)
+        )
+        .font(.system(size: 13))
     }
 }
 
@@ -6241,20 +6283,30 @@ struct UnderlinedTabs<ID: Hashable>: View {
     let items: [(id: ID, title: String)]
     @Binding var selection: ID
     var spacing: CGFloat = 18
+    var showsSelection = true
     @State private var hovered: ID?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            tabs
+            tabs.opacity(showsSelection ? 1 : 0.65)
 
-            Picker(label, selection: $selection) {
-                ForEach(items, id: \.id) { item in
-                    Text(item.title).tag(item.id)
+            if showsSelection {
+                Picker(label, selection: $selection) {
+                    ForEach(items, id: \.id) { item in
+                        Text(item.title).tag(item.id)
+                    }
                 }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            } else {
+                Menu("Reader Tools") {
+                    ForEach(items, id: \.id) { item in
+                        Button(item.title) { selection = item.id }
+                    }
+                }
+                .fixedSize()
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
@@ -6263,7 +6315,7 @@ struct UnderlinedTabs<ID: Hashable>: View {
     private var tabs: some View {
         HStack(spacing: spacing) {
             ForEach(items, id: \.id) { item in
-                let isSelected = selection == item.id
+                let isSelected = showsSelection && selection == item.id
                 Button {
                     selection = item.id
                 } label: {

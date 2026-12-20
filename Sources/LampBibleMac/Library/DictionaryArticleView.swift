@@ -13,6 +13,10 @@ struct DictionaryArticlePage: Sendable {
     let document: BookSectionReaderDocument
     let landing: BookAnchorLanding
 
+    var dictionaryPin: LampPinnedItem {
+        LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: entry.moduleID, key: entry.key, title: title)
+    }
+
     static func read(
         _ place: DictionaryArticlePlace, library: LampLibrary, current: Self? = nil
     ) async throws -> Self? {
@@ -106,7 +110,7 @@ extension StudyPaneState {
             articleSerial += 1
             analysisKeys = []
             dropLookupMark()
-            tool = "dictionary"
+            apply(.showTool(.lexicon))
             show()
         }
         articleTask = task

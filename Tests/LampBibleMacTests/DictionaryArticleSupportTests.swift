@@ -144,6 +144,57 @@ struct DictionaryArticleSupportTests {
         return library
     }
 
+    @MainActor @Test func pinnedLinksFollowBibleEntriesAndLeaveLexiconsToDictionaries() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.pin.links.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        let first = Place(moduleID: "example-articles", key: "synagogue")
+        let second = Place(moduleID: "example-articles", key: "temple", anchor: "temple-courts")
+        let lexicon = Place(moduleID: "lexicon_example", key: "EX1")
+        let original = try await DictionaryArticlePage.read(first, library: library)
+        let pin = try #require(original).dictionaryPin
+        pane.pinBesideReader(pin)
+        var shown: DictionaryArticlePage?
+        var opened: LampApplicationLink?
+        var missing = false
+        func follow(_ place: Place) {
+            pane.followPinnedArticle(
+                place, model: model, show: { shown = $0 }, openPlace: { opened = $0 }, otherwise: { missing = true }
+            )
+        }
+        follow(second)
+        await pane.articleTask?.value
+        let page = try #require(shown)
+        #expect(page.place == second)
+        #expect(page.landing.blockIndex >= 0)
+        #expect(pane.study.showing == .pinned(page.dictionaryPin))
+        #expect(pane.study.backSteps == [pin])
+        #expect(pane.recentPins.entries == [page.dictionaryPin, pin])
+        follow(lexicon)
+        await pane.articleTask?.value
+        #expect(opened == lexicon.link)
+        #expect(pane.study.pinned == page.dictionaryPin)
+        #expect(!missing)
+        follow(Place(moduleID: "example-articles", key: "absent"))
+        await pane.articleTask?.value
+        #expect(missing)
+        #expect(pane.study.backSteps == [pin])
+        pane.apply(.back)
+        #expect(pane.study.showing == .pinned(pin))
+
+        follow(second)
+        let pending = pane.articleTask
+        pane.lookUp(DictionaryLookup(keys: ["G26"], word: "love"))
+        await pending?.value
+        #expect(pane.study.showing == .tool(.lexicon))
+        #expect(pane.study.pinned == pin)
+    }
+
     @MainActor @Test func articleLinksLandAndBackRetracesEntries() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

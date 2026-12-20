@@ -1,0 +1,183 @@
+import Foundation
+import LampBibleMacSupport
+import LampCore
+import Testing
+@testable import LampBibleMac
+
+@MainActor
+struct StudyPinnedItemTests {
+    private let first = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "a", title: "Bethany")
+    private let second = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "b", title: "Lazarus")
+    private let location = ReaderLocation(translationID: "bible", bookNumber: 43, chapterNumber: 11)
+
+    @Test func twoTabsKeepTheirPinsAcrossSwitchAndRelaunch() throws {
+        let temporary = TemporaryDefaults("lamp.pin.tabs.")
+        defer { temporary.remove() }
+        let session = UUID()
+        var tabs = ReaderTabCollection(initialLocation: location)
+        let a = tabs.selectedID
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        pane.pinBesideReader(first)
+        pane.apply(.follow(second))
+        pane.record(in: &tabs)
+
+        let b = tabs.add(location: location)
+        pane.adopt(try #require(tabs.selectedTab).sidebar, defaultTool: "notes")
+        #expect(pane.study.pinned == nil)
+        pane.pinBesideReader(first)
+        pane.tool = "verse"
+        pane.record(in: &tabs)
+        tabs.select(a)
+        pane.adopt(try #require(tabs.selectedTab).sidebar, defaultTool: "notes")
+        #expect(pane.study.showing == .pinned(second))
+        #expect(pane.study.backSteps == [first])
+
+        ReaderTabSessionStore.save(tabs, session: session, defaults: temporary.defaults)
+        var restored = ReaderTabSessionStore.load(
+            session: session, resumingLastSession: true, defaults: temporary.defaults,
+            translationIDs: ["bible"], fallbackLocation: nil
+        )
+        let fresh = StudyPaneState(defaults: temporary.defaults)
+        #expect(restored.selectedID == a)
+        fresh.adopt(try #require(restored.selectedTab).sidebar, defaultTool: "notes")
+        #expect(fresh.column == .study)
+        #expect(fresh.study.showing == .pinned(second))
+        fresh.apply(.back)
+        #expect(fresh.study.showing == .pinned(first))
+        restored.select(b)
+        fresh.adopt(try #require(restored.selectedTab).sidebar, defaultTool: "notes")
+        #expect(fresh.study.showing == .tool(.verse))
+        #expect(fresh.study.pinned == first)
+        #expect(fresh.study.backSteps.isEmpty)
+    }
+
+    enum Write: CaseIterable {
+        case pin, tool, lookup, typedQuery, analysis, chat, closeChat, closeStudy, newTab, newLocation, duplicate, switchTab
+    }
+
+    @Test(arguments: Write.allCases)
+    func eachSidebarWriteKeepsThePinAndBack(_ write: Write) throws {
+        let temporary = TemporaryDefaults("lamp.pin.write.")
+        defer { temporary.remove() }
+        var tabs = ReaderTabCollection(initialLocation: location)
+        let original = tabs.selectedID
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        pane.pinBesideReader(first)
+        pane.pinBesideReader(second)
+        switch write {
+        case .tool: pane.apply(.showTool(.commentary))
+        case .lookup: pane.lookUp(DictionaryLookup(keys: ["G26"], word: "love"))
+        case .typedQuery: pane.dictionaryQuery = "love"
+        case .analysis: pane.analysisKeys = ["H1"]
+        case .chat: pane.column = .chat
+        case .closeChat:
+            pane.column = .chat
+            pane.column = nil
+        case .closeStudy: pane.column = nil
+        case .pin, .newTab, .newLocation, .duplicate, .switchTab: break
+        }
+        pane.record(in: &tabs)
+        switch write {
+        case .newTab: tabs.addBlank()
+        case .newLocation: tabs.add(location: location)
+        case .duplicate:
+            _ = tabs.duplicate(original)
+            #expect(tabs.selectedTab?.sidebar.studyPane().pinned == second)
+        case .switchTab:
+            tabs.addBlank()
+            tabs.select(original)
+        default: break
+        }
+        let saved = try #require(tabs.tabs.first { $0.id == original }).sidebar
+        let study = saved.studyPane()
+        #expect(study.pinned == second)
+        #expect(study.backSteps == [first])
+        #expect(study == pane.study)
+        #expect(saved.pane == pane.column)
+        #expect(saved.dictionaryQuery == pane.dictionaryQuery)
+        #expect(saved.dictionaryKeys == (pane.dictionaryLookup?.keys ?? []))
+        #expect(saved.dictionaryWord == pane.dictionaryLookup?.word)
+        #expect(saved.analysisKeys == pane.analysisKeys)
+        let restored = StudyPaneState(defaults: temporary.defaults)
+        restored.adopt(saved, defaultTool: "verse")
+        #expect(restored.study == pane.study)
+        #expect(restored.column == pane.column)
+        switch write {
+        case .lookup: #expect(study.showing == .tool(.lexicon))
+        case .tool: #expect(study.showing == .tool(.commentary))
+        case .chat: #expect(study.isChatOpen && saved.pane == .chat)
+        case .closeChat, .closeStudy: #expect(saved.pane == nil && !study.isChatOpen)
+        default: #expect(study.showing == .pinned(second))
+        }
+    }
+
+    @Test func pinBesideReaderNamesOnlyTheDisplacedEntry() {
+        let temporary = TemporaryDefaults("lamp.pin.replace.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        #expect(pane.replacementLine(for: first) == nil)
+        pane.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 43, sectionID: "intro"))
+        #expect(pane.isAway(installedCommentaryIDs: ["NIC"]))
+        pane.pinBesideReader(first)
+        #expect(!pane.isAway(installedCommentaryIDs: ["NIC"]))
+        pane.column = .chat
+        #expect(pane.replacementLine(for: first) == nil)
+        #expect(pane.replacementLine(for: second) == "Replaces Bethany, which stays in Recent.")
+        #expect(pane.study.pinned == first)
+        #expect(pane.recentPins.entries == [first])
+        pane.pinBesideReader(second)
+        #expect(pane.column == .study)
+        #expect(pane.study.showing == .pinned(second))
+        #expect(pane.recentPins.entries == [second, first])
+    }
+
+    @Test func recentIsSharedAcrossTabsAndUnpinKeepsTheEntry() {
+        let temporary = TemporaryDefaults("lamp.pin.shared.")
+        defer { temporary.remove() }
+        let a = StudyPaneState(defaults: temporary.defaults)
+        let b = StudyPaneState(defaults: temporary.defaults)
+        a.pinBesideReader(first)
+        b.pinBesideReader(second)
+        #expect(a.recentPins.entries == [second, first])
+        b.apply(.chooseRecent(first.id, from: b.recentPins.entries))
+        #expect(b.study.showing == .pinned(first))
+        #expect(b.study.backSteps == [second])
+        b.apply(.unpin)
+        #expect(b.study.pinned == nil)
+        #expect(a.study.pinned == first)
+        #expect(a.recentPins.entries == [first, second])
+    }
+
+    @Test(arguments: [true, false])
+    func closingATabRecordsItsOwnPin(selected: Bool) {
+        let temporary = TemporaryDefaults("lamp.pin.close.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        var tabs = ReaderTabCollection(initialLocation: location)
+        let a = tabs.selectedID
+        pane.pinBesideReader(first)
+        pane.record(in: &tabs)
+        let b = tabs.add(location: location)
+        pane.adopt(ReaderTabSidebar(), defaultTool: "verse")
+        pane.pinBesideReader(second)
+        // Exercise a close before the window's change observer has saved B.
+        pane.recentPins.record(selected ? [first] : [second])
+        _ = pane.closeTab(selected ? b : a, in: &tabs)
+        #expect(pane.recentPins.entries.first == (selected ? second : first))
+        #expect(tabs.selectedID == (selected ? a : b))
+    }
+
+    @Test func savedDictionaryToolOpensLexicon() {
+        let temporary = TemporaryDefaults("lamp.pin.tool.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        pane.adopt(ReaderTabSidebar(pane: .study, studyTool: "dictionary"), defaultTool: "verse")
+        #expect(pane.study.showing == .tool(.lexicon))
+        #expect(pane.tool == "dictionary")
+        #expect(StudyToolPicker.tools.map(\.id).contains(.lexicon))
+        pane.pinBesideReader(first)
+        pane.tool = "dictionary"
+        #expect(pane.study.showing == .tool(.lexicon))
+        #expect(pane.study.pinned == first)
+    }
+}
