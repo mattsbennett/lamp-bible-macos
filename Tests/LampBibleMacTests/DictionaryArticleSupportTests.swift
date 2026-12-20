@@ -27,6 +27,7 @@ struct DictionaryArticleSupportTests {
         }
         let short = DictionaryIndexItem.fitted(letters, height: 5 * step)
         #expect(short.map(\.label) == ["A", "•", "N", "•", "Z"])
+        #expect(short.map(\.range) == ["A", "B–M", "N", "O–Y", "Z"])
         let hebrew = ["א", "ב", "ג"]
         #expect(DictionaryIndexItem.fitted(hebrew, height: 3 * step).map(\.label) == hebrew)
         #expect(DictionaryIndexItem.fitted([], height: step).isEmpty)
@@ -38,8 +39,8 @@ struct DictionaryArticleSupportTests {
         let other = LampInstalledModule(id: "other", kind: .dictionary, name: "Other", abbreviation: "OT")
         let module = LampInstalledModule(id: "bdb", kind: .dictionary, name: bdb.name, isBundled: true)
         let label = DictionarySourceLabel(source: bdb, modules: [other, module])
-        #expect(label.title == "BDB")
-        #expect(label.prompt == "Search BDB")
+        #expect(label.title == bdb.name)
+        #expect(label.prompt == "Search \(bdb.name)")
         let source = LampDictionarySource(moduleID: "example-articles", name: "Example Articles", isHeadword: true)
         let installed = LampInstalledModule(id: source.moduleID, kind: .dictionary, name: source.name, abbreviation: "EA")
         #expect(DictionarySourceLabel(source: source, modules: [other, installed]).title == "EA")
@@ -508,18 +509,76 @@ extension DictionaryArticleSupportTests {
         let library = try await installExamples(at: root)
         let url = try #require(URL(string: "lampbible://dictionary?module=example-articles&entry=SYNAGOGUE&anchor=synagogue-1"))
         let link = try #require(LampApplicationLink(url: url))
-        let opened = try #require(await LibraryRootView.articleDestination(for: link, library: library))
-        #expect(opened.section == .dictionaries)
-        #expect(opened.page.landing.blockIndex == 1)
+        func open(_ link: LampApplicationLink) async throws -> DictionaryArticlePage {
+            let pane = StudyPaneState()
+            let place = try #require(Place(link: link))
+            var selected: LibrarySection?
+            var requested: DictionaryArticlePage?
+            LibraryRootView.openArticle(place, pane: pane, library: library,
+                                        request: { requested = $0 }, select: { selected = $0 })
+            await pane.articleTask?.value
+            #expect(selected == .dictionaries)
+            return try #require(requested)
+        }
+        let opened = try await open(link)
+        #expect(opened.landing.blockIndex == 1)
         let hits = try await library.searchDictionaryArticles(query: "Nazareth", moduleIDs: ["example-articles"])
         let hit = try #require(hits.first)
         guard case .dictionaryArticle(let target) = LibraryRootView.libraryRoute(for: hit, placement: .here) else {
             Issue.record("Search lost the article destination")
             return
         }
-        let found = try #require(await LibraryRootView.articleDestination(for: target, library: library))
-        #expect(found.section == .dictionaries)
-        #expect(found.page.place.sameEntry(as: opened.page.place))
+        let found = try await open(target)
+        #expect(found.place.sameEntry(as: opened.place))
+    }
+
+    @MainActor @Test func dictionaryHitClickPreviewsBeforeOpening() {
+        let place = Place(moduleID: "words", key: "temple")
+        let hit = LampModuleSearchResult(id: "hit", kind: .dictionary, moduleID: "words", moduleName: "Words",
+                                         title: "Temple", snippet: "courts", entryKey: "temple", place: place.link)
+        var selected: String?
+        var saved = 0
+        var opened: String?
+        func click(_ count: Int) {
+            UnifiedSearchView.clickResult(hit, count: count, select: { selected = $0 },
+                                          save: { saved += 1 }, open: { opened = $0.id })
+        }
+        click(1)
+        #expect(selected == hit.id)
+        #expect(saved == 0)
+        #expect(opened == nil)
+        click(2)
+        #expect(saved == 1)
+        #expect(opened == hit.id)
+    }
+
+    @MainActor @Test func dictionaryLinksKeepAnInclusiveSourceAndUnlistedPages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let place = Place(moduleID: "example-articles", key: "temple")
+        let page = try #require(try await DictionaryArticlePage.read(place, library: library))
+        let sources = try await library.dictionarySources()
+        let all = LampDictionaryShelf(sources)
+        let other = LampDictionaryShelf.Scope.source(LampExactID("lexicon_example"))
+        let target = LampDictionaryShelf.Scope.source(place.moduleID)
+        #expect(DictionaryBrowser.Link(page, current: .allDictionaries, shelf: all).scope == .allDictionaries)
+        #expect(DictionaryBrowser.Link(page, current: other, shelf: all).scope == target)
+        let extra = LampDictionarySource(moduleID: "visible", name: "Visible", isHeadword: true)
+        let hidden = LampDictionaryShelf(sources + [extra], hidden: [place.moduleID])
+        for current in [other, .allDictionaries, .source(extra.id)] {
+            let link = DictionaryBrowser.Link(page, current: current, shelf: hidden)
+            #expect(link.scope == current)
+            #expect(link.page(in: current)?.place == page.place)
+            #expect(link.page(in: target) == nil)
+        }
+    }
+
+    @Test func hidingOtherModulesKeepsTheDictionaryInventory() {
+        let words = LampExactID("words")
+        let revisions = [DictionaryBrowseKey(moduleID: words, revision: nil)]
+        let inventory = DictionaryBrowser.Inventory(revisions: revisions, hidden: [words, LampExactID("translation")])
+        #expect(inventory.hidden == [words])
     }
 
     @MainActor @Test func dictionaryShelfReadsBothKindsAndFallsBackAfterRemoval() async throws {
@@ -561,9 +620,9 @@ extension DictionaryArticleSupportTests {
         let browser = DictionaryBrowser()
         let id = LampExactID("words")
         let inventory = DictionaryBrowser.Inventory(revisions: [.init(moduleID: id, revision: nil)], hidden: [])
-        let old = DictionaryBrowser.Query(inventory: inventory, scope: .allDictionaries, filter: LampExactID(""))
-        let new = DictionaryBrowser.Query(inventory: inventory, scope: changeScope ? .source(id) : .allDictionaries,
-                                          filter: LampExactID("ash"))
+        let source = DictionaryBrowser.Source(inventory: inventory, scope: .allDictionaries)
+        let next = DictionaryBrowser.Source(inventory: inventory, scope: changeScope ? .source(id) : .allDictionaries)
+        let new = DictionaryBrowser.Query(source: next, filter: LampExactID("ash"))
         var loads = 0
         func listing(_ title: String) -> DictionaryListing {
             loads += 1
@@ -572,22 +631,39 @@ extension DictionaryArticleSupportTests {
                 .init(moduleID: "words", key: "Ark", title: "Ark")
             ]]))
         }
-        // The first read yields to the second and then returns despite being superseded.
-        await browser.show(old) { _ in
-            let first = listing("Old")
-            await browser.show(new) { _ in listing("Ash") }
+        // Type during the first read. Only a source change starts another load.
+        await browser.prepare(source) { _ in
+            let first = listing(changeScope ? "Old" : "Ash")
+            #expect(browser.ready(new) == nil)
+            if changeScope {
+                await browser.prepare(next) { _ in listing("Ash") }
+            } else {
+                await browser.apply(new)
+            }
             return first
         }
+        let ready = try #require(browser.ready(new))
+        await browser.apply(ready)
         #expect(browser.displayed == new)
         #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ash"])
-        let reset = DictionaryBrowser.Query(inventory: inventory, scope: new.scope, filter: LampExactID(""))
-        await browser.show(reset) { _ in listing("Repeated") }
-        #expect(loads == 2)
+        let reset = DictionaryBrowser.Query(source: next, filter: LampExactID(""))
+        #expect(browser.showing(reset))
+        await browser.prepare(next) { _ in listing("Repeated") }
+        #expect(browser.displayed == new)
+        await browser.apply(reset)
+        #expect(loads == (changeScope ? 2 : 1))
         #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ark", "Ash"])
         let revision = LampModuleRevision(size: 42, modified: Date(timeIntervalSince1970: 0), fileNumber: 1)
         let changed = DictionaryBrowser.Inventory(revisions: [.init(moduleID: id, revision: revision)], hidden: [])
-        await browser.show(.init(inventory: changed, scope: new.scope, filter: reset.filter)) { _ in listing("New") }
-        #expect(loads == 3)
+        let replacement = DictionaryBrowser.Source(inventory: changed, scope: next.scope)
+        let revised = DictionaryBrowser.Query(source: replacement, filter: reset.filter)
+        #expect(!browser.showing(revised))
+        await browser.prepare(replacement) { _ in
+            #expect(browser.groups.isEmpty)
+            return listing("New")
+        }
+        await browser.apply(revised)
+        #expect(loads == (changeScope ? 3 : 2))
         #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ark", "New"])
     }
 
@@ -601,6 +677,24 @@ extension DictionaryArticleSupportTests {
         let row = try #require(rows.first)
         let target = Place(moduleID: "one", key: "b", anchor: "origin")
         #expect(row.others(beside: target).map(\.key) == ["a", "c"])
+    }
+
+    @Test func historyRestoresDictionaryShelfSources() throws {
+        var tab = SearchTab()
+        var history = LampSearchHistory()
+        for id in [nil, "words"] {
+            let entry = LampSearchHistory.Entry(query: "grace", kinds: [.dictionary], moduleIDs: id.map { [$0] },
+                                                fromDictionaryShelf: true, searchedAt: Date(timeIntervalSince1970: 0))
+            history.record(entry, resultCount: 1)
+            let saved = try #require(LampSearchHistory.decoded(from: history.encoded()).entries.first)
+            tab.restoreSource(from: saved, heldModuleID: id)
+            #expect(tab.dictionaryScope == LampDictionaryShelf.Scope(stored: id ?? ""))
+        }
+        let ordinary = LampSearchHistory.Entry(query: "grace", kinds: [.dictionary])
+        history.record(ordinary, resultCount: 1)
+        #expect(history.entries.count == 3)
+        tab.restoreSource(from: ordinary, heldModuleID: nil)
+        #expect(tab.dictionaryScope == nil)
     }
 
     @Test func dictionarySearchTabsKeepTheirScope() throws {

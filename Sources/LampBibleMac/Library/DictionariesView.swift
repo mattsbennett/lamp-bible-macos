@@ -87,10 +87,6 @@ struct DictionarySourceLabel {
             .abbreviation?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let abbreviation, !abbreviation.isEmpty {
             title = abbreviation
-        } else if (2...6).contains(source.moduleID.count),
-                  source.moduleID.allSatisfy({ $0.isASCII && $0.isLetter }) {
-            // Dictionary metadata omits abbreviations even for short codes like bdb and dotp.
-            title = source.moduleID.uppercased()
         } else {
             title = source.name
         }
@@ -101,12 +97,20 @@ struct DictionaryIndexItem: Identifiable {
     static let rowHeight: CGFloat = 16
     let id: Int
     let label: String
+    let range: String
+
+    private init(_ letters: [String], from start: Int, through end: Int) {
+        id = start
+        label = start == end ? letters[start] : "•"
+        range = start == end ? letters[start] : "\(letters[start])–\(letters[end])"
+    }
 
     static func fitted(_ letters: [String], height: CGFloat) -> [Self] {
         let capacity = Int(min(CGFloat(letters.count), max(0, height) / rowHeight))
         guard capacity >= 2 || capacity == letters.count else { return [] }
         if capacity == 2 {
-            return [Self(id: 0, label: letters[0]), Self(id: letters.count - 1, label: letters[letters.count - 1])]
+            return [Self(letters, from: 0, through: 0),
+                    Self(letters, from: letters.count - 1, through: letters.count - 1)]
         }
 
         // Only interior odd slots can collapse, so two bullets never touch.
@@ -119,7 +123,7 @@ struct DictionaryIndexItem: Identifiable {
             if row % 2 == 1, row < capacity - 1 {
                 offset = ((row / 2 + 1) * extra + slots / 2) / slots
             }
-            return Self(id: start, label: row + offset > start ? "•" : letters[start])
+            return Self(letters, from: start, through: row + offset)
         }
     }
 }
@@ -140,8 +144,10 @@ enum DictionaryListing: Sendable {
 
     struct Group: Identifiable, Sendable {
         let id: Int
+        let block: LampDictionaryReader.EntryBlock?
         let letter: String
         let rows: [Row]
+        var startsBlock = false
     }
 
     func groups(matching filter: String) async throws -> [Group] {
@@ -153,10 +159,11 @@ enum DictionaryListing: Sendable {
                     try Task.checkCancellation()
                     return Row(title: entry.title, words: entry.headwords)
                 }
-                return rows.isEmpty ? nil : Group(id: offset, letter: section.id, rows: rows)
+                return rows.isEmpty ? nil : Group(id: offset, block: nil, letter: section.id, rows: rows)
             }
         case .lexicon(let list):
             let needle = LampDictionaryIndex.folded(filter)
+            var previous: LampDictionaryReader.EntryBlock?
             return try list.sections.enumerated().compactMap { offset, section in
                 let rows = try section.entries.compactMap { word -> Row? in
                     try Task.checkCancellation()
@@ -164,7 +171,10 @@ enum DictionaryListing: Sendable {
                             || LampDictionaryIndex.folded(word.title).contains(needle) else { return nil }
                     return Row(title: word.title, words: [word])
                 }
-                return rows.isEmpty ? nil : Group(id: offset, letter: section.letter, rows: rows)
+                guard !rows.isEmpty else { return nil }
+                defer { previous = section.block }
+                return Group(id: offset, block: section.block, letter: section.letter, rows: rows,
+                             startsBlock: section.block != previous)
             }
         }
     }
@@ -181,12 +191,47 @@ final class DictionaryBrowser {
     struct Inventory: Equatable {
         let revisions: [DictionaryBrowseKey]
         let hidden: Set<LampExactID>
+
+        init(revisions: [DictionaryBrowseKey], hidden: Set<LampExactID>) {
+            self.revisions = revisions
+            self.hidden = hidden.intersection(revisions.map(\.moduleID))
+        }
+    }
+
+    struct Source: Equatable {
+        let inventory: Inventory
+        let scope: Scope
     }
 
     struct Query: Equatable {
-        let inventory: Inventory
-        let scope: Scope
+        let source: Source
         let filter: LampExactID
+        var scope: Scope { source.scope }
+    }
+
+    struct Link {
+        private let page: DictionaryArticlePage
+        let scope: Scope?
+
+        // A different window can change the stored source. Only that
+        // change, not a difference between the source and the link's id,
+        // should take the linked article down.
+        func page(in current: Scope?) -> DictionaryArticlePage? {
+            scope == current ? page : nil
+        }
+
+        init(_ page: DictionaryArticlePage, current: Scope?, shelf: LampDictionaryShelf) {
+            self.page = page
+            let id = page.place.moduleID
+            let target = Scope.source(id)
+            // All already includes visible Bible dictionaries. An unlisted
+            // module has no source to switch to, but its page is still readable.
+            if current == .allDictionaries && shelf.dictionaries.contains(where: { $0.id == id }) {
+                scope = current
+            } else {
+                scope = shelf.resolved(target) == target ? target : current
+            }
+        }
     }
 
     private(set) var catalog: DictionaryCatalog?
@@ -196,7 +241,16 @@ final class DictionaryBrowser {
     private(set) var error: String?
     private(set) var notice: String?
     private var generation = 0
-    private var cached: (inventory: Inventory, scope: Scope, listing: DictionaryListing)?
+    private var cached: (source: Source, listing: DictionaryListing)?
+
+    func ready(_ query: Query?) -> Query? {
+        cached?.source == query?.source ? query : nil
+    }
+
+    func showing(_ query: Query?) -> Bool {
+        guard let query else { return false }
+        return displayed?.source == query.source
+    }
 
     func refresh(_ inventory: Inventory, model: LibraryModel) async {
         guard inventory != self.inventory else { return }
@@ -204,10 +258,7 @@ final class DictionaryBrowser {
         let request = generation
         catalog = nil
         self.inventory = nil
-        cached = nil
-        displayed = nil
-        groups = []
-        error = nil
+        clearListing()
         do {
             let result = try await model.dictionaryCatalog(for: inventory)
             guard !Task.isCancelled, request == generation else { return }
@@ -219,31 +270,44 @@ final class DictionaryBrowser {
         }
     }
 
+    private func clearListing() {
+        cached = nil
+        displayed = nil
+        groups = []
+        error = nil
+        notice = nil
+    }
+
     func resolved(_ stored: String) -> Scope? {
         catalog?.shelf.resolved(Scope(stored: stored))
     }
 
-    func show(_ query: Query, load: (Scope) async throws -> DictionaryListing) async {
+    func prepare(_ source: Source, load: (Scope) async throws -> DictionaryListing) async {
+        guard cached?.source != source else { return }
         generation += 1
         let request = generation
-        error = nil
-        notice = nil
-        displayed = nil
+        clearListing()
         do {
-            let listing: DictionaryListing
-            if let cached, cached.scope == query.scope, cached.inventory == query.inventory {
-                listing = cached.listing
-            } else {
-                listing = try await load(query.scope)
-                guard request == generation, !Task.isCancelled else { return }
-                cached = (query.inventory, query.scope, listing)
-            }
-            let matches = try await listing.groups(matching: query.filter.string)
+            let listing = try await load(source.scope)
             guard request == generation, !Task.isCancelled else { return }
             if case .dictionaries(let index) = listing {
                 if index.isTruncated { notice = "Showing the first part of this index." }
                 else if !index.unreadable.isEmpty { notice = "Some dictionaries couldn’t be read." }
             }
+            cached = (source, listing)
+        } catch {
+            guard request == generation, !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
+    func apply(_ query: Query) async {
+        guard let cached, cached.source == query.source else { return }
+        generation += 1
+        let request = generation
+        do {
+            let matches = try await cached.listing.groups(matching: query.filter.string)
+            guard request == generation, !Task.isCancelled else { return }
             groups = matches
             displayed = query
         } catch {
@@ -263,14 +327,21 @@ struct DictionariesView: View {
     @State private var filter = ""
     @State private var searchText = ""
     @State private var selection: DictionaryListing.Row?
-    @State private var linkedPage: DictionaryArticlePage?
-    @State private var scrollTarget: DictionaryArticlePlace?
+    @State private var link: DictionaryBrowser.Link?
+    private var linkedPage: DictionaryArticlePage? { link?.page(in: query?.scope) }
+    private struct RowTarget: Hashable {
+        let group: Int
+        let place: DictionaryArticlePlace
+    }
+
+    @State private var scrollTarget: RowTarget?
+    @State private var topGroup: Int?
 
     private var inventory: DictionaryBrowser.Inventory { model.dictionaryInventory }
 
     private var query: DictionaryBrowser.Query? {
         guard browser.inventory == inventory, let scope = browser.resolved(stored) else { return nil }
-        return .init(inventory: inventory, scope: scope, filter: LampExactID(filter))
+        return .init(source: .init(inventory: inventory, scope: scope), filter: LampExactID(filter))
     }
 
     var body: some View {
@@ -286,7 +357,7 @@ struct DictionariesView: View {
                     Text(error).foregroundStyle(.secondary)
                 } else if browser.inventory == inventory && query == nil {
                     Text("No dictionaries or lexicons installed.").foregroundStyle(.secondary)
-                } else if let query, browser.displayed == query {
+                } else if browser.showing(query) {
                     if browser.groups.isEmpty {
                         Text("No matching entries").foregroundStyle(.secondary)
                     } else {
@@ -301,7 +372,7 @@ struct DictionariesView: View {
             .frame(minWidth: 210, idealWidth: 285, maxWidth: 320, maxHeight: .infinity, alignment: .top)
             .background(Color.lampSidebarTint)
 
-            if let selection, linkedPage != nil || (browser.displayed == query && query != nil) {
+            if let selection, linkedPage != nil || browser.showing(query) {
                 detail(selection)
                     .id(selection.id)
             } else {
@@ -320,29 +391,36 @@ struct DictionariesView: View {
             guard !Task.isCancelled, inventory == self.inventory else { return }
             await browser.refresh(inventory, model: model)
         }
-        .onChange(of: inventory) { _, _ in linkedPage = nil }
-        .onChange(of: requestedArticle?.place, initial: true) { _, _ in
-            guard let page = requestedArticle else { return }
-            requestedArticle = nil
-            linkedPage = page
-            // A link can name an entry outside a truncated index.
-            selection = DictionaryListing.Row(title: page.title, words: [
-                .init(moduleID: page.entry.moduleID, key: page.entry.key, title: page.title)
-            ])
-            filter = ""
-            stored = page.place.moduleID.string
-            lastArticle = page.place.link.placeURL?.absoluteString ?? ""
-            if let query, browser.displayed == query { selectRow() }
+        .onChange(of: inventory) { _, _ in link = nil }
+        .onChange(of: requestedArticle?.place, initial: true) { _, _ in followRequest() }
+        .onChange(of: browser.inventory) { _, _ in followRequest() }
+        .task(id: query?.source) { [source = query?.source] in
+            guard !Task.isCancelled, let source, source == query?.source, let catalog = browser.catalog else { return }
+            if link?.scope != source.scope { link = nil }
+            if !LampExactID.same(stored, source.scope.stored) { stored = source.scope.stored }
+            await browser.prepare(source, load: catalog.load)
         }
-        .task(id: query) { [query] in
-            guard !Task.isCancelled, let query, query == self.query, let catalog = browser.catalog else { return }
-            // Another window can change the stored source without using this picker.
-            if let linkedPage, query.scope != .source(linkedPage.place.moduleID) { self.linkedPage = nil }
-            if !LampExactID.same(stored, query.scope.stored) { stored = query.scope.stored }
-            await browser.show(query, load: catalog.load)
-            guard !Task.isCancelled, browser.displayed == query else { return }
+        .task(id: browser.ready(query)) { [ready = browser.ready(query)] in
+            guard !Task.isCancelled, let ready, ready == query else { return }
+            await browser.apply(ready)
+            guard !Task.isCancelled, browser.displayed == ready, ready == query else { return }
             selectRow()
         }
+    }
+
+    private func followRequest() {
+        guard let page = requestedArticle, browser.inventory == inventory, let shelf = browser.catalog?.shelf else { return }
+        requestedArticle = nil
+        let destination = DictionaryBrowser.Link(page, current: query?.scope, shelf: shelf)
+        link = destination
+        // A link can name an entry outside a truncated or hidden index.
+        selection = DictionaryListing.Row(title: page.title, words: [
+            .init(moduleID: page.entry.moduleID, key: page.entry.key, title: page.title)
+        ])
+        filter = ""
+        if let scope = destination.scope, scope != query?.scope { stored = scope.stored }
+        lastArticle = page.place.link.placeURL?.absoluteString ?? ""
+        if let query, browser.displayed == query { selectRow() }
     }
 
     private var sourceLabel: DictionarySourceLabel {
@@ -356,7 +434,7 @@ struct DictionariesView: View {
     private func sourceMenu(_ shelf: LampDictionaryShelf, scope: LampDictionaryShelf.Scope) -> some View {
         Menu(sourceLabel.title) {
             Picker("Source", selection: Binding(get: { scope }, set: { choice in
-                linkedPage = nil
+                link = nil
                 stored = choice.stored
                 filter = ""
             })) {
@@ -376,6 +454,7 @@ struct DictionariesView: View {
             .pickerStyle(.inline)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityLabel("Source, \(sourceLabel.title)")
     }
 
     private var isLexicon: Bool {
@@ -386,99 +465,136 @@ struct DictionariesView: View {
     private func selectRow() {
         let place = linkedPage?.place ?? URL(string: lastArticle)
             .flatMap { LampApplicationLink(url: $0) }.flatMap(DictionaryArticlePlace.init(link:))
-        let rows = browser.groups.lazy.flatMap(\.rows)
-        let found = place.flatMap { saved in
-            rows.first { row in row.words.contains { $0.place.sameEntry(as: saved) } }
+        if let place {
+            for group in browser.groups {
+                if let found = group.rows.first(where: { row in row.words.contains { $0.place.sameEntry(as: place) } }) {
+                    selection = found
+                    scrollTarget = RowTarget(group: group.id, place: found.id)
+                    return
+                }
+            }
         }
-        if linkedPage != nil, found == nil, filter.isEmpty { return }
-        if found == nil { linkedPage = nil }
-        selection = found ?? rows.first
-        scrollTarget = selection?.id
+        if linkedPage != nil, filter.isEmpty { return }
+        link = nil
+        selection = browser.groups.first?.rows.first
+        if let first = browser.groups.first, let selection {
+            scrollTarget = RowTarget(group: first.id, place: selection.id)
+        }
     }
 
     private func choose(_ row: DictionaryListing.Row) {
-        linkedPage = nil
+        link = nil
         selection = row
         lastArticle = row.id.link.placeURL?.absoluteString ?? ""
     }
 
+    private func entryButton(_ row: DictionaryListing.Row) -> some View {
+        Button { choose(row) } label: {
+            HStack(spacing: 8) {
+                if isLexicon {
+                    Text(row.id.key.string).monospacedDigit()
+                        .foregroundStyle(Color.lampOriginalLanguage)
+                }
+                if isLexicon || UnifiedSearchView.isOriginalLanguage(row.title) {
+                    Text(row.title).font(.system(size: 19, design: .serif))
+                        .foregroundStyle(Color.lampOriginalLanguage)
+                } else {
+                    Text(row.title)
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if selection?.id == row.id {
+                    RoundedRectangle(cornerRadius: 6).fill(Color.lampSelectionFill)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
+    }
+
     private var entryList: some View {
-        ScrollViewReader { proxy in
-            HStack(spacing: 0) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(browser.groups) { group in
-                            Section {
-                                ForEach(group.rows) { row in
-                                    Button { choose(row) } label: {
-                                        HStack(spacing: 8) {
-                                            if isLexicon {
-                                                Text(row.id.key.string).monospacedDigit()
-                                                    .foregroundStyle(Color.lampOriginalLanguage)
-                                            }
-                                            if isLexicon || UnifiedSearchView.isOriginalLanguage(row.title) {
-                                                Text(row.title).font(.system(size: 19, design: .serif))
-                                                    .foregroundStyle(Color.lampOriginalLanguage)
-                                            } else {
-                                                Text(row.title)
-                                            }
-                                        }
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 8).padding(.vertical, 5)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background {
-                                            if selection?.id == row.id {
-                                                RoundedRectangle(cornerRadius: 6).fill(Color.lampSelectionFill)
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
-                                    .id(row.id)
-                                }
-                            } header: {
-                                Group {
-                                    if isLexicon {
-                                        Text(group.letter).font(.system(size: 17, design: .serif))
-                                            .foregroundStyle(Color.lampOriginalLanguage).padding(8)
-                                    } else {
-                                        LibrarySidebar.sidebarHeading(group.letter).padding(8)
-                                    }
-                                }
-                                .id(group.id)
+        let starts = browser.groups.filter(\.startsBlock)
+        let current = starts.last { $0.id <= (topGroup ?? 0) } ?? starts.first
+        let groups = browser.groups.filter { $0.block == current?.block }
+        return ScrollViewReader { proxy in
+            VStack(spacing: 4) {
+                if starts.count > 1, let block = current?.block {
+                    Menu(block.title) {
+                        ForEach(starts) { start in
+                            if let range = start.block {
+                                Button(range.title) { jump(to: start, proxy: proxy) }
                             }
                         }
                     }
+                    .controlSize(.small)
+                    .accessibilityLabel("Number range, \(block.title)")
                 }
-                .onChange(of: scrollTarget, initial: true) { _, target in
-                    if let target { proxy.scrollTo(target, anchor: .center) }
-                    scrollTarget = nil
-                }
-                if browser.groups.count > 1 {
-                    letterIndex(proxy)
+                HStack(spacing: 0) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(browser.groups) { group in
+                                Section {
+                                    ForEach(group.rows) { row in
+                                        entryButton(row)
+                                            .id(RowTarget(group: group.id, place: row.id))
+                                    }
+                                } header: {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        if group.startsBlock, let block = group.block {
+                                            Text(block.title).font(.headline.bold()).monospacedDigit()
+                                                .padding(.horizontal, 8).padding(.top, 12)
+                                                .accessibilityAddTraits(.isHeader)
+                                        }
+                                        if isLexicon {
+                                            Text(group.letter).font(.system(size: 17, design: .serif))
+                                                .foregroundStyle(Color.lampOriginalLanguage).padding(8)
+                                                .accessibilityAddTraits(.isHeader)
+                                        } else {
+                                            LibrarySidebar.sidebarHeading(group.letter).padding(8)
+                                                .accessibilityAddTraits(.isHeader)
+                                        }
+                                    }
+                                    .id(group.id)
+                                }
+                            }
+                        }
+                        .scrollTargetLayout(isEnabled: starts.count > 1)
+                    }
+                    .onScrollTargetVisibilityChange(idType: RowTarget.self, threshold: 0.01) { visible in
+                        topGroup = visible.map(\.group).min()
+                    }
+                    .onChange(of: scrollTarget, initial: true) { _, target in
+                        if let target { proxy.scrollTo(target, anchor: .center) }
+                        scrollTarget = nil
+                    }
+                    if groups.count > 1 { letterIndex(groups, proxy: proxy) }
                 }
             }
         }
     }
 
-    private func letterIndex(_ proxy: ScrollViewProxy) -> some View {
-        let groups = browser.groups
+    private func jump(to group: DictionaryListing.Group, proxy: ScrollViewProxy) {
+        if let first = group.rows.first { choose(first) }
+        proxy.scrollTo(group.id, anchor: .top)
+    }
+
+    private func letterIndex(_ groups: [DictionaryListing.Group], proxy: ScrollViewProxy) -> some View {
         return GeometryReader { geometry in
             let items = DictionaryIndexItem.fitted(groups.map(\.letter), height: geometry.size.height)
             VStack(spacing: 0) {
                 ForEach(items) { item in
                     let group = groups[item.id]
-                    Button {
-                        if let first = group.rows.first { choose(first) }
-                        proxy.scrollTo(group.id, anchor: .top)
-                    } label: {
+                    Button { jump(to: group, proxy: proxy) } label: {
                         Text(item.label)
                             .frame(width: 20, height: DictionaryIndexItem.rowHeight)
                     }
                     .buttonStyle(.lampText(UnifiedSearchView.isOriginalLanguage(group.letter)
                         ? .lampOriginalLanguage : .lampLink))
-                    .accessibilityLabel("Jump to \(group.letter)")
+                    .accessibilityLabel("Jump to \(item.range)")
                 }
             }
             .font(.system(size: 11, weight: .semibold))

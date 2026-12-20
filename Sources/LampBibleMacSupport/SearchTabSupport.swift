@@ -40,6 +40,14 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
         return .init(stored: moduleID ?? "")
     }
 
+    public mutating func restoreSource(from entry: LampSearchHistory.Entry, heldModuleID: String?) {
+        kind = entry.kinds?.first
+        let shelf = kind == .dictionary && entry.fromDictionaryShelf == true
+        moduleID = shelf ? entry.moduleIDs?.first : heldModuleID
+        // Assign last because an ordinary module choice leaves the shelf.
+        fromDictionaryShelf = shelf
+    }
+
     public init(query: String, dictionaryScope: LampDictionaryShelf.Scope) {
         self.init(query: query, kind: .dictionary,
                   moduleID: dictionaryScope == .allDictionaries ? nil : dictionaryScope.stored,

@@ -2024,24 +2024,25 @@ extension LibraryRootView {
     }
 
     private func openArticle(_ place: DictionaryArticlePlace, otherwise: @escaping @MainActor () -> Void = {}) {
-        let pane = studyPane
-        let lookup = pane.beginLink()
-        pane.articleTask = Task {
-            let destination = await Self.articleDestination(for: place.link, library: model.library)
-            guard !Task.isCancelled, pane.isLatestLink(lookup) else { return }
-            pane.articleTask = nil
-            guard let destination else { otherwise(); return }
-            requestedArticle = destination.page
-            select(destination.section)
-        }
+        Self.openArticle(place, pane: studyPane, library: model.library,
+                         request: { requestedArticle = $0 }, select: select, otherwise: otherwise)
     }
 
-    static func articleDestination(
-        for link: LampApplicationLink, library: LampLibrary
-    ) async -> (section: LibrarySection, page: DictionaryArticlePage)? {
-        guard let place = DictionaryArticlePlace(link: link),
-              let page = try? await DictionaryArticlePage.read(place, library: library) else { return nil }
-        return (.dictionaries, page)
+    static func openArticle(
+        _ place: DictionaryArticlePlace, pane: StudyPaneState, library: LampLibrary,
+        request: @escaping @MainActor (DictionaryArticlePage) -> Void,
+        select: @escaping @MainActor (LibrarySection) -> Void,
+        otherwise: @escaping @MainActor () -> Void = {}
+    ) {
+        let lookup = pane.beginLink()
+        pane.articleTask = Task {
+            let page = try? await DictionaryArticlePage.read(place, library: library)
+            guard !Task.isCancelled, pane.isLatestLink(lookup) else { return }
+            pane.articleTask = nil
+            guard let page else { otherwise(); return }
+            request(page)
+            select(.dictionaries)
+        }
     }
 
     private func cancelArticleNavigation() {

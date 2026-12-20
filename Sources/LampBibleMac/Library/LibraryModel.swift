@@ -2740,8 +2740,8 @@ final class LibraryModel: ObservableObject {
     }
 
     var dictionaryInventory: DictionaryBrowser.Inventory {
-        .init(revisions: modules.filter { $0.kind == .dictionary }.map { dictionaryBrowseKey($0.id) },
-              hidden: Set(hiddenModuleIDs.map(LampExactID.init)))
+        let revisions = modules.filter { $0.kind == .dictionary }.map { dictionaryBrowseKey($0.id) }
+        return .init(revisions: revisions, hidden: Set(hiddenModuleIDs.map(LampExactID.init)))
     }
 
     func dictionaryCatalog(for inventory: DictionaryBrowser.Inventory) async throws -> DictionaryCatalog {

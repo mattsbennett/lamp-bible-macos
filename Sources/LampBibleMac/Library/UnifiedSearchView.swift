@@ -108,7 +108,7 @@ struct UnifiedSearchView: View {
     /// picker with no matching tag, and changing the content kind then
     /// cleared the restriction as though the module were gone.
     private var selectedModuleID: String? {
-        get { heldModuleID(tabs.selected.moduleID) }
+        get { tabs.selected.fromDictionaryShelf ? tabs.selected.moduleID : heldModuleID(tabs.selected.moduleID) }
         nonmutating set { tabs.updateSelected { $0.moduleID = newValue } }
     }
     private var devotionalDate: String {
@@ -543,7 +543,7 @@ struct UnifiedSearchView: View {
             // Only when it no longer belongs. Clearing unconditionally threw
             // away the module a history entry had just restored, because
             // restoring an entry sets the kind as well.
-            if let id = selectedModuleID,
+            if tabs.selected.dictionaryScope == nil, let id = selectedModuleID,
                !availableModules.contains(where: { $0.id == id }) {
                 selectedModuleID = nil
             }
@@ -1282,6 +1282,16 @@ struct UnifiedSearchView: View {
         return "\(count)\(isCut ? "+" : "") \(noun)"
     }
 
+    static func clickResult(
+        _ result: LampModuleSearchResult, count: Int, select: (String) -> Void,
+        save: () -> Void, open: (LampModuleSearchResult) -> Void
+    ) {
+        select(result.id)
+        guard count == 2, result.opensDictionaryArticle else { return }
+        save()
+        open(result)
+    }
+
     /// Scripture is read for its words, so the verse leads and the reference
     /// is its label. Everything else is found by its title, so the title
     /// leads and the excerpt steps down a size beneath it.
@@ -1329,13 +1339,14 @@ struct UnifiedSearchView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        // A click selects the result for the detail pane beside the list.
+        // For an article that preview shows where the search words appear.
         .onTapGesture {
-            selectedResultID = result.id
-            if result.opensDictionaryArticle {
-                saveSearch()
-                openKind(result)
-            }
+            Self.clickResult(result, count: 1, select: { selectedResultID = $0 }, save: saveSearch, open: openKind)
         }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            Self.clickResult(result, count: 2, select: { selectedResultID = $0 }, save: saveSearch, open: openKind)
+        })
         .contextMenu {
             if let reference = result.startReference {
                 Button("Open \(result.referenceDescription ?? "Reference")") {
@@ -1811,6 +1822,7 @@ struct UnifiedSearchView: View {
                 query: query,
                 kinds: selectedKind.map { [$0] },
                 moduleIDs: selectedModuleID.map { [$0] },
+                fromDictionaryShelf: tabs.selected.dictionaryScope != nil,
                 bookRange: bookScope.range,
                 strongsKey: strongsKey.isEmpty ? nil : strongsKey,
                 highlightColors: hasHighlightMarks ? highlightColors : nil,
@@ -1844,8 +1856,8 @@ struct UnifiedSearchView: View {
     /// at the one place a saved entry enters the pane, rather than wherever
     /// the id is later compared.
     private func restore(_ entry: LampSearchHistory.Entry) {
-        selectedKind = entry.kinds?.first
-        selectedModuleID = heldModuleID(entry.moduleIDs?.first)
+        let module = heldModuleID(entry.moduleIDs?.first)
+        tabs.updateSelected { $0.restoreSource(from: entry, heldModuleID: module) }
         strongsKey = entry.strongsKey ?? ""
         highlightColors = Set((entry.highlightColors ?? []).map(LampHighlightSearch.normalizedColor))
         highlightStyles = entry.highlightStyles ?? []
