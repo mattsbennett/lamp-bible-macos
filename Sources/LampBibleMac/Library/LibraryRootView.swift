@@ -263,9 +263,6 @@ struct LibraryRootView: View {
         }
     }
 
-    /// A sidebar group's name, in the readable secondary grey: the system's
-    /// own sidebar headings were the faintest text in the window, most of all
-    /// in dark.
     private var libraryInterface: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             LibrarySidebar(
@@ -2189,7 +2186,7 @@ extension LibraryRootView {
                 id: "go:\(reference.startReference)-\(reference.endReference)",
                 group: .suggested,
                 title: "Go to \(reference.description(bookNames: bookNames))",
-                systemImage: "book",
+                systemImage: LampLibraryPlace.reader.systemImage,
                 opensPlaces: true,
                 perform: { placement in
                     go(to: .passage(
@@ -2213,7 +2210,7 @@ extension LibraryRootView {
         items.append(CommandPaletteItem(
             id: "search:\(typed)", group: .search, title: "Search for “\(typed)”",
             detail: "Everything, in Search",
-            systemImage: "magnifyingglass", perform: { _ in go(to: .search(typed)) }
+            systemImage: LampLibraryPlace.search.systemImage, perform: { _ in go(to: .search(typed)) }
         ))
         return items
     }
@@ -2290,7 +2287,7 @@ extension LibraryRootView {
         for book in model.modules where book.kind == .book && !model.hiddenModuleIDs.contains(book.id) {
             items.append(CommandPaletteItem(
                 id: "book:\(book.id)", group: .open, title: book.name, detail: "Book",
-                systemImage: "book.closed", perform: { _ in go(to: .book(moduleID: book.id, sectionID: nil)) }
+                systemImage: LampLibraryPlace.books.systemImage, perform: { _ in go(to: .book(moduleID: book.id, sectionID: nil)) }
             ))
         }
         for writing in model.devotionals {
@@ -2302,20 +2299,20 @@ extension LibraryRootView {
         }
         for deck in decks {
             items.append(CommandPaletteItem(
-                id: "deck:\(deck.id)", group: .open, title: deck.title, detail: "Presentation deck",
-                systemImage: "rectangle.on.rectangle", perform: { _ in go(to: .deck(deck.id)) }
+                id: "deck:\(deck.id)", group: .open, title: deck.title, detail: "Deck",
+                systemImage: LampLibraryPlace.decks.systemImage, perform: { _ in go(to: .deck(deck.id)) }
             ))
         }
         for plan in model.plans {
             items.append(CommandPaletteItem(
                 id: "plan:\(plan.id)", group: .open, title: plan.name, detail: "Reading plan",
-                systemImage: "checklist", perform: { _ in go(to: .plan(plan.id)) }
+                systemImage: LampLibraryPlace.plans.systemImage, perform: { _ in go(to: .plan(plan.id)) }
             ))
         }
         for quiz in model.quizModules {
             items.append(CommandPaletteItem(
                 id: "quiz:\(quiz.id)", group: .open, title: quiz.name, detail: "Quiz",
-                systemImage: "questionmark.bubble", perform: { _ in go(to: .quiz(quiz.id)) }
+                systemImage: LampLibraryPlace.quizzes.systemImage, perform: { _ in go(to: .quiz(quiz.id)) }
             ))
         }
         items += paletteCommands()
@@ -2323,7 +2320,8 @@ extension LibraryRootView {
             guard let section = LibrarySection(place: place) else { continue }
             items.append(CommandPaletteItem(
                 id: "section:\(section.rawValue)", group: .sections, title: place.displayName,
-                systemImage: place.systemImage, perform: { _ in go(to: .section(section)) }
+                systemImage: place.systemImage, keywords: place == .decks ? ["Presentations"] : [],
+                perform: { _ in go(to: .section(section)) }
             ))
         }
         for section in ReaderSettingsSection.allCases {
@@ -2344,7 +2342,7 @@ extension LibraryRootView {
                 perform: { _ in startNewWriting() }
             ),
             CommandPaletteItem(
-                id: "command:new-deck", group: .commands, title: "New Presentation Deck",
+                id: "command:new-deck", group: .commands, title: "New Deck",
                 systemImage: "rectangle.stack.badge.plus", keywords: ["Slides", "Slide Studio"],
                 perform: { _ in openWindow(id: "slide-studio", value: SlideStudioRequest(newDeckID: UUID().uuidString)) }
             ),
@@ -2437,7 +2435,7 @@ extension LibraryRootView {
             let words = entry.strongsKey ?? entry.query
             items.append(CommandPaletteItem(
                 id: "recent-search:\(entry.id)", group: .recent, title: "Search for “\(words)”",
-                systemImage: "magnifyingglass", perform: { _ in go(to: .search(words)) }
+                systemImage: LampLibraryPlace.search.systemImage, perform: { _ in go(to: .search(words)) }
             ))
         }
         let positions = LampBookReadingStateStore().positions()
@@ -2446,7 +2444,7 @@ extension LibraryRootView {
             guard let book = model.modules.first(where: { $0.id == moduleID }) else { continue }
             items.append(CommandPaletteItem(
                 id: "recent-book:\(moduleID)", group: .recent, title: book.name, detail: "Continue reading",
-                systemImage: "book.closed",
+                systemImage: LampLibraryPlace.books.systemImage,
                 perform: { _ in go(to: .book(moduleID: moduleID, sectionID: position.sectionID)) }
             ))
         }
@@ -2476,12 +2474,12 @@ extension LibraryRootView {
         case .translation: "book"
         case .dictionary: "character.book.closed"
         case .commentary: "text.book.closed"
-        case .book: "book.closed"
+        case .book: LampLibraryPlace.books.systemImage
         case .devotional: LampLibraryPlace.writing.systemImage
         case .notes: "note.text"
-        case .plan: "checklist"
+        case .plan: LampLibraryPlace.plans.systemImage
         case .highlights: "highlighter"
-        case .quiz: "questionmark.bubble"
+        case .quiz: LampLibraryPlace.quizzes.systemImage
         default: "doc.text"
         }
     }

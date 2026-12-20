@@ -189,7 +189,7 @@ struct LampBibleCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
 
-            Button("New Presentation Deck") {
+            Button("New Deck") {
                 openWindow(
                     id: "slide-studio",
                     value: SlideStudioRequest(newDeckID: UUID().uuidString)

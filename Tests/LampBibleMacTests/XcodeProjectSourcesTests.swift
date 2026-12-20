@@ -13,6 +13,24 @@ struct XcodeProjectSourcesTests {
             .deletingLastPathComponent()
     }
 
+    @Test func sidebarGroupsOpenOnTheirWholeHeading() throws {
+        let library = repositoryRoot.appendingPathComponent("Sources/LampBibleMac/Library")
+        let sidebar = try String(contentsOf: library.appendingPathComponent("LibrarySidebar.swift"), encoding: .utf8)
+        // A native expandable Section gives only its hover chevron a hit target.
+        #expect(!sidebar.contains("Section(isExpanded:"))
+        #expect(!sidebar.contains(".disclosureGroupStyle("))
+        let header = try #require(sidebar.components(separatedBy: "header: {").dropFirst().first)
+        #expect(header.contains("LampDisclosureHeading(isExpanded: isExpanded)"))
+        let colors = try String(contentsOf: library.appendingPathComponent("LampColors.swift"), encoding: .utf8)
+        let heading = try #require(colors.components(separatedBy: "struct LampDisclosureHeading").dropFirst().first)
+            .components(separatedBy: "\n}")[0]
+        #expect(heading.contains("Button {"))
+        #expect(heading.contains("isExpanded.toggle()"))
+        #expect(heading.contains(".frame(maxWidth: .infinity"))
+        #expect(heading.contains(".contentShape(Rectangle())"))
+        #expect(heading.contains(".buttonStyle(.plain)"))
+    }
+
     /// Every disclosure opens on its whole heading, not on the triangle.
     ///
     /// The owner asked for this as a rule rather than a fix (2026-11-17), and

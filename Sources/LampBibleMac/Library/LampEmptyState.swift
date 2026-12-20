@@ -1,3 +1,4 @@
+import LampCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -114,7 +115,7 @@ struct WritingEmptyState: View {
 
     var body: some View {
         LampEmptyState(
-            systemImage: "sun.max",
+            systemImage: LampLibraryPlace.writing.systemImage,
             caption: "Writing",
             title: "Nothing Written Yet",
             message: "Studies, talks and devotionals you write are kept here, with every passage they cite a click away."

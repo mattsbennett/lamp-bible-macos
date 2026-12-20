@@ -1,4 +1,5 @@
 import AppKit
+import LampCore
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -332,7 +333,7 @@ struct AddToLibraryView: View {
                         }
                         .buttonStyle(.lampProminent)
 
-                        Button("Import Writing…", systemImage: "book.closed") {
+                        Button("Import Writing…", systemImage: LampLibraryPlace.writing.systemImage) {
                             showingDevotionalsMarkdownImporter = true
                         }
                         .buttonStyle(.lampProminent)

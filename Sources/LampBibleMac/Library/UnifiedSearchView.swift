@@ -1468,7 +1468,7 @@ struct UnifiedSearchView: View {
     private func detailActions(_ result: LampModuleSearchResult) -> some View {
         HStack(spacing: 8) {
             if let reference = result.startReference {
-                Button("Open in Reader", systemImage: "book") {
+                Button("Open in Reader", systemImage: LampLibraryPlace.reader.systemImage) {
                     saveSearch()
                     openReference(reference, translationID(of: result))
                 }
@@ -1491,7 +1491,7 @@ struct UnifiedSearchView: View {
                 .controlSize(.small)
             }
             if result.kind == .book {
-                Button("Open Book", systemImage: "book.closed") {
+                Button("Open Book", systemImage: LampLibraryPlace.books.systemImage) {
                     saveSearch()
                     openBook(result)
                 }
@@ -2081,12 +2081,12 @@ struct UnifiedSearchView: View {
         case .translation: "books.vertical"
         case .dictionary: "character.book.closed"
         case .commentary: "text.book.closed"
-        case .book: "book.closed"
-        case .devotional: "sun.max"
+        case .book: LampLibraryPlace.books.systemImage
+        case .devotional: LampLibraryPlace.writing.systemImage
         case .notes: "note.text"
-        case .plan: "checklist"
+        case .plan: LampLibraryPlace.plans.systemImage
         case .highlights: "highlighter"
-        case .quiz: "questionmark.bubble"
+        case .quiz: LampLibraryPlace.quizzes.systemImage
         }
     }
 }
@@ -2277,7 +2277,7 @@ private struct SearchHitPreview: View {
                 )
                 .font(.caption)
                 Spacer()
-                Button("Open in Reader", systemImage: "book", action: open)
+                Button("Open in Reader", systemImage: LampLibraryPlace.reader.systemImage, action: open)
                     .buttonStyle(.lampProminent)
                     .controlSize(.small)
             }

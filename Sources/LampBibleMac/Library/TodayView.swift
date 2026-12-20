@@ -61,7 +61,7 @@ struct TodayView: View {
         Group {
             if model.plans.isEmpty {
                 LampEmptyState(
-                    systemImage: "calendar",
+                    systemImage: LampLibraryPlace.today.systemImage,
                     caption: "Today",
                     title: "Nothing Planned Yet",
                     message: "Today brings each day’s readings from your reading plans. Make a plan from the passages you want to read, or add one someone has shared as a .lamp file."
@@ -259,7 +259,7 @@ struct TodayView: View {
                         )
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
-                            Label(plan.name, systemImage: "checklist")
+                            Label(plan.name, systemImage: LampLibraryPlace.plans.systemImage)
                                 .font(.headline)
                             Text("This plan has no reading for day \(dayNumber).")
                                 .foregroundStyle(Color.lampSecondaryText)
@@ -330,7 +330,7 @@ struct TodayView: View {
                 ) {
                     if let readerPlace {
                         TodayCompanionCard(
-                            symbol: "book",
+                            symbol: LampLibraryPlace.reader.systemImage,
                             eyebrow: "Continue Reading",
                             title: readerPlace.title,
                             detail: readerPlace.verseText,
@@ -342,7 +342,7 @@ struct TodayView: View {
                     }
                     ForEach(quizzes, id: \.id) { quiz in
                         TodayCompanionCard(
-                            symbol: "questionmark.bubble",
+                            symbol: LampLibraryPlace.quizzes.systemImage,
                             eyebrow: "Today’s Quiz",
                             title: quiz.name,
                             detail: quiz.description,
@@ -354,7 +354,7 @@ struct TodayView: View {
                     }
                     if let writing {
                         TodayCompanionCard(
-                            symbol: "sun.max",
+                            symbol: LampLibraryPlace.writing.systemImage,
                             eyebrow: "Your Writing",
                             title: writing.title,
                             detail: writing.summary ?? writing.subtitle,
@@ -580,7 +580,7 @@ private struct TodayPlanCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "checklist")
+                Image(systemName: LampLibraryPlace.plans.systemImage)
                     .font(.title3.weight(.medium))
                     .foregroundStyle(.tint)
                     .frame(width: 34, height: 34)

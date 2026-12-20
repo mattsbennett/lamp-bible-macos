@@ -6579,7 +6579,7 @@ struct DevotionalEditorView: View, Equatable {
                     return
                 }
             }
-            status.saveState = .failed("Save this writing before building its presentation.")
+            status.saveState = .failed("Save this writing before building its deck.")
             isOpeningPresentation = false
         }
     }
@@ -7200,25 +7200,25 @@ fileprivate struct WritingDeckToolbarControl: View {
         let state = chrome.decks
         Group {
             if state.decks.count > 1 {
-                Menu("Presentation Decks", systemImage: LinkedPresentationDeckLookup.systemImage) {
+                Menu("Decks", systemImage: LinkedPresentationDeckLookup.systemImage) {
                     ForEach(state.decks) { deck in
                         Button(deck.title) { chrome.actions.openDeck(deck.id) }
                     }
                 }
-                .help("Open a presentation deck linked to this writing")
+                .help("Open a deck linked to this writing")
             } else if let deck = state.decks.first {
-                Button("Open Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+                Button("Open Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
                     chrome.actions.openDeck(deck.id)
                 }
-                .help("Open the presentation deck linked to this writing")
+                .help("Open the deck linked to this writing")
             } else {
-                Button("Build Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+                Button("Build Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
                     chrome.actions.openDeck(nil)
                 }
                 .disabled(!state.canBuildDeck)
                 .help(state.hasSavableContent
-                    ? "Build a presentation deck accompanying this writing"
-                    : "Add writing content before building a presentation deck")
+                    ? "Build a deck accompanying this writing"
+                    : "Add writing content before building a deck")
             }
         }
         .disabled(!chrome.isHeld)

@@ -67,7 +67,7 @@ struct PresentationsLibraryView: View {
         Group {
             if hasLoaded, entries.isEmpty {
                 LampEmptyState(
-                    systemImage: "rectangle.stack",
+                    systemImage: LampLibraryPlace.decks.systemImage,
                     caption: LampLibraryPlace.decks.displayName,
                     title: "No Decks Yet",
                     message: "Decks you build from your writing, or begin here, are kept here, ready to edit or present."
@@ -142,7 +142,7 @@ struct PresentationsLibraryView: View {
                     Label("New Deck", systemImage: "plus")
                 }
                 .fittingToolbarLabel()
-                .help("Start a new presentation deck")
+                .help("Start a new deck")
             }
         }
         .toolbarLabelsFit(from: 560)
@@ -196,7 +196,7 @@ struct PresentationsLibraryView: View {
                 // as washed out and harder still to tell apart.
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.lampCardStroke))
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.3 : 0.12), radius: 6, y: 3)
-                Text(deck.title.isEmpty ? "Untitled Presentation" : deck.title)
+                Text(deck.title.isEmpty ? "Untitled Deck" : deck.title)
                     .font(.headline)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -204,7 +204,7 @@ struct PresentationsLibraryView: View {
                     .font(.callout)
                     .foregroundStyle(Color.lampSecondaryText)
                 if let writing {
-                    Label(writing, systemImage: "sun.max")
+                    Label(writing, systemImage: LampLibraryPlace.writing.systemImage)
                         .font(.callout)
                         .foregroundStyle(Color.lampSecondaryText)
                         .lineLimit(1)
@@ -215,9 +215,9 @@ struct PresentationsLibraryView: View {
         .buttonStyle(.plain)
         .help("Open \(deck.title) in Slide Studio")
         .contextMenu {
-            Button("Open in Slide Studio", systemImage: "rectangle.stack") { open(deck) }
+            Button("Open in Slide Studio", systemImage: LampLibraryPlace.decks.systemImage) { open(deck) }
             if writing != nil, let id = deck.writingID {
-                Button("Show Writing", systemImage: "sun.max") { openWriting(id) }
+                Button("Show Writing", systemImage: LampLibraryPlace.writing.systemImage) { openWriting(id) }
             }
         }
     }
@@ -244,7 +244,7 @@ struct PresentationsLibraryView: View {
                 .frame(width: 112)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.lampCardStroke))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(deck.title.isEmpty ? "Untitled Presentation" : deck.title)
+                    Text(deck.title.isEmpty ? "Untitled Deck" : deck.title)
                         .font(.headline)
                         .lineLimit(1)
                     // The writing beside its length and date, under the title,
@@ -253,7 +253,7 @@ struct PresentationsLibraryView: View {
                     HStack(spacing: 10) {
                         Text("\(count) \(count == 1 ? "slide" : "slides") · \(entry.modified.formatted(.relative(presentation: .named)))")
                         if let writing {
-                            Label(writing, systemImage: "sun.max")
+                            Label(writing, systemImage: LampLibraryPlace.writing.systemImage)
                                 .lineLimit(1)
                         }
                     }
@@ -268,9 +268,9 @@ struct PresentationsLibraryView: View {
         .buttonStyle(.plain)
         .help("Open \(deck.title) in Slide Studio")
         .contextMenu {
-            Button("Open in Slide Studio", systemImage: "rectangle.stack") { open(deck) }
+            Button("Open in Slide Studio", systemImage: LampLibraryPlace.decks.systemImage) { open(deck) }
             if writing != nil, let id = deck.writingID {
-                Button("Show Writing", systemImage: "sun.max") { openWriting(id) }
+                Button("Show Writing", systemImage: LampLibraryPlace.writing.systemImage) { openWriting(id) }
             }
         }
     }

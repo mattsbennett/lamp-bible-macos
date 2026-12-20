@@ -190,7 +190,7 @@ private struct WritingImportRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     switch item.kind {
                     case .deck:
-                        Label(item.title, systemImage: "rectangle.on.rectangle")
+                        Label(item.title, systemImage: LampLibraryPlace.decks.systemImage)
                             .lineLimit(1)
                     case .workspace:
                         Label("Documents and Sources", systemImage: "folder")

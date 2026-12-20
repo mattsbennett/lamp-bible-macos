@@ -46,6 +46,21 @@ enum LibrarySection: String, CaseIterable, Hashable {
 
 enum LibrarySelection: Hashable {
     case section(LibrarySection)
+
+    static func groupToExpand(for selection: Self?) -> LampLibraryPlace.GroupID? {
+        guard case let .section(section) = selection else { return nil }
+        switch section.place.group {
+        case .readingAndStudy, .myWork: return section.place.group
+        case .top, .modules: return nil
+        }
+    }
+}
+
+/// The system heading grey fades into the sidebar, especially in dark mode.
+func sidebarHeading(_ title: String) -> some View {
+    Text(title)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(Color.lampSecondaryText)
 }
 
 struct LibrarySidebar: View {
@@ -76,6 +91,13 @@ struct LibrarySidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .onChange(of: selection) { _, selected in
+                switch LibrarySelection.groupToExpand(for: selected) {
+                case .readingAndStudy: readingAndStudyExpanded = true
+                case .myWork: myWorkExpanded = true
+                case .top, .modules, nil: break
+                }
+            }
             .scrollContentBackground(.hidden)
 
             Divider()
@@ -106,10 +128,14 @@ struct LibrarySidebar: View {
     }
 
     private func section(_ group: LampLibraryPlaces.Group, isExpanded: Binding<Bool>) -> some View {
-        Section(isExpanded: isExpanded) {
-            rows(group)
+        Section {
+            if isExpanded.wrappedValue {
+                rows(group)
+            }
         } header: {
-            Text(group.title ?? "")
+            LampDisclosureHeading(isExpanded: isExpanded) {
+                sidebarHeading(group.title ?? "")
+            }
         }
     }
 

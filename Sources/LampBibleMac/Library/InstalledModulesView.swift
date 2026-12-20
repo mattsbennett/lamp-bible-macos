@@ -616,10 +616,10 @@ struct InstalledModulesView: View {
         case .translation: "books.vertical"
         case .dictionary: "character.book.closed"
         case .commentary: "text.book.closed"
-        case .book: "book.closed"
-        case .plan: "checklist"
-        case .devotional: "sun.max"
-        case .quiz: "questionmark.bubble"
+        case .book: LampLibraryPlace.books.systemImage
+        case .plan: LampLibraryPlace.plans.systemImage
+        case .devotional: LampLibraryPlace.writing.systemImage
+        case .quiz: LampLibraryPlace.quizzes.systemImage
         case .notes: "note.text"
         case .highlights: "highlighter"
         }

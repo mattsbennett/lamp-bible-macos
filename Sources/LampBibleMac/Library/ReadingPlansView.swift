@@ -135,7 +135,7 @@ struct ReadingPlansView: View {
         Group {
             if model.plans.isEmpty {
                 LampEmptyState(
-                    systemImage: "checklist",
+                    systemImage: LampLibraryPlace.plans.systemImage,
                     caption: "Reading Plans",
                     title: "No Reading Plans Yet",
                     message: "Make a plan from the passages you want to read, or add one someone has shared as a .lamp file."
@@ -607,7 +607,7 @@ private struct PlanReadingRow: View {
                 .opacity(isHovering ? 1 : 0)
         }
         .contextMenu {
-            Button("Open in Reader", systemImage: "book", action: open)
+            Button("Open in Reader", systemImage: LampLibraryPlace.reader.systemImage, action: open)
             Button(isCompleted ? "Mark Incomplete" : "Mark Complete", action: toggle)
             // Nothing to offer is the ordinary case: most readers have no
             // other Bible app at all.

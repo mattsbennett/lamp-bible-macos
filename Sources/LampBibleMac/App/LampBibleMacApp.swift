@@ -1534,13 +1534,6 @@ private struct ReaderSettingsView: View {
         return "\(version) (\(build))"
     }
 
-    /// A sidebar group's name in the readable secondary grey. The sidebar's
-    /// own heading grey faded almost to nothing on the dark window.
-    private func sidebarHeading(_ title: String) -> some View {
-        Text(title)
-            .foregroundStyle(Color.lampSecondaryText)
-    }
-
     /// Moves to the section a button elsewhere asked for, and to the part of
     /// it that was meant, once.
     ///
@@ -1975,14 +1968,14 @@ enum ReaderSettingsSection: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
-        case .reader: "book"
-        case .books: "books.vertical"
+        case .reader: LampLibraryPlace.reader.systemImage
+        case .books: LampLibraryPlace.books.systemImage
         case .studySidebar: "sidebar.right"
-        case .modules: "shippingbox"
-        case .devotionalsAndQuizzes: "questionmark.bubble"
-        case .writing: "square.and.pencil"
+        case .modules: LampLibraryPlace.modules.systemImage
+        case .devotionalsAndQuizzes: LampLibraryPlace.quizzes.systemImage
+        case .writing: LampLibraryPlace.writing.systemImage
         case .aiAndAgents: "sparkles"
-        case .readingPlans: "calendar"
+        case .readingPlans: LampLibraryPlace.plans.systemImage
         case .sync: "arrow.triangle.2.circlepath"
         case .updates: "arrow.down.circle"
         }

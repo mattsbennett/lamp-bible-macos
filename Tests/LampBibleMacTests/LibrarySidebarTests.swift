@@ -31,9 +31,13 @@ struct LibrarySidebarTests {
         #expect(LibrarySection(link: link) == expected)
     }
 
-    @Test func legacyPresentationsSelectionOpensDecks() throws {
-        let restored = try #require(LibrarySection(rawValue: "Presentations"))
-        #expect(restored.place == .decks)
-        #expect(restored.place.displayName == "Decks")
+    @Test func selectionRevealsOnlyItsCollapsibleGroup() {
+        #expect(LibrarySelection.groupToExpand(for: .section(.books)) == .readingAndStudy)
+        #expect(LibrarySelection.groupToExpand(for: .section(.quizzes)) == .readingAndStudy)
+        #expect(LibrarySelection.groupToExpand(for: .section(.devotionals)) == .myWork)
+        #expect(LibrarySelection.groupToExpand(for: .section(.presentations)) == .myWork)
+        #expect(LibrarySelection.groupToExpand(for: .section(.reader)) == nil)
+        #expect(LibrarySelection.groupToExpand(for: .section(.modules)) == nil)
+        #expect(LibrarySelection.groupToExpand(for: nil) == nil)
     }
 }

@@ -18,7 +18,7 @@ struct PlanReadingModeBar: View {
         if let mode {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Plan Reading", systemImage: "checklist")
+                    Label("Plan Reading", systemImage: LampLibraryPlace.plans.systemImage)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tint)
                     Text("\(mode.planName) · \(formattedDate(for: mode))")
@@ -76,7 +76,7 @@ struct PlanReadingModeBar: View {
                 }
                 .scrollIndicators(.hidden)
 
-                Button(showingQuiz ? "Hide Quiz" : "Show Quiz", systemImage: "questionmark.bubble") {
+                Button(showingQuiz ? "Hide Quiz" : "Show Quiz", systemImage: LampLibraryPlace.quizzes.systemImage) {
                     showingQuiz.toggle()
                 }
                 .buttonStyle(.lampSecondary)
@@ -144,7 +144,7 @@ struct PlanReadingQuizPanel: View {
             if matchingQuizzes.isEmpty {
                 ContentUnavailableView(
                     "No Plan Quiz Installed",
-                    systemImage: "questionmark.bubble",
+                    systemImage: LampLibraryPlace.quizzes.systemImage,
                     description: Text("Install a quiz linked to \(mode.planName) to use it while reading.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -196,7 +196,7 @@ struct PlanReadingQuizPanel: View {
         } else if displayedQuestions.isEmpty {
             ContentUnavailableView(
                 "No Questions for This Reading",
-                systemImage: "questionmark.bubble",
+                systemImage: LampLibraryPlace.quizzes.systemImage,
                 description: Text("Try another age group or reading.")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

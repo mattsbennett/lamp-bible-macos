@@ -16,7 +16,7 @@ struct SlideStudioRequest: Codable, Hashable {
     var devotionalID: String?
     /// A deck to make when the window opens, if it is not there already.
     ///
-    /// New Presentation Deck names the deck it wants rather than asking for
+    /// New Deck names the deck it wants rather than asking for
     /// "something new", because this request is what a restored window comes
     /// back with: "something new" would make another empty deck on every
     /// launch, and naming it means the restored window simply reopens the deck
@@ -767,9 +767,9 @@ struct SlideStudioView: View {
                 }
             } else {
                 ContentUnavailableView(
-                    "No Presentation",
+                    "No Deck",
                     systemImage: "rectangle.on.rectangle.slash",
-                    description: Text("Open a presentation from the library to begin building slides.")
+                    description: Text("Open a deck from the library to begin building slides.")
                 )
             }
         }
@@ -988,7 +988,7 @@ struct SlideStudioView: View {
                 }
                 .disabled(deck == nil)
             } label: {
-                Label("Deck", systemImage: "rectangle.stack")
+                Label("Deck", systemImage: LampLibraryPlace.decks.systemImage)
                     .labelStyle(.titleAndIcon)
             }
             .help("Save, import, export or delete this deck")
@@ -1050,7 +1050,7 @@ struct SlideStudioView: View {
                 .labelsHidden()
                 Divider()
                 // The way back to every deck, in the library window.
-                Button("Show All Decks", systemImage: "rectangle.stack") {
+                Button("Show All Decks", systemImage: LampLibraryPlace.decks.systemImage) {
                     showAllPresentations()
                 }
             } label: {
@@ -1891,7 +1891,7 @@ struct SlideStudioView: View {
             decks = try store.decks()
             if let newDeckID = request.newDeckID {
                 // Asked for a new deck. Opening the first existing one instead
-                // meant File → New Presentation Deck handed you a deck you had
+                // meant File → New Deck handed you a deck you had
                 // already written, and Slide Studio saves as you type.
                 try openOrMakeDeck(id: newDeckID)
                 isLoading = false
@@ -2141,7 +2141,7 @@ struct SlideStudioView: View {
             self.deck = nil
             savedDeck = nil
             // Its own window, closed directly: the dismiss action left a
-            // studio window open on "No Presentation".
+            // studio window open on "No Deck".
             hostWindow.window?.close()
         } catch {
             errorMessage = error.localizedDescription
@@ -2248,7 +2248,7 @@ struct SlideStudioView: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.message = "Choose an image to copy into this presentation."
+        panel.message = "Choose an image to copy into this deck."
         guard panel.runModal() == .OK, let source = panel.url else { return }
 
         guard let slideID = selectedSlide?.id,
@@ -3057,7 +3057,7 @@ struct SlideStudioView: View {
         // edit (`validateDeck`; Codex, round 3).
         guard let deck, Self.canPublish(deck) else { return }
         let panel = NSSavePanel()
-        panel.title = "Export Presentation Deck"
+        panel.title = "Export Deck"
         panel.nameFieldStringValue = "\(sanitizedFilename(deck.title)).lampdeck"
         panel.allowedContentTypes = [.lampPresentationDeck]
         guard panel.runModal() == .OK, let destination = panel.url else { return }
@@ -3116,7 +3116,7 @@ struct SlideStudioView: View {
 
     private func importDeck() {
         let panel = NSOpenPanel()
-        panel.title = "Import Presentation Deck"
+        panel.title = "Import Deck"
         panel.allowedContentTypes = [.lampPresentationDeck]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let source = panel.url else { return }

@@ -524,7 +524,7 @@ struct DevotionalsView: View {
                         // There are results — none is chosen. A "no results"
                         // message here would contradict the list beside it.
                         ContentUnavailableView {
-                            Label("No Writing Selected", systemImage: "sun.max")
+                            Label("No Writing Selected", systemImage: LampLibraryPlace.writing.systemImage)
                         } description: {
                             Text("Choose a writing in the list, or start a new one.")
                         } actions: {
@@ -1097,17 +1097,17 @@ struct DevotionalsView: View {
     private func presentationActions(for devotional: LampDevotional) -> some View {
         let decks = presentationDecks(for: devotional)
         if decks.count > 1 {
-            Menu("Open Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+            Menu("Open Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
                 ForEach(decks) { deck in
                     Button(deck.title) { openPresentationDeck(deck, for: devotional) }
                 }
             }
         } else if let deck = decks.first {
-            Button("Open Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+            Button("Open Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
                 openPresentationDeck(deck, for: devotional)
             }
         } else {
-            Button("Build Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+            Button("Build Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
                 openPresentationDeck(nil, for: devotional)
             }
         }
@@ -1220,7 +1220,7 @@ struct DevotionalsView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Presentation deck, export, and delete")
+            .help("Deck, export, and delete")
         }
         .buttonStyle(.borderless)
         // The same size and shade as the book reader's strip.
@@ -1782,7 +1782,7 @@ struct DevotionalsView: View {
 
     private func presentationDescription(for devotional: LampDevotional) -> String {
         let count = presentationDecks(for: devotional).count
-        return count == 1 ? "Has a presentation deck" : "Has \(count) presentation decks"
+        return count == 1 ? "Has a deck" : "Has \(count) decks"
     }
 
     private func openPresentationDeck(
@@ -1905,8 +1905,8 @@ struct DevotionalsView: View {
             .map { "\u{201C}\($0.title)\u{201D} (\($0.slides.count) slides)" }
             .joined(separator: ", ")
         let lead = decks.count == 1
-            ? "Its presentation deck goes with it"
-            : "Its \(decks.count) presentation decks go with it"
+            ? "Its deck goes with it"
+            : "Its \(decks.count) decks go with it"
         return "\(writing)\n\n\(lead): \(named)."
     }
 
@@ -2097,7 +2097,7 @@ struct QuizzesView: View {
         Group {
             if model.quizModuleInstallations.isEmpty {
                 LampEmptyState(
-                    systemImage: "questionmark.bubble",
+                    systemImage: LampLibraryPlace.quizzes.systemImage,
                     caption: "Quizzes",
                     title: "No Quizzes Yet",
                     message: "Questions on each day’s reading, set for every age group. A quiz comes as a .lamp file: add one to begin."
@@ -2230,7 +2230,7 @@ struct QuizzesView: View {
         } else if questions.isEmpty {
             ContentUnavailableView(
                 "No Questions for \(selectedDateDescription)",
-                systemImage: "questionmark.bubble",
+                systemImage: LampLibraryPlace.quizzes.systemImage,
                 description: Text("Day \(day) · Choose another date or age group.")
             )
         } else {

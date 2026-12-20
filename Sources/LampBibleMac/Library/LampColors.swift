@@ -504,25 +504,9 @@ struct LampDisclosureStyle: DisclosureGroupStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    configuration.isExpanded.toggle()
-                }
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: Self.gap) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
-                        .frame(width: Self.chevronWidth)
-                    configuration.label
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
+            LampDisclosureHeading(isExpanded: configuration.$isExpanded) {
+                configuration.label
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
-            .accessibilityHint(configuration.isExpanded ? "Hides what is inside" : "Shows what is inside")
             if configuration.isExpanded {
                 configuration.content
                     .padding(.leading, Self.chevronWidth + Self.gap)
@@ -530,6 +514,34 @@ struct LampDisclosureStyle: DisclosureGroupStyle {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+/// The sidebar shares the button without applying the style's content insets to list rows.
+struct LampDisclosureHeading<Label: View>: View {
+    @Binding var isExpanded: Bool
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isExpanded.toggle()
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: LampDisclosureStyle.gap) {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: LampDisclosureStyle.chevronWidth)
+                label
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityHint(isExpanded ? "Hides what is inside" : "Shows what is inside")
     }
 }
 

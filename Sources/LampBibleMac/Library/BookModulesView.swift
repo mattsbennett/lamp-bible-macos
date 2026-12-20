@@ -194,7 +194,7 @@ struct BookModulesView: View {
                 Color.clear
             } else if books.isEmpty {
                 LampEmptyState(
-                    systemImage: "book.closed",
+                    systemImage: LampLibraryPlace.books.systemImage,
                     caption: "Books",
                     title: "No Books Yet",
                     message: "Books you add stand here on a shelf, each keeping your place, with every passage they cite a click away."
