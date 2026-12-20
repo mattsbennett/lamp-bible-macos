@@ -1289,7 +1289,7 @@ struct TranslationReaderView: View, Equatable {
             ids[slot] = chapter.translationID
             chooseCompanions(ids)
         }
-        workspace.openReference(readingPlace(in: chapter), translationID: id, switchingTranslation: true)
+        workspace.switchTranslation(to: id, reading: chapter)
     }
 
     /// The way into reading side by side, from the page itself, beside each
@@ -1340,14 +1340,6 @@ struct TranslationReaderView: View, Equatable {
         }) else { return }
         ids.append(next.id)
         chooseCompanions(ids)
-    }
-
-    /// Where a chapter reopens when its translation changes: the verse being
-    /// studied, else the chapter's first verse.
-    private func readingPlace(in chapter: LampChapter) -> Int {
-        workspace.selectedVerseReference
-            ?? chapter.verses.first?.id
-            ?? chapter.book.id * 1_000_000 + chapter.number * 1_000 + 1
     }
 
     private func parallelRow(

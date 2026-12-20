@@ -5,6 +5,7 @@ import SwiftUI
 enum LibrarySection: String, CaseIterable, Hashable {
     case today = "Today"
     case reader = "Reader"
+    case bibles = "Bibles"
     case dictionaries = "Dictionaries"
     case books = "Books"
     case plans = "Reading Plans"
@@ -19,6 +20,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
         case .today: .today
         case .reader: .reader
         case .search: .search
+        case .bibles: .bibles
         case .books: .books
         case .dictionaries: .dictionaries
         case .plans: .plans

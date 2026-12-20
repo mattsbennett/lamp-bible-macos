@@ -267,6 +267,24 @@ final class ReaderWorkspace: ObservableObject {
         )
     }
 
+    /// The selected verse or the chapter's opening, as the main column's
+    /// picker and the Bibles shelf switch translations.
+    func switchTranslation(to id: String, reading page: LampChapter? = nil, in tab: ReaderWorkspace? = nil) {
+        let destination = tab ?? self
+        guard !LampExactID.same(destination.selectedTranslationID, id) else { return }
+        // While a chapter loads the page can still show the chapter just left.
+        let current = page ?? chapter.flatMap {
+            $0.book.id == selectedBookNumber && $0.number == selectedChapterNumber ? $0 : nil
+        }
+        if let reference = selectedVerseReference ?? current?.verses.first?.id {
+            destination.openReference(reference, translationID: id, switchingTranslation: true)
+        } else {
+            // A blank tab has no book, so the translation opens at its first.
+            destination.open(translationID: id, book: current?.book.id ?? selectedBookNumber,
+                             chapter: current?.number ?? selectedChapterNumber, verse: nil, replacingMissingBook: true)
+        }
+    }
+
     func selectTranslation(_ moduleID: String) {
         guard selectedTranslationID != moduleID || books.isEmpty else { return }
         selectedTranslationID = moduleID

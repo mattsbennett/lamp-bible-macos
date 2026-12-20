@@ -677,13 +677,18 @@ struct LibraryRootView: View {
     /// tab; and a popover hanging from the new-tab button sat at the
     /// window's edge, where macOS pushed its arrow into its corner.
     private func presentNewReaderTabChooser() {
+        _ = addBlankReaderTab()
+        select(.reader)
+    }
+
+    private func addBlankReaderTab() -> ReaderWorkspace {
         readerTabs.updateSelected(location: workspace.currentLocation)
         workspace.scrollMemory.save(tab: readerTabs.selectedID)
         studyPane.scrollMemory.save(tab: readerTabs.selectedID)
         recordTabSidebar()
         let added = readerTabs.addBlank()
         showReaderTab(added, at: nil)
-        select(.reader)
+        return workspace
     }
 
     /// Copies the tab that was asked for, which is not always the open one.
@@ -1848,6 +1853,12 @@ struct LibraryRootView: View {
                 openCommentary: { go(to: .commentary(.link($0))) }
             )
             .environment(\.bookLinkActions, articleLinks)
+        case .section(.bibles):
+            BiblesView(shelf: LampBibleShelf(model.translations)) { id, placement in
+                placement.open(id, from: workspace, addTab: addBlankReaderTab, select: select)
+                // Duplicating the same passage doesn't fire the location observer.
+                readerTabs.updateSelected(location: workspace.currentLocation)
+            }
         case .section(.dictionaries):
             DictionariesView(
                 browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch,
