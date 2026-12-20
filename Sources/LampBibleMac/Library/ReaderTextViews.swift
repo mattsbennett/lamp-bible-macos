@@ -1095,7 +1095,7 @@ final class ReaderTextView: LampTextView {
 
 /// The reader's margin beside its text, drawing what the text view places.
 /// Clicks pass through it to the text view, which opens a note.
-private final class ReaderMarginView: NSView {
+class ReaderMarginView: NSView, NSViewToolTipOwner {
     private var textView: ReaderTextView? { superview as? ReaderTextView }
 
     override var isFlipped: Bool { true }
@@ -1110,8 +1110,14 @@ private final class ReaderMarginView: NSView {
         removeAllToolTips()
         for icon in textView?.placedIcons() ?? [] {
             addCursorRect(icon.hitRect, cursor: .pointingHand)
-            addToolTip(icon.hitRect, owner: icon.help as NSString, userData: nil)
+            // AppKit does not retain the owner while it waits to show the tooltip.
+            addToolTip(icon.hitRect, owner: self, userData: nil)
         }
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        textView?.icon(at: point)?.help ?? ""
     }
 }
 

@@ -536,6 +536,38 @@ struct ReaderSupportTests {
 
     // MARK: - Margin marks
 
+    private final class RecordingMargin: ReaderMarginView {
+        var toolTips: [(rect: NSRect, tag: NSView.ToolTipTag, ownsToolTip: Bool)] = []
+
+        override func addToolTip(_ rect: NSRect, owner: Any, userData data: UnsafeMutableRawPointer?) -> NSView.ToolTipTag {
+            let tag = super.addToolTip(rect, owner: owner, userData: data)
+            toolTips.append((rect, tag, owner as AnyObject === self))
+            return tag
+        }
+    }
+
+    @MainActor
+    @Test func marginToolTipsAreOwnedByTheMargin() throws {
+        let reader = ReaderTextView(usingTextLayoutManager: false)
+        reader.setFrameSize(NSSize(width: 400, height: 100))
+        reader.string = "For God so loved"
+        reader.marks = ReaderMarginMarks(notes: [
+            .init(location: 0, reference: 43_003_016, kinds: [.personal, .module])
+        ])
+        let margin = RecordingMargin(frame: reader.bounds)
+        reader.addSubview(margin)
+        autoreleasepool { margin.resetCursorRects() }
+
+        let owner: NSViewToolTipOwner = margin
+        let expected = ["Your note on verse 16", "Study notes on verse 16"]
+        try #require(margin.toolTips.count == expected.count)
+        for (tip, help) in zip(margin.toolTips, expected) {
+            #expect(tip.ownsToolTip)
+            let point = NSPoint(x: tip.rect.midX, y: tip.rect.midY)
+            #expect(owner.view(margin, stringForToolTip: tip.tag, point: point, userData: nil) == help)
+        }
+    }
+
     /// Verses 9 and 10 begin on one line, both with notes of their own: the
     /// line shows each kind once, for the first verse with a note of that
     /// kind, so the reader's own goes to verse 10 and the module's to verse 9.
