@@ -165,6 +165,7 @@ final class LibraryModel: ObservableObject {
     /// commentary pane a translation installed again under the same id has
     /// a numbering to read again (`CommentaryNumberings`).
     @Published private(set) var translationRevisions: [LampExactID: CommentaryModuleRevision] = [:]
+    private var dictionaryCatalogCache: (DictionaryBrowser.Inventory, DictionaryCatalog)?
     @Published private var dictionaryRevisions: [LampExactID: LampModuleRevision] = [:]
     /// Each translation's own book names, by translation and book number,
     /// read with the modules: a Spanish translation's Génesis rather than
@@ -1289,6 +1290,7 @@ final class LibraryModel: ObservableObject {
         _ query: String,
         kind: LampModuleKind? = nil,
         moduleID: String? = nil,
+        dictionaryScope: LampDictionaryShelf.Scope? = nil,
         bookRange: ClosedRange<Int>? = nil,
         strongsKey: String? = nil,
         highlightColors: Set<String>? = nil,
@@ -1316,6 +1318,7 @@ final class LibraryModel: ObservableObject {
         // Scripture from the reading translation, on the page of every kind.
         let reading = kind == nil ? readingTranslationID : nil
         let request = ModuleSearchRequest(
+            dictionaryScope: dictionaryScope,
             query: trimmedQuery, kind: kind, moduleID: moduleID, bookRange: bookRange,
             strongsKey: strongsKey, highlightColors: highlightColors,
             highlightStyles: highlightStyles, highlightThemes: highlightThemes, listsHighlights: listsHighlights,
@@ -1338,7 +1341,13 @@ final class LibraryModel: ObservableObject {
                 // being checked.
                 if recent == nil { try await Task.sleep(for: .milliseconds(250)) }
                 let includedModuleIDs: Set<String>?
-                if let moduleID {
+                var includesArticles = DictionaryArticleSearch.includesArticles
+                if let dictionaryScope, kind == .dictionary {
+                    let shelf = try await dictionaryCatalog(for: dictionaryInventory).shelf
+                    let plan = shelf.searchPlan(for: trimmedQuery, in: dictionaryScope)
+                    includedModuleIDs = Set(plan.entries.map(\.string))
+                    includesArticles = !plan.articles.isEmpty
+                } else if let moduleID {
                     includedModuleIDs = [moduleID]
                 } else {
                     includedModuleIDs = try await searchableModuleIDs()
@@ -1367,7 +1376,7 @@ final class LibraryModel: ObservableObject {
                         listsHighlights: listsHighlights,
                         devotionalCriteria: devotionalCriteria,
                         includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
-                        includesDictionaryArticles: DictionaryArticleSearch.includesArticles,
+                        includesDictionaryArticles: includesArticles,
                         limit: 250
                     )
                     kindsWithMore = []
@@ -2730,9 +2739,23 @@ final class LibraryModel: ObservableObject {
         if dictionaries != dictionaryRevisions { dictionaryRevisions = dictionaries }
     }
 
-    func dictionaryBrowseKey(_ moduleID: String) -> DictionaryArticleBrowse.Key {
+    var dictionaryInventory: DictionaryBrowser.Inventory {
+        .init(revisions: modules.filter { $0.kind == .dictionary }.map { dictionaryBrowseKey($0.id) },
+              hidden: Set(hiddenModuleIDs.map(LampExactID.init)))
+    }
+
+    func dictionaryCatalog(for inventory: DictionaryBrowser.Inventory) async throws -> DictionaryCatalog {
+        if let (key, catalog) = dictionaryCatalogCache, key == inventory { return catalog }
+        let files = try await library.dictionarySourceFiles()
+        try Task.checkCancellation()
+        let catalog = DictionaryCatalog(files, hidden: inventory.hidden)
+        if inventory == dictionaryInventory { dictionaryCatalogCache = (inventory, catalog) }
+        return catalog
+    }
+
+    func dictionaryBrowseKey(_ moduleID: String) -> DictionaryBrowseKey {
         let id = LampExactID(moduleID)
-        return DictionaryArticleBrowse.Key(moduleID: id, revision: dictionaryRevisions[id])
+        return DictionaryBrowseKey(moduleID: id, revision: dictionaryRevisions[id])
     }
 
     /// The revision of the translation `moduleID` names, by its id's bytes;
@@ -3226,6 +3249,7 @@ struct ModuleSearchScripture: Equatable {
 
 /// Everything a module search was asked, to know it when asked again.
 struct ModuleSearchRequest: Equatable {
+    let dictionaryScope: LampDictionaryShelf.Scope?
     let query: String
     let kind: LampModuleKind?
     let moduleID: String?

@@ -48,7 +48,7 @@ struct LibrarySidebarTests {
     @Test(arguments: [false, true])
     func groupsMatchThePlacesWithMacViews(aiEnabled: Bool) {
         let available: Set<LampLibraryPlace> = [
-            .today, .reader, .search, .books, .plans, .quizzes, .writing, .decks, .modules
+            .today, .reader, .search, .books, .dictionaries, .plans, .quizzes, .writing, .decks, .modules
         ]
         let groups = LibrarySection.groups(aiEnabled: aiEnabled)
         #expect(groups == LampLibraryPlaces.groups(available: available, aiEnabled: aiEnabled))
@@ -61,7 +61,8 @@ struct LibrarySidebarTests {
     func sectionLinksSelectTheMacView(link: LampApplicationSection) {
         let expected: LibrarySection = switch link {
         case .today: .today
-        case .reader, .dictionaries: .reader
+        case .reader: .reader
+        case .dictionaries: .dictionaries
         case .search: .search
         case .books: .books
         case .plans: .plans
@@ -84,6 +85,7 @@ struct LibrarySidebarTests {
         }
 
         check(.section(.books), study: true, work: myWork)
+        check(.section(.dictionaries), study: true, work: myWork)
         check(.section(.plans), study: true, work: myWork)
         check(.section(.quizzes), study: true, work: myWork)
         check(.section(.devotionals), study: readingAndStudy, work: true)

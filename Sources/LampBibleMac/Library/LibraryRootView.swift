@@ -97,6 +97,8 @@ struct LibraryRootView: View {
     @State private var isReaderSidebarTransitioning = false
     @State private var planReadingMode: PlanReadingMode?
     @State private var pendingArticle: DictionaryArticlePlace?
+    @State private var requestedArticle: DictionaryArticlePage?
+    @State private var dictionaries = DictionaryBrowser()
     /// The order this window's commentary links arrived in.
     @State private var commentaryLinkArrivals = CommentaryLinkArrivals()
     // Keep hover mutations out of this view's observation graph. Only the small
@@ -1840,18 +1842,15 @@ struct LibraryRootView: View {
                 },
                 // The same routes the palette and links take, so a result
                 // opens alike from Search and from ⌘K.
-                openBook: { result in go(to: libraryRoute(for: result, placement: .here)) },
-                openKind: { result in go(to: libraryRoute(for: result, placement: .here)) },
+                openBook: { result in go(to: Self.libraryRoute(for: result, placement: .here)) },
+                openKind: { result in go(to: Self.libraryRoute(for: result, placement: .here)) },
                 openDictionaryEntry: { key, word in go(to: .dictionary(key, word: word)) },
                 openCommentary: { go(to: .commentary(.link($0))) }
             )
-            .environment(\.bookLinkActions, BookLinkActions(open: { link, otherwise in
-                if let place = DictionaryArticlePlace(link: link) {
-                    openArticle(place, otherwise: otherwise)
-                } else {
-                    studyPane.openArticleReference(link, model: model, openPlace: windowReferenceActions.openPlace, otherwise: otherwise)
-                }
-            }, followed: { studyPane.supersedeLinks() }))
+            .environment(\.bookLinkActions, articleLinks)
+        case .section(.dictionaries):
+            DictionariesView(browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch)
+                .environment(\.bookLinkActions, articleLinks)
         case .section(.modules):
             InstalledModulesView(showImporter: { showingImporter = true })
         case nil:
@@ -1987,7 +1986,7 @@ struct ExternalBibleRequest: Identifiable, Equatable {
 /// Somewhere in Lamp a window can go. One route for the ⌘K palette, the
 /// links Lamp is opened with and the Search pane, so each way in arrives at
 /// the same place by the same steps.
-fileprivate enum LibraryRoute {
+enum LibraryRoute {
     case passage(start: Int, end: Int?, translationID: String?, placement: CommandPalettePlacement)
     case location(ReaderLocation, placement: CommandPalettePlacement)
     case analysis(String)
@@ -2014,11 +2013,35 @@ extension LibraryRootView {
         select(.devotionals)
     }
 
+    private var articleLinks: BookLinkActions {
+        BookLinkActions(open: { link, otherwise in
+            if let place = DictionaryArticlePlace(link: link) {
+                openArticle(place, otherwise: otherwise)
+            } else {
+                studyPane.openArticleReference(link, model: model, openPlace: windowReferenceActions.openPlace, otherwise: otherwise)
+            }
+        }, followed: { studyPane.supersedeLinks() })
+    }
+
     private func openArticle(_ place: DictionaryArticlePlace, otherwise: @escaping @MainActor () -> Void = {}) {
-        studyPane.openArticle(place, library: model.library, show: {
-            readerSidebar = .study
-            select(.reader)
-        }, otherwise: otherwise)
+        let pane = studyPane
+        let lookup = pane.beginLink()
+        pane.articleTask = Task {
+            let destination = await Self.articleDestination(for: place.link, library: model.library)
+            guard !Task.isCancelled, pane.isLatestLink(lookup) else { return }
+            pane.articleTask = nil
+            guard let destination else { otherwise(); return }
+            requestedArticle = destination.page
+            select(destination.section)
+        }
+    }
+
+    static func articleDestination(
+        for link: LampApplicationLink, library: LampLibrary
+    ) async -> (section: LibrarySection, page: DictionaryArticlePage)? {
+        guard let place = DictionaryArticlePlace(link: link),
+              let page = try? await DictionaryArticlePage.read(place, library: library) else { return nil }
+        return (.dictionaries, page)
     }
 
     private func cancelArticleNavigation() {
@@ -2096,7 +2119,7 @@ extension LibraryRootView {
             SettingsDestination.shared.section = section
             openSettings()
         case .searchResult(let result, let placement):
-            go(to: libraryRoute(for: result, placement: placement))
+            go(to: Self.libraryRoute(for: result, placement: placement))
         }
     }
 
@@ -2158,7 +2181,7 @@ extension LibraryRootView {
     }
 
     /// Where a library search result goes, as the Search pane opens it.
-    fileprivate func libraryRoute(for result: LampModuleSearchResult, placement: CommandPalettePlacement) -> LibraryRoute {
+    static func libraryRoute(for result: LampModuleSearchResult, placement: CommandPalettePlacement) -> LibraryRoute {
         // A commentary's front matter opens by its place, in the pane.
         if CommentaryFrontMatterPlace(searchHit: result) != nil, let link = CommentaryLinkOpening.link(ofSearchHit: result) {
             return .commentary(.link(link))

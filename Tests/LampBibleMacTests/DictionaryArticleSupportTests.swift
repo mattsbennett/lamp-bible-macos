@@ -411,17 +411,17 @@ struct DictionaryArticleSupportTests {
         let archive = root.appendingPathComponent("changed.lamp")
         try LampZlib.compress(fileAt: db, to: archive)
         _ = try await library.install(from: archive)
-        var list = DictionaryArticleBrowse()
-        list.append(try await DictionaryArticleBrowse.page(library: library, moduleID: "pages", after: nil))
+        var list = LampDictionaryArticleList()
+        list.append(try await LampDictionaryArticleList.page(library: library, moduleID: "pages", after: nil))
         let first = try #require(list.divisions.first)
         #expect(first.id == nil)
-        #expect(first.rows.count == 200)
+        #expect(first.articles.count == 200)
         let cursor = try #require(list.next)
-        list.append(try await DictionaryArticleBrowse.page(library: library, moduleID: "pages", after: cursor))
+        list.append(try await LampDictionaryArticleList.page(library: library, moduleID: "pages", after: cursor))
         #expect(list.next == nil)
         #expect(list.divisions.count == 2)
-        #expect(list.divisions.first?.rows.map(\.key) == (1...201).map { "word\($0)" })
-        let last = try #require(list.divisions.last?.rows.last)
+        #expect(list.divisions.first?.articles.map(\.key) == (1...201).map { "word\($0)" })
+        let last = try #require(list.divisions.last?.articles.last)
         #expect(Place(last) == Place(moduleID: "pages", key: "last"))
     }
 
@@ -460,5 +460,121 @@ struct DictionaryArticleSupportTests {
         #expect(!page.entry.senses.isEmpty)
         #expect(page.document.decoded.blocks.isEmpty)
         #expect(try await library.dictionaryArticles(moduleID: old.moduleID.string).divisions.isEmpty)
+    }
+}
+
+extension DictionaryArticleSupportTests {
+    @MainActor @Test func dictionaryLinksAndSearchHitsOpenTheLibraryArticle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let url = try #require(URL(string: "lampbible://dictionary?module=example-articles&entry=SYNAGOGUE&anchor=synagogue-1"))
+        let link = try #require(LampApplicationLink(url: url))
+        let opened = try #require(await LibraryRootView.articleDestination(for: link, library: library))
+        #expect(opened.section == .dictionaries)
+        #expect(opened.page.landing.blockIndex == 1)
+        let hits = try await library.searchDictionaryArticles(query: "Nazareth", moduleIDs: ["example-articles"])
+        let hit = try #require(hits.first)
+        guard case .dictionaryArticle(let target) = LibraryRootView.libraryRoute(for: hit, placement: .here) else {
+            Issue.record("Search lost the article destination")
+            return
+        }
+        let found = try #require(await LibraryRootView.articleDestination(for: target, library: library))
+        #expect(found.section == .dictionaries)
+        #expect(found.page.place.sameEntry(as: opened.page.place))
+    }
+
+    @MainActor @Test func dictionaryShelfReadsBothKindsAndFallsBackAfterRemoval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let browser = DictionaryBrowser()
+        let temporary = TemporaryDefaults("lamp.shelf.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        func refresh() async {
+            await model.refreshNow()
+            await browser.refresh(model.dictionaryInventory, model: model)
+        }
+        await refresh()
+        let catalog = try #require(browser.catalog)
+        let stored = "lexicon_example"
+        let scope = try #require(browser.resolved(stored))
+        #expect(scope == .source(LampExactID(stored)))
+        let lexicon = try await catalog.load(scope)
+        let byKey = try await lexicon.groups(matching: "ex2")
+        #expect(byKey.flatMap(\.rows).map(\.id.key.string) == ["EX2"])
+        let byLemma = try await lexicon.groups(matching: "דָּבָר")
+        #expect(byLemma.first?.rows.first?.id.key.string == "EX1")
+        let all = try await catalog.load(.allDictionaries).groups(matching: "")
+        #expect(all.flatMap(\.rows).map(\.title) == ["Sanctuary", "Synagogue", "Temple"])
+        for (choice, expected) in [(scope, true), (.allDictionaries, false)] {
+            let task = try #require(model.searchModules("speech", kind: .dictionary, dictionaryScope: choice))
+            await task.value
+            #expect(model.moduleSearchResults.contains { $0.moduleID == stored } == expected)
+        }
+        try await library.remove(moduleID: stored)
+        await refresh()
+        #expect(browser.resolved(stored) == .allDictionaries)
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func newerDictionaryRequestWinsAndFiltersReuseTheRevision(changeScope: Bool) async throws {
+        let browser = DictionaryBrowser()
+        let id = LampExactID("words")
+        let inventory = DictionaryBrowser.Inventory(revisions: [.init(moduleID: id, revision: nil)], hidden: [])
+        let old = DictionaryBrowser.Query(inventory: inventory, scope: .allDictionaries, filter: LampExactID(""))
+        let new = DictionaryBrowser.Query(inventory: inventory, scope: changeScope ? .source(id) : .allDictionaries,
+                                          filter: LampExactID("ash"))
+        var loads = 0
+        func listing(_ title: String) -> DictionaryListing {
+            loads += 1
+            return .dictionaries(LampDictionaryIndex([[
+                .init(moduleID: "words", key: title, title: title),
+                .init(moduleID: "words", key: "Ark", title: "Ark")
+            ]]))
+        }
+        // The first read yields to the second and then returns despite being superseded.
+        await browser.show(old) { _ in
+            let first = listing("Old")
+            await browser.show(new) { _ in listing("Ash") }
+            return first
+        }
+        #expect(browser.displayed == new)
+        #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ash"])
+        let reset = DictionaryBrowser.Query(inventory: inventory, scope: new.scope, filter: LampExactID(""))
+        await browser.show(reset) { _ in listing("Repeated") }
+        #expect(loads == 2)
+        #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ark", "Ash"])
+        let revision = LampModuleRevision(size: 42, modified: Date(timeIntervalSince1970: 0), fileNumber: 1)
+        let changed = DictionaryBrowser.Inventory(revisions: [.init(moduleID: id, revision: revision)], hidden: [])
+        await browser.show(.init(inventory: changed, scope: new.scope, filter: reset.filter)) { _ in listing("New") }
+        #expect(loads == 3)
+        #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ark", "New"])
+    }
+
+    @Test func linkedHeadwordLeavesTheOtherSpellingsAvailable() async throws {
+        let listing = DictionaryListing.dictionaries(LampDictionaryIndex([[
+            .init(moduleID: "one", key: "a", title: "Ark"),
+            .init(moduleID: "one", key: "b", title: "ARK"),
+            .init(moduleID: "two", key: "c", title: "ark")
+        ]]))
+        let rows = try await listing.groups(matching: "AR").flatMap(\.rows)
+        let row = try #require(rows.first)
+        let target = Place(moduleID: "one", key: "b", anchor: "origin")
+        #expect(row.others(beside: target).map(\.key) == ["a", "c"])
+    }
+
+    @Test func dictionarySearchTabsKeepTheirScope() throws {
+        var tabs = SearchTabCollection()
+        let scope = LampDictionaryShelf.Scope.source(LampExactID("words"))
+        tabs.show(SearchTab(query: "grace", dictionaryScope: .allDictionaries))
+        #expect(tabs.selected.dictionaryScope == .allDictionaries)
+        tabs.show(SearchTab(query: "grace", dictionaryScope: scope))
+        #expect(tabs.tabs.count == 2)
+        let decoded = try JSONDecoder().decode(SearchTabCollection.self, from: JSONEncoder().encode(tabs))
+        #expect(decoded.selected.dictionaryScope == scope)
+        tabs.updateSelected { $0.moduleID = nil }
+        #expect(tabs.selected.dictionaryScope == nil)
     }
 }

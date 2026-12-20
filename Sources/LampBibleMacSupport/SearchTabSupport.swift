@@ -25,8 +25,26 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
     public var name: String?
 
     public var query: String
-    public var kind: LampModuleKind?
-    public var moduleID: String?
+    public var kind: LampModuleKind? {
+        didSet { if kind != .dictionary { fromDictionaryShelf = false } }
+    }
+    public var moduleID: String? {
+        didSet { fromDictionaryShelf = false }
+    }
+
+    /// All Dictionaries excludes lexicons. Search's ordinary All Modules includes them.
+    public var fromDictionaryShelf: Bool
+
+    public var dictionaryScope: LampDictionaryShelf.Scope? {
+        guard fromDictionaryShelf, kind == .dictionary else { return nil }
+        return .init(stored: moduleID ?? "")
+    }
+
+    public init(query: String, dictionaryScope: LampDictionaryShelf.Scope) {
+        self.init(query: query, kind: .dictionary,
+                  moduleID: dictionaryScope == .allDictionaries ? nil : dictionaryScope.stored,
+                  fromDictionaryShelf: true)
+    }
 
     /// The book range, as its own `rawValue`. The scope is the Search pane's
     /// own enum and belongs there rather than out here, and this is the
@@ -50,6 +68,7 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
         query: String = "",
         kind: LampModuleKind? = nil,
         moduleID: String? = nil,
+        fromDictionaryShelf: Bool = false,
         bookScopeRawValue: String = "",
         strongsKey: String = "",
         highlightColors: Set<String> = [],
@@ -64,6 +83,7 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
         self.query = query
         self.kind = kind
         self.moduleID = moduleID
+        self.fromDictionaryShelf = fromDictionaryShelf
         self.bookScopeRawValue = bookScopeRawValue
         self.strongsKey = strongsKey
         self.highlightColors = Set(highlightColors.map(LampHighlightSearch.normalizedColor))
@@ -75,7 +95,7 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, query, kind, moduleID, bookScopeRawValue
+        case id, name, query, kind, moduleID, fromDictionaryShelf, bookScopeRawValue
         case strongsKey, highlightColors, highlightStyles, highlightThemes
         case devotionalDate, devotionalTag, devotionalCategory
         /// The one colour a tab held before it held marks: read, not written.
@@ -91,6 +111,7 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
         query = ((try? values.decodeIfPresent(String.self, forKey: .query)) ?? nil) ?? ""
         kind = (try? values.decodeIfPresent(LampModuleKind.self, forKey: .kind)) ?? nil
         moduleID = (try? values.decodeIfPresent(String.self, forKey: .moduleID)) ?? nil
+        fromDictionaryShelf = (try? values.decode(Bool.self, forKey: .fromDictionaryShelf)) ?? false
         bookScopeRawValue = ((try? values.decodeIfPresent(String.self, forKey: .bookScopeRawValue)) ?? nil) ?? ""
         strongsKey = ((try? values.decodeIfPresent(String.self, forKey: .strongsKey)) ?? nil) ?? ""
         let color = ((try? values.decodeIfPresent(String.self, forKey: .highlightColor)) ?? nil) ?? ""
@@ -111,6 +132,7 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
         try values.encode(query, forKey: .query)
         try values.encodeIfPresent(kind, forKey: .kind)
         try values.encodeIfPresent(moduleID, forKey: .moduleID)
+        if fromDictionaryShelf { try values.encode(true, forKey: .fromDictionaryShelf) }
         try values.encode(bookScopeRawValue, forKey: .bookScopeRawValue)
         try values.encode(strongsKey, forKey: .strongsKey)
         try values.encode(highlightColors, forKey: .highlightColors)
@@ -155,6 +177,7 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
             && strongsKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 == other.strongsKey.trimmingCharacters(in: .whitespacesAndNewlines)
             && kind == other.kind
+            && dictionaryScope == other.dictionaryScope
             // Marks say which highlights are listed: a tab of green ones is
             // not the list of all of them.
             && highlightColors == other.highlightColors
@@ -263,6 +286,7 @@ public struct SearchTabCollection: Codable, Equatable, Sendable {
             query: source.query,
             kind: source.kind,
             moduleID: source.moduleID,
+            fromDictionaryShelf: source.fromDictionaryShelf,
             bookScopeRawValue: source.bookScopeRawValue,
             strongsKey: source.strongsKey,
             highlightColors: source.highlightColors,
@@ -308,6 +332,7 @@ public struct SearchTabCollection: Codable, Equatable, Sendable {
                 query: tab.query,
                 kind: tab.kind,
                 moduleID: tab.moduleID,
+                fromDictionaryShelf: tab.fromDictionaryShelf,
                 bookScopeRawValue: tab.bookScopeRawValue,
                 strongsKey: tab.strongsKey,
                 highlightColors: tab.highlightColors,

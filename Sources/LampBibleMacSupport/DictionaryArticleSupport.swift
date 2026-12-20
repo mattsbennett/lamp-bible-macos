@@ -127,48 +127,22 @@ public enum DictionaryPaneSearch {
     }
 }
 
-public struct DictionaryArticleBrowse: Sendable {
-    public struct Key: Hashable, Sendable {
-        public let moduleID: LampExactID
-        public let revision: LampModuleRevision?
+public struct DictionaryBrowseKey: Hashable, Sendable {
+    public let moduleID: LampExactID
+    public let revision: LampModuleRevision?
 
-        public init(moduleID: LampExactID, revision: LampModuleRevision?) {
-            self.moduleID = moduleID
-            self.revision = revision
-        }
+    public init(moduleID: LampExactID, revision: LampModuleRevision?) {
+        self.moduleID = moduleID
+        self.revision = revision
     }
+}
 
-    public struct Division: Identifiable, Sendable {
-        public let id: LampExactID?
-        public fileprivate(set) var rows: [LampDictionaryArticleSummary]
-    }
-
-    public private(set) var divisions: [Division] = []
-    public private(set) var next: LampDictionaryReader.BrowseCursor?
-
-    public init() {}
-
+extension LampDictionaryArticleList {
     public static func page(
         library: LampLibrary, moduleID: String, after cursor: LampDictionaryReader.BrowseCursor?
-    ) async throws -> LampDictionaryReader.BrowsePage {
-        var after = cursor
-        while true {
-            try Task.checkCancellation()
-            let page = try await library.dictionaryArticles(moduleID: moduleID, after: after, limit: 200)
-            guard page.divisions.isEmpty, let next = page.next else { return page }
-            after = next
+    ) async throws -> LampDictionaryReader.BrowsePage? {
+        try await nextPage(after: cursor) { after in
+            try await library.dictionaryArticles(moduleID: moduleID, after: after, limit: 200)
         }
-    }
-
-    public mutating func append(_ page: LampDictionaryReader.BrowsePage) {
-        for division in page.divisions {
-            let id = division.name.map(LampExactID.init)
-            if let last = divisions.last, last.id == id {
-                divisions[divisions.count - 1].rows.append(contentsOf: division.articles)
-            } else {
-                divisions.append(Division(id: id, rows: division.articles))
-            }
-        }
-        next = page.next
     }
 }

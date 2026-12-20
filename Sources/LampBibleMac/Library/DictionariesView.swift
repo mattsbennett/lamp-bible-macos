@@ -1,0 +1,503 @@
+import LampCore
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
+import LampModuleKit
+import SwiftUI
+
+/// The index consumes one source at a time. Keep just that file open, including
+/// when several consecutive sources share the bundle.
+private actor DictionaryPages {
+    typealias Reader = LampDictionaryReader
+    private let files: [LampExactID: URL]
+    private struct Connection {
+        let url: URL
+        let articles: @Sendable (Reader.Module, Reader.BrowseCursor?) throws -> Reader.BrowsePage
+        let entries: @Sendable (Reader.Module, Reader.EntryCursor?) throws -> Reader.EntryPage
+    }
+    private var current: Connection?
+
+    init(files: [LampExactID: URL]) { self.files = files }
+
+    private func connection(_ source: LampDictionarySource) throws -> Connection {
+        try Task.checkCancellation()
+        guard let url = files[source.id] else { throw CocoaError(.fileNoSuchFile) }
+        if let current, current.url == url { return current }
+        guard let queue = try LampLibrary.openSearchDatabase(at: url) else { throw CocoaError(.fileNoSuchFile) }
+        let connection = Connection(url: url, articles: { module, cursor in
+            try queue.read { try Reader.articles(in: $0, module: module, after: cursor, limit: 200) }
+        }, entries: { module, cursor in
+            try queue.read { try Reader.entries(in: $0, module: module, after: cursor, limit: 200) }
+        })
+        current = connection
+        return connection
+    }
+
+    private func module(_ source: LampDictionarySource) -> Reader.Module {
+        Reader.Module(id: source.moduleID, name: source.name, isHeadword: source.kind == .dictionary)
+    }
+
+    func articles(_ source: LampDictionarySource, _ cursor: Reader.BrowseCursor?) throws -> Reader.BrowsePage {
+        try connection(source).articles(module(source), cursor)
+    }
+
+    func entries(_ source: LampDictionarySource, _ cursor: Reader.EntryCursor?) throws -> Reader.EntryPage {
+        try connection(source).entries(module(source), cursor)
+    }
+}
+
+struct DictionaryCatalog: Sendable {
+    let shelf: LampDictionaryShelf
+    let files: [LampExactID: URL]
+
+    init(_ sources: [(source: LampDictionarySource, url: URL)], hidden: Set<LampExactID>) {
+        shelf = LampDictionaryShelf(sources.map(\.source), hidden: hidden)
+        files = Dictionary(sources.map { ($0.source.id, $0.url) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func load(_ scope: LampDictionaryShelf.Scope) async throws -> DictionaryListing {
+        let pages = DictionaryPages(files: files)
+        if let lexicon = shelf.lexicons.first(where: { scope == .source($0.id) }) {
+            var list = LampDictionaryEntryList()
+            while list.hasMore {
+                try Task.checkCancellation()
+                list.append(try await pages.entries(lexicon, list.next))
+            }
+            return .lexicon(list)
+        }
+        let sources = shelf.dictionaries.filter { scope == .allDictionaries || scope == .source($0.id) }
+        return .dictionaries(try await LampDictionaryIndex.load(sources, entries: { source, cursor in
+            try await pages.entries(source, cursor)
+        }, page: { source, cursor in
+            try await pages.articles(source, cursor)
+        }))
+    }
+}
+
+enum DictionaryListing: Sendable {
+    case dictionaries(LampDictionaryIndex)
+    case lexicon(LampDictionaryEntryList)
+
+    struct Row: Identifiable, Sendable {
+        let title: String
+        let words: [LampDictionaryIndex.Headword]
+        var id: DictionaryArticlePlace { words[0].place }
+
+        func others(beside primary: DictionaryArticlePlace) -> [LampDictionaryIndex.Headword] {
+            words.filter { !$0.place.sameEntry(as: primary) }
+        }
+    }
+
+    struct Group: Identifiable, Sendable {
+        let id: Int
+        let letter: String
+        let rows: [Row]
+    }
+
+    func groups(matching filter: String) async throws -> [Group] {
+        try Task.checkCancellation()
+        switch self {
+        case .dictionaries(let index):
+            return try index.sections(matching: filter).enumerated().compactMap { offset, section in
+                let rows = try section.entries.map { entry -> Row in
+                    try Task.checkCancellation()
+                    return Row(title: entry.title, words: entry.headwords)
+                }
+                return rows.isEmpty ? nil : Group(id: offset, letter: section.id, rows: rows)
+            }
+        case .lexicon(let list):
+            let needle = LampDictionaryIndex.folded(filter)
+            return try list.sections.enumerated().compactMap { offset, section in
+                let rows = try section.entries.compactMap { word -> Row? in
+                    try Task.checkCancellation()
+                    guard needle.isEmpty || LampDictionaryIndex.folded(word.key).contains(needle)
+                            || LampDictionaryIndex.folded(word.title).contains(needle) else { return nil }
+                    return Row(title: word.title, words: [word])
+                }
+                return rows.isEmpty ? nil : Group(id: offset, letter: section.letter, rows: rows)
+            }
+        }
+    }
+}
+
+private extension LampDictionaryIndex.Headword {
+    var place: DictionaryArticlePlace { DictionaryArticlePlace(moduleID: moduleID, key: key) }
+}
+
+@MainActor @Observable
+final class DictionaryBrowser {
+    typealias Scope = LampDictionaryShelf.Scope
+
+    struct Inventory: Equatable {
+        let revisions: [DictionaryBrowseKey]
+        let hidden: Set<LampExactID>
+    }
+
+    struct Query: Equatable {
+        let inventory: Inventory
+        let scope: Scope
+        let filter: LampExactID
+    }
+
+    private(set) var catalog: DictionaryCatalog?
+    private(set) var inventory: Inventory?
+    private(set) var groups: [DictionaryListing.Group] = []
+    private(set) var displayed: Query?
+    private(set) var error: String?
+    private(set) var notice: String?
+    private var generation = 0
+    private var cached: (inventory: Inventory, scope: Scope, listing: DictionaryListing)?
+
+    func refresh(_ inventory: Inventory, model: LibraryModel) async {
+        guard inventory != self.inventory else { return }
+        generation += 1
+        let request = generation
+        catalog = nil
+        self.inventory = nil
+        cached = nil
+        displayed = nil
+        groups = []
+        error = nil
+        do {
+            let result = try await model.dictionaryCatalog(for: inventory)
+            guard !Task.isCancelled, request == generation else { return }
+            catalog = result
+            self.inventory = inventory
+        } catch {
+            guard !Task.isCancelled, request == generation else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
+    func resolved(_ stored: String) -> Scope? {
+        catalog?.shelf.resolved(Scope(stored: stored))
+    }
+
+    func show(_ query: Query, load: (Scope) async throws -> DictionaryListing) async {
+        generation += 1
+        let request = generation
+        error = nil
+        notice = nil
+        displayed = nil
+        do {
+            let listing: DictionaryListing
+            if let cached, cached.scope == query.scope, cached.inventory == query.inventory {
+                listing = cached.listing
+            } else {
+                listing = try await load(query.scope)
+                guard request == generation, !Task.isCancelled else { return }
+                cached = (query.inventory, query.scope, listing)
+            }
+            let matches = try await listing.groups(matching: query.filter.string)
+            guard request == generation, !Task.isCancelled else { return }
+            if case .dictionaries(let index) = listing {
+                if index.isTruncated { notice = "Showing the first part of this index." }
+                else if !index.unreadable.isEmpty { notice = "Some dictionaries couldn’t be read." }
+            }
+            groups = matches
+            displayed = query
+        } catch {
+            guard request == generation, !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct DictionariesView: View {
+    let browser: DictionaryBrowser
+    @Binding var requestedArticle: DictionaryArticlePage?
+    let search: (SearchTab) -> Void
+    @EnvironmentObject private var model: LibraryModel
+    @AppStorage("dictionaries.scope") private var stored = ""
+    @AppStorage("dictionaries.article") private var lastArticle = ""
+    @State private var filter = ""
+    @State private var searchText = ""
+    @State private var selection: DictionaryListing.Row?
+    @State private var linkedPage: DictionaryArticlePage?
+    @State private var scrollTarget: DictionaryArticlePlace?
+
+    private var inventory: DictionaryBrowser.Inventory { model.dictionaryInventory }
+
+    private var query: DictionaryBrowser.Query? {
+        guard browser.inventory == inventory, let scope = browser.resolved(stored) else { return nil }
+        return .init(inventory: inventory, scope: scope, filter: LampExactID(filter))
+    }
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 10) {
+                if let shelf = browser.catalog?.shelf, let scope = query?.scope {
+                    sourceMenu(shelf, scope: scope)
+                    TextField("Filter entries", text: $filter)
+                        .textFieldStyle(.roundedBorder)
+                    if let notice = browser.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                }
+                if let error = browser.error {
+                    Text(error).foregroundStyle(.secondary)
+                } else if browser.inventory == inventory && query == nil {
+                    Text("No dictionaries or lexicons installed.").foregroundStyle(.secondary)
+                } else if let query, browser.displayed == query {
+                    if browser.groups.isEmpty {
+                        Text("No matching entries").foregroundStyle(.secondary)
+                    } else {
+                        entryList
+                    }
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(minWidth: 210, idealWidth: 285, maxWidth: 320, maxHeight: .infinity, alignment: .top)
+            .background(Color.lampSidebarTint)
+
+            if let selection, linkedPage != nil || (browser.displayed == query && query != nil) {
+                detail(selection)
+                    .id(selection.id)
+            } else {
+                ContentUnavailableView("Choose an Entry", systemImage: "character.book.closed")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .navigationTitle(LampLibraryPlace.dictionaries.displayName)
+        .searchable(text: $searchText, placement: .toolbar, prompt: searchPrompt)
+        .onSubmit(of: .search) {
+            let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let scope = query?.scope, !text.isEmpty else { return }
+            search(SearchTab(query: text, dictionaryScope: scope))
+        }
+        .task(id: inventory) { [inventory] in
+            guard !Task.isCancelled, inventory == self.inventory else { return }
+            await browser.refresh(inventory, model: model)
+        }
+        .onChange(of: inventory) { _, _ in linkedPage = nil }
+        .onChange(of: requestedArticle?.place, initial: true) { _, _ in
+            guard let page = requestedArticle else { return }
+            requestedArticle = nil
+            linkedPage = page
+            // A link can name an entry outside a truncated index.
+            selection = DictionaryListing.Row(title: page.title, words: [
+                .init(moduleID: page.entry.moduleID, key: page.entry.key, title: page.title)
+            ])
+            filter = ""
+            stored = page.place.moduleID.string
+            lastArticle = page.place.link.placeURL?.absoluteString ?? ""
+            if let query, browser.displayed == query { selectRow() }
+        }
+        .task(id: query) { [query] in
+            guard !Task.isCancelled, let query, query == self.query, let catalog = browser.catalog else { return }
+            // Another window can change the stored source without using this picker.
+            if let linkedPage, query.scope != .source(linkedPage.place.moduleID) { self.linkedPage = nil }
+            if !LampExactID.same(stored, query.scope.stored) { stored = query.scope.stored }
+            await browser.show(query, load: catalog.load)
+            guard !Task.isCancelled, browser.displayed == query else { return }
+            selectRow()
+        }
+    }
+
+    private var searchPrompt: String {
+        guard let shelf = browser.catalog?.shelf, let scope = query?.scope,
+              let source = (shelf.dictionaries + shelf.lexicons).first(where: { scope == .source($0.id) })
+        else { return "Search All Dictionaries" }
+        return "Search \(source.name)"
+    }
+
+    private func sourceMenu(_ shelf: LampDictionaryShelf, scope: LampDictionaryShelf.Scope) -> some View {
+        Picker("Source", selection: Binding(get: { scope }, set: { choice in
+            linkedPage = nil
+            stored = choice.stored
+            filter = ""
+        })) {
+            if !shelf.dictionaries.isEmpty {
+                Text("All Dictionaries").tag(LampDictionaryShelf.Scope.allDictionaries)
+                Section("Bible Dictionaries") {
+                    ForEach(shelf.dictionaries) { Text($0.name).tag(LampDictionaryShelf.Scope.source($0.id)) }
+                }
+            }
+            if !shelf.lexicons.isEmpty {
+                Section("Lexicons") {
+                    ForEach(shelf.lexicons) { Text($0.name).tag(LampDictionaryShelf.Scope.source($0.id)) }
+                }
+            }
+        }
+        .labelsHidden()
+        .frame(maxWidth: .infinity)
+    }
+
+    private var isLexicon: Bool {
+        guard let scope = browser.displayed?.scope else { return false }
+        return browser.catalog?.shelf.lexicons.contains { scope == .source($0.id) } == true
+    }
+
+    private func selectRow() {
+        let place = linkedPage?.place ?? URL(string: lastArticle)
+            .flatMap { LampApplicationLink(url: $0) }.flatMap(DictionaryArticlePlace.init(link:))
+        let rows = browser.groups.lazy.flatMap(\.rows)
+        let found = place.flatMap { saved in
+            rows.first { row in row.words.contains { $0.place.sameEntry(as: saved) } }
+        }
+        if linkedPage != nil, found == nil, filter.isEmpty { return }
+        if found == nil { linkedPage = nil }
+        selection = found ?? rows.first
+        scrollTarget = selection?.id
+    }
+
+    private func choose(_ row: DictionaryListing.Row) {
+        linkedPage = nil
+        selection = row
+        lastArticle = row.id.link.placeURL?.absoluteString ?? ""
+    }
+
+    private var entryList: some View {
+        ScrollViewReader { proxy in
+            if browser.groups.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(browser.groups) { group in
+                            Button(group.letter) {
+                                if let first = group.rows.first {
+                                    choose(first)
+                                    proxy.scrollTo(first.id, anchor: .top)
+                                }
+                            }
+                            .buttonStyle(LampTextButtonStyle(color: isLexicon ? .lampOriginalLanguage : nil))
+                            .font(isLexicon ? .system(size: 17, design: .serif) : .body)
+                        }
+                    }
+                }
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(browser.groups) { group in
+                        Section {
+                            ForEach(group.rows) { row in
+                                Button { choose(row) } label: {
+                                    HStack(spacing: 8) {
+                                        if isLexicon {
+                                            Text(row.id.key.string).monospacedDigit()
+                                                .foregroundStyle(Color.lampOriginalLanguage)
+                                        }
+                                        if isLexicon || UnifiedSearchView.isOriginalLanguage(row.title) {
+                                            Text(row.title).font(.system(size: 19, design: .serif))
+                                                .foregroundStyle(Color.lampOriginalLanguage)
+                                        } else {
+                                            Text(row.title)
+                                        }
+                                    }
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8).padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background {
+                                        if selection?.id == row.id {
+                                            RoundedRectangle(cornerRadius: 6).fill(Color.lampSelectionFill)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
+                                .id(row.id)
+                            }
+                        } header: {
+                            if isLexicon {
+                                Text(group.letter).font(.system(size: 17, design: .serif))
+                                    .foregroundStyle(Color.lampOriginalLanguage).padding(8)
+                            } else {
+                                LibrarySidebar.sidebarHeading(group.letter).padding(8)
+                            }
+                        }
+                    }
+                }
+            }
+            .onChange(of: scrollTarget, initial: true) { _, target in
+                if let target { proxy.scrollTo(target, anchor: .center) }
+                scrollTarget = nil
+            }
+        }
+    }
+
+    private func detail(_ row: DictionaryListing.Row) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let linkedPage {
+                        DictionaryBody(place: linkedPage.place, initial: linkedPage, lexicon: isLexicon)
+                    } else {
+                        DictionaryBody(place: row.id, lexicon: isLexicon)
+                    }
+                    let others = row.others(beside: linkedPage?.place ?? row.id)
+                    ForEach(others.indices, id: \.self) { index in
+                        let word = others[index]
+                        Divider()
+                        OtherDictionary(word: word, name: browser.catalog?.shelf.dictionaries.first {
+                            $0.id == LampExactID(word.moduleID)
+                        }?.name ?? word.moduleID)
+                        .id(word.place)
+                    }
+                }
+                .frame(maxWidth: 670, alignment: .leading)
+                .padding(32)
+                .frame(maxWidth: .infinity)
+            }
+            .task(id: linkedPage?.place) {
+                guard let page = linkedPage else { return }
+                proxy.scrollTo(page.landing.blockIndex, anchor: .top)
+                if let child = page.landing.child { proxy.scrollTo(child, anchor: .top) }
+            }
+        }
+    }
+}
+
+private struct OtherDictionary: View {
+    let word: LampDictionaryIndex.Headword
+    let name: String
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(name, isExpanded: $expanded) {
+            if expanded { DictionaryBody(place: word.place, lexicon: false) }
+        }
+        .disclosureGroupStyle(LampDisclosureStyle())
+    }
+}
+
+private struct DictionaryBody: View {
+    let place: DictionaryArticlePlace
+    var initial: DictionaryArticlePage?
+    let lexicon: Bool
+    @EnvironmentObject private var model: LibraryModel
+    @State private var page: DictionaryArticlePage?
+    @State private var missing = false
+
+    var body: some View {
+        Group {
+            if let page = initial ?? page {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(page.entry.moduleName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline) {
+                        if lexicon { Text(page.entry.key).foregroundStyle(Color.lampOriginalLanguage) }
+                        Text(page.title)
+                            .font(.system(size: 32, weight: .bold, design: .serif))
+                            .foregroundStyle(lexicon || UnifiedSearchView.isOriginalLanguage(page.title)
+                                             ? Color.lampOriginalLanguage : .primary)
+                    }
+                    .id(-1)
+                    Divider()
+                    DictionaryArticleView(page: page)
+                }
+                .textSelection(.enabled)
+            } else if missing {
+                Text("Entry not found.").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: model.dictionaryBrowseKey(place.moduleID.string)) {
+            guard initial == nil else { return }
+            let read = try? await DictionaryArticlePage.read(place, library: model.library)
+            guard !Task.isCancelled else { return }
+            page = read
+            missing = read == nil
+        }
+    }
+}

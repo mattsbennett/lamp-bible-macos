@@ -550,6 +550,10 @@ struct UnifiedSearchView: View {
             if selectedKind != .devotional { clearDevotionalFilters() }
             runSearch()
         }
+        .onChange(of: tabbed(tabs.selected.dictionaryScope)) { old, new in
+            guard old.tab == new.tab, old.value != new.value else { return }
+            runSearch()
+        }
         .onChange(of: tabbed(selectedModuleID)) { old, new in
             guard old.tab == new.tab else { return }
             runSearch()
@@ -1325,11 +1329,12 @@ struct UnifiedSearchView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        // A click selects the result, and the detail pane beside the list
-        // shows it, a verse among its neighbours. It opened a popover over
-        // that pane as well, saying the same thing twice.
         .onTapGesture {
             selectedResultID = result.id
+            if result.opensDictionaryArticle {
+                saveSearch()
+                openKind(result)
+            }
         }
         .contextMenu {
             if let reference = result.startReference {
@@ -1626,7 +1631,8 @@ struct UnifiedSearchView: View {
 
         ToolbarItem {
             ModuleFilter(selection: field(\.moduleID), selectedKind: field(\.kind),
-                         availableModules: availableModules, translations: model.translations)
+                         availableModules: availableModules, translations: model.translations,
+                         allDictionaries: tabs.selected.dictionaryScope == .allDictionaries)
         }
     }
 
@@ -1636,6 +1642,8 @@ struct UnifiedSearchView: View {
         let availableModules: [ModuleChoice]
         let translations: [LampInstalledModule]
 
+        var allDictionaries = false
+
         private var selectedModule: ModuleChoice? {
             guard let selection else { return nil }
             let id = LampExactID(selection)
@@ -1643,8 +1651,12 @@ struct UnifiedSearchView: View {
             return availableModules.first { $0.key.id == id && (kind == nil || $0.kind == kind) }
         }
 
+        // Empty is the shelf's stored All Dictionaries scope and never a module id.
+        private var dictionaryGroup: ModuleChoice.Key { .init(kind: .dictionary, id: LampExactID("")) }
+
         var choiceSelection: Binding<ModuleChoice.Key?> {
-            Binding(get: { selectedModule?.key }, set: { key in
+            Binding(get: { allDictionaries ? dictionaryGroup : selectedModule?.key }, set: { key in
+                if allDictionaries && key == dictionaryGroup { return }
                 // All Content needs a kind only when the ID alone is ambiguous.
                 if let key, selectedKind == nil,
                    availableModules.contains(where: { $0.key.id == key.id && $0.kind != key.kind }) {
@@ -1663,6 +1675,7 @@ struct UnifiedSearchView: View {
             Menu {
                 Picker("Module", selection: choiceSelection) {
                     Text("All Modules").tag(ModuleChoice.Key?.none)
+                    if allDictionaries { Text("All Dictionaries").tag(Optional(dictionaryGroup)) }
                     if selectedKind == .translation {
                         // By language, as every translation picker lists them.
                         let offered = Set(availableModules.map(\.id))
@@ -1679,7 +1692,7 @@ struct UnifiedSearchView: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                Text(selectedModule?.name ?? "All Modules")
+                Text(selectedModule?.name ?? (allDictionaries ? "All Dictionaries" : "All Modules"))
             }
             .lampMenu()
             .controlSize(.small)
@@ -1773,6 +1786,7 @@ struct UnifiedSearchView: View {
         let criteria = devotionalCriteria
         model.searchModules(
             query, kind: selectedKind, moduleID: selectedModuleID,
+            dictionaryScope: tabs.selected.dictionaryScope,
             bookRange: (selectedKind == .translation || selectedKind == .highlights)
                 ? bookScope.range : nil,
             strongsKey: (selectedKind == .translation || selectedKind == .dictionary)

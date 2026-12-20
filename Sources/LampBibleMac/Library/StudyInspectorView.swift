@@ -2227,7 +2227,7 @@ private struct DictionaryInspectorView: View {
     @AppStorage("studyInspector.hebrewDictionaryModuleID") private var preferredHebrewModuleID = ""
     @State private var moduleID: LampExactID?
     @State private var results: [DictionaryPaneSearch.Row] = []
-    @State private var singleBrowsableID: DictionaryArticleBrowse.Key?
+    @State private var singleBrowsableID: DictionaryBrowseKey?
 
     @State private var sections: [DictionaryKeySection] = []
     @State private var errorMessage: String?
@@ -2268,7 +2268,7 @@ private struct DictionaryInspectorView: View {
         }
     }
 
-    private var singleDictionary: DictionaryArticleBrowse.Key? {
+    private var singleDictionary: DictionaryBrowseKey? {
         guard lookup == nil, model.dictionaries.count == 1, let only = model.dictionaries.first else { return nil }
         return model.dictionaryBrowseKey(only.id)
     }
@@ -2357,7 +2357,7 @@ private struct DictionaryInspectorView: View {
         .task(id: singleDictionary) { [singleDictionary] in
             // Even the only dictionary needs a picker if it has a browse list.
             guard let singleDictionary else { singleBrowsableID = nil; return }
-            let page = try? await DictionaryArticleBrowse.page(
+            let page = try? await LampDictionaryArticleList.page(
                 library: model.library, moduleID: singleDictionary.moduleID.string, after: nil
             )
             guard !Task.isCancelled else { return }
@@ -2985,7 +2985,7 @@ private struct DictionaryBrowseList<Empty: View>: View {
     @ViewBuilder let empty: () -> Empty
     @EnvironmentObject private var model: LibraryModel
     @Environment(StudyPaneState.self) private var pane
-    @State private var browse = DictionaryArticleBrowse()
+    @State private var browse = LampDictionaryArticleList()
     @State private var requested: LampDictionaryReader.BrowseCursor?
     @State private var started = false
     @State private var error: String?
@@ -3004,7 +3004,7 @@ private struct DictionaryBrowseList<Empty: View>: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ForEach(browse.divisions) { division in
                             Section {
-                                ForEach(division.rows) { row in
+                                ForEach(division.articles) { row in
                                     Button {
                                         pane.openArticle(DictionaryArticlePlace(row), library: model.library)
                                     } label: {
@@ -3015,7 +3015,7 @@ private struct DictionaryBrowseList<Empty: View>: View {
                                     }
                                     .buttonStyle(.plain)
                                     .onAppear {
-                                        if row.id == browse.divisions.last?.rows.last?.id, let next = browse.next {
+                                        if row.id == browse.divisions.last?.articles.last?.id, let next = browse.next {
                                             requested = next
                                         }
                                     }
@@ -3039,7 +3039,7 @@ private struct DictionaryBrowseList<Empty: View>: View {
             let cursor = requested
             guard !started || (cursor != nil && cursor == browse.next) else { return }
             do {
-                let page = try await DictionaryArticleBrowse.page(library: model.library, moduleID: moduleID, after: cursor)
+                let page = try await LampDictionaryArticleList.page(library: model.library, moduleID: moduleID, after: cursor)
                 guard !Task.isCancelled, requested == cursor else { return }
                 browse.append(page)
                 started = true

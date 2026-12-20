@@ -5,6 +5,7 @@ import SwiftUI
 enum LibrarySection: String, CaseIterable, Hashable {
     case today = "Today"
     case reader = "Reader"
+    case dictionaries = "Dictionaries"
     case books = "Books"
     case plans = "Reading Plans"
     case devotionals = "Writing"
@@ -19,6 +20,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
         case .reader: .reader
         case .search: .search
         case .books: .books
+        case .dictionaries: .dictionaries
         case .plans: .plans
         case .quizzes: .quizzes
         case .devotionals: .writing
@@ -39,7 +41,6 @@ enum LibrarySection: String, CaseIterable, Hashable {
     }
 
     init(link: LampApplicationSection) {
-        // A Dictionaries & Lexicons link opens the Reader on Mac.
         self = Self(place: link.libraryPlace) ?? .reader
     }
 }
