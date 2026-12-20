@@ -4179,11 +4179,11 @@ struct StrongsDefinitionView: View {
                 }
             } else {
                 ContentUnavailableView(
-                    "Not in Any Dictionary",
+                    "Not in Any Lexicon",
                     systemImage: "character.book.closed",
                     description: Text(model.dictionaries.isEmpty
-                        ? "Install a dictionary from Modules to read what \(key) means."
-                        : "No installed dictionary has an entry for \(key).")
+                        ? "Install a lexicon from Modules to read what \(key) means."
+                        : "No installed lexicon has an entry for \(key).")
                 )
             }
         }
@@ -4196,7 +4196,7 @@ struct StrongsDefinitionView: View {
     @ViewBuilder
     private func dictionaryMenu(_ shownID: String) -> some View {
         if withEntries.count > 1 {
-            Picker("Dictionary", selection: Binding(
+            Picker("Lexicon", selection: Binding(
                 get: { shownID },
                 set: { chosenID = $0 }
             )) {
@@ -4205,7 +4205,7 @@ struct StrongsDefinitionView: View {
             .pickerStyle(.menu)
             .labelsHidden()
             .fixedSize()
-            .help("Read this word in another dictionary")
+            .help("Read this word in another lexicon")
         } else if let name = withEntries.first?.name {
             Text(name)
                 .font(.callout.weight(.semibold))

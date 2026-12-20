@@ -76,6 +76,31 @@ struct StudyPinnedItemTests {
         #expect(reads == 1)
     }
 
+    @Test func partialIndexKeepsItsNoticeWithoutRescanning() async throws {
+        let index = DictionaryCatalog.MergedIndex()
+        let source = LampDictionarySource(moduleID: "missing", name: "Missing", isHeadword: true)
+        var reads = 0
+        let load: @MainActor @Sendable () async throws -> LampDictionaryIndex = {
+            reads += 1
+            return try await LampDictionaryIndex.load([source], entries: { _, _ in nil }, page: { _, _ in nil })
+        }
+        for _ in 0..<2 {
+            let result = try await index.read { try await load() }.value
+            #expect(result.unreadable == [source.id])
+        }
+        #expect(reads == 1)
+    }
+
+    @Test func lexiconRetriesFailedCatalogOnAppearance() async {
+        let catalogs = LexiconCatalog()
+        let inventory = DictionaryBrowser.Inventory(revisions: [], hidden: [])
+        await catalogs.appear(inventory) { throw CocoaError(.fileReadUnknown) }
+        #expect(catalogs.loaded?.inventory == inventory)
+        #expect(catalogs.loaded?.catalog == nil)
+        await catalogs.appear(inventory) { DictionaryCatalog([], hidden: []) }
+        #expect(catalogs.loaded?.catalog != nil)
+    }
+
     @Test func catalogFailureLeavesThePinUnloaded() {
         let revision = DictionaryBrowseKey(moduleID: first.id.moduleID, revision: nil)
         let request = StudyPinnedItemView.Request(id: first.id, inventory: .init(revisions: [], hidden: []))
@@ -323,6 +348,9 @@ struct StudyPinnedItemTests {
     }
 
     @Test func toolLinesNameWhatEachToolFollows() {
+        for tool in LampStudyPane.Tool.allCases {
+            #expect(tool.followIcon == (tool == .lexicon ? "hand.tap" : "book"))
+        }
         #expect(LampStudyPane.Tool.commentary.followLine == "Follows the verse")
         #expect(LampStudyPane.Tool.verse.followLine == "Follows the verse")
         #expect(LampStudyPane.Tool.notes.followLine == "Follows the verse")

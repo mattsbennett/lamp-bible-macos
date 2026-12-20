@@ -64,7 +64,7 @@ struct DictionaryCatalog: Sendable {
             let task = Task {
                 defer { loading = nil }
                 let result = try await load()
-                if result.unreadable.isEmpty { cached = result }
+                cached = result
                 return result
             }
             loading = task
@@ -77,6 +77,11 @@ struct DictionaryCatalog: Sendable {
         // A link can open a hidden source outside the shelf's visible scope.
         bibleDictionaryIDs = Set(sources.compactMap { $0.source.kind == .dictionary ? $0.source.id : nil })
         files = Dictionary(sources.map { ($0.source.id, $0.url) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func lexicons(in modules: [LampInstalledModule]) -> [LampInstalledModule] {
+        let ids = Set(shelf.lexicons.map(\.id))
+        return modules.filter { ids.contains(LampExactID($0.id)) }
     }
 
     func load(_ scope: LampDictionaryShelf.Scope) async throws -> DictionaryListing {
@@ -745,7 +750,7 @@ private struct PinBesideReaderButton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button("Pin Beside Reader", systemImage: "pin") { pin(item) }
-                .buttonStyle(.lampSecondary)
+                .buttonStyle(.lampProminent)
             if let line = pane.replacementLine(for: item) {
                 Text(line).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

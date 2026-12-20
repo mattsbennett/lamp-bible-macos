@@ -134,7 +134,7 @@ final class StudyPaneState {
     /// `ReaderTabPool`. A pane out of sight is kept as it was, never handed a
     /// new view, so this is read live: what the window shares — a word looked
     /// up, the reader's scrolling — belongs to the pane on screen alone.
-    @ObservationIgnored var isOnScreen = true {
+    var isOnScreen = true {
         didSet { if !isOnScreen { cancelArticleRead() } }
     }
 
@@ -631,12 +631,12 @@ struct StudyInspectorView: View {
 
             if case .tool(let tool) = pane.study.showing {
                 HStack(spacing: 6) {
-                    Image(systemName: tool == .lexicon ? "hand.tap" : "link")
-                        .foregroundStyle(Color.accentColor)
-                    Text(tool.followLine).foregroundStyle(.secondary)
+                    Image(systemName: tool.followIcon)
+                    Text(tool.followLine)
                     Spacer(minLength: 0)
                 }
                 .font(.caption)
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, StudyPaneMetrics.contentInset)
                 .padding(.vertical, 9)
                 Divider()
@@ -651,6 +651,7 @@ struct StudyInspectorView: View {
                 // rather than looking the word up again.
                 ZStack {
                     LexiconInspector(
+                        visible: isPresented && pane.isStudyOnScreen,
                         query: $pane.dictionaryQuery,
                         lookup: $pane.dictionaryLookup,
                         analyse: { pane.analysisKeys = [$0] }
@@ -2216,6 +2217,24 @@ private struct DictionarySearchRequest: Hashable {
 }
 
 extension DictionaryPaneSearch {
+    init(shelf: LampDictionaryShelf, picked: String?, terms: [String], lexicons: [LampInstalledModule],
+         greek: String, hebrew: String) {
+        let defaults = Self.defaults(for: terms) { language in
+            let compatible = lexicons.filter { $0.biblicalOriginalLanguage == language }
+            let preferred = language == .greek ? greek : hebrew
+            if compatible.contains(where: { LampExactID.same($0.id, preferred) }) { return preferred }
+            return LampModuleSelection.ordered(
+                compatible, preferredIDs: language.preferredDictionaryIDs, id: \.id
+            ).first?.id
+        }
+        self.init(shelf: shelf, picked: picked, defaults: defaults)
+    }
+
+    @MainActor static func keys(for key: String, model: LibraryModel) async throws -> [String] {
+        let mapped = try await model.lexiconMappings(sourceKey: key)
+        return [key, StrongsKey.normalized(key)] + mapped
+    }
+
     static func defaults(for terms: [String], dictionary: (BiblicalOriginalLanguage) -> String?) -> [String] {
         let languages = Set(terms.compactMap(BiblicalOriginalLanguage.inferred(from:)))
         let requestedLanguages = languages.isEmpty ? Set(BiblicalOriginalLanguage.allCases) : languages
@@ -2294,17 +2313,30 @@ private extension LampInstalledModule {
     var exactDictionaryID: LampExactID { LampExactID(id) }
 }
 
+@MainActor @Observable
+final class LexiconCatalog {
+    private(set) var loaded: (inventory: DictionaryBrowser.Inventory, catalog: DictionaryCatalog?)?
+
+    func appear(_ inventory: DictionaryBrowser.Inventory, read: () async throws -> DictionaryCatalog) async {
+        if let loaded, loaded.inventory == inventory, loaded.catalog != nil { return }
+        let catalog = try? await read()
+        guard !Task.isCancelled else { return }
+        loaded = (inventory, catalog)
+    }
+}
+
 private struct LexiconInspector: View {
+    let visible: Bool
     @EnvironmentObject private var model: LibraryModel
     @Binding var query: String
     @Binding var lookup: DictionaryLookup?
     let analyse: (String) -> Void
-    @State private var loaded: (inventory: DictionaryBrowser.Inventory, catalog: DictionaryCatalog?)?
+    @State private var catalogs = LexiconCatalog()
 
     var body: some View {
         let inventory = model.dictionaryInventory
         Group {
-            if let loaded, loaded.inventory == inventory {
+            if let loaded = catalogs.loaded, loaded.inventory == inventory {
                 if let catalog = loaded.catalog {
                     DictionaryInspectorView(catalog: catalog, query: $query, lookup: $lookup, analyse: analyse)
                 } else {
@@ -2315,10 +2347,9 @@ private struct LexiconInspector: View {
                 ProgressView().studyPaneState()
             }
         }
-        .task(id: inventory) {
-            let catalog = try? await model.dictionaryCatalog(for: inventory)
-            guard !Task.isCancelled, inventory == model.dictionaryInventory else { return }
-            loaded = (inventory, catalog)
+        .task(id: visible ? inventory : nil) {
+            guard visible else { return }
+            await catalogs.appear(inventory) { try await model.dictionaryCatalog(for: inventory) }
         }
     }
 }
@@ -2326,8 +2357,7 @@ private struct LexiconInspector: View {
 private struct DictionaryInspectorView: View {
     let catalog: DictionaryCatalog
     private var lexicons: [LampInstalledModule] {
-        let ids = Set(catalog.shelf.lexicons.map(\.id))
-        return model.dictionaries.filter { ids.contains($0.exactDictionaryID) }
+        catalog.lexicons(in: model.dictionaries)
     }
 
     @EnvironmentObject private var model: LibraryModel
@@ -2829,24 +2859,9 @@ private struct DictionaryInspectorView: View {
 
     private func searchPlan(for terms: [String]) -> DictionaryPaneSearch {
         DictionaryPaneSearch(
-            shelf: catalog.shelf, picked: overrideModuleID,
-            defaults: DictionaryPaneSearch.defaults(for: terms, dictionary: defaultDictionaryID(for:))
+            shelf: catalog.shelf, picked: overrideModuleID, terms: terms, lexicons: lexicons,
+            greek: preferredGreekModuleID, hebrew: preferredHebrewModuleID
         )
-    }
-
-    private func defaultDictionaryID(for language: BiblicalOriginalLanguage) -> String? {
-        let compatibleModules = lexicons.filter {
-            $0.biblicalOriginalLanguage == language
-        }
-        let preferredID = switch language {
-        case .greek: preferredGreekModuleID
-        case .hebrew: preferredHebrewModuleID
-        }
-        return compatibleModules.contains(where: { LampExactID.same($0.id, preferredID) })
-            ? preferredID
-            : LampModuleSelection.ordered(
-                compatibleModules, preferredIDs: language.preferredDictionaryIDs, id: \.id
-            ).first?.id
     }
 
     /// Drops the lookup without letting `onChange(of: query)` mistake the seeded
@@ -2903,8 +2918,7 @@ private struct DictionaryInspectorView: View {
                 let plan = searchPlan(for: [key])
                 // Through the model, so this picks up the query already started by
                 // the click that asked for the lookup.
-                let mappedKeys = try await model.lexiconMappings(sourceKey: key)
-                let exactKeys = [key, StrongsKey.normalized(key)] + mappedKeys
+                let exactKeys = try await DictionaryPaneSearch.keys(for: key, model: model)
                 exactKeysByKey[key] = Set(exactKeys.map { $0.uppercased() })
                 let exactEntries = try await plan.exact(exactKeys, library: model.library)
                 // The lettered number says where in these to open: a sense
@@ -5978,7 +5992,7 @@ private struct StrongsTagButton: View {
         Button(key) {
             let route = StudyEntryRoute.decide(insidePin: false, command: BookLinkActions.commandClick, kind: .lexicon)
             if route == .pin {
-                pane.pinStrongs(key, library: model.library)
+                pane.pinStrongs(key, model: model)
             } else {
                 pane.supersedeLinks()
                 isShowingEntry.toggle()
@@ -6249,6 +6263,8 @@ extension LampStudyPane.Tool {
         case .lexicon: "Lexicon"
         }
     }
+
+    var followIcon: String { self == .lexicon ? "hand.tap" : "book" }
 
     var followLine: String {
         switch self {

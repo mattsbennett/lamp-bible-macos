@@ -9,8 +9,11 @@ import SwiftUI
 enum StudyEntryRoute {
     case peek, pin, follow, lexicon
 
-    static func decide(insidePin: Bool, command: Bool, kind: LampDictionarySource.Kind) -> Self {
+    static func decide(
+        insidePin: Bool, insideLexiconArticle: Bool = false, command: Bool, kind: LampDictionarySource.Kind
+    ) -> Self {
         if insidePin { return kind == .lexicon ? .lexicon : .follow }
+        if insideLexiconArticle, !command, kind == .lexicon { return .lexicon }
         return command ? .pin : .peek
     }
 }
@@ -30,15 +33,16 @@ struct StudyPeek: Identifiable {
 
 extension StudyPaneState {
     /// A Strong’s tag can have several answers. A direct pin takes the
-    /// first one in the same order as the Verse popover.
-    func pinStrongs(_ key: String, library: LampLibrary) {
+    /// first entry Lexicon finds for the key.
+    func pinStrongs(_ key: String, model: LibraryModel) {
         let lookup = beginLink()
+        let inventory = model.dictionaryInventory
         articleTask = Task { [weak self] in
-            let first = try? await library.dictionaryEntries(keys: [key]).first
+            let first = try? await model.firstLexiconEntry(for: key, inventory: inventory)
             guard !Task.isCancelled, let self, isLinkWanted(lookup),
                   study.showing == .tool(.verse), !study.isChatOpen else { return }
             articleTask = nil
-            if let first { pinBesideReader(first.lexiconPin) }
+            if inventory == model.dictionaryInventory, let first { pinBesideReader(first.lexiconPin) }
         }
     }
 
@@ -69,7 +73,10 @@ extension StudyPaneState {
             case .pinned: insidePin = true
             case .tool: insidePin = false
             }
-            switch StudyEntryRoute.decide(insidePin: insidePin, command: command, kind: kind) {
+            switch StudyEntryRoute.decide(
+                insidePin: insidePin, insideLexiconArticle: origin == .tool(.lexicon) && article != nil,
+                command: command, kind: kind
+            ) {
             case .peek:
                 show(entry)
             case .pin:
@@ -79,11 +86,8 @@ extension StudyPaneState {
                 show(entry)
             case .lexicon:
                 // Keep the exact module, key and landing named by the link.
-                clearArticles()
-                analysisKeys = []
-                articleState = .page(page)
-                articleSerial += 1
-                apply(.showTool(.lexicon))
+                if insidePin { clearArticles() }
+                showArticle(page)
             }
         }
     }

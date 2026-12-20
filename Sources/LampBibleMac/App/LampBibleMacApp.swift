@@ -786,7 +786,7 @@ private struct ReaderSettingsView: View {
 
                         case .dictionaries:
                             Picker(
-                                "Default Greek Dictionary",
+                                "Default Greek Lexicon",
                                 selection: defaultModuleBinding(
                                     $defaultGreekDictionaryID,
                                     modules: enabledGreekDictionaryModules
@@ -798,7 +798,7 @@ private struct ReaderSettingsView: View {
                                 }
                             }
                             Picker(
-                                "Default Hebrew Dictionary",
+                                "Default Hebrew Lexicon",
                                 selection: defaultModuleBinding(
                                     $defaultHebrewDictionaryID,
                                     modules: enabledHebrewDictionaryModules
@@ -2178,7 +2178,7 @@ extension ReaderSettingsSection {
         case .books: ["Book Typeface", "Book Text Size", "Book Line Spacing"]
         case .studySidebar: ["Study Tools", "Commentary text", "Sidebar Typeface", "Sidebar Text Size"]
         case .modules:
-            ["Default Translation", "Greek Dictionary", "Hebrew Dictionary", "Default Commentary", "Module Type"]
+            ["Default Translation", "Default Greek Lexicon", "Default Hebrew Lexicon", "Default Commentary", "Module Type"]
         case .devotionalsAndQuizzes: ["Quiz", "Age Group", "Answers"]
         case .writing: ["Editor", "Writing Text Size", "Reading Time", "Writing Typeface"]
         case .aiAndAgents:

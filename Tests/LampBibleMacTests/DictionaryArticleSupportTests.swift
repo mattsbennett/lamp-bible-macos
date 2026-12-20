@@ -126,12 +126,24 @@ struct DictionaryArticleSupportTests {
         let temporary = TemporaryDefaults("lamp.verse.pin.")
         defer { temporary.remove() }
         let pane = StudyPaneState(defaults: temporary.defaults)
-        pane.tool = "verse"
-        pane.pinStrongs("G0026", library: library)
-        await pane.articleTask?.value
-        let item = try #require(pane.study.pinned)
-        #expect(item.kind == .lexiconEntry)
-        #expect(item.dictionaryPlace == Place(moduleID: "greek", key: "G26"))
+        let other = json.replacingOccurrences(of: #""id":"greek""#, with: #""id":"greek2""#)
+            .replacingOccurrences(of: #""name":"Greek""#, with: #""name":"Second Greek""#)
+        let second = try LampModuleCompiler().compile(data: Data(other.utf8), sourceFilename: "greek2.json",
+                                                     destinationURL: root.appendingPathComponent("greek2.lamp"))
+        _ = try await library.install(from: second.outputURL)
+        let unfiltered = try await library.dictionaryEntries(keys: ["G0026"])
+        #expect(Set(unfiltered.map(\.moduleID)) == ["greek", "greek2"])
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        for preferred in ["greek", "greek2"] {
+            temporary.defaults.set(preferred, forKey: "studyInspector.greekDictionaryModuleID")
+            pane.tool = "verse"
+            pane.pinStrongs("G0026", model: model)
+            await pane.articleTask?.value
+            let item = try #require(pane.study.pinned)
+            #expect(item.kind == .lexiconEntry)
+            #expect(item.dictionaryPlace == Place(moduleID: preferred, key: "G26"))
+        }
     }
 
     private func installExamples(at root: URL) async throws -> LampLibrary {
@@ -185,6 +197,15 @@ struct DictionaryArticleSupportTests {
         await pane.articleTask?.value
         #expect(pane.study.showing == .tool(.lexicon))
         #expect(pane.article?.place == lexicon)
+        #expect(pane.recentArticles.value(for: lexicon, as: DictionaryArticlePage.self)?.place == lexicon)
+        let next = Place(moduleID: "lexicon_example", key: "EX2")
+        follow(next)
+        await pane.articleTask?.value
+        #expect(pane.article?.place == next)
+        #expect(pane.articleTrail == [lexicon])
+        pane.backFromArticle(library: library)
+        await pane.articleTask?.value
+        #expect(pane.article?.place == lexicon)
         #expect(pane.study.backSteps == [pin])
         pane.apply(.showPinned)
         #expect(pane.study.pinned == page.dictionaryPin)
@@ -202,6 +223,20 @@ struct DictionaryArticleSupportTests {
         await pending?.value
         #expect(pane.study.showing == .tool(.lexicon))
         #expect(pane.study.pinned == pin)
+    }
+
+    @MainActor @Test func showingAnArticleDropsTheReaderWordMark() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let pane = StudyPaneState()
+        let mark = ReaderLookupMark(link: "w=word", translationID: "example", occurrence: 0)
+        pane.lookUp(DictionaryLookup(keys: ["EX1"], word: "word"), mark: mark)
+        #expect(pane.shownLookupMark(isStudyShown: true) == mark)
+        let place = Place(moduleID: "lexicon_example", key: "EX2")
+        let page = try await DictionaryArticlePage.read(place, library: library)
+        pane.showArticle(try #require(page))
+        #expect(pane.lookupMark == nil)
     }
 
     @MainActor @Test func articleLinksLandAndBackRetracesEntries() async throws {

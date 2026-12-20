@@ -101,20 +101,24 @@ extension StudyPaneState {
                 if goingBack { articleState = .notFound } else { otherwise() }
                 return
             }
-            if !goingBack, let current, !page.place.sameEntry(as: current.place) {
-                articleTrail.append(current.place)
-            }
-            scrollMemory.cancelRestore()
-            recentArticles.keep(page, for: page.place)
-            articleState = .page(page)
-            articleSerial += 1
-            analysisKeys = []
-            dropLookupMark()
-            apply(.showTool(.lexicon))
+            showArticle(page, goingBack: goingBack)
             show()
         }
         articleTask = task
         return task
+    }
+
+    func showArticle(_ page: DictionaryArticlePage, goingBack: Bool = false) {
+        if !goingBack, let current = article, !page.place.sameEntry(as: current.place) {
+            articleTrail.append(current.place)
+        }
+        scrollMemory.cancelRestore()
+        recentArticles.keep(page, for: page.place)
+        articleState = .page(page)
+        articleSerial += 1
+        analysisKeys = []
+        dropLookupMark()
+        apply(.showTool(.lexicon))
     }
 
     func backFromArticle(library: LampLibrary) {

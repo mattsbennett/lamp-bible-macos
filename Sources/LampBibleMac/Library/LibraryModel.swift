@@ -2744,6 +2744,18 @@ final class LibraryModel: ObservableObject {
         return .init(revisions: revisions, hidden: Set(hiddenModuleIDs.map(LampExactID.init)))
     }
 
+    func firstLexiconEntry(for key: String, inventory: DictionaryBrowser.Inventory) async throws -> LampDictionaryResult? {
+        let catalog = try await dictionaryCatalog(for: inventory)
+        let plan = DictionaryPaneSearch(
+            shelf: catalog.shelf, picked: nil, terms: [key], lexicons: catalog.lexicons(in: dictionaries),
+            greek: defaults.string(forKey: "studyInspector.greekDictionaryModuleID") ?? "",
+            hebrew: defaults.string(forKey: "studyInspector.hebrewDictionaryModuleID") ?? ""
+        )
+        let keys = try await DictionaryPaneSearch.keys(for: key, model: self)
+        if let first = try await plan.exact(keys, library: library).first { return first }
+        return try await plan.search(key, library: library, limit: 60).first { StrongsKey.matches($0.key, key) }
+    }
+
     func dictionaryCatalog(for inventory: DictionaryBrowser.Inventory) async throws -> DictionaryCatalog {
         if let (key, catalog) = dictionaryCatalogCache, key == inventory { return catalog }
         let files = try await library.dictionarySourceFiles()
