@@ -410,6 +410,7 @@ struct ReaderChatSidebarView: View {
                     .buttonStyle(.lampSecondary)
                     .controlSize(.small)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView("Preparing Chat…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
