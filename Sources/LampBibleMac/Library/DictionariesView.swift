@@ -74,6 +74,56 @@ struct DictionaryCatalog: Sendable {
     }
 }
 
+struct DictionarySourceLabel {
+    let title: String
+    var prompt: String { "Search \(title)" }
+
+    init(source: LampDictionarySource?, modules: [LampInstalledModule]) {
+        guard let source else {
+            title = "All Dictionaries"
+            return
+        }
+        let abbreviation = modules.first { $0.kind == .dictionary && LampExactID($0.id) == source.id }?
+            .abbreviation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let abbreviation, !abbreviation.isEmpty {
+            title = abbreviation
+        } else if (2...6).contains(source.moduleID.count),
+                  source.moduleID.allSatisfy({ $0.isASCII && $0.isLetter }) {
+            // Dictionary metadata omits abbreviations even for short codes like bdb and dotp.
+            title = source.moduleID.uppercased()
+        } else {
+            title = source.name
+        }
+    }
+}
+
+struct DictionaryIndexItem: Identifiable {
+    static let rowHeight: CGFloat = 16
+    let id: Int
+    let label: String
+
+    static func fitted(_ letters: [String], height: CGFloat) -> [Self] {
+        let capacity = Int(min(CGFloat(letters.count), max(0, height) / rowHeight))
+        guard capacity >= 2 || capacity == letters.count else { return [] }
+        if capacity == 2 {
+            return [Self(id: 0, label: letters[0]), Self(id: letters.count - 1, label: letters[letters.count - 1])]
+        }
+
+        // Only interior odd slots can collapse, so two bullets never touch.
+        // Spread the extra headings evenly across those slots.
+        let slots = (capacity - 1) / 2
+        let extra = letters.count - capacity
+        var offset = 0
+        return (0..<capacity).map { row in
+            let start = row + offset
+            if row % 2 == 1, row < capacity - 1 {
+                offset = ((row / 2 + 1) * extra + slots / 2) / slots
+            }
+            return Self(id: start, label: row + offset > start ? "•" : letters[start])
+        }
+    }
+}
+
 enum DictionaryListing: Sendable {
     case dictionaries(LampDictionaryIndex)
     case lexicon(LampDictionaryEntryList)
@@ -260,7 +310,7 @@ struct DictionariesView: View {
             }
         }
         .navigationTitle(LampLibraryPlace.dictionaries.displayName)
-        .searchable(text: $searchText, placement: .toolbar, prompt: searchPrompt)
+        .searchable(text: $searchText, placement: .toolbar, prompt: sourceLabel.prompt)
         .onSubmit(of: .search) {
             let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let scope = query?.scope, !text.isEmpty else { return }
@@ -295,32 +345,36 @@ struct DictionariesView: View {
         }
     }
 
-    private var searchPrompt: String {
-        guard let shelf = browser.catalog?.shelf, let scope = query?.scope,
-              let source = (shelf.dictionaries + shelf.lexicons).first(where: { scope == .source($0.id) })
-        else { return "Search All Dictionaries" }
-        return "Search \(source.name)"
+    private var sourceLabel: DictionarySourceLabel {
+        guard let shelf = browser.catalog?.shelf, let scope = query?.scope else {
+            return DictionarySourceLabel(source: nil, modules: [])
+        }
+        let source = (shelf.dictionaries + shelf.lexicons).first { scope == .source($0.id) }
+        return DictionarySourceLabel(source: source, modules: model.modules)
     }
 
     private func sourceMenu(_ shelf: LampDictionaryShelf, scope: LampDictionaryShelf.Scope) -> some View {
-        Picker("Source", selection: Binding(get: { scope }, set: { choice in
-            linkedPage = nil
-            stored = choice.stored
-            filter = ""
-        })) {
-            if !shelf.dictionaries.isEmpty {
-                Text("All Dictionaries").tag(LampDictionaryShelf.Scope.allDictionaries)
-                Section("Bible Dictionaries") {
-                    ForEach(shelf.dictionaries) { Text($0.name).tag(LampDictionaryShelf.Scope.source($0.id)) }
+        Menu(sourceLabel.title) {
+            Picker("Source", selection: Binding(get: { scope }, set: { choice in
+                linkedPage = nil
+                stored = choice.stored
+                filter = ""
+            })) {
+                if !shelf.dictionaries.isEmpty {
+                    Text("All Dictionaries").tag(LampDictionaryShelf.Scope.allDictionaries)
+                    Section("Bible Dictionaries") {
+                        ForEach(shelf.dictionaries) { Text($0.name).tag(LampDictionaryShelf.Scope.source($0.id)) }
+                    }
+                }
+                if !shelf.lexicons.isEmpty {
+                    Section("Lexicons") {
+                        ForEach(shelf.lexicons) { Text($0.name).tag(LampDictionaryShelf.Scope.source($0.id)) }
+                    }
                 }
             }
-            if !shelf.lexicons.isEmpty {
-                Section("Lexicons") {
-                    ForEach(shelf.lexicons) { Text($0.name).tag(LampDictionaryShelf.Scope.source($0.id)) }
-                }
-            }
+            .labelsHidden()
+            .pickerStyle(.inline)
         }
-        .labelsHidden()
         .frame(maxWidth: .infinity)
     }
 
@@ -350,70 +404,87 @@ struct DictionariesView: View {
 
     private var entryList: some View {
         ScrollViewReader { proxy in
-            if browser.groups.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(browser.groups) { group in
-                            Button(group.letter) {
-                                if let first = group.rows.first {
-                                    choose(first)
-                                    proxy.scrollTo(first.id, anchor: .top)
-                                }
-                            }
-                            .buttonStyle(LampTextButtonStyle(color: isLexicon ? .lampOriginalLanguage : nil))
-                            .font(isLexicon ? .system(size: 17, design: .serif) : .body)
-                        }
-                    }
-                }
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(browser.groups) { group in
-                        Section {
-                            ForEach(group.rows) { row in
-                                Button { choose(row) } label: {
-                                    HStack(spacing: 8) {
-                                        if isLexicon {
-                                            Text(row.id.key.string).monospacedDigit()
-                                                .foregroundStyle(Color.lampOriginalLanguage)
+                            Section {
+                                ForEach(group.rows) { row in
+                                    Button { choose(row) } label: {
+                                        HStack(spacing: 8) {
+                                            if isLexicon {
+                                                Text(row.id.key.string).monospacedDigit()
+                                                    .foregroundStyle(Color.lampOriginalLanguage)
+                                            }
+                                            if isLexicon || UnifiedSearchView.isOriginalLanguage(row.title) {
+                                                Text(row.title).font(.system(size: 19, design: .serif))
+                                                    .foregroundStyle(Color.lampOriginalLanguage)
+                                            } else {
+                                                Text(row.title)
+                                            }
                                         }
-                                        if isLexicon || UnifiedSearchView.isOriginalLanguage(row.title) {
-                                            Text(row.title).font(.system(size: 19, design: .serif))
-                                                .foregroundStyle(Color.lampOriginalLanguage)
-                                        } else {
-                                            Text(row.title)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 8).padding(.vertical, 5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background {
+                                            if selection?.id == row.id {
+                                                RoundedRectangle(cornerRadius: 6).fill(Color.lampSelectionFill)
+                                            }
                                         }
+                                        .contentShape(Rectangle())
                                     }
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 8).padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background {
-                                        if selection?.id == row.id {
-                                            RoundedRectangle(cornerRadius: 6).fill(Color.lampSelectionFill)
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
+                                    .id(row.id)
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
-                                .id(row.id)
-                            }
-                        } header: {
-                            if isLexicon {
-                                Text(group.letter).font(.system(size: 17, design: .serif))
-                                    .foregroundStyle(Color.lampOriginalLanguage).padding(8)
-                            } else {
-                                LibrarySidebar.sidebarHeading(group.letter).padding(8)
+                            } header: {
+                                Group {
+                                    if isLexicon {
+                                        Text(group.letter).font(.system(size: 17, design: .serif))
+                                            .foregroundStyle(Color.lampOriginalLanguage).padding(8)
+                                    } else {
+                                        LibrarySidebar.sidebarHeading(group.letter).padding(8)
+                                    }
+                                }
+                                .id(group.id)
                             }
                         }
                     }
                 }
-            }
-            .onChange(of: scrollTarget, initial: true) { _, target in
-                if let target { proxy.scrollTo(target, anchor: .center) }
-                scrollTarget = nil
+                .onChange(of: scrollTarget, initial: true) { _, target in
+                    if let target { proxy.scrollTo(target, anchor: .center) }
+                    scrollTarget = nil
+                }
+                if browser.groups.count > 1 {
+                    letterIndex(proxy)
+                }
             }
         }
+    }
+
+    private func letterIndex(_ proxy: ScrollViewProxy) -> some View {
+        let groups = browser.groups
+        return GeometryReader { geometry in
+            let items = DictionaryIndexItem.fitted(groups.map(\.letter), height: geometry.size.height)
+            VStack(spacing: 0) {
+                ForEach(items) { item in
+                    let group = groups[item.id]
+                    Button {
+                        if let first = group.rows.first { choose(first) }
+                        proxy.scrollTo(group.id, anchor: .top)
+                    } label: {
+                        Text(item.label)
+                            .frame(width: 20, height: DictionaryIndexItem.rowHeight)
+                    }
+                    .buttonStyle(.lampText(UnifiedSearchView.isOriginalLanguage(group.letter)
+                        ? .lampOriginalLanguage : .lampLink))
+                    .accessibilityLabel("Jump to \(group.letter)")
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .frame(maxHeight: .infinity)
+        }
+        .frame(width: 20)
     }
 
     private func detail(_ row: DictionaryListing.Row) -> some View {

@@ -9,6 +9,44 @@ import Testing
 struct DictionaryArticleSupportTests {
     private typealias Place = DictionaryArticlePlace
 
+    @Test func dictionaryIndexFitsTheListHeight() {
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
+        let step = DictionaryIndexItem.rowHeight
+        for capacity in 0...28 {
+            let items = DictionaryIndexItem.fitted(letters, height: CGFloat(capacity + 1) * step - 0.5)
+            #expect(items.count <= capacity)
+            if capacity < 2 { continue }
+            #expect(items.count == min(capacity, letters.count))
+            #expect(items.first?.label == "A")
+            #expect(items.last?.label == "Z")
+            #expect(items.map(\.id) == Array(Set(items.map(\.id))).sorted())
+            for item in items where item.label != "•" {
+                #expect(item.label == letters[item.id])
+            }
+            #expect(items.contains { $0.label == "•" } == (3..<letters.count).contains(capacity))
+        }
+        let short = DictionaryIndexItem.fitted(letters, height: 5 * step)
+        #expect(short.map(\.label) == ["A", "•", "N", "•", "Z"])
+        let hebrew = ["א", "ב", "ג"]
+        #expect(DictionaryIndexItem.fitted(hebrew, height: 3 * step).map(\.label) == hebrew)
+        #expect(DictionaryIndexItem.fitted([], height: step).isEmpty)
+        #expect(DictionaryIndexItem.fitted(["א"], height: step).first?.label == "א")
+    }
+
+    @Test func dictionaryMenuAndSearchUseTheInstalledAbbreviation() {
+        let bdb = LampDictionarySource(moduleID: "bdb", name: "Brown-Driver-Briggs", isHeadword: false)
+        let other = LampInstalledModule(id: "other", kind: .dictionary, name: "Other", abbreviation: "OT")
+        let module = LampInstalledModule(id: "bdb", kind: .dictionary, name: bdb.name, isBundled: true)
+        let label = DictionarySourceLabel(source: bdb, modules: [other, module])
+        #expect(label.title == "BDB")
+        #expect(label.prompt == "Search BDB")
+        let source = LampDictionarySource(moduleID: "example-articles", name: "Example Articles", isHeadword: true)
+        let installed = LampInstalledModule(id: source.moduleID, kind: .dictionary, name: source.name, abbreviation: "EA")
+        #expect(DictionarySourceLabel(source: source, modules: [other, installed]).title == "EA")
+        #expect(DictionarySourceLabel(source: source, modules: [other]).title == source.name)
+        #expect(DictionarySourceLabel(source: nil, modules: [module]).prompt == "Search All Dictionaries")
+    }
+
     @Test func placesKeepTheBytesOfEveryID() {
         let a = "é", b = "e\u{301}"
         let place = Place(moduleID: a, key: a, anchor: a)
