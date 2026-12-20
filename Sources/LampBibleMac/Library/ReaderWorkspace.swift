@@ -655,18 +655,33 @@ final class ReaderScrollMemory {
     }
 
     private let defaults: UserDefaults
-    /// Where its offsets are kept: the reader's and the study pane's are
-    /// separate memories, one place per tab each.
+    /// The reader and the study pane keep separate offsets.
     private let keyPrefix: String
     private weak var scrollView: NSScrollView?
     private var scrollPassage: String?
     private var places: [UUID: Place] = [:]
     private var pending: Pending?
+    private var pinPassage: String?
     /// The tab the reader is showing, whose place a settled scroll records.
     private var currentTab: UUID?
 
-    init(defaults: UserDefaults = ReaderScrollMemory.store, keyPrefix: String = "reader.tabs.scroll.") {
-        self.defaults = defaults
+    /// The pin and each entry reachable by Back have their own offsets.
+    func selectPin(_ passage: String?) {
+        guard pinPassage != passage else { return }
+        saveCurrent()
+        scrollView = nil
+        pinPassage = passage
+        pending = nil
+        if let currentTab, passage != nil { prepare(tab: currentTab) }
+    }
+
+    private func pins(for tab: UUID) -> [Place] {
+        guard let data = defaults.data(forKey: key(for: tab) + ".pins") else { return [] }
+        return (try? JSONDecoder().decode([Place].self, from: data)) ?? []
+    }
+
+    init(defaults: UserDefaults? = nil, keyPrefix: String = "reader.tabs.scroll.") {
+        self.defaults = defaults ?? ReaderScrollMemory.store
         self.keyPrefix = keyPrefix
     }
 
@@ -691,6 +706,17 @@ final class ReaderScrollMemory {
         if let pending, !isStale(pending) { return }
         guard let scrollView, let scrollPassage else { return }
         let place = Place(passage: scrollPassage, y: scrollView.contentView.bounds.origin.y)
+        if let pinPassage {
+            guard scrollPassage == pinPassage else { return }
+            var saved = pins(for: tab)
+            guard saved.first?.passage != pinPassage || saved.first?.y != place.y else { return }
+            saved.removeAll { $0.passage == pinPassage }
+            saved.insert(place, at: 0)
+            if let data = try? JSONEncoder().encode(Array(saved.prefix(LampStudyPane.backLimit + 1))) {
+                defaults.set(data, forKey: key(for: tab) + ".pins")
+            }
+            return
+        }
         guard places[tab]?.passage != place.passage || places[tab]?.y != place.y else { return }
         places[tab] = place
         if let data = try? JSONEncoder().encode(place) {
@@ -726,6 +752,7 @@ final class ReaderScrollMemory {
     }
 
     func forget(tab: UUID) {
+        defaults.removeObject(forKey: key(for: tab) + ".pins")
         places[tab] = nil
         defaults.removeObject(forKey: key(for: tab))
     }
@@ -770,6 +797,7 @@ final class ReaderScrollMemory {
     }
 
     private func place(of tab: UUID) -> Place? {
+        if let pinPassage { return pins(for: tab).first { $0.passage == pinPassage } }
         if let place = places[tab] { return place }
         guard let data = defaults.data(forKey: key(for: tab)),
               let place = try? JSONDecoder().decode(Place.self, from: data) else { return nil }

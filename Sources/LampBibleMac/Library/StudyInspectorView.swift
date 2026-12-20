@@ -129,7 +129,7 @@ final class StudyPaneState {
     @ObservationIgnored let recentArticles: StudyPaneRecents
     /// Where this tab's dictionary entry or analysis was scrolled, for when
     /// it opens again after it was let go.
-    @ObservationIgnored let scrollMemory = ReaderScrollMemory(keyPrefix: "reader.tabs.studyScroll.")
+    @ObservationIgnored let scrollMemory: ReaderScrollMemory
     /// Whether this pane's tab is the one on screen, set by the window's
     /// `ReaderTabPool`. A pane out of sight is kept as it was, never handed a
     /// new view, so this is read live: what the window shares — a word looked
@@ -144,8 +144,10 @@ final class StudyPaneState {
 
     init(
         recents: StudyPaneRecents? = nil, recentAnalyses: StudyPaneRecents? = nil,
-        recentArticles: StudyPaneRecents? = nil, defaults: UserDefaults = ReaderTabSessionStore.store
+        recentArticles: StudyPaneRecents? = nil, defaults: UserDefaults = ReaderTabSessionStore.store,
+        scrollDefaults: UserDefaults? = nil
     ) {
+        scrollMemory = ReaderScrollMemory(defaults: scrollDefaults, keyPrefix: "reader.tabs.studyScroll.")
         self.recents = recents ?? StudyPaneRecents(capacity: 24)
         self.recentAnalyses = recentAnalyses ?? StudyPaneRecents(capacity: 4)
         self.recentArticles = recentArticles ?? StudyPaneRecents(capacity: 4)
@@ -171,7 +173,9 @@ final class StudyPaneState {
 
     func apply(_ action: LampStudyPane.Action) {
         let change = study.applying(action)
+        guard change.pane != study else { return }
         supersedeLinks()
+        scrollMemory.selectPin(change.pane.pinPassage)
         study = change.pane
         if study.showing != .tool(.lexicon) { dropLookupMark() }
         recentPins.record(change.toRecord)
@@ -483,8 +487,9 @@ final class StudyPaneState {
     /// Takes up a tab's pane. A tab that has never chosen a tool starts on
     /// `defaultTool`, and one saved with a tool since removed — the
     /// translation tab, which side by side replaced — on the commentary.
-    func adopt(_ sidebar: ReaderTabSidebar, defaultTool: String) {
-        study = sidebar.studyPane(defaultTool: defaultTool)
+    func adopt(_ sidebar: ReaderTabSidebar, defaultTool: String, aiEnabled: Bool = true) {
+        study = sidebar.studyPane(defaultTool: defaultTool, aiEnabled: aiEnabled)
+        scrollMemory.selectPin(study.pinPassage)
         isOpen = sidebar.pane != nil
         clearArticles()
         dictionaryQuery = sidebar.dictionaryQuery
@@ -4910,6 +4915,7 @@ private struct CommentaryInspectorView: View {
 /// Annotated prose in commentary and dictionary senses. A pinned entry follows
 /// a link in place and sends a scripture reference to the reader.
 private struct ScriptureLinkedText: View {
+    @Environment(\.dictionaryLinkKind) private var dictionaryLinkKind
     @Environment(\.insidePinnedArticle) private var insidePin
     @Environment(\.bookLinkActions) private var articleActions
     @Environment(\.lampSearchHighlight) private var searchHighlight
@@ -5043,7 +5049,7 @@ private struct ScriptureLinkedText: View {
             guard let attributedRange = attributedRange(for: placed.range, in: result),
                   let url = placed.link.inlineURL else { continue }
             result[attributedRange].link = url
-            markLink(&result[attributedRange], toWord: true)
+            markLink(&result[attributedRange], entry: placed.link)
             occupiedRanges.append(placed.range)
         }
 
@@ -5056,7 +5062,7 @@ private struct ScriptureLinkedText: View {
                   let attributedRange = attributedRange(for: stringRange, in: result),
                   let url = link.inlineURL else { continue }
             result[attributedRange].link = url
-            markLink(&result[attributedRange], toWord: true)
+            markLink(&result[attributedRange], entry: link)
             occupiedRanges.append(stringRange)
         }
 
@@ -5083,7 +5089,7 @@ private struct ScriptureLinkedText: View {
                 var label = AttributedString(link.inlineLabel)
                 if let url = link.inlineURL {
                     label.link = url
-                    label.foregroundColor = insidePin ? .lampLink : .lampOriginalLanguage
+                    label.foregroundColor = link.entryColor(in: dictionaryLinkKind)
                 }
                 result.append(label)
             }
@@ -5098,12 +5104,10 @@ private struct ScriptureLinkedText: View {
         return result
     }
 
-    /// One link style wherever references sit in prose, a lexicon sense as
-    /// much as a commentary paragraph, as on iPhone: blue for a passage, and
-    /// the original-language purple for a word in a lexicon — a Strong's
-    /// number such as the one a derivation comes from — as the phone draws it.
-    private func markLink(_ run: inout AttributedSubstring, toWord: Bool = false) {
-        run.foregroundColor = toWord && !insidePin ? .lampOriginalLanguage : .lampLink
+    /// Passages and Bible-dictionary entries use link blue. Lexicon
+    /// references and Strong’s numbers use original-language purple.
+    private func markLink(_ run: inout AttributedSubstring, entry: LampDictionaryLink? = nil) {
+        run.foregroundColor = entry?.entryColor(in: dictionaryLinkKind) ?? .lampLink
     }
 
     private func attributedRange(

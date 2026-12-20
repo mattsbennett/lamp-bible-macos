@@ -925,7 +925,9 @@ struct LibraryRootView: View {
     /// Shows the open tab's column: open or shut, on its pane and its tool.
     private func adoptTabSidebar(adoptingPane: Bool = true, wasOpen: Bool = false) {
         let sidebar = readerTabs.selectedTab?.sidebar ?? ReaderTabSidebar()
-        if adoptingPane { studyPane.adopt(sidebar, defaultTool: lastStudyTool) }
+        if adoptingPane {
+            studyPane.adopt(sidebar, defaultTool: lastStudyTool, aiEnabled: aiFeaturesEnabled)
+        }
         // A tab left on chat opens with its column shut while AI is off.
         let pane = sidebar.pane == .chat && !aiFeaturesEnabled ? nil : sidebar.pane
         if (pane != nil) != wasOpen {

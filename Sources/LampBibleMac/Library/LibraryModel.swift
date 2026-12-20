@@ -2748,6 +2748,8 @@ final class LibraryModel: ObservableObject {
         if let (key, catalog) = dictionaryCatalogCache, key == inventory { return catalog }
         let files = try await library.dictionarySourceFiles()
         try Task.checkCancellation()
+        // Another caller may have populated the shared index while the files were read.
+        if let (key, catalog) = dictionaryCatalogCache, key == inventory { return catalog }
         let catalog = DictionaryCatalog(files, hidden: inventory.hidden)
         if inventory == dictionaryInventory { dictionaryCatalogCache = (inventory, catalog) }
         return catalog

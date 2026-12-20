@@ -12,6 +12,20 @@ extension LampPinnedItem {
     }
 }
 
+extension LampStudyPane {
+    var pinPassage: String? {
+        guard case .pinned(let item) = showing else { return nil }
+        return item.dictionaryPlace?.scrollPassage
+    }
+}
+
+extension LampDictionaryLink {
+    // Inline entry keys resolve in the named module.
+    func entryColor(in kind: LampDictionarySource.Kind) -> Color {
+        kind == .lexicon || LampStrongsKey.typedKey(key) != nil ? .lampOriginalLanguage : .lampLink
+    }
+}
+
 struct StudyPinControl: View {
     let choose: () -> Void
     @Environment(StudyPaneState.self) private var pane
@@ -137,12 +151,20 @@ struct StudyPinnedItemView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.readerReferenceActions) private var references
     @State private var page: DictionaryArticlePage?
-    private struct Request: Equatable {
+    struct Request: Equatable {
         let id: LampPinnedItem.ID
         let inventory: DictionaryBrowser.Inventory
     }
     private var request: Request { Request(id: item.id, inventory: model.dictionaryInventory) }
-    @State private var loaded: Request?
+    enum Load: Equatable {
+        case unavailable(Request)
+        case loaded(Request)
+
+        static func missing(_ request: Request, catalog: DictionaryCatalog?) -> Self {
+            catalog == nil ? .unavailable(request) : .loaded(request)
+        }
+    }
+    @State private var load: Load?
     @State private var visit = 0
     @State private var others: [LampDictionaryIndex.Headword] = []
 
@@ -164,7 +186,10 @@ struct StudyPinnedItemView: View {
             Divider()
             if let page, page.dictionaryPin.id == item.id {
                 article(page).id(item.id)
-            } else if loaded == request {
+            } else if load == .unavailable(request) {
+                ContentUnavailableView("Dictionaries Unavailable", systemImage: "character.book.closed")
+                    .studyPaneState()
+            } else if load == .loaded(request) {
                 ContentUnavailableView("Entry Not Found", systemImage: "character.book.closed")
                     .studyPaneState()
             } else {
@@ -177,17 +202,18 @@ struct StudyPinnedItemView: View {
             others = []
             let catalog = try? await model.dictionaryCatalog(for: request.inventory)
             guard !Task.isCancelled else { return }
-            guard let place = item.dictionaryPlace, let catalog, catalog.bibleDictionaryIDs.contains(place.moduleID) else {
+            guard let place = item.dictionaryPlace, let catalog,
+                  catalog.bibleDictionaryIDs.contains(place.moduleID) else {
                 page = nil
-                loaded = request
+                load = .missing(request, catalog: catalog)
                 return
             }
-            if loaded != request {
+            if load != .loaded(request) {
                 let read = try? await DictionaryArticlePage.read(place, library: model.library, current: page)
                 guard !Task.isCancelled else { return }
                 page = read
-                loaded = request
-                visit += 1
+                load = .loaded(request)
+                visit = 0
             }
             guard let page, catalog.shelf.dictionaries.contains(where: { $0.id != place.moduleID }),
                   case .dictionaries(let index) = try? await catalog.load(.allDictionaries),
@@ -217,11 +243,14 @@ struct StudyPinnedItemView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .environment(\.bookLinkActions, actions)
                 .environment(\.insidePinnedArticle, true)
+                .environment(\.dictionaryLinkKind, .dictionary)
+                .background(ScrollMemoryLink(memory: pane.scrollMemory, passage: page.place.scrollPassage))
             }
             .task(id: visit) {
-                guard !Task.isCancelled else { return }
+                guard visit > 0, !Task.isCancelled else { return }
                 proxy.scrollTo(page.landing.blockIndex, anchor: .top)
                 if let child = page.landing.child { proxy.scrollTo(child, anchor: .top) }
+                visit = 0
             }
         }
     }
@@ -230,7 +259,8 @@ struct StudyPinnedItemView: View {
         BookLinkActions(open: { link, otherwise in
             if let place = DictionaryArticlePlace(link: link) {
                 pane.followPinnedArticle(place, model: model, show: { destination in
-                    loaded = Request(id: destination.dictionaryPin.id, inventory: model.dictionaryInventory)
+                    pane.scrollMemory.cancelRestore()
+                    load = .loaded(Request(id: destination.dictionaryPin.id, inventory: model.dictionaryInventory))
                     others = []
                     page = destination
                     visit += 1
@@ -243,5 +273,6 @@ struct StudyPinnedItemView: View {
 }
 
 extension EnvironmentValues {
+    @Entry var dictionaryLinkKind: LampDictionarySource.Kind = .lexicon
     @Entry var insidePinnedArticle = false
 }

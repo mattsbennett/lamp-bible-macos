@@ -1,3 +1,5 @@
+import SwiftUI
+import LampModuleKit
 import Foundation
 import LampBibleMacSupport
 import LampCore
@@ -9,6 +11,106 @@ struct StudyPinnedItemTests {
     private let first = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "a", title: "Bethany")
     private let second = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "b", title: "Lazarus")
     private let location = ReaderLocation(translationID: "bible", bookNumber: 43, chapterNumber: 11)
+
+    @Test func pinOffsetsSurviveBackAndRecreatingTheTab() throws {
+        let temporary = TemporaryDefaults("lamp.pin.scroll.")
+        defer { temporary.remove() }
+        func fresh() -> StudyPaneState {
+            StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        }
+        let tab = UUID()
+        let pane = fresh()
+        pane.scrollMemory.track(tab: tab)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        scroll.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 1000))
+        let a = try #require(first.dictionaryPlace).scrollPassage
+        let b = try #require(second.dictionaryPlace).scrollPassage
+        pane.pinBesideReader(first)
+        pane.scrollMemory.register(scroll, passage: a)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 125))
+        pane.apply(.follow(second))
+        pane.scrollMemory.register(scroll, passage: b)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 350))
+        pane.scrollMemory.saveCurrent()
+
+        var sidebar = ReaderTabSidebar()
+        sidebar.setStudyPane(pane.study, isOpen: true)
+        let restored = fresh()
+        restored.adopt(sidebar, defaultTool: "notes")
+        let memory = restored.scrollMemory
+        #expect(!memory.prepare(tab: UUID()))
+        #expect(memory.prepare(tab: tab))
+        scroll.contentView.scroll(to: .zero)
+        memory.register(scroll, passage: b)
+        memory.restoreIfReady()
+        #expect(scroll.contentView.bounds.minY == 350)
+        restored.apply(.back)
+        memory.register(scroll, passage: a)
+        memory.restoreIfReady()
+        #expect(scroll.contentView.bounds.minY == 125)
+        memory.forget(tab: tab)
+        #expect(!memory.prepare(tab: tab))
+    }
+
+    @Test func entryColorsFollowTheTarget() {
+        let entry = LampDictionaryLink(key: "Bethany")
+        #expect(entry.entryColor(in: .dictionary) == .lampLink)
+        #expect(entry.entryColor(in: .lexicon) == .lampOriginalLanguage)
+        #expect(LampDictionaryLink(key: "G26").entryColor(in: .dictionary) == .lampOriginalLanguage)
+    }
+
+    @Test func concurrentRequestsShareOneIndexRead() async throws {
+        let index = DictionaryCatalog.MergedIndex()
+        let gate = AsyncStream<Void>.makeStream()
+        var reads = 0
+        let load: @MainActor @Sendable () async -> LampDictionaryIndex = {
+            reads += 1
+            for await _ in gate.stream {}
+            return LampDictionaryIndex([])
+        }
+        let firstRead = await index.read { await load() }
+        let secondRead = await index.read { await load() }
+        gate.continuation.finish()
+        _ = try await firstRead.value
+        _ = try await secondRead.value
+        #expect(reads == 1)
+    }
+
+    @Test func catalogFailureLeavesThePinUnloaded() {
+        let revision = DictionaryBrowseKey(moduleID: first.id.moduleID, revision: nil)
+        let request = StudyPinnedItemView.Request(id: first.id, inventory: .init(revisions: [], hidden: []))
+        let changed = StudyPinnedItemView.Request(id: first.id, inventory: .init(revisions: [revision], hidden: []))
+        let failure = StudyPinnedItemView.Load.missing(request, catalog: nil)
+        #expect(failure == .unavailable(request))
+        #expect(changed != request)
+        let empty = DictionaryCatalog([], hidden: [])
+        #expect(StudyPinnedItemView.Load.missing(changed, catalog: empty) == .loaded(changed))
+    }
+
+    @Test func adoptingChatWithAIOffRevealsThePin() {
+        let temporary = TemporaryDefaults("lamp.pin.chat.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        pane.pinBesideReader(first)
+        pane.column = .chat
+        var sidebar = ReaderTabSidebar()
+        sidebar.setStudyPane(pane.study, isOpen: true)
+        pane.adopt(sidebar, defaultTool: "verse", aiEnabled: false)
+        #expect(pane.column == .study)
+        #expect(pane.study.showing == .pinned(first))
+    }
+
+    @Test func unchangedPaneKeepsThePendingLink() {
+        let temporary = TemporaryDefaults("lamp.pin.link.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        pane.pinBesideReader(first)
+        let link = pane.beginLink()
+        pane.apply(.showPinned)
+        #expect(pane.isLinkWanted(link))
+        pane.apply(.follow(second))
+        #expect(!pane.isLinkWanted(link))
+    }
 
     @Test func twoTabsKeepTheirPinsAcrossSwitchAndRelaunch() throws {
         let temporary = TemporaryDefaults("lamp.pin.tabs.")

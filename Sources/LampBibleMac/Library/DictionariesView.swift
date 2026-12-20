@@ -54,19 +54,21 @@ struct DictionaryCatalog: Sendable {
     // Pins and the shelf share the bounded index for this inventory. Following
     // a link needs one headword, not another scan of every dictionary file.
     private let merged = MergedIndex()
-    private actor MergedIndex {
-        var index: LampDictionaryIndex?
+    actor MergedIndex {
+        private var cached: LampDictionaryIndex?
+        private var loading: Task<LampDictionaryIndex, Error>?
 
-        func read(_ sources: [LampDictionarySource], pages: DictionaryPages) async throws -> LampDictionaryIndex {
-            if let index { return index }
-            let result = try await LampDictionaryIndex.load(sources, entries: { source, cursor in
-                try await pages.entries(source, cursor)
-            }, page: { source, cursor in
-                try await pages.articles(source, cursor)
-            })
-            try Task.checkCancellation()
-            if result.unreadable.isEmpty { index = result }
-            return result
+        func read(_ load: @escaping @Sendable () async throws -> LampDictionaryIndex) -> Task<LampDictionaryIndex, Error> {
+            if let cached { return Task { cached } }
+            if let loading { return loading }
+            let task = Task {
+                defer { loading = nil }
+                let result = try await load()
+                if result.unreadable.isEmpty { cached = result }
+                return result
+            }
+            loading = task
+            return task
         }
     }
 
@@ -88,8 +90,17 @@ struct DictionaryCatalog: Sendable {
             return .lexicon(list)
         }
         let sources = shelf.dictionaries.filter { scope == .allDictionaries || scope == .source($0.id) }
-        let index = scope == .allDictionaries ? merged : MergedIndex()
-        return .dictionaries(try await index.read(sources, pages: pages))
+        let load: @Sendable () async throws -> LampDictionaryIndex = {
+            try await LampDictionaryIndex.load(sources, entries: { source, cursor in
+                try await pages.entries(source, cursor)
+            }, page: { source, cursor in
+                try await pages.articles(source, cursor)
+            })
+        }
+        if scope != .allDictionaries { return .dictionaries(try await load()) }
+        let result = try await merged.read(load).value
+        try Task.checkCancellation()
+        return .dictionaries(result)
     }
 }
 
@@ -707,6 +718,7 @@ private struct DictionaryBody: View {
                     }
                     Divider()
                     DictionaryArticleView(page: page)
+                        .environment(\.dictionaryLinkKind, lexicon ? .lexicon : .dictionary)
                 }
                 .textSelection(.enabled)
             } else if missing {
