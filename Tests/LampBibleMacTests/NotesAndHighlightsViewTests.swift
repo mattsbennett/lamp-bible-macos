@@ -1,0 +1,194 @@
+import Foundation
+import LampBibleMacSupport
+import LampCore
+import LampModuleKit
+import SwiftUI
+import Testing
+@testable import LampBibleMac
+
+@MainActor
+struct NotesAndHighlightsViewTests {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var library: LampLibrary { LampLibrary(rootURL: root.appendingPathComponent("Library")) }
+    private let john = 43_001_001
+
+    @Test func aNoteOpensItsModuleAndUncoversNotesInThisTab() async throws {
+        let defaults = TemporaryDefaults("lamp.notes-and-highlights.")
+        defer {
+            defaults.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = self.library
+        _ = try await library.install(from: ModuleMediaFixture.translation(id: "T", in: root))
+        _ = try await library.createEditableModule(kind: .notes, name: "Study", id: "study")
+        try await library.setPersonalVerseNote(reference: john, moduleID: "study", content: "Opening")
+        let model = LibraryModel(library: library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let reader = ReaderWorkspace()
+        reader.startBlank(model: model)
+        let pane = StudyPaneState(defaults: defaults.defaults)
+        pane.column = .chat
+        var selection = LibrarySection.notesAndHighlights
+        let page = try await library.notesAndHighlights()
+        let note = try #require(page.items.first)
+        note.open(in: reader, pane: pane, model: model) { selection = $0 }
+        #expect(selection == .reader)
+        #expect(reader.currentLocation == ReaderLocation(
+            translationID: "T", bookNumber: 43, chapterNumber: 1, verseReference: john))
+        #expect(pane.column == .study && pane.tool == "notes")
+        #expect(pane.noteTarget?.id == "study")
+    }
+
+    @Test func aHighlightOpensItsTranslationWithoutChangingTheTool() async throws {
+        let defaults = TemporaryDefaults("lamp.notes-and-highlights.")
+        defer {
+            defaults.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = self.library
+        _ = try await library.install(from: ModuleMediaFixture.translation(id: "T", in: root))
+        try await library.saveVerseHighlight(translationID: "T", reference: john, startOffset: 7, endOffset: 16)
+        let model = LibraryModel(library: library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let reader = ReaderWorkspace()
+        reader.openReference(1_001_001, translationID: "A")
+        let pane = StudyPaneState(defaults: defaults.defaults)
+        pane.tool = "verse"
+        var selection = LibrarySection.notesAndHighlights
+        let page = try await library.notesAndHighlights()
+        let mark = try #require(page.items.first)
+        #expect(mark.excerpt == "beginning")
+        mark.open(in: reader, pane: pane, model: model) { selection = $0 }
+        #expect(selection == .reader)
+        #expect(reader.currentLocation == ReaderLocation(
+            translationID: "T", bookNumber: 43, chapterNumber: 1, verseReference: john))
+        #expect(pane.column == nil && pane.tool == "verse")
+    }
+
+    private func fiveNotes() async throws -> LampLibrary {
+        let library = self.library
+        for offset in 0..<5 {
+            try await library.setPersonalVerseNote(reference: john + offset, content: "Line \(offset)")
+        }
+        return library
+    }
+
+    @Test func reachingTheEndAppendsOnePageAtATime() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await fiveNotes()
+        let list = NotesAndHighlightsList(limit: 2)
+        #expect(list.query.order == .canonical && list.query.kind == nil)
+        await list.load(from: library)
+        #expect(list.items?.map(\.reference) == [john, john + 1])
+        let first = try #require(list.next)
+        let request = list.request
+        list.reachedEnd(at: first)
+        list.reachedEnd(at: first)
+        #expect(list.request == request + 1)
+        #expect(list.items?.count == 2)
+        await list.load(from: library)
+        #expect(list.items?.map(\.reference) == [john, john + 1, john + 2, john + 3])
+        list.reachedEnd(at: try #require(list.next))
+        await list.load(from: library)
+        #expect(list.items?.map(\.reference) == Array(john...john + 4))
+        #expect(list.next == nil)
+    }
+
+    @Test func filtersOrderAndSearchRestartAtTheFirstPage() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await fiveNotes()
+        let list = NotesAndHighlightsList(limit: 2)
+        await list.load(from: library)
+        list.reachedEnd(at: try #require(list.next))
+        await list.load(from: library)
+        list.query.kind = .note
+        #expect(list.items == nil && list.next == nil)
+        await list.load(from: library)
+        #expect(list.items?.map(\.reference) == [john, john + 1])
+        list.reachedEnd(at: try #require(list.next))
+        list.query.order = .dateChanged
+        #expect(list.items == nil && list.next == nil)
+        await list.load(from: library)
+        list.query.text = "Line 4"
+        #expect(list.items == nil)
+        await list.load(from: library)
+        #expect(list.items?.map(\.reference) == [john + 4])
+        list.query.text = "no match"
+        await list.load(from: library)
+        #expect(list.items?.isEmpty == true && list.failure == nil)
+    }
+
+    @Test func refreshRebuildsTheLoadedPagesFromFreshCursors() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await fiveNotes()
+        let list = NotesAndHighlightsList(limit: 2)
+        await list.load(from: library)
+        list.reachedEnd(at: try #require(list.next))
+        await list.load(from: library)
+        try await library.setPersonalVerseNote(reference: 1_001_001, content: "Earlier")
+        list.reload()
+        #expect(list.items?.count == 4 && list.next == nil)
+        await list.load(from: library)
+        #expect(list.items?.map(\.reference) == [1_001_001, john, john + 1, john + 2])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_NOTES_CAPTURE"] != nil))
+    func notesAndHighlightsDrawOffScreen() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["LAMP_NOTES_CAPTURE"])
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = self.library
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        func install(_ id: String, _ json: String) async throws {
+            let url = root.appendingPathComponent("\(id).lamp")
+            _ = try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "\(id).json", destinationURL: url)
+            _ = try await library.install(from: url)
+        }
+        try await install("T", #"""
+        {"meta":{"schemaVersion":"1.0","id":"T","type":"translation","name":"Text","abbreviation":"T","language":"en","versification":"eng"},
+         "books":[{"id":"John","name":"John","number":43,"testament":"NT","chapters":[{"chapter":1,"verses":[
+           {"v":1,"content":{"text":"In the beginning was the Word, and the Word was with God."}},
+           {"v":2,"content":{"text":"The same was in the beginning with God."}},
+           {"v":3,"content":{"text":"All things were made by him."}},
+           {"v":4,"content":{"text":"In him was life; and the life was the light of men."}},
+           {"v":5,"content":{"text":"And the light shineth in darkness."}}]}]}]}
+        """#)
+        let colors = [LampHighlightPalette.yellow, LampHighlightPalette.green, LampHighlightPalette.blue, LampHighlightPalette.pink]
+        let marks = zip([0, 2, 3, 4], colors).map { offset, entry -> String in
+            let length = [16, 0, 27, 15, 33][offset]
+            return #"{"ref":\#(john + offset),"highlights":[{"sc":0,"ec":\#(length),"style":0,"color":"\#(entry.hex)"}]}"#
+        }
+        try await install("Themes", #"""
+        {"meta":{"schemaVersion":"1.0","id":"Themes","type":"highlights","name":"Themes in John","translationId":"T","lastModified":1767272400},
+        "verses":[\#(marks.joined(separator: ","))]}
+        """#)
+        for (offset, text) in [
+            (0, "John opens with the same words as Genesis. What does he want us to hear in that echo?"),
+            (1, "Read these lines together. The Word is already present before anything is made."),
+            (4, "Trace the image of light through the rest of the chapter."),
+            (5, "John introduces a witness.")
+        ] {
+            let ref = john + offset
+            try await library.saveVerseNote(.init(
+                id: LampLibrary.noteID(moduleID: LampPersonalModule.notes.id, reference: ref),
+                reference: ref, content: text, verseReferences: offset == 1 ? [john + 2] : [],
+                lastModified: Date(timeIntervalSince1970: 1_767_186_000)
+            ), preserveLastModified: true)
+        }
+        let list = NotesAndHighlightsList(limit: 4)
+        await list.load(from: library)
+        list.reachedEnd(at: try #require(list.next))
+        await list.load(from: library)
+        try #require(list.next == nil)
+        let items = try #require(list.items)
+        try #require(items.count == 8 && items.allSatisfy { !$0.excerpt.isEmpty })
+        #expect(items.compactMap(\.color) == colors.map(\.hex))
+        for dark in [false, true] {
+            try await EditableModuleListsTests().capture(
+                NotesAndHighlightsContent(list: list, open: { _ in }),
+                size: CGSize(width: 760, height: 740), dark: dark,
+                to: output.appendingPathComponent(dark ? "notes-dark.png" : "notes.png"))
+        }
+    }
+}

@@ -172,6 +172,7 @@ final class LibraryModel: ObservableObject {
     /// read with the modules: a Spanish translation's Génesis rather than
     /// the app's Genesis.
     @Published private(set) var translationBookNames: [String: [Int: String]] = [:]
+    let notesAndHighlightsChanged = PassthroughSubject<Void, Never>()
     /// The reader's own highlight sets, for the search filters: a custom
     /// set's module ID is a UUID, which is no use in a menu.
     @Published private(set) var highlightSets: [LampHighlightSet] = []
@@ -1623,6 +1624,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func recordNote(_ note: LampVerseNote?, reference: Int, moduleID: String) {
+        notesAndHighlightsChanged.send()
         if moduleID != LampPersonalModule.notes.id {
             var notes = editableNotesByReference[reference] ?? []
             notes.removeAll { LampExactID($0.moduleID) == LampExactID(moduleID) }
@@ -1663,6 +1665,7 @@ final class LibraryModel: ObservableObject {
             for id in Set((highlightsByReference[reference] ?? []).map { LampExactID($0.setID) }) {
                 try await library.deleteVerseHighlights(setID: id.string, reference: reference)
             }
+            notesAndHighlightsChanged.send()
             guard selectedTranslationID == translationID else { return }
             highlightsByReference.removeValue(forKey: reference)
             return
@@ -1703,6 +1706,7 @@ final class LibraryModel: ObservableObject {
             color: color,
             setID: setID
         )
+        notesAndHighlightsChanged.send()
         // A highlight records the translation by its first id; the one read
         // may be named by its new one.
         guard let selected = selectedTranslationID,
@@ -1727,6 +1731,7 @@ final class LibraryModel: ObservableObject {
         let original = LampTranslationID.original(selectedTranslationID ?? "")
         guard !LampExactID.same(id, "personal-highlights:\(original)") else { return }
         try await library.deleteHighlightSet(id: id)
+        notesAndHighlightsChanged.send()
         for (reference, highlights) in highlightsByReference {
             let kept = highlights.filter { !LampExactID.same($0.setID, id) }
             if kept.isEmpty {
@@ -1755,6 +1760,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func reloadHighlights(_ reference: Int, translationID: String) async throws {
+        notesAndHighlightsChanged.send()
         let marks = try await library.verseHighlights(translationID: translationID, reference: reference)
         func isOurs(_ id: String) -> Bool { LampTranslationID.sameTranslation(id, translationID) }
         let shown = highlightsByReference[reference] ?? []
@@ -2905,6 +2911,7 @@ final class LibraryModel: ObservableObject {
             errorMessage = error.localizedDescription
             markInitialContentLoaded()
         }
+        notesAndHighlightsChanged.send()
         if !hasReadLibrary { hasReadLibrary = true }
         if isRefreshing { isRefreshing = false }
         // What nothing on screen is waiting for: the writings, the quizzes,

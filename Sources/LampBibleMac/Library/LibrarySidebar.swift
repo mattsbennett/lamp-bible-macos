@@ -11,6 +11,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
     case plans = "Reading Plans"
     case devotionals = "Writing"
     case presentations = "Presentations"
+    case notesAndHighlights = "Notes & Highlights"
     case quizzes = "Quizzes"
     case search = "Search"
     case modules = "Modules"
@@ -27,6 +28,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
         case .quizzes: .quizzes
         case .devotionals: .writing
         case .presentations: .decks
+        case .notesAndHighlights: .notesAndHighlights
         case .modules: .modules
         }
     }

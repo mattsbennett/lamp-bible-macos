@@ -1853,6 +1853,10 @@ struct LibraryRootView: View {
                 openCommentary: { go(to: .commentary(.link($0))) }
             )
             .environment(\.bookLinkActions, articleLinks)
+        case .section(.notesAndHighlights):
+            NotesAndHighlightsView(model: model) { item in
+                item.open(in: workspace, pane: studyPane, model: model, select: select)
+            }
         case .section(.bibles):
             BiblesView(shelf: LampBibleShelf(model.translations)) { id, placement in
                 placement.open(id, from: workspace, addTab: addBlankReaderTab, select: select)
