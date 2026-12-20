@@ -25,13 +25,7 @@ struct TranslationReaderView: View, Equatable {
     /// The layout side by side was chosen from, which leaving it returns to.
     @AppStorage("reader.layoutModeBeforeSideBySide") private var layoutModeBeforeSideBySide =
         ReaderLayoutMode.continuousParagraphs
-    /// The translations read beside the selected one, side by side, in column
-    /// order, comma-separated. Empty, or only translations no longer there,
-    /// means the first other one installed.
-    @AppStorage("reader.companionTranslationIDs") private var companionTranslationIDList = ""
-    /// The one companion chosen before several could be, read while the list
-    /// above is empty.
-    @AppStorage("reader.companionTranslationID") private var singleCompanionTranslationID = ""
+    private var companionChoices = ReaderCompanions()
     @State private var companionText = ReaderCompanionText()
     @AppStorage("reader.readAloud.followAlong") private var followReadAloud = true
     /// The commentary pane's commentary, which says whether the pane shows
@@ -918,25 +912,12 @@ struct TranslationReaderView: View, Equatable {
         model.translations.first { $0.id == id }?.name ?? "translation"
     }
 
-    /// The companions chosen, in column order.
-    ///
-    /// Resolved against what is installed, which for a list is more than
-    /// renaming each entry: resolution is many-to-one, so a list holding
-    /// both an old and a new spelling of one translation would name it
-    /// twice and the reader would draw the same text in two columns. Core's
-    /// list form keeps each translation once, at its first position, and
-    /// drops what is not installed at all.
     private var chosenCompanionIDs: [String] {
-        let stored = companionTranslationIDList.split(separator: ",").map(String.init)
-        let ids = stored.isEmpty
-            ? [singleCompanionTranslationID].filter { !$0.isEmpty }
-            : stored
-        return LampTranslationID.held(ids, among: model.installedTranslationIDs)
+        companionChoices.chosenIDs(in: model)
     }
 
     private func chooseCompanions(_ ids: [String]) {
-        companionTranslationIDList = ids.joined(separator: ",")
-        singleCompanionTranslationID = ""
+        companionChoices.choose(ids)
     }
 
     /// The reader's layout, remembering the one side by side is chosen from.
@@ -982,17 +963,8 @@ struct TranslationReaderView: View, Equatable {
         chooseCompanions(ids)
     }
 
-    /// The translations read beside `mainID`, in column order: those chosen
-    /// that are installed, and never `mainID` itself, or else the first other
-    /// one installed.
     private func companionTranslations(beside mainID: String?) -> [LampInstalledModule] {
-        let others = model.translations.filter { $0.id != mainID }
-        var chosen: [LampInstalledModule] = []
-        for id in chosenCompanionIDs where !chosen.contains(where: { $0.id == id }) {
-            if let translation = others.first(where: { $0.id == id }) { chosen.append(translation) }
-        }
-        if chosen.isEmpty, let first = others.first { chosen = [first] }
-        return Array(chosen.prefix(ReaderParallel.maximumCompanions))
+        companionChoices.translations(beside: mainID, in: model)
     }
 
     private func parallelColumnCount(for chapters: [LampChapter]) -> Int {
@@ -1278,17 +1250,7 @@ struct TranslationReaderView: View, Equatable {
         )
     }
 
-    /// Reads `id`, at the same place. A translation already in a companion
-    /// column trades places with the one it replaces, so no column is lost or
-    /// read twice: left to itself, the column would fall back to whichever
-    /// other translation is installed first.
     private func makeMain(_ id: String, reading chapter: LampChapter) {
-        guard id != chapter.translationID else { return }
-        var ids = companionTranslations(beside: chapter.translationID).map(\.id)
-        if let slot = ids.firstIndex(of: id) {
-            ids[slot] = chapter.translationID
-            chooseCompanions(ids)
-        }
         workspace.switchTranslation(to: id, reading: chapter)
     }
 

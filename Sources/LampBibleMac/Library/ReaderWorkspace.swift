@@ -8,6 +8,40 @@ import SwiftUI
 import LampCore
 import LampModuleKit
 
+/// The column choices shared by the reader and the Bibles shelf.
+@MainActor
+struct ReaderCompanions: DynamicProperty {
+    @AppStorage private var list: String
+    @AppStorage private var single: String
+
+    init(store: UserDefaults? = nil) {
+        _list = AppStorage(wrappedValue: "", "reader.companionTranslationIDs", store: store)
+        _single = AppStorage(wrappedValue: "", "reader.companionTranslationID", store: store)
+    }
+
+    /// A single choice applies while the list is empty. Resolve renamed
+    /// translations together so two spellings never occupy two columns.
+    func chosenIDs(in model: LibraryModel) -> [String] {
+        let ids = list.split(separator: ",").map(String.init)
+        return LampTranslationID.held(ids.isEmpty && !single.isEmpty ? [single] : ids,
+                                       among: model.installedTranslationIDs)
+    }
+
+    func choose(_ ids: [String]) {
+        list = ids.joined(separator: ",")
+        single = ""
+    }
+
+    func translations(beside mainID: String?, in model: LibraryModel) -> [LampInstalledModule] {
+        let others = model.translations.filter { !LampExactID.same($0.id, mainID) }
+        let chosen = chosenIDs(in: model).compactMap { id in
+            others.first { LampExactID.same($0.id, id) }
+        }
+        if chosen.isEmpty { return Array(others.prefix(1)) }
+        return Array(chosen.prefix(ReaderParallel.maximumCompanions))
+    }
+}
+
 /// Where one reader window is in scripture, and what it has read for that
 /// place.
 ///
@@ -272,6 +306,15 @@ final class ReaderWorkspace: ObservableObject {
     func switchTranslation(to id: String, reading page: LampChapter? = nil, in tab: ReaderWorkspace? = nil) {
         let destination = tab ?? self
         guard !LampExactID.same(destination.selectedTranslationID, id) else { return }
+        // Companion settings are shared across tabs, so only trade columns in place.
+        if destination === self, let model, let main = page?.translationID ?? selectedTranslationID {
+            let companions = model.readerCompanions
+            var ids = companions.translations(beside: main, in: model).map(\.id)
+            if let slot = ids.firstIndex(where: { LampExactID.same($0, id) }) {
+                ids[slot] = main
+                companions.choose(ids)
+            }
+        }
         // While a chapter loads the page can still show the chapter just left.
         let current = page ?? chapter.flatMap {
             $0.book.id == selectedBookNumber && $0.number == selectedChapterNumber ? $0 : nil
@@ -279,9 +322,10 @@ final class ReaderWorkspace: ObservableObject {
         if let reference = selectedVerseReference ?? current?.verses.first?.id {
             destination.openReference(reference, translationID: id, switchingTranslation: true)
         } else {
-            // A blank tab has no book, so the translation opens at its first.
-            destination.open(translationID: id, book: current?.book.id ?? selectedBookNumber,
-                             chapter: current?.number ?? selectedChapterNumber, verse: nil, replacingMissingBook: true)
+            let book = isBlank ? model?.selectedBookNumber : selectedBookNumber
+            let number = isBlank ? model?.selectedChapterNumber ?? 1 : selectedChapterNumber
+            destination.open(translationID: id, book: current?.book.id ?? book,
+                             chapter: current?.number ?? number, verse: nil, replacingMissingBook: true)
         }
     }
 

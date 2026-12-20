@@ -78,9 +78,11 @@ private struct BibleRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.name)
                     .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
-                Text(row.coverageLine)
-                    .font(.system(size: LampMetrics.listDetailSize))
-                    .foregroundStyle(Color.lampSecondaryText)
+                if let coverage = row.coverageLine {
+                    Text(coverage)
+                        .font(.system(size: LampMetrics.listDetailSize))
+                        .foregroundStyle(Color.lampSecondaryText)
+                }
             }
             Spacer(minLength: 0)
             if row.tagsStrongs { StrongsBadge() }

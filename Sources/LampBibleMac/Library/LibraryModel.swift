@@ -266,6 +266,8 @@ final class LibraryModel: ObservableObject {
     // the app's sync schedule has no pass to coordinate with.
     weak var installController: LibrarySyncController?
     private let defaults: UserDefaults
+    var readerCompanions: ReaderCompanions { ReaderCompanions(store: defaults) }
+
     /// Where the reader's place is kept: apart from the standard defaults,
     /// since a write there wakes every view that reads a setting, and the
     /// place changes with every chapter turned and every tab chosen.
