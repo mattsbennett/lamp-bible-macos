@@ -89,6 +89,10 @@ final class AgentRemoteHost: ObservableObject {
     /// A chat's choices saved by a window's menus, for the phones following
     /// it, which show what it runs with.
     private var choicesObserver: AnyCancellable?
+    private var deletionObserver: AnyCancellable?
+    private var renameObserver: AnyCancellable?
+    private var readerTitles: [UUID: String] = [:]
+    private var loadingTitles: Task<Void, Never>?
     private var pull: (@MainActor () async -> Void)?
 
     private var isAllowed: Bool {
@@ -108,6 +112,19 @@ final class AgentRemoteHost: ObservableObject {
             .sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.followSettings() }
             }
+        renameObserver = OpenReaderChats.renamed.sink { [weak self] id, title in
+            guard let self, self.listener != nil else { return }
+            self.readerTitles[id] = title
+        }
+        deletionObserver = OpenReaderChats.deleted.sink { [weak self] id in
+            guard let self else { return }
+            self.readerTitles[id] = nil
+            for peer in Array(self.peers.values) where peer.open?.chat == .reader(id) {
+                peer.open = nil
+                self.send(.failed(LampAgentRemoteFailure.notFound, "This chat was deleted on the Mac.",
+                                  chatID: id.uuidString), to: peer)
+            }
+        }
         choicesObserver = NotificationCenter.default.publisher(for: AgentChatChoicesStore.saved)
             .compactMap { $0.object as? String }
             .receive(on: DispatchQueue.main)
@@ -215,6 +232,16 @@ final class AgentRemoteHost: ObservableObject {
         // Waits whose records a failed delete or a quit left behind.
         AgentTurnPush.clearPending()
         refreshDevices()
+        // Snapshots are synchronous. Read the titles off the main actor,
+        // keeping any rename made while the directory was being read.
+        if let root = libraryRootURL {
+            loadingTitles?.cancel()
+            loadingTitles = Task { [weak self] in
+                let titles = await Task.detached { ReaderChatWorkspaceStore.titles(libraryRootURL: root) }.value
+                guard !Task.isCancelled else { return }
+                self?.readerTitles.merge(titles) { current, _ in current }
+            }
+        }
         listen(onLampsPort: true)
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] _ in
@@ -270,6 +297,8 @@ final class AgentRemoteHost: ObservableObject {
     private func stop() {
         // Before anything else: a listener that could not be made leaves the
         // monitor running with nothing else to stop.
+        loadingTitles?.cancel()
+        readerTitles.removeAll()
         pathMonitor?.cancel()
         pathMonitor = nil
         tailnetAddresses = []
@@ -544,7 +573,7 @@ final class AgentRemoteHost: ObservableObject {
 
     private var libraryRootURL: URL? { libraryModel?.library.rootURL }
 
-    private static let providers = AIProviderCLI.allCases.map { LampAgentRemoteHosting.Provider(id: $0.rawValue, name: $0.name) }
+    nonisolated private static let providers = AIProviderCLI.allCases.map { LampAgentRemoteHosting.Provider(id: $0.rawValue, name: $0.name) }
 
     private static func hostingProvider(_ provider: AIProviderCLI) -> LampAgentRemoteHosting.Provider {
         .init(id: provider.rawValue, name: provider.name)
@@ -595,6 +624,7 @@ final class AgentRemoteHost: ObservableObject {
 
     private func summary(of chat: LampAgentRemoteHosting.Chat) -> LampAgentRemoteChatSummary? {
         guard let root = libraryRootURL else { return nil }
+        if case .reader(let id) = chat, OpenReaderChats.deleting.contains(id) { return nil }
         let workspace = workspace(of: chat, root: root)
         let continuing = Self.hostingProvider(continuingProvider(for: chat, in: workspace))
         let isRunning = KeptAgentChats.isRunning(in: workspace)
@@ -610,7 +640,11 @@ final class AgentRemoteHost: ObservableObject {
                 )
             }
         }
-        return summary.map { Self.withChoices($0, in: workspace) }
+        guard var summary else { return nil }
+        if case .reader(let id) = chat, let title = readerTitles[id] {
+            summary.title = title
+        }
+        return Self.withChoices(summary, in: workspace)
     }
 
     /// A summary with the model and effort its chat runs with, as the menus
@@ -726,6 +760,16 @@ final class AgentRemoteHost: ObservableObject {
         ), in: workspace)
     }
 
+    /// Both the Library and a paired device use this list. All workspace
+    /// reads, including model choices, run on the calling worker.
+    nonisolated static func readerSummaries(
+        root: URL, appProviderID: String
+    ) -> [(workspace: URL, summary: LampAgentRemoteChatSummary)] {
+        LampAgentRemoteHosting.readSummaries(
+            libraryRootURL: root, providers: providers, appProviderID: appProviderID
+        ).map { (workspace: $0.workspace, summary: withChoices($0.summary, in: $0.workspace)) }
+    }
+
     /// Every reader chat and writing chat, newest first, read off the main
     /// thread, with whether a reply is running in each added from the live
     /// models here.
@@ -738,11 +782,11 @@ final class AgentRemoteHost: ObservableObject {
         let writingProvider = Self.writingAppProviderID
         let writings = (libraryModel?.devotionals ?? []).map(Self.listed)
         let read = await Task.detached(priority: .userInitiated) {
-            (LampAgentRemoteHosting.readSummaries(libraryRootURL: root, providers: providers, appProviderID: readerProvider)
-                + LampAgentRemoteHosting.readWritingSummaries(
-                    libraryRootURL: root, writings: writings, providers: providers, appProviderID: writingProvider
-                ))
-            .map { (workspace: $0.workspace, summary: Self.withChoices($0.summary, in: $0.workspace)) }
+            let readers = Self.readerSummaries(root: root, appProviderID: readerProvider)
+            let writingChats = LampAgentRemoteHosting.readWritingSummaries(
+                libraryRootURL: root, writings: writings, providers: providers, appProviderID: writingProvider
+            ).map { (workspace: $0.workspace, summary: Self.withChoices($0.summary, in: $0.workspace)) }
+            return readers + writingChats
         }.value
         guard isConnected(peer) else { return }
         let summaries = read.map { item -> LampAgentRemoteChatSummary in
@@ -1056,6 +1100,7 @@ final class AgentRemoteHost: ObservableObject {
         guard mayAct(peer) else { return }
         guard let change = message.choices, let chatID = message.chatID,
               let chat = LampAgentRemoteHosting.Chat(id: chatID), let root = libraryRootURL,
+              !OpenReaderChats.isDeleting(chatID),
               summary(of: chat) != nil || peer.open?.chat == chat
         else {
             send(.failed(LampAgentRemoteFailure.notFound, "That chat isn't on this Mac.", requestID: message.requestID, chatID: message.chatID), to: peer)
@@ -1286,6 +1331,7 @@ final class AgentRemoteHost: ObservableObject {
         defer { KeptAgentChats.endTurn(in: open.workspace) }
         let conversation = open.model.conversationID
         let prompt: String
+        var passage: LampAgentRemoteReading?
         switch open.chat {
         case .reader:
             let skills: [String]
@@ -1302,7 +1348,7 @@ final class AgentRemoteHost: ObservableObject {
                 send(.failed(LampAgentRemoteFailure.needsSetup, error.localizedDescription, requestID: requestID, chatID: open.id), to: peer)
                 return
             }
-            prompt = await contextualPrompt(text, reading: reading, skills: skills)
+            (prompt, passage) = await contextualPrompt(text, reading: reading, skills: skills)
         case .writing(let id):
             guard let written = await writingPrompt(
                 text, selection: selection, writingID: id, revision: writingRevision, digest: writingDigest,
@@ -1344,7 +1390,7 @@ final class AgentRemoteHost: ObservableObject {
         // phone, which follows the reply as it arrives. Never with full
         // access, which is granted at the Mac for the Mac's own turns.
         let taken = await open.model.send(
-            text, contextualPrompt: prompt, messageID: turn, inConversation: conversation,
+            text, contextualPrompt: prompt, reading: passage, messageID: turn, inConversation: conversation,
             notifiesWhenDone: false, origin: .device
         )
         waits.end()
@@ -1393,6 +1439,10 @@ final class AgentRemoteHost: ObservableObject {
     /// features off, a Claude Terminal running in the writing
     /// (`decisions/0042`), or a reply already arriving.
     private func admitsTurn(in workspace: URL, running: Bool, chatID: String, requestID: UUID?, peer: Peer) -> Bool {
+        if OpenReaderChats.isDeleting(chatID) {
+            send(.failed(LampAgentRemoteFailure.busy, "This chat is moving to the Trash.", requestID: requestID, chatID: chatID), to: peer)
+            return false
+        }
         guard let refusal = LampAgentRemoteTurnAdmission.refusal(
             aiOn: AIFeatures.isEnabledNow,
             terminalOpen: AgentTerminalHolds.shared.isHeld(in: workspace),
@@ -1582,7 +1632,7 @@ final class AgentRemoteHost: ObservableObject {
     /// The question with the passage it was asked over, by ids the phone
     /// sent: the notes and highlights are this Mac's own, read under its own
     /// policy. A question with no passage goes as it is.
-    private func contextualPrompt(_ text: String, reading: LampAgentRemoteReading?, skills: [String]) async -> String {
+    private func contextualPrompt(_ text: String, reading: LampAgentRemoteReading?, skills: [String]) async -> (String, LampAgentRemoteReading?) {
         // With no passage, still the instructions as the chat's folder now
         // stands: a resumed chat holds the ones it started with, which may
         // name a skill Settings has since taken out.
@@ -1595,11 +1645,11 @@ final class AgentRemoteHost: ObservableObject {
         guard let libraryModel, let reference = reading?.verse ?? reading?.chapter,
               let translation = libraryModel.translations.first(where: { $0.id == reading?.translationID })
                 ?? libraryModel.translations.first
-        else { return bare }
+        else { return (bare, nil) }
         let book = reference / 1_000_000, chapterNumber = reference / 1_000 % 1_000
         guard let chapter = try? await libraryModel.library.chapter(
             moduleID: translation.id, bookNumber: book, chapterNumber: chapterNumber
-        ) else { return bare }
+        ) else { return (bare, nil) }
         let capture = ReaderChatTurns.capture(
             book: chapter.book,
             chapter: chapterNumber,
@@ -1611,7 +1661,7 @@ final class AgentRemoteHost: ObservableObject {
             libraryModel: libraryModel
         )
         let notes = await ReaderChatTurns.notes(on: capture.noteReferences, libraryModel: libraryModel)
-        return capture.context(notes: notes).prompt(for: text, skills: skills)
+        return (capture.context(notes: notes).prompt(for: text, skills: skills), capture.reading)
     }
 
     // MARK: Sending and closing

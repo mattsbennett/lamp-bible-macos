@@ -3888,6 +3888,7 @@ final class NativeAgentChatModel: ObservableObject {
     func send(
         _ rawPrompt: String,
         contextualPrompt: String,
+        reading: LampAgentRemoteReading? = nil,
         messageID: UUID? = nil,
         inConversation expected: UUID? = nil,
         notifiesWhenDone: Bool = true,
@@ -4021,6 +4022,10 @@ final class NativeAgentChatModel: ObservableObject {
             AgentChatTranscript.Event.said, role: .user,
             text: prompt, at: userMessage.date, turn: userMessage.id
         )
+        if let reading, mode.isReadOnly,
+           let passage = ReaderChatWorkspaceStore.passageEvent(reading, turn: userMessage.id, at: userMessage.date) {
+            events.append(passage)
+        }
         // Said in the transcript, under the question and in the same first
         // save, so a turn sent to act without asking reads as one afterwards:
         // what Lamp asked for, marked even for a turn stopped before it
@@ -5688,7 +5693,8 @@ struct NativeAgentChatView: View {
     /// The message as the provider is to be sent it. Begun at Send, on the
     /// main actor, so what it reads of the app is read then; it may then
     /// wait, to read the library.
-    let preparePrompt: (String) async throws -> String
+    typealias PreparedPrompt = (text: String, reading: LampAgentRemoteReading?)
+    let preparePrompt: (String) async throws -> PreparedPrompt
     /// Reports whether a reply is in flight. A container that can take this
     /// view off screen needs to know: tearing it down stops the run.
     let onRunningChanged: (Bool) -> Void
@@ -5780,7 +5786,7 @@ struct NativeAgentChatView: View {
         workspace: URL,
         mode: AgentChatMode = .writing,
         canSend: Bool = true,
-        preparePrompt: @escaping (String) async throws -> String = { $0 },
+        preparePrompt: @escaping (String) async throws -> PreparedPrompt = { ($0, nil) },
         onRunningChanged: @escaping (Bool) -> Void = { _ in },
         forkFromTurn: ((UUID) -> Void)? = nil,
         startWritingFromTurn: ((UUID) -> Void)? = nil,
@@ -5882,7 +5888,7 @@ struct NativeAgentChatView: View {
             Task { [preparePrompt] in
                 let prompt: String
                 do {
-                    prompt = try await preparePrompt(reserved.text)
+                    prompt = try await preparePrompt(reserved.text).text
                 } catch {
                     model.missSteer(token)
                     submissionError = error.localizedDescription
@@ -5912,7 +5918,8 @@ struct NativeAgentChatView: View {
         // A message the person sends is their word to carry on, so whatever
         // was held back after a failure goes after it.
         if queued == nil { model.releaseQueue() }
-        guard !isPreparing, !AgentTerminalHolds.shared.isHeld(in: workspaceFolder) else {
+        guard !isPreparing, !OpenReaderChats.isDeleting(workspaceFolder.lastPathComponent),
+              !AgentTerminalHolds.shared.isHeld(in: workspaceFolder) else {
             if let queued { model.releaseQueued(queued) }
             return false
         }
@@ -5967,7 +5974,7 @@ struct NativeAgentChatView: View {
                 model.unsentPrompt = nil
                 isPreparing = false
                 let taken = await model.send(
-                    prompt, contextualPrompt: contextualPrompt,
+                    prompt, contextualPrompt: contextualPrompt.text, reading: contextualPrompt.reading,
                     messageID: queued, inConversation: conversation,
                     placeholder: placeholder
                 )

@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampModuleKit
 
 /// A snapshot captured at Send, so navigation cannot change an in-flight question.
 public struct ReaderChatContext: Equatable, Sendable {
@@ -266,17 +267,19 @@ public enum ReaderChatWorkspaceStore {
         /// chat, for a list to be read by rather than identifiers. Nil where
         /// nothing was said, or where only the agent has spoken.
         public let opening: String?
+        public let title: String?
         /// Whether the workspace holds a transcript at all, readable here or
         /// not. A transcript this build cannot read is still a conversation:
         /// it may be too old to keep, but it is not nothing.
         public let holdsTranscript: Bool
 
         public init(
-            id: UUID, lastSpoken: Date?, opening: String? = nil, holdsTranscript: Bool = false
+            id: UUID, lastSpoken: Date?, opening: String? = nil, title: String? = nil, holdsTranscript: Bool = false
         ) {
             self.id = id
             self.lastSpoken = lastSpoken
             self.opening = opening
+            self.title = title
             self.holdsTranscript = lastSpoken != nil || holdsTranscript
         }
     }
@@ -382,19 +385,73 @@ public enum ReaderChatWorkspaceStore {
         return newID
     }
 
+    /// A passage belongs to the turn that was sent from it, so a fork or
+    /// undo keeps the passage with the question.
+    public static func passageEvent(
+        _ reading: LampAgentRemoteReading, turn: UUID, at date: Date
+    ) -> AgentChatTranscript.Event? {
+        guard let reference = reading.verse ?? reading.chapter else { return nil }
+        return .init(turn: turn, date: date, kind: "readerPassage",
+                     name: reading.translationID, text: String(reference))
+    }
+
+    static func reading(in transcript: AgentChatTranscript) -> LampAgentRemoteReading? {
+        guard let event = transcript.events?.last(where: { $0.kind == "readerPassage" }),
+              let value = event.text, let reference = Int(value), reference > 0 else { return nil }
+        let chapter = reference / 1_000 * 1_000
+        return .init(verse: reference == chapter ? nil : reference, chapter: chapter, translationID: event.name)
+    }
+
+    private static func titleURL(in workspace: URL) -> URL {
+        AgentChatTranscriptStore.directory(in: workspace).appendingPathComponent("reader-title.txt")
+    }
+
+    public static func rename(in workspace: URL, to title: String) throws -> String {
+        let name = label(title, limit: 160)
+        guard !name.isEmpty, name.utf8.count <= 4096 else { throw CocoaError(.fileWriteInvalidFileName) }
+        try name.write(to: titleURL(in: workspace), atomically: true, encoding: .utf8)
+        return name
+    }
+
+    /// Custom titles for the host's individual snapshots. No transcript reads.
+    public static func titles(libraryRootURL: URL) -> [UUID: String] {
+        var titles: [UUID: String] = [:]
+        for id in chatIDs(libraryRootURL: libraryRootURL) {
+            guard !Task.isCancelled else { return [:] }
+            titles[id] = title(in: workspaceURL(libraryRootURL: libraryRootURL, chatID: id))
+        }
+        return titles
+    }
+
+    public static func title(in workspace: URL) -> String? {
+        let url = titleURL(in: workspace)
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+              let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 4097), data.count <= 4096,
+              let title = String(data: data, encoding: .utf8), !title.isEmpty else { return nil }
+        return title
+    }
+
+    /// Enumerate once so a summary that needs the provider transcripts
+    /// can read them directly without first decoding them for activity.
+    static func chatIDs(libraryRootURL: URL) -> [UUID] {
+        let folder = directory(libraryRootURL: libraryRootURL)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.compactMap(UUID.init(uuidString:))
+    }
+
     /// The reader chats on disk, the most recently spoken in first.
     ///
     /// One directory per chat, named by its identifier; anything else in the
     /// folder is not a chat and is passed over.
-    public static func chats(libraryRootURL: URL) -> [Chat] {
-        let folder = directory(libraryRootURL: libraryRootURL)
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return ordered(names.compactMap { name in
-            guard let id = UUID(uuidString: name) else { return nil }
-            let said = spoken(in: workspaceURL(libraryRootURL: libraryRootURL, chatID: id))
+    public static func chats(libraryRootURL: URL, includeTitles: Bool = false) -> [Chat] {
+        ordered(chatIDs(libraryRootURL: libraryRootURL).map { id in
+            let workspace = workspaceURL(libraryRootURL: libraryRootURL, chatID: id)
+            let said = spoken(in: workspace)
             return Chat(
                 id: id, lastSpoken: said.lastSpoken, opening: said.opening,
-                holdsTranscript: said.holdsTranscript
+                title: includeTitles ? title(in: workspace) : nil, holdsTranscript: said.holdsTranscript
             )
         })
     }

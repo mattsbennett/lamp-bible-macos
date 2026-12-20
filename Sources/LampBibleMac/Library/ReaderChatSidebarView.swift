@@ -253,16 +253,8 @@ struct ReaderChatSidebarView: View {
                 .buttonStyle(ChatControlButtonStyle())
                 .help("Start a new chat, or go back to one")
                 .popover(isPresented: $isChoosingChat, arrowEdge: .bottom) {
-                    // Built from a reading taken here, as the popover
-                    // opens, and handed in. Read from this view's own
-                    // `@State` instead and the list came up empty: the
-                    // content closure is called with a copy of the view
-                    // whose state is not the one the button wrote to, so
-                    // what it saw was the initial value.
                     ReaderChatChooser(
-                        chats: ReaderChatWorkspaceStore
-                            .chats(libraryRootURL: libraryModel.library.rootURL)
-                            .filter { $0.id != chatID },
+                        current: chatID,
                         inUse: OpenReaderChats.inUse,
                         libraryRootURL: libraryModel.library.rootURL
                     ) { chosen in
@@ -366,7 +358,7 @@ struct ReaderChatSidebarView: View {
                             workspace: workspace, libraryModel: libraryModel
                         )
                         let notes = await ReaderChatTurns.notes(on: capture.noteReferences, libraryModel: libraryModel)
-                        return capture.context(notes: notes).prompt(for: question, skills: skills)
+                        return (capture.context(notes: notes).prompt(for: question, skills: skills), capture.reading)
                     },
                     onRunningChanged: { running in
                         if isReplying != running { isReplying = running }
@@ -764,15 +756,14 @@ private struct StartWritingFromChatSheet: View {
 
 /// A new chat, and the conversations there are to go back to.
 ///
-/// Handed its list rather than reading one from state: see the popover that
-/// presents it. A conversation open in another tab is shown and not offered,
-/// since two panes writing one transcript is worse than starting a second.
+/// A conversation open in another tab is shown and not offered, since two
+/// panes writing one transcript is worse than starting a second.
 private struct ReaderChatChooser: View {
-    let chats: [ReaderChatWorkspaceStore.Chat]
+    let current: UUID
+    @State private var chats: [ReaderChatWorkspaceStore.Chat] = []
+    @State private var loaded = false
     let inUse: Set<UUID>
-    /// Where to look for words said in any chat. Nil where the list is all
-    /// there is to search.
-    var libraryRootURL: URL?
+    let libraryRootURL: URL
     let pick: (UUID?) -> Void
 
     /// Beyond this many, the list scrolls rather than growing the popover.
@@ -800,30 +791,30 @@ private struct ReaderChatChooser: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
 
-            if libraryRootURL != nil {
-                Divider()
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Search what was said", text: $query)
+                    .textFieldStyle(.plain)
+                if isSearching {
+                    Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
-                    TextField("Search what was said", text: $query)
-                        .textFieldStyle(.plain)
-                    if isSearching {
-                        Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                .font(.callout)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .onChange(of: query) { _, _ in runSearch() }
             }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .onChange(of: query) { _, _ in runSearch() }
 
             Divider()
 
             if isSearching {
                 searchResults
+            } else if !loaded {
+                ProgressView().controlSize(.small).padding()
             } else if chats.isEmpty {
                 // Said rather than left blank, so the list looks the same
                 // whether or not there is anything in it yet.
@@ -853,6 +844,15 @@ private struct ReaderChatChooser: View {
             }
         }
         .frame(width: 320)
+        .task {
+            let root = libraryRootURL
+            let offered = await Task.detached(priority: .userInitiated) {
+                ReaderChatWorkspaceStore.chats(libraryRootURL: root, includeTitles: true)
+            }.value
+            guard !Task.isCancelled else { return }
+            chats = offered.filter { $0.id != current }
+            loaded = true
+        }
     }
 
     /// Searched off the main actor, a moment after the typing stops.
@@ -862,11 +862,11 @@ private struct ReaderChatChooser: View {
     /// main actor, that is typing that stops while it works.
     private func runSearch() {
         searching?.cancel()
-        guard let libraryRootURL, isSearching else {
+        guard isSearching else {
             matches = []
             return
         }
-        let wanted = query
+        let wanted = query, libraryRootURL = libraryRootURL
         searching = Task {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
@@ -950,7 +950,7 @@ private struct ReaderChatChooser: View {
         let elsewhere = inUse.contains(chat.id)
         Button { pick(chat.id) } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(chat.opening ?? "Nothing said yet")
+                Text(chat.title ?? chat.opening ?? "Nothing said yet")
                     .lineLimit(2)
                     .foregroundStyle(chat.opening == nil ? .secondary : .primary)
                 HStack(spacing: 6) {
@@ -982,6 +982,7 @@ private struct ReaderChatChooser: View {
 @MainActor
 enum OpenReaderChats {
     private static var held: Set<UUID> = []
+    static var deleting: Set<UUID> = []
 
     /// The chats open in some tab right now, for a list to show as in use and
     /// for a scrub to leave alone.
@@ -994,13 +995,30 @@ enum OpenReaderChats {
     /// is no longer on disk is refused too: a scrub may have taken it while
     /// the tab that remembered it sat closed.
     static func take(_ id: UUID, libraryRootURL: URL) -> Bool {
-        guard !held.contains(id) else { return false }
+        guard !held.contains(id), !deleting.contains(id) else { return false }
         let workspace = ReaderChatWorkspaceStore.workspaceURL(
             libraryRootURL: libraryRootURL, chatID: id
         )
         guard FileManager.default.fileExists(atPath: workspace.path) else { return false }
         held.insert(id)
         return true
+    }
+
+    static func resume(
+        _ chat: UUID?, in tabs: inout ReaderTabCollection, root: URL, listed: Bool = false,
+        leave: (UUID) -> Void
+    ) {
+        let left = tabs.selectedTab?.chatID
+        guard chat != left else { return }
+        if let chat {
+            if listed {
+                guard !deleting.contains(chat), held.insert(chat).inserted else { return }
+            } else if !take(chat, libraryRootURL: root) {
+                return
+            }
+        }
+        if let left { leave(left) }
+        tabs.updateSelected(chatID: chat ?? start(libraryRootURL: root))
     }
 
     /// A conversation of its own for a tab that has none, its workspace made

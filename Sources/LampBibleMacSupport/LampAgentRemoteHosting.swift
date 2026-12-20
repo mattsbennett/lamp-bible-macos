@@ -132,7 +132,29 @@ public enum LampAgentRemoteHosting {
             chat, continuing, title: opening.map { ReaderChatWorkspaceStore.label($0) } ?? "New Chat",
             writing: writing, isRunning: isRunning
         )
-        summary.updatedAt = messages.last?.date
+        if writing == nil {
+            // Activity spans providers. Exclude steers from the clock as
+            // well as the preview, since the device never sees them.
+            let latest = transcripts.compactMap { item -> (Date, AgentChatTranscript)? in
+                var visible = item.transcript
+                guard !visible.messages.isEmpty else { return nil }
+                let hidden = visible.steerIDs
+                if !hidden.isEmpty { visible.messages.removeAll { hidden.contains($0.id) } }
+                return (visible.lastActivity, visible)
+            }.max { $0.0 < $1.0 }
+            summary.updatedAt = latest?.0
+            if let latest, let reading = ReaderChatWorkspaceStore.reading(in: latest.1) {
+                summary.reading = reading
+                if let verse = reading.verse {
+                    summary.subtitle = LampBibleReferenceFormatter.describeRange(from: verse, to: verse)
+                } else if let chapter = reading.chapter {
+                    let parts = LampBibleReferenceFormatter.components(of: chapter)
+                    summary.subtitle = "\(LampBibleReferenceFormatter.bookName(parts.book)) \(parts.chapter)"
+                }
+            }
+        } else {
+            summary.updatedAt = messages.last?.date
+        }
         summary.preview = messages.last.map { ReaderChatWorkspaceStore.label($0.text, limit: 140) }
         return summary
     }
@@ -162,17 +184,22 @@ public enum LampAgentRemoteHosting {
         providers: [Provider],
         appProviderID: String
     ) -> [(workspace: URL, summary: LampAgentRemoteChatSummary)] {
-        ReaderChatWorkspaceStore.chats(libraryRootURL: libraryRootURL).compactMap { chat in
-            let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: libraryRootURL, chatID: chat.id)
+        let ids = ReaderChatWorkspaceStore.chatIDs(libraryRootURL: libraryRootURL)
+        return ids.compactMap { id -> (workspace: URL, summary: LampAgentRemoteChatSummary)? in
+            guard !Task.isCancelled else { return nil }
+            let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: libraryRootURL, chatID: id)
             let transcripts = providers.map {
                 ProviderTranscript(provider: $0, transcript: AgentChatTranscriptStore.load(providerID: $0.id, in: workspace))
             }
             let continuingID = continuingProviderID(in: workspace, appProviderID: appProviderID)
             let continuing = providers.first { $0.id == continuingID } ?? providers.first { $0.id == appProviderID }
             guard let continuing,
-                  let summary = summary(chatID: chat.id, transcripts: transcripts, continuing: continuing, isRunning: false)
+                  var summary = summary(chatID: id, transcripts: transcripts, continuing: continuing, isRunning: false)
             else { return nil }
-            return (workspace, summary)
+            if let title = ReaderChatWorkspaceStore.title(in: workspace) { summary.title = title }
+            return (workspace: workspace, summary: summary)
+        }.sorted {
+            ($0.summary.updatedAt ?? .distantPast, $0.summary.id) > ($1.summary.updatedAt ?? .distantPast, $1.summary.id)
         }
     }
 

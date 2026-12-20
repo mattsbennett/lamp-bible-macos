@@ -1,4 +1,5 @@
 import AppKit
+import LampCore
 import LampModuleKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
@@ -429,7 +430,7 @@ enum AgentTurnRouteWindows {
 struct AgentTurnRouteReceiver: ViewModifier {
     /// Shows the chat if this window holds it, and says whether it did.
     /// Nil for a window that holds no reader chats.
-    var showReaderChat: ((UUID) -> Bool)?
+    var showReaderChat: ((UUID, LampAgentRemoteReading?) -> Bool)?
     @Environment(\.openWindow) private var openWindow
     @State private var host = Host()
 
@@ -470,7 +471,7 @@ struct AgentTurnRouteReceiver: ViewModifier {
                 guard let route = note.object as? AgentTurnRoute else { return }
                 switch route {
                 case .readerChat(let chat):
-                    if showReaderChat?(chat) == true {
+                    if showReaderChat?(chat, note.userInfo?["reading"] as? LampAgentRemoteReading) == true {
                         host.window?.makeKeyAndOrderFront(nil)
                     }
                 case .writing(let id):

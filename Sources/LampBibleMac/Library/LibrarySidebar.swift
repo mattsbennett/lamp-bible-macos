@@ -12,6 +12,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
     case devotionals = "Writing"
     case presentations = "Presentations"
     case notesAndHighlights = "Notes & Highlights"
+    case chats = "Chats"
     case quizzes = "Quizzes"
     case search = "Search"
     case modules = "Modules"
@@ -29,6 +30,7 @@ enum LibrarySection: String, CaseIterable, Hashable {
         case .devotionals: .writing
         case .presentations: .decks
         case .notesAndHighlights: .notesAndHighlights
+        case .chats: .chats
         case .modules: .modules
         }
     }
@@ -51,6 +53,13 @@ enum LibrarySection: String, CaseIterable, Hashable {
 
 enum LibrarySelection: Hashable {
     case section(LibrarySection)
+
+    func gated(aiEnabled: Bool) -> Self {
+        switch self {
+        case .section(let section) where section.place.needsAI && !aiEnabled: .section(.reader)
+        default: self
+        }
+    }
 
     static func expansion(
         for selection: Self?, readingAndStudy: Bool, myWork: Bool

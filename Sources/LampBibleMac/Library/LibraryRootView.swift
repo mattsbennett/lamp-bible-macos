@@ -230,7 +230,8 @@ struct LibraryRootView: View {
         .onChange(of: readerSidebar) { _, _ in ensureSelectedTabHasChat() }
         // Turning AI off uncovers the study pane. Turning it on lets the
         // tabs take up their chats as they would at launch.
-        .onChange(of: aiFeaturesEnabled) { _, enabled in
+        .onChange(of: aiFeaturesEnabled, initial: true) { _, enabled in
+            selection = selection?.gated(aiEnabled: enabled)
             studyPane.applyAISetting(enabled: enabled)
             if enabled {
                 guard hasRestoredReaderTabs else { return }
@@ -300,6 +301,11 @@ struct LibraryRootView: View {
         .focusedSceneValue(\.newWritingAction, { startNewWriting() })
         // A modifier of its own: this body is at the type-checker's limit.
         .modifier(AgentTurnRouteReceiver(showReaderChat: showReaderChat))
+        .onReceive(OpenReaderChats.deleted) { id in
+            guard let tab = readerTabs.tabs.first(where: { $0.chatID == id }) else { return }
+            readerPool.studyPane(for: tab.id)?.closeChat()
+            readerTabs.forgetChats([id])
+        }
         .overlay(alignment: .top) {
             if showingCommandPalette {
                 ZStack(alignment: .top) {
@@ -469,7 +475,7 @@ struct LibraryRootView: View {
     }
 
     private func select(_ section: LibrarySection) {
-        selection = .section(section)
+        selection = LibrarySelection.section(section).gated(aiEnabled: aiFeaturesEnabled)
         // Re-selecting a section after folding its group doesn't trigger onChange.
         revealGroup(for: selection)
     }
@@ -802,7 +808,7 @@ struct LibraryRootView: View {
     /// The transcript is what a conversation is, so one that was spoken in
     /// stays in the library for the list to offer. One that was not is a
     /// folder a pane was opened over, and is no more than that.
-    private func letGoOfChat(_ chat: UUID) {
+    private func letGoOfChat(_ chat: UUID, cleanEmpty: Bool = true) {
         OpenReaderChats.release(chat)
         let workspace = ReaderChatWorkspaceStore.workspaceURL(
             libraryRootURL: model.library.rootURL, chatID: chat
@@ -814,7 +820,9 @@ struct LibraryRootView: View {
         for provider in AIProviderCLI.allCases {
             KeptAgentChats.release(provider: provider, workspace: workspace)
         }
-        guard ReaderChatWorkspaceStore.lastSpoken(in: workspace) == nil else { return }
+        // A Library selection leaves empty workspace cleanup to the launch
+        // scrub, keeping transcript reads out of the click.
+        guard cleanEmpty, ReaderChatWorkspaceStore.lastSpoken(in: workspace) == nil else { return }
         try? FileManager.default.removeItem(at: workspace)
     }
 
@@ -835,25 +843,38 @@ struct LibraryRootView: View {
     /// conversation, which is the list's "New Chat".
     private func resumeChat(_ chat: UUID?) {
         let root = model.library.rootURL
-        let left = readerTabs.selectedTab?.chatID
-        guard chat != left else { return }
-        let taken = chat.map { OpenReaderChats.take($0, libraryRootURL: root) } ?? false
-        if let chat, !taken { return }
-        if let left { letGoOfChat(left) }
-        readerTabs.updateSelected(chatID: taken ? chat : OpenReaderChats.start(libraryRootURL: root))
+        OpenReaderChats.resume(chat, in: &readerTabs, root: root) { letGoOfChat($0) }
+    }
+
+    private func openListedChat(_ chat: UUID, reading: LampAgentRemoteReading?) {
+        guard aiFeaturesEnabled, hasRestoredReaderTabs, !OpenReaderChats.deleting.contains(chat) else { return }
+        if OpenReaderChats.inUse.contains(chat) {
+            // Bring the owning tab forward, even if it's in another window.
+            NotificationCenter.default.post(
+                name: .lampShowAgentTurn, object: AgentTurnRoute.readerChat(chat),
+                userInfo: reading.map { ["reading": $0] }
+            )
+            return
+        }
+        openChatInSelectedTab(chat, reading: reading)
     }
 
     /// Brings forward the tab holding `chat`, with its chat shown, for a
     /// clicked turn notification (`AgentTurnRouteReceiver`). False where no
     /// tab in this window holds it.
-    private func showReaderChat(_ chat: UUID) -> Bool {
+    private func showReaderChat(_ chat: UUID, reading: LampAgentRemoteReading?) -> Bool {
         guard aiFeaturesEnabled,
               let tab = readerTabs.tabs.first(where: { $0.chatID == chat }) else { return false }
         selectReaderTab(tab.id)
-        // Set here as well: choosing the tab already open changes nothing.
-        select(.reader)
-        readerSidebar = .chat
+        openChatInSelectedTab(chat, reading: reading)
         return true
+    }
+
+    private func openChatInSelectedTab(_ chat: UUID, reading: LampAgentRemoteReading?) {
+        OpenReaderChats.open(
+            chat, reading: reading, tabs: &readerTabs, reader: workspace, pane: studyPane, model: model,
+            leave: { letGoOfChat($0, cleanEmpty: false) }, select: select
+        )
     }
 
     /// Takes up the conversations the restored tabs remember, and forgets the
@@ -1856,6 +1877,11 @@ struct LibraryRootView: View {
         case .section(.notesAndHighlights):
             NotesAndHighlightsView(model: model) { item in
                 item.open(in: workspace, pane: studyPane, model: model, select: select)
+            }
+        case .section(.chats):
+            if aiFeaturesEnabled {
+                ChatsView(root: model.library.rootURL, open: openListedChat)
+                    .disabled(!hasRestoredReaderTabs)
             }
         case .section(.bibles):
             BiblesView(shelf: LampBibleShelf(model.translations)) { id, placement in

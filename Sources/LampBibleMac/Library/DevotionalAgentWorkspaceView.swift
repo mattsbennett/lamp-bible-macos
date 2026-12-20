@@ -2735,9 +2735,9 @@ struct DevotionalAgentWorkspaceView: View {
                                 WritingChatTurns.documentReviewNotes(marked),
                             ].compactMap { $0 }.joined(separator: "\n")
                         }.value
-                        return WritingChatTurns.prompt(
+                        return (WritingChatTurns.prompt(
                             for: message, focus: focus, note: note.isEmpty ? nil : note
-                        )
+                        ), nil)
                     },
                     onRunningChanged: { chatIsReplying = $0 },
                     revertTurn: { await undoTurn($0) },

@@ -49,7 +49,7 @@ struct LibrarySidebarTests {
     func groupsMatchThePlacesWithMacViews(aiEnabled: Bool) {
         let available: Set<LampLibraryPlace> = [
             .today, .reader, .search, .bibles, .books, .dictionaries, .plans, .quizzes,
-            .writing, .decks, .notesAndHighlights, .modules
+            .writing, .decks, .notesAndHighlights, .chats, .modules
         ]
         let groups = LibrarySection.groups(aiEnabled: aiEnabled)
         #expect(groups == LampLibraryPlaces.groups(available: available, aiEnabled: aiEnabled))
@@ -93,6 +93,7 @@ struct LibrarySidebarTests {
         check(.section(.devotionals), study: readingAndStudy, work: true)
         check(.section(.presentations), study: readingAndStudy, work: true)
         check(.section(.notesAndHighlights), study: readingAndStudy, work: true)
+        check(.section(.chats), study: readingAndStudy, work: true)
         check(.section(.reader), study: readingAndStudy, work: myWork)
         check(.section(.today), study: readingAndStudy, work: myWork)
         check(.section(.search), study: readingAndStudy, work: myWork)

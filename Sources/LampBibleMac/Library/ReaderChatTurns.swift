@@ -133,6 +133,7 @@ enum ReaderChatTurns {
     /// What a message is sent with that can be read from the reader at once.
     /// The reader's notes are read from the library after, by `notes(on:)`.
     struct Capture {
+        let reading: LampAgentRemoteReading
         let reference: String
         let translationID: String
         let translationName: String
@@ -173,6 +174,10 @@ enum ReaderChatTurns {
         }
         let sharesPersonalStudy = ReaderChatContext.sharesPersonalStudy(under: policy)
         return Capture(
+            reading: LampAgentRemoteReading(
+                verse: selectedVerse.flatMap { inChapter($0) ? $0 : nil },
+                chapter: book.id * 1_000_000 + chapter * 1_000, translationID: translation.id
+            ),
             reference: "\(book.name) \(chapter)",
             translationID: translation.id,
             translationName: translation.name,
