@@ -293,13 +293,26 @@ final class StudyPaneState {
         }
     }
 
+    // A verse link opens the whole note group. A dirty editor stays on its
+    // own module and the other notes remain visible alongside it.
+    func showVerseNotes(moduleID: String? = nil, in model: LibraryModel) {
+        if let moduleID { _ = showNoteModule(moduleID, in: model) }
+        apply(.showTool(.notes))
+        column = .study
+    }
+
+    private func showNoteModule(_ id: String, in model: LibraryModel) -> Bool {
+        guard dirtyNoteReference == nil, !model.editors(in: id).closedHere else { return false }
+        noteTarget = NoteTarget(id, in: model)
+        noteNotice = nil
+        return true
+    }
+
     func chooseNoteModule(_ id: String, in model: LibraryModel, dirty: Bool = false, seed: NoteQuote? = nil) {
         // The picker and Edit both come through here. A flush may report
         // a keystroke before the pane observes the editor's dirty state.
-        guard !dirty, dirtyNoteReference == nil, !model.editors(in: id).closedHere else { return }
-        noteTarget = NoteTarget(id, in: model)
+        guard !dirty, showNoteModule(id, in: model) else { return }
         model.preferredNoteModuleID = id
-        noteNotice = nil
         if let seed { noteQuote = seed }
     }
 

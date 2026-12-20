@@ -173,6 +173,9 @@ final class LibraryModel: ObservableObject {
     /// the app's Genesis.
     @Published private(set) var translationBookNames: [String: [Int: String]] = [:]
     let notesAndHighlightsChanged = PassthroughSubject<Void, Never>()
+    private var noteRevision: LampLibrary.PersonalRevision?
+    private var highlightRevision: LampLibrary.PersonalRevision?
+    private var installedNoteAndHighlightRevisions: [LampExactID: LampModuleRevision] = [:]
     /// The reader's own highlight sets, for the search filters: a custom
     /// set's module ID is a UUID, which is no use in a menu.
     @Published private(set) var highlightSets: [LampHighlightSet] = []
@@ -1611,11 +1614,13 @@ final class LibraryModel: ObservableObject {
             mediaJSON: mediaJSON
         )
         recordNote(note, reference: reference, moduleID: moduleID)
+        await publishNotesAndHighlightsIfChanged()
         await refreshHeldItemCaptions()
     }
 
     func recoverNote(_ draft: LampVerseNote) async throws -> (saved: Bool, appended: Bool, droppedPictures: Bool) {
         let recovery = try await library.recoverNote(draft)
+        await publishNotesAndHighlightsIfChanged()
         recordNote(nil, reference: draft.reference, moduleID: draft.moduleID)
         guard let recovery else { return (false, false, false) }
         recordNote(recovery.note, reference: draft.reference, moduleID: LampPersonalModule.notes.id)
@@ -1624,7 +1629,6 @@ final class LibraryModel: ObservableObject {
     }
 
     private func recordNote(_ note: LampVerseNote?, reference: Int, moduleID: String) {
-        notesAndHighlightsChanged.send()
         if moduleID != LampPersonalModule.notes.id {
             var notes = editableNotesByReference[reference] ?? []
             notes.removeAll { LampExactID($0.moduleID) == LampExactID(moduleID) }
@@ -1665,7 +1669,7 @@ final class LibraryModel: ObservableObject {
             for id in Set((highlightsByReference[reference] ?? []).map { LampExactID($0.setID) }) {
                 try await library.deleteVerseHighlights(setID: id.string, reference: reference)
             }
-            notesAndHighlightsChanged.send()
+            await publishNotesAndHighlightsIfChanged()
             guard selectedTranslationID == translationID else { return }
             highlightsByReference.removeValue(forKey: reference)
             return
@@ -1706,7 +1710,7 @@ final class LibraryModel: ObservableObject {
             color: color,
             setID: setID
         )
-        notesAndHighlightsChanged.send()
+        await publishNotesAndHighlightsIfChanged()
         // A highlight records the translation by its first id; the one read
         // may be named by its new one.
         guard let selected = selectedTranslationID,
@@ -1731,7 +1735,7 @@ final class LibraryModel: ObservableObject {
         let original = LampTranslationID.original(selectedTranslationID ?? "")
         guard !LampExactID.same(id, "personal-highlights:\(original)") else { return }
         try await library.deleteHighlightSet(id: id)
-        notesAndHighlightsChanged.send()
+        await publishNotesAndHighlightsIfChanged()
         for (reference, highlights) in highlightsByReference {
             let kept = highlights.filter { !LampExactID.same($0.setID, id) }
             if kept.isEmpty {
@@ -1760,7 +1764,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func reloadHighlights(_ reference: Int, translationID: String) async throws {
-        notesAndHighlightsChanged.send()
+        await publishNotesAndHighlightsIfChanged()
         let marks = try await library.verseHighlights(translationID: translationID, reference: reference)
         func isOurs(_ id: String) -> Bool { LampTranslationID.sameTranslation(id, translationID) }
         let shown = highlightsByReference[reference] ?? []
@@ -2736,11 +2740,13 @@ final class LibraryModel: ObservableObject {
         var translations: [LampExactID: CommentaryModuleRevision] = [:]
         var books: [LampExactID: LampModuleRevision] = [:]
         var dictionaries: [LampExactID: LampModuleRevision] = [:]
+        var annotations: [LampExactID: LampModuleRevision] = [:]
         for file in files {
             switch file.module.kind {
             case .commentary: revisions[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
             case .translation: translations[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
             case .book: books[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
+            case .notes, .highlights: annotations[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
             case .dictionary: dictionaries[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
             default: break
             }
@@ -2749,6 +2755,19 @@ final class LibraryModel: ObservableObject {
         if translations != translationRevisions { translationRevisions = translations }
         if books != bookRevisions { bookRevisions = books }
         if dictionaries != dictionaryRevisions { dictionaryRevisions = dictionaries }
+        await publishNotesAndHighlightsIfChanged(installed: annotations)
+    }
+
+    private func publishNotesAndHighlightsIfChanged(installed: [LampExactID: LampModuleRevision]? = nil) async {
+        let notes = try? await library.personalRevision(of: .note)
+        let highlights = try? await library.personalRevision(of: .highlight)
+        let files = installed ?? installedNoteAndHighlightRevisions
+        guard notes != noteRevision || highlights != highlightRevision ||
+                files != installedNoteAndHighlightRevisions else { return }
+        noteRevision = notes
+        highlightRevision = highlights
+        installedNoteAndHighlightRevisions = files
+        notesAndHighlightsChanged.send()
     }
 
     var dictionaryInventory: DictionaryBrowser.Inventory {
@@ -2911,7 +2930,6 @@ final class LibraryModel: ObservableObject {
             errorMessage = error.localizedDescription
             markInitialContentLoaded()
         }
-        notesAndHighlightsChanged.send()
         if !hasReadLibrary { hasReadLibrary = true }
         if isRefreshing { isRefreshing = false }
         // What nothing on screen is waiting for: the writings, the quizzes,

@@ -14,9 +14,7 @@ extension LampNotesAndHighlights.Item {
         reader.openReference(reference, translationID: translation ?? reader.selectedTranslationID ?? model.selectedTranslationID)
         select(.reader)
         if kind == .note {
-            if !isInstalled { pane.chooseNoteModule(moduleID, in: model) }
-            pane.apply(.showTool(.notes))
-            pane.column = .study
+            pane.showVerseNotes(moduleID: isInstalled ? nil : moduleID, in: model)
         }
     }
 }
@@ -26,24 +24,28 @@ final class NotesAndHighlightsList {
     typealias Query = LampNotesAndHighlights
 
     var query = Query() {
-        didSet { if query != oldValue { reset() } }
+        didSet {
+            guard query != oldValue else { return }
+            if query.text != oldValue.text { pendingSearch = true }
+            listedIDs.removeAll()
+            reload()
+        }
     }
     private(set) var request = 0
     private(set) var items: [Query.Item]?
     private(set) var next: Query.Cursor?
     private(set) var failure: String?
-    private var pageCount = 0
+    @ObservationIgnored private var listedIDs = Set<Query.ID>()
+    private var pendingSearch = false
     private var appending = false
     private let limit: Int
+    private let debounce: @MainActor () async throws -> Void
 
-    init(limit: Int = 50) {
+    init(limit: Int = 50, debounce: @escaping @MainActor () async throws -> Void = {
+        try await Task.sleep(for: .milliseconds(250))
+    }) {
+        self.debounce = debounce
         self.limit = limit
-    }
-
-    private func reset() {
-        items = nil
-        pageCount = 0
-        reload()
     }
 
     func reload() {
@@ -61,13 +63,23 @@ final class NotesAndHighlightsList {
     }
 
     func load(from library: LampLibrary) async {
+        await load { query, cursor, size in
+            try await library.notesAndHighlights(query, after: cursor, limit: size)
+        }
+    }
+
+    func load(read: (Query, Query.Cursor?, Int) async throws -> Query.Page) async {
         let ticket = request
         do {
-            if appending, let next {
-                let page = try await library.notesAndHighlights(query, after: next, limit: limit)
+            if pendingSearch {
+                try await debounce()
                 guard !Task.isCancelled, request == ticket else { return }
-                items?.append(contentsOf: page.items)
-                pageCount += 1
+                pendingSearch = false
+            }
+            if appending, let next {
+                let page = try await read(query, next, limit)
+                guard !Task.isCancelled, request == ticket else { return }
+                items?.append(contentsOf: page.items.filter { listedIDs.insert($0.id).inserted })
                 self.next = page.next
                 appending = false
                 return
@@ -76,16 +88,16 @@ final class NotesAndHighlightsList {
             // Keep the existing rows in place until the whole visible range is fresh.
             var rows: [Query.Item] = []
             var cursor: Query.Cursor?
-            var count = 0
+            let target = listedIDs.isEmpty ? limit : listedIDs.count
+            var seen = Set<Query.ID>()
             repeat {
-                let page = try await library.notesAndHighlights(query, after: cursor, limit: limit)
+                let page = try await read(query, cursor, min(500, target - rows.count))
                 guard !Task.isCancelled, request == ticket else { return }
-                rows.append(contentsOf: page.items)
+                rows.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
                 cursor = page.next
-                count += 1
-            } while count < pageCount && cursor != nil
+            } while rows.count < target && cursor != nil
             items = rows
-            pageCount = count
+            listedIDs = seen
             next = cursor
         } catch {
             guard !Task.isCancelled, request == ticket else { return }

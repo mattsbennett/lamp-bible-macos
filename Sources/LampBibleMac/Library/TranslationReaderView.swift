@@ -1996,7 +1996,7 @@ struct TranslationReaderView: View, Equatable {
     /// A note's marker asks for the note itself, whichever tab is showing.
     private func openVerseNotes(reference: Int) {
         openVerseStudy(reference: reference)
-        studyPane.tool = "notes"
+        studyPane.showVerseNotes(in: model)
     }
 
     private func openVerseStudy(reference: Int) {

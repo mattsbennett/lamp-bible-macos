@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LampBibleMacSupport
 import LampCore
@@ -37,6 +38,15 @@ struct NotesAndHighlightsViewTests {
             translationID: "T", bookNumber: 43, chapterNumber: 1, verseReference: john))
         #expect(pane.column == .study && pane.tool == "notes")
         #expect(pane.noteTarget?.id == "study")
+        #expect(model.preferredNoteModuleID == LampPersonalModule.notes.id)
+
+        let editing = StudyPaneState(defaults: defaults.defaults)
+        editing.chooseNoteModule(LampPersonalModule.notes.id, in: model)
+        editing.dirtyNoteReference = john + 1
+        note.open(in: reader, pane: editing, model: model) { selection = $0 }
+        #expect(editing.noteTarget?.id == LampPersonalModule.notes.id)
+        #expect(editing.dirtyNoteReference == john + 1)
+        #expect(editing.column == .study && editing.tool == "notes")
     }
 
     @Test func aHighlightOpensItsTranslationWithoutChangingTheTool() async throws {
@@ -97,25 +107,106 @@ struct NotesAndHighlightsViewTests {
     @Test func filtersOrderAndSearchRestartAtTheFirstPage() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await fiveNotes()
-        let list = NotesAndHighlightsList(limit: 2)
+        var waits = 0
+        let list = NotesAndHighlightsList(limit: 2, debounce: { waits += 1 })
         await list.load(from: library)
         list.reachedEnd(at: try #require(list.next))
         await list.load(from: library)
         list.query.kind = .note
-        #expect(list.items == nil && list.next == nil)
+        #expect(list.items?.count == 4 && list.next == nil)
         await list.load(from: library)
         #expect(list.items?.map(\.reference) == [john, john + 1])
         list.reachedEnd(at: try #require(list.next))
         list.query.order = .dateChanged
-        #expect(list.items == nil && list.next == nil)
+        #expect(list.items?.count == 2 && list.next == nil)
         await list.load(from: library)
+        #expect(waits == 0)
         list.query.text = "Line 4"
-        #expect(list.items == nil)
+        #expect(list.items?.count == 2)
         await list.load(from: library)
         #expect(list.items?.map(\.reference) == [john + 4])
         list.query.text = "no match"
         await list.load(from: library)
+        #expect(waits == 2)
         #expect(list.items?.isEmpty == true && list.failure == nil)
+    }
+
+    @Test func quietRefreshSignalsOnlyChangedNotesAndHighlights() async throws {
+        let defaults = TemporaryDefaults("lamp.notes-and-highlights.")
+        defer {
+            defaults.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = self.library
+        let model = LibraryModel(library: library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        var changes = 0
+        let subscription = model.notesAndHighlightsChanged.sink { changes += 1 }
+        defer { subscription.cancel() }
+        await model.refresh(quiet: true).value
+        #expect(changes == 0)
+        try await library.setPersonalVerseNote(reference: john, content: "Opening")
+        await model.refresh(quiet: true).value
+        #expect(changes == 1)
+        let mark = try await library.saveVerseHighlight(translationID: "T", reference: john, startOffset: 1, endOffset: 3)
+        await model.refresh(quiet: true).value
+        #expect(changes == 2)
+        try await model.savePersonalNote(reference: john, title: nil, content: "Edited", verseReferences: [], footnotes: [])
+        #expect(changes == 3)
+        await model.refresh(quiet: true).value
+        #expect(changes == 3)
+        try await library.deleteVerseHighlight(id: mark.id)
+        await model.refresh(quiet: true).value
+        #expect(changes == 4)
+        let archive = root.appendingPathComponent("study.lamp")
+        try LampPersonalNotesFile.archive(
+            [LampVerseNote(id: "study:43001001", moduleID: "study", reference: john, content: "Printed")],
+            moduleID: "study", name: "Study"
+        ).write(to: archive)
+        _ = try await library.install(from: archive)
+        await model.refresh(quiet: true).value
+        #expect(changes == 5)
+        await model.refreshNow()
+        #expect(changes == 5)
+    }
+
+    @Test func appendSkipsRepeatedIDsAndAdvancesTheCursor() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await fiveNotes()
+        let list = NotesAndHighlightsList(limit: 2)
+        await list.load(from: library)
+        let cursor = try #require(list.next)
+        list.reachedEnd(at: cursor)
+        await list.load { query, _, _ in try await library.notesAndHighlights(query, limit: 3) }
+        #expect(list.items?.map(\.reference) == [john, john + 1, john + 2])
+        #expect(list.next != nil && list.next != cursor)
+    }
+
+    @Test func refreshReadsAtMostFiveHundredShownRowsPerCall() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let archive = root.appendingPathComponent("study.lamp")
+        let notes = (0..<501).map { offset in
+            LampVerseNote(id: "study:\(john + offset)", moduleID: "study", reference: john + offset, content: "Line")
+        }
+        try LampPersonalNotesFile.archive(notes, moduleID: "study", name: "Study").write(to: archive)
+        let library = self.library
+        _ = try await library.install(from: archive)
+        let list = NotesAndHighlightsList()
+        await list.load(from: library)
+        while let next = list.next {
+            list.reachedEnd(at: next)
+            await list.load(from: library)
+        }
+        try #require(list.items?.count == 501)
+        list.reload()
+        var limits: [Int] = []
+        await list.load { query, cursor, limit in
+            limits.append(limit)
+            return try await library.notesAndHighlights(query, after: cursor, limit: limit)
+        }
+        #expect(limits == [500, 1])
+        #expect(list.items?.count == 501 && list.next == nil)
     }
 
     @Test func refreshRebuildsTheLoadedPagesFromFreshCursors() async throws {
