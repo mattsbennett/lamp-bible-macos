@@ -17,6 +17,7 @@ struct BookLinkActions {
     /// A reader host handles direct dictionary URLs as well as the
     /// structured targets encoded by BookTextLink.
     var opensDictionaryURLs = false
+    var opensBookURLs = false
     var open: @MainActor (_ link: LampApplicationLink, _ otherwise: @escaping @MainActor () -> Void) -> Void = {
         $1()
     }

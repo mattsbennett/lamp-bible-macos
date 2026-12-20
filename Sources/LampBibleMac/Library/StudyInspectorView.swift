@@ -232,7 +232,7 @@ final class StudyPaneState {
     }
 
     func pinBesideReader(_ item: LampPinnedItem) {
-        guard item.dictionaryPlace != nil else { return }
+        guard item.kind != .unknown else { return }
         apply(.pin(item))
         column = .study
     }

@@ -171,6 +171,7 @@ struct LibraryRootView: View {
         // here until the split view can present them.
         .modifier(LibraryCommandReceiver(
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
+            pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
             isPalettePresented: $showingCommandPalette, showPresentations: { select(.presentations) }
         ))
         // Kept outside the branch above so the library still loads while the
@@ -1848,11 +1849,7 @@ struct LibraryRootView: View {
         case .section(.dictionaries):
             DictionariesView(
                 browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch,
-                pinBesideReader: { item in
-                    studyPane.pinBesideReader(item)
-                    recordTabSidebar()
-                    select(.reader)
-                }
+                pinBesideReader: pinBesideReader
             )
             .environment(studyPane)
             .environment(\.bookLinkActions, articleLinks)
@@ -2076,6 +2073,12 @@ extension LibraryRootView {
     private func startNewWriting() {
         requestedNewWriting = DevotionalEditorRequest()
         select(.devotionals)
+    }
+
+    private func pinBesideReader(_ item: LampPinnedItem) {
+        studyPane.pinBesideReader(item)
+        recordTabSidebar()
+        select(.reader)
     }
 
     private var articleLinks: BookLinkActions {
@@ -2618,6 +2621,7 @@ enum CommandPaletteWindows {
     /// The same for Slide Studio's Show All Decks.
     static var presentationsRequestedForNextWindow: Date?
     static var recoveryRequestedForNextWindow: Date?
+    static var pinForNextWindow: LampPinnedItem?
 
     static func target() -> NSWindow? {
         if let key = NSApp.keyWindow, windows.contains(key) { return key }
@@ -2710,6 +2714,11 @@ struct PendingLibraryCommands {
 private struct LibraryCommandReceiver: ViewModifier {
     let interfaceMounted: Bool
     @Binding var showingRecoveryCopies: Bool
+    let pane: StudyPaneState
+    let tabsReady: Bool
+    let pin: (LampPinnedItem) -> Void
+    @State private var pendingPin: LampPinnedItem?
+    @State private var replacing: LampPinnedItem?
     @Binding var isPalettePresented: Bool
     let showPresentations: () -> Void
     @State private var host = CommandPaletteWindows.Host()
@@ -2721,6 +2730,27 @@ private struct LibraryCommandReceiver: ViewModifier {
                 CommandPaletteWindows.Registrar(host: host)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
+            }
+            .environment(\.studyPinHost, host)
+            .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in
+                guard let window = note.object as? NSWindow, window === host.window,
+                      let item = note.userInfo?["item"] as? LampPinnedItem else { return }
+                requestPin(item)
+            }
+            .onChange(of: tabsReady && interfaceMounted, initial: true) { _, ready in
+                guard ready, let item = pendingPin ?? CommandPaletteWindows.pinForNextWindow else { return }
+                pendingPin = nil
+                CommandPaletteWindows.pinForNextWindow = nil
+                requestPin(item)
+            }
+            .confirmationDialog(
+                "Pin \(replacing?.title ?? "") Beside Reader?",
+                isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
+                presenting: replacing
+            ) { item in
+                Button("Pin Beside Reader") { pin(item) }
+            } message: { item in
+                Text(pane.replacementLine(for: item) ?? "")
             }
             .onChange(of: interfaceMounted) { _, _ in presentReadyCommands() }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowPresentations)) { note in
@@ -2737,6 +2767,12 @@ private struct LibraryCommandReceiver: ViewModifier {
                 // Let AppKit detach the old sheet before checking for another.
                 DispatchQueue.main.async { presentReadyCommands() }
             }
+    }
+
+    private func requestPin(_ item: LampPinnedItem) {
+        guard tabsReady && interfaceMounted else { pendingPin = item; return }
+        if pane.replacementLine(for: item) != nil { replacing = item }
+        else { pin(item) }
     }
 
     private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {

@@ -3592,6 +3592,8 @@ struct DevotionalEditorView: View, Equatable {
             isEditingVisually: isEditingVisually,
             isEditingPrimaryDocument: isEditingPrimaryDocument,
             canMarkSelectionAsReviewed: canMarkSelectionAsReviewed,
+            pin: hasLoaded && heldRevision != nil && !isGoneElsewhere && isEditingPrimaryDocument
+                ? LampPinnedItem.writing(moduleID: moduleID, id: identifier, title: title) : nil,
             location: WritingEditorLocation(request: request, loadedID: hasLoaded && heldRevision != nil ? identifier : nil)
         )
     }
@@ -6779,6 +6781,7 @@ fileprivate struct WritingEditorToolbarState: Equatable {
     var isEditingVisually = true
     var isEditingPrimaryDocument = true
     var canMarkSelectionAsReviewed = false
+    var pin: LampPinnedItem?
     var location: WritingEditorLocation?
 
     // What each control reads of it, compared apart, so a change draws only
@@ -6869,6 +6872,7 @@ final class WritingEditorChrome {
     /// with. Not watched: each control watches only its part of it, below,
     /// so a Details toggle draws the side-pane toggles and nothing else.
     @ObservationIgnored private var state = WritingEditorToolbarState()
+    fileprivate private(set) var pin: LampPinnedItem?
     fileprivate private(set) var historyEnabled = false
     fileprivate private(set) var workspace = WritingWorkspaceMenuState()
     fileprivate private(set) var surface = WritingEditorToolbarState.Surface()
@@ -6914,6 +6918,7 @@ final class WritingEditorChrome {
         update(\.decks, state.deckState)
         update(\.reviewState, state.reviewState)
         update(\.showsReview, state.showsReview)
+        update(\.pin, state.pin)
         update(\.location, state.location)
     }
 
@@ -6933,6 +6938,8 @@ final class WritingEditorChrome {
         isHeld = false
         location = nil
         state.location = nil
+        pin = nil
+        state.pin = nil
     }
 
     /// The host's Done, run once the editor in front has let its page go.
@@ -6979,6 +6986,10 @@ struct WritingEditorToolbar: ToolbarContent {
         ToolbarItem { WritingSidePaneToggles(chrome: chrome) }
         if chrome.showsReview {
             ToolbarItem { WritingReviewToolbarControl(chrome: chrome) }
+        }
+        ToolbarItem {
+            RequestStudyPinButton(item: chrome.pin)
+                .fittingToolbarLabel()
         }
         ToolbarItem { WritingDeckToolbarControl(chrome: chrome) }
         // The way out where the way in was, at the right; its shortcut is

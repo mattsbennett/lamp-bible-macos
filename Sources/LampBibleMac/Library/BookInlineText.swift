@@ -105,6 +105,11 @@ struct BookInlineText: View {
             actions.open(place.link) {}
             return .handled
         }
+        if actions.opensBookURLs, let destination = LampApplicationLink(url: url),
+           case .book(.some, .some, _) = destination {
+            actions.open(destination) {}
+            return .handled
+        }
         let link = BookTextLink(url: url)
         if case .place(let place, let web) = link {
             // A see-note citation falls back to its own preview; a link to

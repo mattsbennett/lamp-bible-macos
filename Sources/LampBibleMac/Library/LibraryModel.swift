@@ -166,6 +166,7 @@ final class LibraryModel: ObservableObject {
     /// a numbering to read again (`CommentaryNumberings`).
     @Published private(set) var translationRevisions: [LampExactID: CommentaryModuleRevision] = [:]
     private var dictionaryCatalogCache: (DictionaryBrowser.Inventory, DictionaryCatalog)?
+    @Published private(set) var bookRevisions: [LampExactID: LampModuleRevision] = [:]
     @Published private var dictionaryRevisions: [LampExactID: LampModuleRevision] = [:]
     /// Each translation's own book names, by translation and book number,
     /// read with the modules: a Spanish translation's Génesis rather than
@@ -2725,17 +2726,20 @@ final class LibraryModel: ObservableObject {
         let files = (try? await library.installedModuleFiles()) ?? []
         var revisions: [LampExactID: CommentaryModuleRevision] = [:]
         var translations: [LampExactID: CommentaryModuleRevision] = [:]
+        var books: [LampExactID: LampModuleRevision] = [:]
         var dictionaries: [LampExactID: LampModuleRevision] = [:]
         for file in files {
             switch file.module.kind {
             case .commentary: revisions[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
             case .translation: translations[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
+            case .book: books[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
             case .dictionary: dictionaries[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
             default: break
             }
         }
         if revisions != commentaryRevisions { commentaryRevisions = revisions }
         if translations != translationRevisions { translationRevisions = translations }
+        if books != bookRevisions { bookRevisions = books }
         if dictionaries != dictionaryRevisions { dictionaryRevisions = dictionaries }
     }
 

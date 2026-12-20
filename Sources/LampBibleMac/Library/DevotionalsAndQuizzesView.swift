@@ -1171,6 +1171,10 @@ struct DevotionalsView: View {
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
 
             Spacer()
+            if shownFileName == nil {
+                RequestStudyPinButton(item: devotional.writingPin)
+                    .labelStyle(.titleAndIcon)
+            }
             // The writer's own writing is read here only while another
             // window's editor has it: the way to that editor.
             if devotional.isEditable {
@@ -1313,24 +1317,12 @@ struct DevotionalsView: View {
                 emptyDraftState(devotional)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                TipTapEditorView(
-                    markdownContent: .constant(shownFileText(of: devotional)),
-                    fontSize: devotionalFontSize,
-                    mediaScopeID: devotional.id,
-                    libraryRootURL: model.library.rootURL,
-                    isVisible: true,
-                    mediaReferences: devotional.mediaReferences,
-                    viewMode: .read,
-                    // Read here, so a marker opens its note where it stands
-                    // rather than reporting a click for a field to answer.
-                    footnoteClicks: .popover,
-                    proseTypeface: devotionalTypeface,
-                    onCoordinatorReady: { coordinator in
-                        // The page is what Find searches now, and it is
-                        // read-only, so the bar offers Find alone.
-                        previewFind.attach(coordinator)
-                    }
-                )
+                devotional.readingPage(
+                    root: model.library.rootURL, size: devotionalFontSize, typeface: devotionalTypeface,
+                    text: shownFileText(of: devotional)
+                ) { coordinator in
+                    previewFind.attach(coordinator)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

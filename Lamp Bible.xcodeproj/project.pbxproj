@@ -81,6 +81,8 @@
 		A10000000000000000000007 /* StudyInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* StudyInspectorView.swift */; };
 		A1000000000000000000DB59 /* StudyPeekPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB59 /* StudyPeekPopover.swift */; };
 		A1000000000000000000DB58 /* StudyPinnedItemView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB58 /* StudyPinnedItemView.swift */; };
+		A1000000000000000000DB5B /* PinnedWritingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB5B /* PinnedWritingView.swift */; };
+		A1000000000000000000DB5A /* PinnedBookSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB5A /* PinnedBookSectionView.swift */; };
 		A10000000000000000000220 /* ReaderWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000216 /* ReaderWorkspace.swift */; };
 		A10000000000000000000008 /* ModuleStudioModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* ModuleStudioModel.swift */; };
 		A10000000000000000000009 /* ModuleStudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* ModuleStudioView.swift */; };
@@ -281,6 +283,8 @@
 		B10000000000000000000007 /* StudyInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/StudyInspectorView.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000DB59 /* StudyPeekPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/StudyPeekPopover.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000DB58 /* StudyPinnedItemView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/StudyPinnedItemView.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000DB5B /* PinnedWritingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/PinnedWritingView.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000DB5A /* PinnedBookSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/PinnedBookSectionView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000216 /* ReaderWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/ReaderWorkspace.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000008 /* ModuleStudioModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/ModuleStudio/ModuleStudioModel.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000009 /* ModuleStudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/ModuleStudio/ModuleStudioView.swift; sourceTree = SOURCE_ROOT; };
@@ -612,6 +616,8 @@
 				B10000000000000000000007 /* StudyInspectorView.swift */,
 				B1000000000000000000DB59 /* StudyPeekPopover.swift */,
 				B1000000000000000000DB58 /* StudyPinnedItemView.swift */,
+				B1000000000000000000DB5B /* PinnedWritingView.swift */,
+				B1000000000000000000DB5A /* PinnedBookSectionView.swift */,
 				B10000000000000000000216 /* ReaderWorkspace.swift */,
 				B10000000000000000000008 /* ModuleStudioModel.swift */,
 				B10000000000000000000009 /* ModuleStudioView.swift */,
@@ -974,6 +980,8 @@
 				A10000000000000000000007 /* StudyInspectorView.swift in Sources */,
 				A1000000000000000000DB59 /* StudyPeekPopover.swift in Sources */,
 				A1000000000000000000DB58 /* StudyPinnedItemView.swift in Sources */,
+				A1000000000000000000DB5B /* PinnedWritingView.swift in Sources */,
+				A1000000000000000000DB5A /* PinnedBookSectionView.swift in Sources */,
 				A10000000000000000000220 /* ReaderWorkspace.swift in Sources */,
 				A10000000000000000000008 /* ModuleStudioModel.swift in Sources */,
 				A10000000000000000000009 /* ModuleStudioView.swift in Sources */,

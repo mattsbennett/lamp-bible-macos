@@ -1327,9 +1327,6 @@ private struct BookSectionReaderView: View {
     @AppStorage("books.typeface") private var typefaceRaw = ProseTypeface.readerDefault.rawValue
     @StateObject private var positionTracker = BookReadingPositionTracker()
     @State private var document: BookSectionReaderDocument?
-    @State private var showsFootnotes = false
-    @State private var selectedFootnote: BookReaderFootnote?
-    @State private var presentedImage: PresentedBookImage?
 
     private var typeface: ProseTypeface {
         ProseTypeface(rawValue: typefaceRaw) ?? .readerDefault
@@ -1392,136 +1389,16 @@ private struct BookSectionReaderView: View {
             document = preparedDocument
         }
         .onDisappear { positionTracker.flush() }
-        .sheet(item: $selectedFootnote) { footnote in
-            if let document {
-                BookFootnoteSheet(
-                    footnote: footnote,
-                    number: document.number(for: footnote.id),
-                    document: document,
-                    fontSize: fontSize,
-                    typeface: typeface,
-                    selectFootnote: { selectedFootnote = $0 }
-                )
-            }
-        }
-        .sheet(item: $presentedImage) { $0 }
     }
 
     private func reader(_ document: BookSectionReaderDocument) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                // Book sections are modest in size, while tables can change a
-                // block's estimated height substantially as they enter the
-                // viewport. A LazyVStack repeatedly re-estimates those heights
-                // on macOS and can get stuck in a layout loop at a table edge.
-                VStack(alignment: .leading, spacing: 18) {
-                    sectionHeader.id(-1)
-
-                    if document.decoded.blocks.isEmpty {
-                        if section.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            ContentUnavailableView(
-                                "No Text in This Section",
-                                systemImage: "rectangle.stack",
-                                description: Text("Choose one of its sub-sections from the contents.")
-                            )
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 40)
-                        } else {
-                            Text(LampBidiNumbers.holdingLeftToRight(section.content))
-                                .font(.system(size: fontSize, design: typeface.design))
-                                .lineSpacing(lineSpacing)
-                                .id(0)
-                        }
-                    } else {
-                        ForEach(document.decoded.blocks.indices, id: \.self) { index in
-                            BookContentBlockView(
-                                block: document.decoded.blocks[index],
-                                document: document,
-                                moduleID: book.id,
-                                libraryRootURL: libraryRootURL,
-                                fontSize: fontSize,
-                                lineSpacing: lineSpacing,
-                                typeface: typeface,
-                                selectFootnote: { selectedFootnote = $0 },
-                                presentImage: { image, caption in
-                                    presentedImage = PresentedBookImage(
-                                        image: image,
-                                        caption: caption
-                                    )
-                                }
-                            )
-                            .environment(\.bookAnchorBlockIndex, index)
-                            .id(index)
-                        }
-                    }
-
-                    if document.decoded.discardedBlockCount > 0 {
-                        Label(
-                            "\(document.decoded.discardedBlockCount) unsupported content \(document.decoded.discardedBlockCount == 1 ? "block was" : "blocks were") skipped.",
-                            systemImage: "exclamationmark.triangle"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 8)
-                    }
-
-                    if !document.referencedFootnotes.isEmpty {
-                        Divider().padding(.top, 12)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Button {
-                                showsFootnotes.toggle()
-                            } label: {
-                                HStack(spacing: 7) {
-                                    Image(
-                                        systemName: showsFootnotes
-                                            ? "chevron.down"
-                                            : "chevron.right"
-                                    )
-                                    .font(.caption.weight(.semibold))
-                                    .frame(width: 12)
-                                    Text("Footnotes")
-                                    Spacer(minLength: 0)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity)
-                            .pointingHandCursor()
-                            .accessibilityValue(showsFootnotes ? "Expanded" : "Collapsed")
-
-                            if showsFootnotes {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    ForEach(document.referencedFootnotes) { footnote in
-                                        let number = document.number(for: footnote.id)
-                                        HStack(alignment: .top, spacing: 8) {
-                                            Text(number.map { "\($0)." } ?? "•")
-                                                .foregroundStyle(.secondary)
-                                                .monospacedDigit()
-                                            BookInlineText(
-                                                attributedText: document.attributedText(
-                                                    for: footnote.content.annotatedText
-                                                ),
-                                                footnotes: document.footnotes,
-                                                selectFootnote: { selectedFootnote = $0 }
-                                            )
-                                        }
-                                        .bookFont(
-                                            size: max(fontSize - 2, 11),
-                                            design: typeface.design
-                                        )
-                                        .lineSpacing(lineSpacing)
-                                    }
-                                }
-                                .padding(.top, 10)
-                            }
-                        }
-                        .font(.headline)
-                    }
-
-                    chapterNavigation
-                }
-                .scrollTargetLayout()
+                BookSectionContent(
+                    section: section, document: document, libraryRootURL: libraryRootURL,
+                    fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface,
+                    header: { sectionHeader }, footer: { chapterNavigation }
+                )
                 // The long-form reading colour: a hair softer than label
                 // colour, which glared on charcoal over a whole chapter.
                 // Links and original-language words keep their own colours.
@@ -1620,6 +1497,7 @@ private struct BookSectionReaderView: View {
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
 
             Spacer()
+            RequestStudyPinButton(item: section.bookPin)
             Button(
                 isBookmarked ? "Remove Bookmark" : "Bookmark Section",
                 systemImage: isBookmarked ? "bookmark.fill" : "bookmark"
@@ -1770,6 +1648,145 @@ private struct BookSectionReaderView: View {
             }
         }
         .frame(maxWidth: 260)
+    }
+}
+
+/// The section's blocks, notes and pictures share one rendering in Books and the study pane.
+struct BookSectionContent<Header: View, Footer: View>: View {
+    let section: LampBookSection
+    let document: BookSectionReaderDocument
+    let libraryRootURL: URL
+    let fontSize: Double
+    let lineSpacing: Double
+    let typeface: ProseTypeface
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let footer: () -> Footer
+    @State private var showsFootnotes = false
+    @State private var selectedFootnote: BookReaderFootnote?
+    @State private var presentedImage: PresentedBookImage?
+
+    var body: some View {
+        // Book sections are modest in size, while tables can change a
+        // block's estimated height substantially as they enter the
+        // viewport. A LazyVStack repeatedly re-estimates those heights
+        // on macOS and can get stuck in a layout loop at a table edge.
+        VStack(alignment: .leading, spacing: 18) {
+            header().id(-1)
+            if document.decoded.blocks.isEmpty {
+                if section.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ContentUnavailableView(
+                        "No Text in This Section",
+                        systemImage: "rectangle.stack",
+                        description: Text("Choose one of its sub-sections from the contents.")
+                    )
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 40)
+                } else {
+                    Text(LampBidiNumbers.holdingLeftToRight(section.content))
+                        .font(.system(size: fontSize, design: typeface.design))
+                        .lineSpacing(lineSpacing)
+                        .id(0)
+                }
+            } else {
+                ForEach(document.decoded.blocks.indices, id: \.self) { index in
+                    BookContentBlockView(
+                        block: document.decoded.blocks[index],
+                        document: document,
+                        moduleID: document.moduleID,
+                        libraryRootURL: libraryRootURL,
+                        fontSize: fontSize,
+                        lineSpacing: lineSpacing,
+                        typeface: typeface,
+                        selectFootnote: { selectedFootnote = $0 },
+                        presentImage: { image, caption in
+                            presentedImage = PresentedBookImage(
+                                image: image,
+                                caption: caption
+                            )
+                        }
+                    )
+                    .environment(\.bookAnchorBlockIndex, index)
+                    .id(index)
+                }
+            }
+
+            if document.decoded.discardedBlockCount > 0 {
+                Label(
+                    "\(document.decoded.discardedBlockCount) unsupported content \(document.decoded.discardedBlockCount == 1 ? "block was" : "blocks were") skipped.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 8)
+            }
+
+            if !document.referencedFootnotes.isEmpty {
+                Divider().padding(.top, 12)
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        showsFootnotes.toggle()
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(
+                                systemName: showsFootnotes
+                                    ? "chevron.down"
+                                    : "chevron.right"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 12)
+                            Text("Footnotes")
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .pointingHandCursor()
+                    .accessibilityValue(showsFootnotes ? "Expanded" : "Collapsed")
+
+                    if showsFootnotes {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(document.referencedFootnotes) { footnote in
+                                let number = document.number(for: footnote.id)
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(number.map { "\($0)." } ?? "•")
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    BookInlineText(
+                                        attributedText: document.attributedText(
+                                            for: footnote.content.annotatedText
+                                        ),
+                                        footnotes: document.footnotes,
+                                        selectFootnote: { selectedFootnote = $0 }
+                                    )
+                                }
+                                .bookFont(
+                                    size: max(fontSize - 2, 11),
+                                    design: typeface.design
+                                )
+                                .lineSpacing(lineSpacing)
+                            }
+                        }
+                        .padding(.top, 10)
+                    }
+                }
+                .font(.headline)
+            }
+            footer()
+        }
+        .scrollTargetLayout()
+        .sheet(item: $selectedFootnote) { footnote in
+            BookFootnoteSheet(
+                footnote: footnote,
+                number: document.number(for: footnote.id),
+                document: document,
+                fontSize: fontSize,
+                typeface: typeface,
+                selectFootnote: { selectedFootnote = $0 }
+            )
+        }
+        .sheet(item: $presentedImage) { $0 }
     }
 }
 

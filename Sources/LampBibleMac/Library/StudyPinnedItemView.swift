@@ -6,6 +6,10 @@ import LampModuleKit
 import SwiftUI
 
 extension LampPinnedItem {
+    var bookPassage: String {
+        "book." + [moduleID, key].map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
+    }
+
     var dictionaryPlace: DictionaryArticlePlace? {
         guard kind == .bibleDictionaryEntry || kind == .lexiconEntry else { return nil }
         return DictionaryArticlePlace(moduleID: moduleID, key: key)
@@ -15,7 +19,7 @@ extension LampPinnedItem {
 extension LampStudyPane {
     var pinPassage: String? {
         guard case .pinned(let item) = showing else { return nil }
-        return item.dictionaryPlace?.scrollPassage
+        return item.kind == .bookSection ? item.bookPassage : item.dictionaryPlace?.scrollPassage
     }
 }
 
@@ -23,6 +27,54 @@ extension LampDictionaryLink {
     // Inline entry keys resolve in the named module.
     func entryColor(in kind: LampDictionarySource.Kind) -> Color {
         kind == .lexicon || LampStrongsKey.typedKey(key) != nil ? .lampOriginalLanguage : .lampLink
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var studyPinHost: CommandPaletteWindows.Host?
+}
+
+/// A standalone book or writing window sends the request to one library window.
+struct RequestStudyPinButton: View {
+    let item: LampPinnedItem?
+    @Environment(\.studyPinHost) private var host
+    @Environment(\.openWindow) private var openWindow
+    static let request = Notification.Name("lamp.requestStudyPin")
+
+    var body: some View {
+        Button("Pin Beside Reader", systemImage: "pin") {
+            guard let item else { return }
+            if let window = host?.window ?? CommandPaletteWindows.frontmostLibrary() {
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+                NotificationCenter.default.post(name: Self.request, object: window, userInfo: ["item": item])
+            } else {
+                CommandPaletteWindows.pinForNextWindow = item
+                openWindow(id: "reader")
+            }
+        }
+        .disabled(item == nil)
+        .help("Pin Beside Reader")
+    }
+}
+
+struct UnavailablePin: View {
+    let item: LampPinnedItem
+    @Environment(StudyPaneState.self) private var pane
+
+    var body: some View {
+        ContentUnavailableView {
+            if item.kind == .bookSection {
+                Label("Book Section Unavailable", systemImage: LampLibraryPlace.books.systemImage)
+            } else {
+                Label("Writing Unavailable", systemImage: LampLibraryPlace.writing.systemImage)
+            }
+        } description: {
+            Text("“\(item.title)” couldn’t be found in your library.")
+        } actions: {
+            Button("Unpin") { pane.apply(.unpin) }
+        }
+        .studyPaneState()
     }
 }
 
@@ -85,22 +137,31 @@ struct StudyPinControl: View {
         }
     }
 
-    private func source(_ item: LampPinnedItem) -> String {
-        model.modules.first { $0.kind == .dictionary && LampExactID($0.id) == item.id.moduleID }?.name ?? item.moduleID
+    static func otherPins(_ recent: [LampPinnedItem], current: LampPinnedItem?) -> [LampPinnedItem] {
+        recent.filter { $0.kind != .unknown && $0.id != current?.id }
+    }
+
+    static func source(_ item: LampPinnedItem, modules: [LampInstalledModule]) -> String {
+        switch item.kind {
+        case .bookSection: "Book"
+        case .writing: LampLibraryPlace.writing.displayName
+        case .bibleDictionaryEntry, .lexiconEntry, .unknown:
+            modules.first { $0.kind == .dictionary && LampExactID($0.id) == item.id.moduleID }?.name ?? item.moduleID
+        }
     }
 
     @ViewBuilder private var choices: some View {
         if let item = pane.study.pinned {
             Text(item.title).bold()
-            Text(source(item))
+            Text(Self.source(item, modules: model.modules))
             Text("Pinned · Doesn’t follow the passage")
             Divider()
         }
         Section("Recent") {
-            let other = recent.filter { $0.dictionaryPlace != nil && $0.id != pane.study.pinned?.id }
+            let other = Self.otherPins(recent, current: pane.study.pinned)
             if other.isEmpty { Text("No other pins") }
             ForEach(other) { item in
-                Button("\(item.title) — \(source(item))") {
+                Button("\(item.title) — \(Self.source(item, modules: model.modules))") {
                     pane.apply(.chooseRecent(item.id, from: pane.recentPins.entries))
                 }
             }
@@ -121,12 +182,23 @@ struct StudyPinnedItemView: View {
     @Environment(StudyPaneState.self) private var pane
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.readerReferenceActions) private var references
+    @State private var book: PinnedBookPage?
+    @State private var missingBook: PinnedBookPage.Request?
+    @State private var landing: BookAnchorLanding?
+    private var bookRequest: PinnedBookPage.Request? {
+        guard item.kind == .bookSection else { return nil }
+        return .init(moduleID: item.moduleID, sectionID: item.key, model: model)
+    }
+
     @State private var page: DictionaryArticlePage?
     struct Request: Equatable {
         let id: LampPinnedItem.ID
         let inventory: DictionaryBrowser.Inventory
     }
-    private var request: Request { Request(id: item.id, inventory: model.dictionaryInventory) }
+    private var request: Request? {
+        guard item.dictionaryPlace != nil else { return nil }
+        return Request(id: item.id, inventory: model.dictionaryInventory)
+    }
     enum Load: Equatable {
         case unavailable(Request)
         case loaded(Request)
@@ -155,12 +227,24 @@ struct StudyPinnedItemView: View {
             .padding(.horizontal, StudyPaneMetrics.contentInset)
             .padding(.vertical, 9)
             Divider()
-            if let page, item.dictionaryPlace?.sameEntry(as: page.place) == true {
+            if item.kind == .writing {
+                PinnedWritingView(item: item).id(item.id)
+            } else if item.kind == .bookSection {
+                if let book, book.request == bookRequest {
+                    PinnedBookSectionView(page: book, landing: $landing)
+                        .environment(\.bookLinkActions, actions)
+                        .id(item.id)
+                } else if bookRequest == nil || bookRequest == missingBook {
+                    UnavailablePin(item: item)
+                } else {
+                    ProgressView().studyPaneState()
+                }
+            } else if let page, item.dictionaryPlace?.sameEntry(as: page.place) == true {
                 article(page).id(item.id)
-            } else if load == .unavailable(request) {
+            } else if let request, load == .unavailable(request) {
                 ContentUnavailableView("Dictionaries Unavailable", systemImage: "character.book.closed")
                     .studyPaneState()
-            } else if load == .loaded(request) {
+            } else if let request, load == .loaded(request) {
                 ContentUnavailableView("Entry Not Found", systemImage: "character.book.closed")
                     .studyPaneState()
             } else {
@@ -168,12 +252,31 @@ struct StudyPinnedItemView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .task(id: bookRequest) { [bookRequest] in
+            guard !Task.isCancelled else { return }
+            // A link resolved the destination before changing the pin.
+            if let book, book.request == bookRequest { return }
+            book = nil
+            landing = nil
+            missingBook = nil
+            guard let bookRequest else { return }
+            let read = try? await PinnedBookPage.read(bookRequest, library: model.library)
+            guard !Task.isCancelled else { return }
+            if let read { book = read } else { missingBook = bookRequest }
+        }
         .task(id: request) { [request] in
             guard !Task.isCancelled else { return }
+            guard let request, let place = item.dictionaryPlace else {
+                page = nil
+                load = nil
+                others = []
+                visit = 0
+                return
+            }
             others = []
             let catalog = try? await model.dictionaryCatalog(for: request.inventory)
             guard !Task.isCancelled else { return }
-            guard let place = item.dictionaryPlace, let catalog,
+            guard let catalog,
                   catalog.bibleDictionaryIDs.contains(place.moduleID) == (item.kind == .bibleDictionaryEntry) else {
                 page = nil
                 load = .missing(request, catalog: catalog)
@@ -227,20 +330,37 @@ struct StudyPinnedItemView: View {
     }
 
     private var actions: BookLinkActions {
-        BookLinkActions(opensDictionaryURLs: true, open: { link, otherwise in
-            if let place = DictionaryArticlePlace(link: link) {
-                pane.openStudyEntry(place, model: model, command: BookLinkActions.commandClick, show: { entry in
-                    let destination = entry.page
-                    pane.scrollMemory.cancelRestore()
-                    load = .loaded(Request(id: destination.dictionaryPin.id, inventory: model.dictionaryInventory))
-                    others = []
-                    page = destination
-                    visit += 1
-                }, otherwise: otherwise)
+        pane.pinnedLinks(model: model, references: references, showBook: { page, target in
+            book = page
+            landing = target
+        }, showEntry: { entry in
+            let destination = entry.page
+            pane.scrollMemory.cancelRestore()
+            load = .loaded(Request(id: destination.dictionaryPin.id, inventory: model.dictionaryInventory))
+            others = []
+            page = destination
+            visit += 1
+        })
+    }
+}
+
+extension StudyPaneState {
+    func pinnedLinks(
+        model: LibraryModel, references: ReaderReferenceActions,
+        showBook: @escaping @MainActor (PinnedBookPage, BookAnchorLanding) -> Void,
+        showEntry: @escaping @MainActor (StudyPeek) -> Void
+    ) -> BookLinkActions {
+        BookLinkActions(opensDictionaryURLs: true, opensBookURLs: true, open: { [self] link, otherwise in
+            if case .book(let module?, let section?, let anchor) = link {
+                followBookSection(moduleID: module, sectionID: section, anchor: anchor, model: model,
+                                  show: showBook, otherwise: otherwise)
+            } else if let place = DictionaryArticlePlace(link: link) {
+                openStudyEntry(place, model: model, command: BookLinkActions.commandClick,
+                               show: showEntry, otherwise: otherwise)
             } else {
-                pane.openArticleReference(link, model: model, openPlace: references.openPlace, otherwise: otherwise)
+                openArticleReference(link, model: model, openPlace: references.openPlace, otherwise: otherwise)
             }
-        }, followed: { pane.supersedeLinks() }, previewPassage: { references.openInCurrent($0.startReference) })
+        }, followed: { self.supersedeLinks() }, previewPassage: { references.openInCurrent($0.startReference) })
     }
 }
 
