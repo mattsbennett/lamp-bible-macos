@@ -3,6 +3,7 @@ import Foundation
 import LampBibleMacSupport
 import LampCore
 import LampModuleKit
+import SQLite3
 import SwiftUI
 import Testing
 @testable import LampBibleMac
@@ -106,27 +107,70 @@ struct CommentariesViewTests {
         #expect(defaults.defaults.string(forKey: preference) == "Other")
     }
 
-    @Test func hiddenVolumesAndReferenceCollectionsStayOutOfBothLists() async throws {
-        let fixture = try await CommentaryFrontMatterTests.Fixture([
-            CommentaryFrontMatterTests.volume, CommentaryFrontMatterTests.olderVolume,
-            CommentaryFrontMatterTests.olderVolume.replacingOccurrences(of: "OLD_John", with: "tske")
-        ])
+    @Test func toolAndSettingsOfferBundledReferencesWhileTheShelfOmitsThem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let database = root.appendingPathComponent("bundle.sqlite")
+        var db: OpaquePointer?
+        try #require(sqlite3_open(database.path, &db) == SQLITE_OK)
+        let sql = """
+            CREATE TABLE modules(id TEXT, type TEXT, name TEXT, series_abbrev TEXT);
+            INSERT INTO modules VALUES ('crossrefs', 'commentary', 'Cross References', 'XRef'),
+                                       ('tske', 'commentary', 'Treasury', 'TSKe'),
+                                       ('hidden', 'commentary', 'Hidden', 'H');
+            """
+        let result = sqlite3_exec(db, sql, nil, nil, nil)
+        sqlite3_close(db)
+        try #require(result == SQLITE_OK)
+        let archive = root.appendingPathComponent("bundled_modules.db.zlib")
+        try LampZlib.compress(fileAt: database, to: archive)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"), bundledModulesArchiveURL: archive)
         let defaults = TemporaryDefaults("lamp.commentaries.")
         defer { defaults.remove() }
-        defaults.defaults.set(["OLD_John"], forKey: "modules.hiddenIDs")
+        defaults.defaults.set(["hidden"], forKey: "modules.hiddenIDs")
+        defaults.defaults.set("tske", forKey: preference)
+        let model = LibraryModel(library: library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let preferred = try #require(defaults.defaults.string(forKey: preference))
+        let choices = model.commentaries.map(\.id)
+        #expect(choices == ["crossrefs", "tske"])
+        #expect(model.commentaryShelf.sections.isEmpty)
+        #expect(LampTranslationID.held(preferred, among: choices) == "tske")
+        let active = CommentaryPaneContent.activeCommentaryID(preferred: preferred, installed: choices)
+        #expect(active == "tske")
+        #expect(CommentaryPaneContent.paneCommentaryID(
+            place: nil, preferred: preferred, installed: choices) == "tske")
+        #expect(CommentaryPaneContent.resolve(
+            place: nil, homeModuleID: active, installedModuleIDs: choices, hasChapter: true) == .chapter)
+        let link = CommentaryNotePlace(moduleID: "crossrefs", bookNumber: 43, chapterNumber: 1, unitID: "word")
+        #expect(CommentaryPaneContent.paneCommentaryID(
+            place: .note(link), preferred: preferred, installed: choices) == "crossrefs")
+    }
+
+    @Test func commentaryOpensBeyondRevelationWithTheTranslationsBookName() async throws {
+        let volume = CommentaryFrontMatterTests.olderVolume
+            .replacingOccurrences(of: "John", with: "Tobit")
+            .replacingOccurrences(of: "43", with: "67")
+        let translation = #"""
+        {"meta":{"schemaVersion":"1.0","id":"EXT","type":"translation","name":"Extended","abbreviation":"EXT","language":"en","versification":"eng"},
+         "books":[{"id":"Tob","name":"Tobit","number":67,"testament":"OT","chapters":[{"chapter":1,"verses":[
+           {"v":1,"content":{"text":"The book of the words of Tobit."}}]}]}]}
+        """#
+        let fixture = try await CommentaryFrontMatterTests.Fixture([volume, translation])
+        let defaults = TemporaryDefaults("lamp.commentaries.")
+        defer { defaults.remove() }
         let model = LibraryModel(library: fixture.library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
         await model.refreshNow()
-        #expect(model.commentaries.contains { $0.id == "tske" })
-        #expect(model.commentaryChoices.map(\.id) == ["FMX_John"])
-        let installed = model.commentaries.map(\.id)
-        let choices = model.commentaryChoices.map(\.id)
-        #expect(CommentaryPaneContent.paneCommentaryID(
-            place: nil, preferred: "tske", installed: installed, choices: choices) == "FMX_John")
-        let link = CommentaryNotePlace(moduleID: "tske", bookNumber: 43, chapterNumber: 1, unitID: "word")
-        #expect(CommentaryPaneContent.paneCommentaryID(
-            place: .note(link), preferred: "FMX_John", installed: installed, choices: choices) == "tske")
-        let shelf = LampCommentaryShelf(model.commentaries)
-        #expect(shelf.sections.flatMap(\.rows).map(\.moduleID) == ["FMX_John"])
+        let row = try #require(model.commentaryShelf.sections.first?.rows.first)
+        #expect(row.coverageLine == "Tobit")
+        let reader = ReaderWorkspace()
+        reader.start(model: model, at: ReaderLocation(translationID: "OT", bookNumber: 19, chapterNumber: 23))
+        let pane = StudyPaneState(defaults: defaults.defaults)
+        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model, leavePlan: {}, select: { _ in })
+        for await loading in reader.$isLoadingChapter.values where !loading { break }
+        #expect(reader.currentLocation == ReaderLocation(translationID: "EXT", bookNumber: 67, chapterNumber: 1))
+        #expect(reader.chapter?.book.id == 67)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_COMMENTARIES_CAPTURE"] != nil))

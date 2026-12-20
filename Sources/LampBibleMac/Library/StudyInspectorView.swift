@@ -4059,7 +4059,7 @@ private struct CommentaryInspectorView: View {
     private var paneModuleID: String? {
         CommentaryPaneContent.paneCommentaryID(
             place: studyPane.commentaryPlace, preferred: preferredModuleID,
-            installed: model.commentaries.map(\.id), choices: model.commentaryChoices.map(\.id)
+            installed: model.commentaries.map(\.id)
         )
     }
 
@@ -4067,7 +4067,7 @@ private struct CommentaryInspectorView: View {
     /// competing voices, and with the panel grouped by verse there is no running
     /// order that keeps any one commentary readable.
     private var activeModuleID: String? {
-        CommentaryPaneContent.activeCommentaryID(preferred: preferredModuleID, installed: model.commentaryChoices.map(\.id))
+        CommentaryPaneContent.activeCommentaryID(preferred: preferredModuleID, installed: model.commentaries.map(\.id))
     }
 
     /// The whole chapter loads at once, deliberately: a panel that only held the
@@ -4126,8 +4126,8 @@ private struct CommentaryInspectorView: View {
         let chapter = visible ? request : nil
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                let choices = model.commentaryChoices
-                if choices.count > 1, choices.contains(where: { LampExactID.same($0.id, paneModuleID) }) {
+                let choices = model.commentaries
+                if choices.count > 1 {
                     Picker("Commentary", selection: Binding(
                         // The commentary shown: a place's while away.
                         get: { paneModuleID ?? "" },
@@ -4340,8 +4340,7 @@ private struct CommentaryInspectorView: View {
     /// What the pane shows: a front-matter place it was sent to, or the
     /// reader's chapter (`CommentaryPaneContent.resolve`).
     private var paneContent: CommentaryPaneContent {
-        guard paneModuleID != nil else { return .noCommentary }
-        return .resolve(
+        .resolve(
             place: studyPane.commentaryPlace, homeModuleID: activeModuleID,
             installedModuleIDs: model.commentaries.map(\.id), hasChapter: reader.chapter != nil,
             shown: request.pages,
@@ -4722,10 +4721,11 @@ private struct CommentaryInspectorView: View {
     private var paneState: some View {
         switch paneContent {
         case .noCommentary:
+            let hidden = model.modules.contains { $0.kind == .commentary }
             ContentUnavailableView(
-                "No Commentary Installed",
+                hidden ? "All Commentaries Hidden" : "No Commentary Installed",
                 systemImage: "text.book.closed",
-                description: Text("Install a commentary .lamp module from the Modules section.")
+                description: Text(hidden ? "Show a commentary in Modules." : "Install a commentary .lamp module from the Modules section.")
             )
             .studyPaneState()
         case .noChapter:

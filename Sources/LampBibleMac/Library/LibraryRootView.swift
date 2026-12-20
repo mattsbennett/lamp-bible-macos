@@ -1891,7 +1891,7 @@ struct LibraryRootView: View {
                 readerTabs.updateSelected(location: workspace.currentLocation)
             }
         case .section(.commentaries):
-            CommentariesView(shelf: LampCommentaryShelf(model.commentaries)) { row, action in
+            CommentariesView(shelf: model.commentaryShelf) { row, action in
                 _ = commentaryLinkArrivals.arrive()
                 action.open(row, in: workspace, pane: studyPane, model: model,
                             leavePlan: { planReadingMode = nil }, select: select)

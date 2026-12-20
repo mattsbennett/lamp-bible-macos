@@ -817,13 +817,14 @@ private struct ReaderSettingsView: View {
                             }
 
                         case .commentaries:
+                            let choices = model.commentaries
                             Picker(
                                 "Default Commentary",
                                 selection: defaultModuleBinding(
-                                    $defaultCommentaryID, modules: enabledCommentaryModules)
+                                    $defaultCommentaryID, modules: choices)
                             ) {
                                 Text("First Enabled").tag("")
-                                ForEach(enabledCommentaryModules) { commentary in
+                                ForEach(choices) { commentary in
                                     Text(commentary.name).tag(commentary.id)
                                 }
                             }
@@ -1658,10 +1659,6 @@ private struct ReaderSettingsView: View {
 
     private var enabledHebrewDictionaryModules: [LampInstalledModule] {
         enabledDictionaryModules.filter { $0.biblicalOriginalLanguage == .hebrew }
-    }
-
-    private var enabledCommentaryModules: [LampInstalledModule] {
-        LampCommentaryShelf.choices(commentaryModules.filter(isEnabled))
     }
 
     private func modules(of kind: LampModuleKind) -> [LampInstalledModule] {

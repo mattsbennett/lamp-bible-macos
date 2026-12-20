@@ -72,7 +72,7 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     case chapter
     /// The reader has no chapter open.
     case noChapter
-    /// No commentary is installed.
+    /// No installed commentary is visible.
     case noCommentary
 
     /// The place, while its commentary is installed, ids by their bytes;
@@ -139,15 +139,11 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     /// The commentary the pane shows, in its installed spelling: a place's
     /// while it shows (`resolve`), else the one `preferred` names
     /// (`activeCommentaryID`).
-    /// An installed cross-reference collection can be a link's destination
-    /// even when it isn't one of the picker's choices.
-    public static func paneCommentaryID(
-        place: CommentaryPlace?, preferred: String, installed: [String], choices: [String]? = nil
-    ) -> String? {
+    public static func paneCommentaryID(place: CommentaryPlace?, preferred: String, installed: [String]) -> String? {
         if let place, isShown(place, installed: installed) {
             return installed.first { LampExactID($0) == LampExactID(place.moduleID) }
         }
-        return activeCommentaryID(preferred: preferred, installed: choices ?? installed)
+        return activeCommentaryID(preferred: preferred, installed: installed)
     }
 
     /// The commentary the pane reads, in its installed spelling: the one

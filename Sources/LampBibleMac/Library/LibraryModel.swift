@@ -347,13 +347,19 @@ final class LibraryModel: ObservableObject {
         visibleModules(kind: .dictionary)
     }
 
-    /// Links can also open cross-reference collections stored as commentaries.
+    /// The Commentary tool and Settings both offer every visible commentary,
+    /// including cross-reference collections.
     var commentaries: [LampInstalledModule] {
         visibleModules(kind: .commentary)
     }
 
-    var commentaryChoices: [LampInstalledModule] {
-        LampCommentaryShelf.choices(commentaries)
+    var commentaryShelf: LampCommentaryShelf {
+        let preferred = readingTranslationID
+        let names = bookNames(of: preferred)
+        return LampCommentaryShelf(commentaries) { book in
+            if let name = LampCanonicalBooks.book(book)?.name ?? names[book] { return name }
+            return bookName(book, in: translation(having: book, near: preferred)?.id)
+        }
     }
 
     func setDefaultCommentary(_ moduleID: String) {
