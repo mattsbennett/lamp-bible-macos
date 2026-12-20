@@ -186,19 +186,22 @@ struct LibrarySyncControllerPassTests {
             return try await h.library.savePersonalDevotional(draft("Before"))
         }
         await model.refreshNow()
+        let editor = WritingEditorClaim()
+        defer { editor.release(id) }
+        try #require(editor.claim(id))
+        let documents = LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: h.root))
+        try documents.write(Data("Opening".utf8), writingID: id, name: "Outline.md", replacing: nil)
         let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
         h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
         try #require(await h.controller.sync(library: h.library))
         let rescued = try #require(h.controller.rescueNotice?.writingIDs.first)
         await model.refreshNow()
-        let editor = WritingEditorClaim()
+        try #require(try documents.documents(writingID: id).first?.text == "Opening")
         let other = WritingEditorClaim()
         defer {
             editor.cancelReservation()
-            editor.release(id)
             other.release(rescued)
         }
-        try #require(editor.claim(id))
         if copyAlreadyOpen { try #require(other.claim(rescued)) }
         var recovery: LampWritingRecovery?
         let result = try await model.saveHeldWriting(
@@ -208,6 +211,8 @@ struct LibrarySyncControllerPassTests {
         defer { editor.release(saved.id) }
         #expect(result == .saved(saved, putBack: true))
         #expect(saved.content == "After")
+        #expect(try documents.documents(writingID: saved.id).first?.text == "Opening")
+        #expect(try documents.documents(writingID: id).isEmpty)
         #expect(OpenWritingEditors.isOpen(id))
         // Show cannot take the destination between publishing the list and
         // the editor switching ID, even if its page is still reporting typing.
@@ -270,7 +275,7 @@ struct LibrarySyncControllerPassTests {
             } else {
                 #expect(notice.writingIDs.count == 1)
                 #expect(message.contains("“Talks”") && message.contains("“Dawn”") && message.contains("My Writing"))
-                #expect(message.contains("documents, review marks, sources and chats stay with the deleted module"))
+                #expect(message.contains("Its sources and chats stay with the deleted module"))
                 #expect(message.contains("pictures could not be kept"))
             }
             #if DEBUG

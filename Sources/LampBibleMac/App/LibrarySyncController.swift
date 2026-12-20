@@ -2077,6 +2077,7 @@ extension LibrarySyncController {
             readingState: readingState, fileManager: fileManager,
             deviceName: deviceName, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
             adoptsEditableModules: true,
+            openWritings: { OpenWritingEditors.writingIDs },
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
             log: Self.coreLog,

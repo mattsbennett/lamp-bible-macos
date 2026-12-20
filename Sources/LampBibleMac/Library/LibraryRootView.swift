@@ -1603,7 +1603,7 @@ struct LibraryRootView: View {
                     // laid out. Not told when hidden: the window stops what a
                     // tab leaving should stop (`showReaderTab`), and a hidden
                     // reader neither hears nor speaks to what is shared
-                    // (`isActiveReader`).
+                    // (`TranslationReaderView.isActiveReader`).
                     ReaderTabHosts(
                         keptIDs: readerPool.keptIDs,
                         currentID: readerPool.currentID
@@ -2912,7 +2912,7 @@ struct RescueNoticeBanner: View {
             message += titles.formatted(.list(type: .and)) + " hadn’t synced, so "
                 + (one ? "it was kept in My Writing." : "they were kept in My Writing.")
             if notice.workspaceStayedUnderOldID {
-                message += (one ? " Its" : " Their") + " documents, review marks, sources and chats stay with the deleted module."
+                message += (one ? " Its" : " Their") + " sources and chats stay with the deleted module."
             }
         }
         if notice.droppedPictures { message += " Some pictures could not be kept." }
