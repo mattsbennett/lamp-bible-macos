@@ -16,6 +16,20 @@ struct LibrarySidebarTests {
         #expect(loading.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
     }
 
+    @Test func recoveryBeepsOnlyWhenHeldBehindASheet() {
+        var commands = PendingLibraryCommands()
+        var beeps = 0
+        commands.request(.recovery, sheetAttached: false) { beeps += 1 }
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) == [.recovery])
+        #expect(beeps == 0)
+
+        commands.request(.recovery, sheetAttached: true) { beeps += 1 }
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: true).isEmpty)
+        #expect(beeps == 1)
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) == [.recovery])
+        #expect(beeps == 1)
+    }
+
     @Test func recoveryWaitsForTheSheetToClose() {
         var commands = PendingLibraryCommands()
         commands.request(.recovery)

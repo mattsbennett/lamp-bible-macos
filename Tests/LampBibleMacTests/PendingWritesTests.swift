@@ -592,6 +592,24 @@ struct PendingWritesTests {
         #expect(other.isEmpty)
     }
 
+    @Test func failedHistoryAndLocalCopyReportOnlyHowToCopyFromMemory() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        try editor.open("outline.md", typed: "Unsaved")
+        // Block both directories with ordinary files.
+        try Data([1]).write(to: editor.workspace.appendingPathComponent(".lamp"))
+        try Data([2]).write(to: editor.local)
+        // Check one capture before later exit stages retry local storage.
+        let documents = editor.documents.all
+        editor.exit.capture(documents, before: documents, files: editor.files, queue: editor.queue)
+        await editor.exit.waitForRecovery()
+
+        #expect(editor.issues.count == 1)
+        let issue = try #require(editor.issues.first)
+        #expect(issue.contains("File › Recovery Copies"))
+        #expect(editor.queue.textForQuit == "Unsaved")
+    }
+
     @Test func failedLocalStorageIsReportedAndAnOlderSnapshotCanRetry() async throws {
         let editor = try ExitEditor()
         defer { editor.remove() }

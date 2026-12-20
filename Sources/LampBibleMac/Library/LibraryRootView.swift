@@ -2599,7 +2599,8 @@ struct PendingLibraryCommands {
     enum Command { case presentations, palette, recovery }
     private var pending: Set<Command> = []
 
-    mutating func request(_ command: Command) {
+    mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
+        if command == .recovery && sheetAttached { beep() }
         if command == .palette && pending.contains(command) {
             pending.remove(command)
         } else {
@@ -2652,7 +2653,7 @@ private struct LibraryCommandReceiver: ViewModifier {
     private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {
         guard let target = note.object as? NSWindow, target === host.window else { return }
         if command == .recovery && showingRecoveryCopies { return }
-        pending.request(command)
+        pending.request(command, sheetAttached: target.attachedSheet != nil) { NSSound.beep() }
         presentReadyCommands()
     }
 
