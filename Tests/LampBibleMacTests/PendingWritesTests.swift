@@ -597,7 +597,7 @@ struct PendingWritesTests {
         try Data([2]).write(to: editor.local)
         editor.quit()
         await editor.exit.waitForRecovery()
-        #expect(editor.issues.contains { $0.contains("local recovery") && $0.contains("Recovery Copies") })
+        #expect(editor.issues.contains { $0.contains("local recovery") && $0.contains("File › Recovery Copies") })
         #expect(editor.queue.textForQuit == "First")
         try FileManager.default.removeItem(at: editor.local)
         editor.documents.takeFromSurface("Second", in: path)
@@ -646,7 +646,7 @@ struct PendingWritesTests {
         #expect(!immediate)
         var released = false
         let gaveUp = writes.giveUp {
-            #expect(issues.contains { $0.contains("Recovery Copies") })
+            #expect(issues.contains { $0.contains("File › Recovery Copies") })
             #expect(queue.textForQuit?.contains(first) == true && queue.textForQuit?.contains("Second") == true)
             released = true
         }

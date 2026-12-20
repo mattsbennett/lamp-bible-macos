@@ -8,6 +8,9 @@ import LampBibleMacSupport
 /// Keep unsaved words outside the workspace. Only Recovery Copies reads
 /// these files, so history compaction, sync and turn undo cannot consume them.
 struct WorkspaceRecoveryFiles: Sendable {
+    static let recoveryDirections = "In the writing editor, choose Workspace › Recovery Copies. "
+        + "For unsaved text or a writing no longer in the library, choose File › Recovery Copies."
+
     let workspace: URL
     let writingID: String
     let localRoot: URL?
@@ -211,7 +214,7 @@ final class WorkspaceRecoveryQueue {
                     hold(recovery, files: files)
                     report("Couldn’t keep a local recovery copy of \(revision.resolvedDocumentPath). "
                         + error.localizedDescription + " Lamp is holding a copy in memory. "
-                        + "Copy the text from Recovery Copies before quitting.")
+                        + "Copy the text from File › Recovery Copies before quitting.")
                 }
             }
         }
@@ -346,7 +349,7 @@ final class WorkspaceExit {
                     try await record.value
                 } catch {
                     queue.report("Couldn’t add recovered typing for \(revision.resolvedDocumentPath) to history. "
-                        + error.localizedDescription + " Check Recovery Copies for your words.")
+                        + error.localizedDescription + " " + WorkspaceRecoveryFiles.recoveryDirections)
                 }
             }
         }

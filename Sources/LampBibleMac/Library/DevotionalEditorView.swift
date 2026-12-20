@@ -7716,8 +7716,10 @@ final class WritingWorkspaceDocuments {
                         try await task.value
                         if let copy { try? FileManager.default.removeItem(at: copy) }
                     } catch {
-                        let location = copy == nil ? "history as recovered typing" : "Recovery Copies"
-                        self.operationError = "History couldn’t be updated. The discarded version is in \(location)."
+                        let directions = copy == nil
+                            ? "The discarded version is in history as recovered typing."
+                            : "Lamp saved a copy of the discarded version. " + WorkspaceRecoveryFiles.recoveryDirections
+                        self.operationError = "History couldn’t be updated. " + directions
                     }
                 }
             }

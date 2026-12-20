@@ -269,7 +269,6 @@ struct LibraryRootView: View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             LibrarySidebar(
                 selection: $selection, aiEnabled: aiFeaturesEnabled,
-                showingRecoveryCopies: $showingRecoveryCopies,
                 readingAndStudyExpanded: $readingAndStudyExpanded, myWorkExpanded: $myWorkExpanded
             )
         } detail: {
@@ -295,7 +294,7 @@ struct LibraryRootView: View {
         .focusedSceneValue(\.commandPaletteAction, { showingCommandPalette.toggle() })
         .focusedSceneValue(\.newWritingAction, { startNewWriting() })
         // A modifier of its own: this body is at the type-checker's limit.
-        .modifier(ShowPresentationsReceiver { select(.presentations) })
+        .modifier(LibraryCommandReceiver(showingRecoveryCopies: $showingRecoveryCopies) { select(.presentations) })
         .modifier(CommandPaletteToggleReceiver(isPalettePresented: $showingCommandPalette))
         .modifier(AgentTurnRouteReceiver(showReaderChat: showReaderChat))
         .overlay(alignment: .top) {
@@ -2543,6 +2542,7 @@ enum CommandPaletteWindows {
     static var paletteRequestedForNextWindow: Date?
     /// The same for Slide Studio's Show All Decks.
     static var presentationsRequestedForNextWindow: Date?
+    static var recoveryRequestedForNextWindow: Date?
 
     static func target() -> NSWindow? {
         if let key = NSApp.keyWindow, windows.contains(key) { return key }
@@ -2570,6 +2570,14 @@ enum CommandPaletteWindows {
                 host?.window = window
                 guard let window else { return }
                 CommandPaletteWindows.windows.add(window)
+                if let requested = CommandPaletteWindows.recoveryRequestedForNextWindow {
+                    CommandPaletteWindows.recoveryRequestedForNextWindow = nil
+                    if Date().timeIntervalSince(requested) < 5 {
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: .lampShowRecoveryCopies, object: window)
+                        }
+                    }
+                }
                 if let requested = CommandPaletteWindows.presentationsRequestedForNextWindow {
                     CommandPaletteWindows.presentationsRequestedForNextWindow = nil
                     if Date().timeIntervalSince(requested) < 5 {
@@ -2600,10 +2608,10 @@ enum CommandPaletteWindows {
 }
 
 
-/// Slide Studio's "Show All Decks": the library window it names
-/// shows its Decks section, and no other.
-private struct ShowPresentationsReceiver: ViewModifier {
-    let show: () -> Void
+/// Only the library window named by the command responds.
+private struct LibraryCommandReceiver: ViewModifier {
+    @Binding var showingRecoveryCopies: Bool
+    let showPresentations: () -> Void
     @State private var host = CommandPaletteWindows.Host()
 
     func body(content: Content) -> some View {
@@ -2614,7 +2622,12 @@ private struct ShowPresentationsReceiver: ViewModifier {
                     .accessibilityHidden(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowPresentations)) { note in
-                if let target = note.object as? NSWindow, target === host.window { show() }
+                if let target = note.object as? NSWindow, target === host.window { showPresentations() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .lampShowRecoveryCopies)) { note in
+                if let target = note.object as? NSWindow, target === host.window {
+                    showingRecoveryCopies = true
+                }
             }
     }
 }

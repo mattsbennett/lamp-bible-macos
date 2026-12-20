@@ -13,6 +13,43 @@ struct XcodeProjectSourcesTests {
             .deletingLastPathComponent()
     }
 
+    @Test func fileMenuRoutesRecoveryCopiesToTheLibrarySheet() throws {
+        let app = repositoryRoot.appendingPathComponent("Sources/LampBibleMac")
+        func source(_ path: String) throws -> String {
+            try String(contentsOf: app.appendingPathComponent(path), encoding: .utf8)
+        }
+        let commands = try source("App/LampBibleCommands.swift")
+        let file = try #require(commands.components(separatedBy: "CommandGroup(after: .newItem)").dropFirst().first)
+            .components(separatedBy: "Divider()")[0]
+        let action = try #require(file.components(separatedBy: #"Button("Recovery Copies…")"#).dropFirst().first)
+            .components(separatedBy: "Button(")[0]
+        #expect(!action.contains(".keyboardShortcut"))
+        #expect(action.contains("CommandPaletteWindows.frontmostLibrary()"))
+        #expect(action.contains("post(name: .lampShowRecoveryCopies, object: library)"))
+        #expect(action.contains("CommandPaletteWindows.recoveryRequestedForNextWindow = Date()"))
+        #expect(action.contains(#"openWindow(id: "reader")"#))
+
+        let root = try source("Library/LibraryRootView.swift")
+        #expect(root.contains(".modifier(LibraryCommandReceiver(showingRecoveryCopies: $showingRecoveryCopies)"))
+        #expect(root.contains("CommandPaletteWindows.recoveryRequestedForNextWindow = nil"))
+        #expect(root.contains("post(name: .lampShowRecoveryCopies, object: window)"))
+        let receiver = try #require(root.components(separatedBy: "publisher(for: .lampShowRecoveryCopies)").dropFirst().first)
+            .components(separatedBy: "\n            }")[0]
+        #expect(receiver.contains("target === host.window"))
+        #expect(receiver.contains("showingRecoveryCopies = true"))
+        #expect(root.contains(".sheet(isPresented: $showingRecoveryCopies) {\n            WorkspaceRecoverySheet(source: .library("))
+    }
+
+    @Test func sidebarFooterKeepsOnlyImportOrCreate() throws {
+        let path = repositoryRoot.appendingPathComponent("Sources/LampBibleMac/Library/LibrarySidebar.swift")
+        let sidebar = try String(contentsOf: path, encoding: .utf8)
+        let footer = try #require(sidebar.components(separatedBy: "Divider()").dropFirst().first)
+            .components(separatedBy: ".background(Color.lampSidebarTint)")[0]
+        #expect(sidebar.contains(".background(Color.lampSidebarTint)"))
+        #expect(footer.contains("Import or Create…"))
+        #expect(!sidebar.contains("Recovery Copies"))
+    }
+
     @Test func sidebarGroupsOpenOnTheirWholeHeading() throws {
         let library = repositoryRoot.appendingPathComponent("Sources/LampBibleMac/Library")
         let sidebar = try String(contentsOf: library.appendingPathComponent("LibrarySidebar.swift"), encoding: .utf8)

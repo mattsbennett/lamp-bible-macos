@@ -59,7 +59,6 @@ enum LibrarySelection: Hashable {
 struct LibrarySidebar: View {
     @Binding var selection: LibrarySelection?
     let aiEnabled: Bool
-    @Binding var showingRecoveryCopies: Bool
     @Environment(\.openWindow) private var openWindow
     @Binding var readingAndStudyExpanded: Bool
     @Binding var myWorkExpanded: Bool
@@ -72,7 +71,7 @@ struct LibrarySidebar: View {
     }
 
     var body: some View {
-        // Keep the actions below the scrolling rows on the same sidebar tint.
+        // Keep Import or Create below the scrolling rows on the same sidebar tint.
         VStack(spacing: 0) {
             List(selection: $selection) {
                 ForEach(LibrarySection.groups(aiEnabled: aiEnabled)) { group in
@@ -95,16 +94,6 @@ struct LibrarySidebar: View {
 
             Divider()
                 .padding([.horizontal, .bottom])
-
-            Button {
-                showingRecoveryCopies = true
-            } label: {
-                Label("Recovery Copies…", systemImage: "clock.arrow.circlepath")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal)
-            .help("Recover unsaved text or copies of writings no longer in the library")
 
             Button {
                 openWindow(id: "add-to-library")
