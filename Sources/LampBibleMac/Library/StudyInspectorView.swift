@@ -3106,38 +3106,43 @@ private struct DictionaryInspectorView: View {
     }
 }
 
-/// A snapshot of this tab's reader. A chapter can be refreshed under
-/// the same book and chapter numbers, including changes to its annotations.
-struct VerseStudyRequest: Equatable, Sendable {
-    let translationID: String?
-    let chapter: LampChapter?
-    let reference: Int?
-    let canonicalCrossReferenceOrder: Bool
+struct VerseFootnoteRequest: Equatable, Sendable {
+    let translationID: String
+    let book: Int
+    let chapter: Int
+    let reference: Int
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.reference == rhs.reference
-            && lhs.canonicalCrossReferenceOrder == rhs.canonicalCrossReferenceOrder
+        lhs.reference == rhs.reference && lhs.book == rhs.book && lhs.chapter == rhs.chapter
             && LampExactID.same(lhs.translationID, rhs.translationID)
-            && LampExactID.same(lhs.chapter?.translationID, rhs.chapter?.translationID)
-            && lhs.chapter == rhs.chapter
     }
 
-    func groups(
-        library: LampLibrary,
-        whileLoading: @MainActor ([LampVerseStudy.Group]) -> Void = { _ in }
-    ) async throws -> [LampVerseStudy.Group] {
-        guard let chapter else { return [] }
-        let study = await LampVerseStudy(
-            bookName: chapter.book.name, chapterNumber: chapter.number,
-            verses: chapter.verses, reference: reference,
+    func read(library: LampLibrary) async throws -> [LampVerseFootnote] {
+        try await library.verseStudyData(moduleID: translationID, reference: reference)?.footnotes ?? []
+    }
+}
+
+struct VerseStudyRequest {
+    private let study: LampVerseStudy?
+    let footnoteRequest: VerseFootnoteRequest?
+
+    init(chapter: LampChapter?, reference: Int?, canonicalCrossReferenceOrder: Bool) {
+        guard let chapter, let verse = chapter.verses.first(where: { $0.id == reference }) else {
+            study = nil
+            footnoteRequest = nil
+            return
+        }
+        study = LampVerseStudy(
+            bookName: chapter.book.name, chapterNumber: chapter.number, verse: verse,
             canonicalCrossReferenceOrder: canonicalCrossReferenceOrder
         )
-        try Task.checkCancellation()
-        let annotations = study.annotationGroups
-        if !annotations.isEmpty { await whileLoading(annotations) }
-        return try await study.groups(translationID: translationID) { moduleID, reference in
-            try await library.verseStudyData(moduleID: moduleID, reference: reference)?.footnotes ?? []
-        }
+        footnoteRequest = verse.hasFootnotes ? VerseFootnoteRequest(
+            translationID: chapter.translationID, book: chapter.book.id, chapter: chapter.number, reference: verse.id
+        ) : nil
+    }
+
+    func groups(footnotes: [LampVerseFootnote] = []) -> [LampVerseStudy.Group] {
+        study?.groups(footnotes: footnotes) ?? []
     }
 }
 
@@ -3152,36 +3157,24 @@ private struct VerseInspectorView: View {
     @AppStorage("commentary.typeface") private var typeface = ProseTypeface.commentaryDefault
     @AppStorage("commentary.lineSpacing") private var lineSpacing = LampTextScale.commentaryLineSpacing.defaultValue
     @AppStorage("commentary.previewContextAmount") private var previewContextAmount = ScripturePreviewContextAmount.oneVerse
-    @State private var displayed: (request: VerseStudyRequest, groups: [LampVerseStudy.Group], error: String?)?
+    @State private var loaded: (request: VerseFootnoteRequest, notes: [LampVerseFootnote], error: String?)?
     /// The word's keys, the word, and its lettered numbers.
     let openDictionary: ([String], String?, [String]) -> Void
 
-    private var request: VerseStudyRequest {
-        VerseStudyRequest(
-            translationID: reader.selectedTranslationID,
-            chapter: reader.chapter,
-            reference: reader.selectedVerseReference,
+    var body: some View {
+        let request = VerseStudyRequest(
+            chapter: reader.chapter, reference: reader.selectedVerseReference,
             canonicalCrossReferenceOrder: canonicalCrossReferenceOrder
         )
-    }
-
-    var body: some View {
-        let request = request
-        let current = displayed?.request == request ? displayed : nil
-        let groups = current?.groups ?? []
+        let key = request.footnoteRequest
+        let current = loaded?.request == key ? loaded : nil
+        let groups = request.groups(footnotes: current?.notes ?? [])
         Group {
             if reader.chapter == nil {
                 ContentUnavailableView(
                     "No Chapter Selected",
                     systemImage: "text.book.closed",
                     description: Text("Open a Bible chapter to inspect its translation notes and original-language links.")
-                )
-                .studyPaneState()
-            } else if let errorMessage = current?.error {
-                ContentUnavailableView(
-                    "Verse Details Failed",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage)
                 )
                 .studyPaneState()
             } else if reader.selectedVerseReference == nil {
@@ -3198,16 +3191,6 @@ private struct VerseInspectorView: View {
                     description: Text(missing.detail)
                 )
                 .studyPaneState()
-            } else if current == nil {
-                ProgressView("Loading Verse Details…")
-                    .studyPaneState()
-            } else if groups.isEmpty {
-                ContentUnavailableView(
-                    "No Verse Notes",
-                    systemImage: "text.book.closed",
-                    description: Text("The selected translation has no footnotes or lexical annotations for \(contextDescription).")
-                )
-                .studyPaneState()
             } else {
                 VerseAnchoredScrollView(
                     anchors: groups.map { VerseAnchor(reference: $0.id) },
@@ -3217,11 +3200,33 @@ private struct VerseInspectorView: View {
                         verseGroupView(group)
                             .id(group.id)
                     }
+                    if let error = current?.error {
+                        ContentUnavailableView(
+                            "Verse Unavailable", systemImage: "exclamationmark.triangle",
+                            description: Text(error)
+                        )
+                    }
+                }
+                .overlay {
+                    if groups.isEmpty && current?.error == nil {
+                        if key != nil && current == nil {
+                            ProgressView("Loading Verse…")
+                                .studyPaneState()
+                        } else {
+                            ContentUnavailableView(
+                                "No Verse Notes",
+                                systemImage: "text.book.closed",
+                                description: Text("The selected translation has no footnotes or lexical annotations for \(contextDescription).")
+                            )
+                            .studyPaneState()
+                        }
+                    }
                 }
             }
         }
-        .task(id: request) {
-            await load(request)
+        .task(id: key) {
+            guard let key else { return }
+            await load(key)
         }
     }
 
@@ -3251,7 +3256,7 @@ private struct VerseInspectorView: View {
                             }
                             // Styled, as the reader's panel draws it.
                             ReaderFootnoteText(
-                                footnote: footnote, translationID: reader.chapter?.translationID ?? request.translationID ?? "",
+                                footnote: footnote, translationID: reader.chapter?.translationID ?? "",
                                 lookupID: "\(group.id)|\(footnote.id)"
                             )
                                 .textSelection(.enabled)
@@ -3383,20 +3388,16 @@ private struct VerseInspectorView: View {
         return "Original"
     }
 
-    private func load(_ request: VerseStudyRequest) async {
+    private func load(_ request: VerseFootnoteRequest) async {
         do {
-            let groups = try await request.groups(library: model.library) { annotations in
-                if !Task.isCancelled, displayed?.request != request {
-                    displayed = (request, annotations, nil)
-                }
-            }
+            let notes = try await request.read(library: model.library)
             guard !Task.isCancelled else { return }
-            displayed = (request, groups, nil)
+            loaded = (request, notes, nil)
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            displayed = (request, [], error.localizedDescription)
+            loaded = (request, [], error.localizedDescription)
         }
     }
 
