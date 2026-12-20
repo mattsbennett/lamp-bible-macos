@@ -228,8 +228,9 @@ struct LibraryRootView: View {
             SearchTabSessionStore.save(tabs, session: readerSession)
         }
         .onChange(of: readerSidebar) { _, _ in ensureSelectedTabHasChat() }
-        // Turning AI off uncovers the study pane. Turning it on lets the
-        // tabs take up their chats as they would at launch.
+        // Apply the AI setting on first appearance and whenever it changes.
+        // With AI off, return from Chats to Reader and uncover the study pane.
+        // With AI on, let restored tabs take up their chats.
         .onChange(of: aiFeaturesEnabled, initial: true) { _, enabled in
             selection = selection?.gated(aiEnabled: enabled)
             studyPane.applyAISetting(enabled: enabled)

@@ -82,6 +82,12 @@ final class ChatsList {
 
     func reload() { revision += 1 }
 
+    func choicesSaved(_ note: Notification, root: URL) {
+        let directory = ReaderChatWorkspaceStore.directory(libraryRootURL: root).standardizedFileURL
+        guard let path = note.object as? String, path.hasPrefix(directory.path + "/") else { return }
+        reload()
+    }
+
     func remove(_ id: UUID) {
         chats?.removeAll { $0.id == id.uuidString }
         reload()
@@ -122,7 +128,7 @@ struct ChatsView: View {
             .onReceive(NotificationCenter.default.publisher(for: .lampReaderChatTurnFinished)
                 .receive(on: DispatchQueue.main)) { _ in list.reload() }
             .onReceive(NotificationCenter.default.publisher(for: AgentChatChoicesStore.saved)
-                .receive(on: DispatchQueue.main)) { _ in list.reload() }
+                .receive(on: DispatchQueue.main)) { list.choicesSaved($0, root: root) }
             .navigationTitle(LampLibraryPlace.chats.displayName)
             .navigationSubtitle(LampLibraryPlace.chats.subtitle ?? "")
     }

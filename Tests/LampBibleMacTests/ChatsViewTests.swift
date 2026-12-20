@@ -47,6 +47,21 @@ struct ChatsViewTests {
         return id
     }
 
+    @Test func onlyReaderChoicesInThisLibraryReloadTheList() {
+        let list = ChatsList()
+        func save(in workspace: URL) {
+            let note = Notification(name: AgentChatChoicesStore.saved, object: workspace.standardizedFileURL.path)
+            list.choicesSaved(note, root: libraryRoot)
+        }
+
+        save(in: LampWritingWorkspace.url(libraryRootURL: libraryRoot, writingID: "writing"))
+        #expect(list.revision == 0)
+        save(in: libraryRoot.appendingPathComponent("AgentWorkspaces/ReaderBackup/chat"))
+        #expect(list.revision == 0)
+        save(in: workspace(UUID()))
+        #expect(list.revision == 1)
+    }
+
     @Test func newestActivityAcrossProvidersAndTheSameReaderRowsAsThePhone() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let newest = try chat("Later question", at: john, day: 5)
