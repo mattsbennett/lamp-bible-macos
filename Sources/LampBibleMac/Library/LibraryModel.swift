@@ -356,8 +356,14 @@ final class LibraryModel: ObservableObject {
     var commentaryShelf: LampCommentaryShelf {
         let preferred = readingTranslationID
         let names = bookNames(of: preferred)
+        lazy var english = translations.filter { LampTranslationLanguages.isEnglish($0.language) }
         return LampCommentaryShelf(commentaries) { book in
-            if let name = LampCanonicalBooks.book(book)?.name ?? names[book] { return name }
+            if let name = LampCanonicalBooks.book(book)?.name { return name }
+            if let name = names[book], english.contains(where: { $0.id == preferred }) { return name }
+            for translation in english {
+                if let name = translationBookNames[translation.id]?[book] { return name }
+            }
+            if let name = names[book] { return name }
             return bookName(book, in: translation(having: book, near: preferred)?.id)
         }
     }

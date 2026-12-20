@@ -148,7 +148,7 @@ struct CommentariesViewTests {
             place: .note(link), preferred: preferred, installed: choices) == "crossrefs")
     }
 
-    @Test func commentaryOpensBeyondRevelationWithTheTranslationsBookName() async throws {
+    private func tobitFixture(includeSpanish: Bool) async throws -> CommentaryFrontMatterTests.Fixture {
         let volume = CommentaryFrontMatterTests.olderVolume
             .replacingOccurrences(of: "John", with: "Tobit")
             .replacingOccurrences(of: "43", with: "67")
@@ -157,7 +157,25 @@ struct CommentariesViewTests {
          "books":[{"id":"Tob","name":"Tobit","number":67,"testament":"OT","chapters":[{"chapter":1,"verses":[
            {"v":1,"content":{"text":"The book of the words of Tobit."}}]}]}]}
         """#
-        let fixture = try await CommentaryFrontMatterTests.Fixture([volume, translation])
+        let spanish = translation.replacingOccurrences(of: "EXT", with: "SPA")
+            .replacingOccurrences(of: #""en""#, with: #""es""#)
+            .replacingOccurrences(of: "Tobit", with: "Tobías")
+        return try await CommentaryFrontMatterTests.Fixture(includeSpanish ? [volume, translation, spanish] : [volume, translation])
+    }
+
+    @Test func partialCoveragePrefersEnglishWhileReadingSpanish() async throws {
+        let fixture = try await tobitFixture(includeSpanish: true)
+        let defaults = TemporaryDefaults("lamp.commentaries.")
+        defer { defaults.remove() }
+        defaults.defaults.set("SPA", forKey: "reader.translationID")
+        let model = LibraryModel(library: fixture.library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        #expect(model.bookName(67, in: model.readingTranslationID) == "Tobías")
+        #expect(model.commentaryShelf.sections.first?.rows.first?.coverageLine == "Tobit")
+    }
+
+    @Test func commentaryOpensBeyondRevelationWithTheTranslationsBookName() async throws {
+        let fixture = try await tobitFixture(includeSpanish: false)
         let defaults = TemporaryDefaults("lamp.commentaries.")
         defer { defaults.remove() }
         let model = LibraryModel(library: fixture.library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
