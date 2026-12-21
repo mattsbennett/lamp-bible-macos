@@ -3,6 +3,7 @@ import LampBibleMacSupport
 import LampCore
 import LampModuleKit
 import SQLite3
+import SwiftUI
 import Testing
 @testable import LampBibleMac
 
@@ -834,16 +835,129 @@ extension DictionaryArticleSupportTests {
         #expect(browser.groups.flatMap(\.rows).map(\.title) == ["Ark", "New"])
     }
 
-    @Test func linkedHeadwordLeavesTheOtherSpellingsAvailable() async throws {
+    private func arkGroups() async throws -> [DictionaryListing.Group] {
         let listing = DictionaryListing.dictionaries(LampDictionaryIndex([[
             .init(moduleID: "one", key: "a", title: "Ark"),
             .init(moduleID: "one", key: "b", title: "ARK"),
-            .init(moduleID: "two", key: "c", title: "ark")
+            .init(moduleID: "two", key: "b", title: "ark")
         ]]))
-        let rows = try await listing.groups(matching: "AR").flatMap(\.rows)
-        let row = try #require(rows.first)
+        return try await listing.groups(matching: "AR")
+    }
+
+    @Test func swappingEntryChipsKeepsTheRowAndRestoresTheChosenArticle() async throws {
+        let groups = try await arkGroups()
+        let initial = DictionaryListing.selection(in: groups, current: nil, linked: nil, saved: nil)
+        let row = try #require(initial.row)
+        #expect(row.selected.place == Place(moduleID: "one", key: "a"))
+        let target = Place(moduleID: "two", key: "b")
+        let swapped = try #require(row.selecting(target))
+        #expect(swapped.selected.place == target)
+        #expect(swapped.words == row.words)
+        #expect(swapped.id == row.id)
+        #expect(swapped.selecting(row.id)?.selected == row.selected)
+        let filtered = DictionaryListing.selection(in: groups, current: swapped, linked: nil, saved: row.id)
+        #expect(filtered.row?.selected.place == target)
+        let restored = DictionaryListing.selection(in: groups, current: nil, linked: nil, saved: target)
+        #expect(restored.row?.selected.place == target)
+    }
+
+    @Test func entryStepsStopAtTheEndsOfTheHeadword() async throws {
+        let groups = try await arkGroups()
+        let first = try #require(groups.first?.rows.first)
+        #expect(first.adjacentEntry(-1) == nil)
+        let secondPlace = try #require(first.adjacentEntry(1))
+        let middle = try #require(first.selecting(secondPlace))
+        #expect(middle.selected.place == Place(moduleID: "one", key: "b"))
+        #expect(middle.adjacentEntry(-1) == first.selected.place)
+        let lastPlace = try #require(middle.adjacentEntry(1))
+        let last = try #require(middle.selecting(lastPlace))
+        #expect(last.selected.place == Place(moduleID: "two", key: "b"))
+        #expect(last.adjacentEntry(-1) == middle.selected.place)
+        #expect(last.adjacentEntry(1) == nil)
+    }
+
+    @Test func linkedHeadwordSelectsTheMatchingChipIgnoringItsAnchor() async throws {
+        let groups = try await arkGroups()
+        let row = try #require(groups.first?.rows.first)
         let target = Place(moduleID: "one", key: "b", anchor: "origin")
-        #expect(row.others(beside: target).map(\.key) == ["a", "c"])
+        let linked = DictionaryListing.selection(in: groups, current: row, linked: target, saved: row.id)
+        #expect(linked.row?.selected.place == Place(moduleID: "one", key: "b"))
+        #expect(linked.row?.words == row.words)
+        #expect(linked.group == groups.first?.id)
+    }
+
+    @MainActor @Test func entryChipsWrapUnderTheTitle() async throws {
+        let groups = try await arkGroups()
+        let row = try #require(groups.first?.rows.first?.selecting(Place(moduleID: "one", key: "b")))
+        let sources = [
+            LampDictionarySource(moduleID: "one", name: "Smith’s Bible Dictionary", isHeadword: true, abbreviation: "SBD"),
+            LampDictionarySource(moduleID: "two", name: "Easton’s Bible Dictionary", isHeadword: true, abbreviation: "EBD")
+        ]
+        let header = DictionaryEntryHeader(row: row, sources: sources, lexiconKey: nil) { _ in }
+        func draw(_ width: CGFloat, _ scheme: ColorScheme) throws -> Int {
+            let renderer = ImageRenderer(content: header.frame(width: width, alignment: .leading)
+                .padding(32).environment(\.colorScheme, scheme))
+            renderer.scale = 2
+            return try #require(renderer.cgImage).height
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let wide = try draw(670, scheme)
+            let narrow = try draw(280, scheme)
+            let compact = try draw(140, scheme)
+            #expect(narrow > wide)
+            #expect(compact < narrow)
+        }
+        if let path = ProcessInfo.processInfo.environment["LAMP_ENTRY_CHIP_CAPTURE"] {
+            try await captureEntryDetail(in: URL(fileURLWithPath: path, isDirectory: true))
+        }
+    }
+
+    @MainActor private func captureEntryDetail(in folder: URL) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.entry.chips.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        let place = Place(moduleID: "example-articles", key: "synagogue")
+        let page = try #require(try await DictionaryArticlePage.read(place, library: library))
+        let smith = LampDictionarySource(moduleID: "smith", name: "Smith’s Bible Dictionary",
+                                         isHeadword: true, abbreviation: "SBD")
+        let files = try await library.dictionarySourceFiles()
+        let catalog = DictionaryCatalog(files + [(smith, root)], hidden: [])
+        let row = DictionaryListing.Row(title: page.title, words: [
+            .init(moduleID: smith.moduleID, key: "one", title: page.title),
+            .init(moduleID: smith.moduleID, key: "two", title: page.title),
+            .init(moduleID: page.entry.moduleID, key: page.entry.key, title: page.title)
+        ])
+        let selected = try #require(row.selecting(page.place))
+        let detail = DictionaryEntryDetail(row: selected, linkedPage: page, catalog: catalog,
+                                           choose: { _ in }, pinBesideReader: { _ in })
+            .environmentObject(model).environment(pane).defaultAppStorage(temporary.defaults)
+            .accentColor(Color(nsColor: NSColor(LampColorRole.accent.color)))
+        for dark in [false, true] {
+            for width in [380, 760] {
+                let name = "chips-\(width)-\(dark ? "dark" : "light").png"
+                let url = folder.appendingPathComponent(name)
+                try await EditableModuleListsTests().capture(
+                    detail, size: CGSize(width: width, height: 540), dark: dark, to: url)
+                guard width == 760 else { continue }
+                let data = try Data(contentsOf: url)
+                let pixels = try #require(NSBitmapImageRep(data: data))
+                let scale = pixels.pixelsWide / width
+                // The first capsule meets the left margin near its middle and curves away above it.
+                func brightness(_ x: Int, _ y: Int) throws -> CGFloat {
+                    let color = try #require(pixels.colorAt(x: x * scale, y: y * scale))
+                    return try #require(color.usingColorSpace(.sRGB)).brightnessComponent
+                }
+                let background = try brightness(40, 97)
+                let edge = try abs(brightness(45, 97) - background)
+                let shoulder = try abs(brightness(45, 90) - background)
+                #expect(edge > 0.02)
+                #expect(shoulder < edge / 2)
+            }
+        }
     }
 
     @Test func historyRestoresDictionaryShelfSources() throws {

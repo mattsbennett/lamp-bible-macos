@@ -172,8 +172,19 @@ enum DictionaryListing: Sendable {
         let words: [LampDictionaryIndex.Headword]
         var id: DictionaryArticlePlace { words[0].place }
 
-        func others(beside primary: DictionaryArticlePlace) -> [LampDictionaryIndex.Headword] {
-            words.filter { !$0.place.sameEntry(as: primary) }
+        private(set) var selectedIndex = 0
+        var selected: LampDictionaryIndex.Headword { words[selectedIndex] }
+
+        func adjacentEntry(_ step: Int) -> DictionaryArticlePlace? {
+            let index = selectedIndex + step
+            return words.indices.contains(index) ? words[index].place : nil
+        }
+
+        func selecting(_ place: DictionaryArticlePlace) -> Self? {
+            guard let index = words.firstIndex(where: { $0.place.sameEntry(as: place) }) else { return nil }
+            var row = self
+            row.selectedIndex = index
+            return row
         }
     }
 
@@ -187,10 +198,10 @@ enum DictionaryListing: Sendable {
 
     static func selection(in groups: [Group], current: Row?, linked: DictionaryArticlePlace?,
                           saved: DictionaryArticlePlace?) -> (row: Row?, group: Int?) {
-        if let place = linked ?? current?.id ?? saved {
+        if let place = linked ?? current?.selected.place ?? saved {
             for group in groups {
-                if let row = group.rows.first(where: { $0.words.contains { $0.place.sameEntry(as: place) } }) {
-                    return (row, group.id)
+                for row in group.rows {
+                    if let match = row.selecting(place) { return (match, group.id) }
                 }
             }
         }
@@ -423,7 +434,8 @@ struct DictionariesView: View {
             .background(Color.lampSidebarTint)
 
             if let selection, linkedPage != nil || browser.showing(query) {
-                detail(selection)
+                DictionaryEntryDetail(row: selection, linkedPage: linkedPage, catalog: browser.catalog,
+                                      choose: choose, pinBesideReader: pinBesideReader)
                     .id(selection.id)
             } else {
                 ContentUnavailableView("Choose an Entry", systemImage: "character.book.closed")
@@ -529,7 +541,7 @@ struct DictionariesView: View {
     private func choose(_ row: DictionaryListing.Row) {
         link = nil
         selection = row
-        lastArticle = row.id.link.placeURL?.absoluteString ?? ""
+        lastArticle = row.selected.place.link.placeURL?.absoluteString ?? ""
     }
 
     private func entryButton(_ row: DictionaryListing.Row) -> some View {
@@ -647,27 +659,30 @@ struct DictionariesView: View {
         }
         .frame(width: 20)
     }
+}
 
-    private func detail(_ row: DictionaryListing.Row) -> some View {
+struct DictionaryEntryDetail: View {
+    let row: DictionaryListing.Row
+    let linkedPage: DictionaryArticlePage?
+    let catalog: DictionaryCatalog?
+    let choose: (DictionaryListing.Row) -> Void
+    let pinBesideReader: (LampPinnedItem) -> Void
+
+    var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    let place = linkedPage?.place ?? row.id
-                    let dictionary = browser.catalog?.bibleDictionaryIDs.contains(place.moduleID) == true
+                VStack(alignment: .leading, spacing: 12) {
+                    let place = linkedPage?.place ?? row.selected.place
+                    let dictionary = catalog?.bibleDictionaryIDs.contains(place.moduleID) == true
+                    if row.words.count > 1 {
+                        DictionaryEntryHeader(row: row, sources: catalog?.shelf.dictionaries ?? [],
+                                              lexiconKey: dictionary ? nil : place.key.string, choose: choose)
+                    }
                     DictionaryBody(
                         place: place, initial: linkedPage, lexicon: !dictionary,
-                        pin: dictionary ? pinBesideReader : nil
+                        showsTitle: row.words.count == 1, pin: dictionary ? pinBesideReader : nil
                     )
                     .id(place)
-                    let others = row.others(beside: linkedPage?.place ?? row.id)
-                    ForEach(others.indices, id: \.self) { index in
-                        let word = others[index]
-                        Divider()
-                        OtherDictionary(word: word, name: browser.catalog?.shelf.dictionaries.first {
-                            $0.id == LampExactID(word.moduleID)
-                        }?.name ?? word.moduleID, pin: pinBesideReader)
-                        .id(word.place)
-                    }
                 }
                 .frame(maxWidth: 670, alignment: .leading)
                 .padding(32)
@@ -678,6 +693,86 @@ struct DictionariesView: View {
                 proxy.scrollTo(page.landing.blockIndex, anchor: .top)
                 if let child = page.landing.child { proxy.scrollTo(child, anchor: .top) }
             }
+        }
+    }
+}
+
+struct DictionaryEntryHeader: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let row: DictionaryListing.Row
+    let sources: [LampDictionarySource]
+    let lexiconKey: String?
+    let choose: (DictionaryListing.Row) -> Void
+
+    private func chipLabel(_ text: String, selected: Bool) -> some View {
+        Text(text)
+            .font(.callout)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .foregroundStyle(selected ? Color.primary : Color.lampSecondaryText)
+            .background {
+                if selected {
+                    LampChosenSegment()
+                        .overlay {
+                            if colorScheme == .light {
+                                Capsule().strokeBorder(Color.lampSecondaryText.opacity(0.55))
+                            }
+                        }
+                } else {
+                    Capsule().strokeBorder(Color.lampCardStroke, lineWidth: 0.5)
+                }
+            }
+            .contentShape(Capsule())
+    }
+
+    private func shortcut(for place: DictionaryArticlePlace) -> KeyboardShortcut? {
+        if row.adjacentEntry(-1) == place { return KeyboardShortcut(.leftArrow, modifiers: [.command, .option]) }
+        if row.adjacentEntry(1) == place { return KeyboardShortcut(.rightArrow, modifiers: [.command, .option]) }
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DictionaryTitle(title: row.selected.title, lexiconKey: lexiconKey)
+                .textSelection(.enabled)
+                .id(-1)
+            WrappingRow(constrainOversizedItems: true) {
+                ForEach(LampDictionaryIndex.entryLabels(for: row.words, sources: sources), id: \.word.place) { chip in
+                    let selected = row.selected.place == chip.word.place
+                    Button {
+                        if !selected, let next = row.selecting(chip.word.place) { choose(next) }
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            chipLabel(chip.label, selected: selected)
+                            chipLabel(chip.compactLabel, selected: selected)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .clipShape(Capsule())
+                    .keyboardShortcut(shortcut(for: chip.word.place))
+                    .accessibilityLabel(chip.label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(chip.label)
+                }
+            }
+        }
+    }
+}
+
+private struct DictionaryTitle: View {
+    let title: String
+    let lexiconKey: String?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            if let lexiconKey { Text(lexiconKey).foregroundStyle(Color.lampOriginalLanguage) }
+            Text(title)
+                .font(.system(size: 32, weight: .bold, design: .serif))
+                .foregroundStyle(lexiconKey != nil || UnifiedSearchView.isOriginalLanguage(title)
+                                 ? Color.lampOriginalLanguage : .primary)
         }
     }
 }
@@ -701,6 +796,7 @@ private struct DictionaryBody: View {
     let place: DictionaryArticlePlace
     var initial: DictionaryArticlePage?
     let lexicon: Bool
+    var showsTitle = true
     var pin: ((LampPinnedItem) -> Void)?
     @EnvironmentObject private var model: LibraryModel
     @State private var page: DictionaryArticlePage?
@@ -710,15 +806,11 @@ private struct DictionaryBody: View {
         Group {
             if let page = initial ?? page {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(page.entry.moduleName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    HStack(alignment: .firstTextBaseline) {
-                        if lexicon { Text(page.entry.key).foregroundStyle(Color.lampOriginalLanguage) }
-                        Text(page.title)
-                            .font(.system(size: 32, weight: .bold, design: .serif))
-                            .foregroundStyle(lexicon || UnifiedSearchView.isOriginalLanguage(page.title)
-                                             ? Color.lampOriginalLanguage : .primary)
+                    if showsTitle {
+                        Text(page.entry.moduleName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        DictionaryTitle(title: page.title, lexiconKey: lexicon ? page.entry.key : nil)
+                            .id(-1)
                     }
-                    .id(-1)
                     if let pin {
                         PinBesideReaderButton(item: page.dictionaryPin, pane: pane, pin: pin)
                             .buttonStyle(.lampProminent)

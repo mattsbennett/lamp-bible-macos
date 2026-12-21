@@ -7,6 +7,13 @@ import SwiftUI
 /// the content they carry.
 struct WrappingRow: Layout {
     var spacing: CGFloat = 8
+    var constrainOversizedItems = false
+
+    private func size(of item: LayoutSubview, within width: CGFloat) -> CGSize {
+        let ideal = item.sizeThatFits(.unspecified)
+        guard constrainOversizedItems, ideal.width > width else { return ideal }
+        return item.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maximumWidth = proposal.width ?? .infinity
@@ -28,7 +35,7 @@ struct WrappingRow: Layout {
         for row in rows {
             var x = bounds.minX
             for index in row.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
+                let size = size(of: subviews[index], within: bounds.width)
                 // Centred in the row rather than hung from its top: a row
                 // mixes plain words with controls, and a control is taller
                 // than the words beside it, so hanging them all from the top
@@ -55,7 +62,7 @@ struct WrappingRow: Layout {
         var current = Row()
 
         for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
+            let size = size(of: subviews[index], within: maximumWidth)
             let widthWithItem = current.indices.isEmpty
                 ? size.width
                 : current.width + spacing + size.width

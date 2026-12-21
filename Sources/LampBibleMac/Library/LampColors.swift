@@ -907,6 +907,28 @@ extension LampMenuPicker where Choice == ID {
     }
 }
 
+struct LampChosenSegment: View {
+    /// The chosen segment is solid white in light mode and translucent white in dark mode.
+    private static var chosenFill: Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.lampIsDark
+                ? NSColor(white: 1, alpha: 0.2)
+                : NSColor(white: 1, alpha: 1)
+        })
+    }
+
+    var body: some View {
+        Capsule(style: .continuous)
+            .fill(Self.chosenFill)
+            .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
+            .overlay {
+                Capsule(style: .continuous)
+                    .stroke(Color.lampCardStroke, lineWidth: 1)
+                    .padding(0.5)
+            }
+    }
+}
+
 /// A choice of one among a few — List or Ring, Visual or Markdown — drawn
 /// in the text's own colours: the chosen one raised on a quiet track, as
 /// Slide Studio's choice tiles mark theirs.
@@ -936,25 +958,6 @@ struct LampSegmentedPicker<ID: Hashable>: View {
         self.items = items
     }
 
-    /// Rounded fully, track and chosen segment alike, as every Lamp control
-    /// is: macOS draws its own buttons as capsules, so a rounded-square one
-    /// beside them reads as a corner that doesn't belong. This used to be a
-    /// toolbar-only choice, and the owner asked for it everywhere
-    /// (2026-11-20).
-    private func shape(inset: CGFloat) -> AnyShape {
-        AnyShape(Capsule(style: .continuous))
-    }
-
-    /// The chosen segment, raised off the track: white on light; on dark a
-    /// clear step up, since the raised tile's 7.5% vanished on the track.
-    private static var chosenFill: Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.lampIsDark
-                ? NSColor(white: 1, alpha: 0.2)
-                : NSColor(white: 1, alpha: 1)
-        })
-    }
-
     private var isSmall: Bool { controlSize == .small || controlSize == .mini }
     /// The standard size matches a Lamp button's, so a toggle set beside one
     /// is the same height (2026-11-20). A site that asks for `.small` keeps
@@ -970,7 +973,7 @@ struct LampSegmentedPicker<ID: Hashable>: View {
             }
         }
         .padding(2)
-        .background(Color.primary.opacity(0.07), in: shape(inset: 0))
+        .background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
         .opacity(isEnabled ? 1 : 0.5)
         .fixedSize()
         .accessibilityElement(children: .contain)
@@ -997,14 +1000,7 @@ struct LampSegmentedPicker<ID: Hashable>: View {
             .foregroundStyle(isChosen ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.lampSecondaryText))
             .background {
                 if isChosen {
-                    shape(inset: 2)
-                        .fill(Self.chosenFill)
-                        .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
-                        .overlay {
-                            shape(inset: 2)
-                                .stroke(Color.lampCardStroke, lineWidth: 1)
-                                .padding(0.5)
-                        }
+                    LampChosenSegment()
                 }
             }
             .contentShape(Rectangle())
