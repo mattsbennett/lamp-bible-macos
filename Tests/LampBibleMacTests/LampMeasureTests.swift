@@ -727,6 +727,71 @@ struct LampMeasureTests {
         #expect(argument == LampPortableDevotionalMedia.editorMarkdown(from: writing.content))
     }
 
+    @Test func anotherWritingsPublicationKeepsThePreparedPage() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.publish.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let writing = try LampMeasure.OpenFixture.small.writing(root: root)
+        try await model.library.savePersonalDevotional(writing)
+        await model.refreshNow()
+        let revision = model.devotionalsRevision
+        var attempts = 0
+        var opened: String?
+        await WritingEditorLoad.open(id: writing.id, in: model, active: { true }, beforeApplying: {
+            attempts += 1
+            guard attempts == 1 else { return }
+            do {
+                try await model.library.savePersonalDevotional(LampDevotional(
+                    id: UUID().uuidString, moduleID: writing.moduleID, moduleName: writing.moduleName,
+                    title: "Another", content: "Elsewhere", isEditable: true
+                ))
+                await model.refreshNow()
+            } catch { Issue.record(error) }
+        }) { opened = $0?.page.markdown }
+        #expect(model.devotionalsRevision != revision)
+        #expect(attempts == 1)
+        #expect(opened == writing.content)
+    }
+
+    @Test func releaseWakesEveryWaiterAndCancellationRemovesOnlyItsOwn() async throws {
+        let id = UUID().uuidString
+        let first = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        let last = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        defer { first.release(); last.release() }
+        // The task stays on this actor until it has registered or returned.
+        func wait() async -> Task<Void, Never> {
+            var task: Task<Void, Never>!
+            await withCheckedContinuation { started in
+                task = Task { @MainActor in
+                    started.resume()
+                    await WritingChatTurns.waitUntilReleased(id)
+                }
+            }
+            return task
+        }
+        let a = await wait(), b = await wait(), c = await wait()
+        defer { a.cancel(); b.cancel(); c.cancel() }
+        try #require(WritingChatTurns.waitingToOpen(id) == 3)
+        first.release()
+        WritingChatTurns.mayOpen(id)
+        #expect(WritingChatTurns.waitingToOpen(id) == 3)
+        b.cancel()
+        await b.value
+        #expect(WritingChatTurns.waitingToOpen(id) == 2)
+        // Release wins the race with the cancellation handler queued on this actor.
+        let racing = await wait()
+        racing.cancel()
+        last.release()
+        await racing.value
+        try #require(WritingChatTurns.waitingToOpen(id) == 0)
+        await a.value
+        await c.value
+        await WritingChatTurns.waitUntilReleased(id)
+    }
+
     @Test func aReplacementDuringPreparationWinsEvenInTheSameSecond() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -738,7 +803,7 @@ struct LampMeasureTests {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         func row(_ body: String) -> LampDevotional {
             LampDevotional(id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
-                           title: body, content: body, lastModified: date, isEditable: true)
+                           title: "Held", content: body, lastModified: date, isEditable: true)
         }
         try await model.library.savePersonalDevotional(row("Old"), preserveLastModified: true)
         await model.refreshNow()
@@ -786,6 +851,7 @@ struct LampMeasureTests {
             if save == nil {
                 save = Task { @MainActor in
                     defer { hold.release() }
+                    #expect(WritingChatTurns.waitingToOpen(id) == 1)
                     do { try await model.savePersonalDevotional(row("Last typing")) }
                     catch { Issue.record(error) }
                 }

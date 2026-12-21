@@ -100,35 +100,44 @@ struct WritingEditorLoad: Sendable {
         )
     }
 
-    /// A publication can replace a row even within the same stored second.
-    /// Check the list revision before applying, in the same main-actor turn.
+    @MainActor static func row(_ id: String, in model: LibraryModel) -> LampDevotional? {
+        model.devotionals.first { $0.isEditable && LampExactID.same($0.id, id) }
+            ?? model.devotionals.first { LampExactID.same($0.id, id) }
+    }
+
+    /// The body and its digest depend on exact bytes. A replacement can
+    /// differ only in Unicode spelling, even in the same stored second.
+    nonisolated private func matches(_ current: LampDevotional) async -> Bool {
+        writing == current && LampExactID.same(writing.moduleID, current.moduleID)
+            && LampExactID.same(writing.content, current.content)
+            && LampExactID.same(writing.contentJSON, current.contentJSON)
+            && LampExactID.same(writing.mediaJSON, current.mediaJSON)
+    }
+
     @MainActor static func open(
         id: String?, in model: LibraryModel, active: () -> Bool,
         beforeApplying: (@MainActor () async -> Void)? = nil,
         apply: (Self?) -> Void
     ) async {
+        var prepared: Self?
+        var revision = model.devotionalsRevision
         while !Task.isCancelled && active() {
-            // A window can return to A after its claim was released but
-            // before its outgoing page's last read and save have landed.
-            if let id, WritingChatTurns.isHeld(id) {
-                for await _ in NotificationCenter.default.notifications(named: WritingChatTurns.mayOpenNotification) {
-                    if !WritingChatTurns.isHeld(id) || Task.isCancelled || !active() { break }
-                }
+            guard let id else { return apply(nil) }
+            // The outgoing editor can still owe its last read and save.
+            if WritingChatTurns.isHeld(id) {
+                await WritingChatTurns.waitUntilReleased(id)
                 continue
             }
-            guard let id, let row = model.devotionals.first(where: {
-                $0.isEditable && LampExactID.same($0.id, id)
-            }) ?? model.devotionals.first(where: { LampExactID.same($0.id, id) }) else {
-                apply(nil)
-                return
+            // Apply in the same turn as the revision and hold checks.
+            if let prepared, revision == model.devotionalsRevision {
+                return apply(prepared)
             }
-            let revision = model.devotionalsRevision
-            let prepared = await prepare(row, root: model.library.rootURL)
-            if let beforeApplying { await beforeApplying() }
+            guard let current = row(id, in: model) else { return apply(nil) }
+            revision = model.devotionalsRevision
+            if let prepared, await prepared.matches(current) { continue }
             guard !Task.isCancelled, active() else { return }
-            guard revision == model.devotionalsRevision, !WritingChatTurns.isHeld(id) else { continue }
-            apply(prepared)
-            return
+            prepared = await prepare(current, root: model.library.rootURL)
+            if let beforeApplying { await beforeApplying() }
         }
     }
 }
@@ -1381,6 +1390,7 @@ struct DevotionalEditorView: View, Equatable {
     @Environment(\.writingEditorDone) private var done
     @Environment(\.writingEditorMinimumWidth) private var minimumWidth
     @Environment(\.writingEditorStarted) private var editorStarted
+    @State var windowStarted = ContinuousClock.now
     /// Whether AI features are shown (`AIFeatures`): off, the editor has no
     /// Agent button and no agent pane. The workspace on disk is kept.
     @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
@@ -1968,6 +1978,13 @@ struct DevotionalEditorView: View, Equatable {
             || !keyScriptures.isEmpty
     }
 
+    private var windowTitle: String {
+        if !hasLoaded, let id = request.devotionalID, let row = WritingEditorLoad.row(id, in: model) {
+            return row.title
+        }
+        return title.isEmpty ? "New Writing" : title
+    }
+
     var body: some View {
         // Text set by anything but the page draws the editor again, which
         // hands it to the page and the Markdown view (`WritingProse`).
@@ -1976,6 +1993,8 @@ struct DevotionalEditorView: View, Equatable {
         #endif
         let _ = prose.hostRevision
         let _ = workspace.hostRevision
+        // A draft keeps its initial ID, so loading it must change the task key too.
+        let loadedID = hasLoaded ? LampExactID(identifier) : nil
         GeometryReader { geometry in
             let usesSidePane = showsDetails || showingAgentWorkspace
             let dividerWidth = 1.0
@@ -2068,7 +2087,7 @@ struct DevotionalEditorView: View, Equatable {
             .preference(key: WritingAssistantOpenKey.self, value: showingAgentWorkspace)
             .clipped()
         }
-        .disabled(!visualPage.finishedOpening)
+        .disabled(!hasLoaded || (isEditingVisually && !visualPage.finishedOpening))
         .frame(minWidth: minimumWidth, minHeight: 540)
         // The writing deleted on another device, said above the editor,
         // which stays open on it; and a writing this editor's save put back,
@@ -2084,7 +2103,7 @@ struct DevotionalEditorView: View, Equatable {
         // The save state is said once, in the status bar beneath the
         // writing, where its conflict buttons sit. The title bar carried it
         // too, so a quiet document said "Up to date" twice.
-        .navigationTitle(title.isEmpty ? "New Writing" : title)
+        .navigationTitle(windowTitle)
         // The toolbar is the host's, kept across writings: a toolbar made
         // again for each writing was most of what opening one cost.
         .modifier(WritingEditorChromeFeed(chrome: chrome, token: chromeToken, state: toolbarState))
@@ -2108,17 +2127,23 @@ struct DevotionalEditorView: View, Equatable {
             guard hasLoaded, !Task.isCancelled, !isLeaving, !isTurnedAway else { return }
             chrome?.claim(chromeToken, state: toolbarState, actions: toolbarActions, review: reviewSession)
         }
-        .task(id: identifier) {
-            guard !isTurnedAway else { return }
+        .task(id: loadedID) {
+            guard loadedID != nil, !isTurnedAway else { return }
+            #if DEBUG || LAMP_MEASURE
+            model.writings.summaries.testRecording?.deckMonitors.append(identifier)
+            #endif
             await monitorLinkedPresentationDecks()
         }
-        .task(id: identifier) {
-            guard !isTurnedAway else { return }
+        .task(id: loadedID) {
+            guard loadedID != nil, !isTurnedAway else { return }
             // Before the first look, so a closed tab is never drawn and then
             // taken away. A writing opens on its prose.
             closedTabs = WritingClosedTabs().closed(inWriting: identifier)
             proseTabIsClosed = false
             changedWhileClosed = []
+            #if DEBUG || LAMP_MEASURE
+            model.writings.summaries.testRecording?.workspaceMonitors.append(identifier)
+            #endif
             await monitorWorkspaceDocuments()
         }
         // The autosave, the count and the review marks follow the text in a
@@ -2176,13 +2201,15 @@ struct DevotionalEditorView: View, Equatable {
         }
         #if DEBUG || LAMP_MEASURE
         .onAppear {
-            LampMeasure.writingEditorAppeared(LampMeasure.EditorControls(
+            let controls = LampMeasure.EditorControls(
                 pageScope: pageScope,
                 writingID: request.devotionalID,
                 documentIDs: { workspaceDocuments.map(\.id) },
                 select: { selectWorkspaceDocument($0) },
                 showMarkdown: { switchEditorMode(to: .markdown) }
-            ))
+            )
+            model.writings.summaries.testRecording?.editorAppeared?(controls)
+            LampMeasure.writingEditorAppeared(controls)
         }
         #endif
         .focusedSceneValue(\.writingFind, find)
@@ -3018,8 +3045,8 @@ struct DevotionalEditorView: View, Equatable {
                 markdownEditorPane
             }
             .overlay {
-                if let editorStarted, isEditingVisually, selectedWorkspaceDocumentID == nil {
-                    WritingTextProgress(start: editorStarted, ready: visualPage.finishedOpening)
+                if isEditingVisually, selectedWorkspaceDocumentID == nil {
+                    WritingTextProgress(start: editorStarted ?? windowStarted, ready: visualPage.finishedOpening)
                 }
             }
         }

@@ -625,22 +625,6 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         scheduleRevealFallback()
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didFail navigation: WKNavigation!,
-        withError error: Error
-    ) {
-        scheduleRevealFallback()
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        didFailProvisionalNavigation navigation: WKNavigation!,
-        withError error: Error
-    ) {
-        scheduleRevealFallback()
-    }
-
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
@@ -668,6 +652,15 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         needsFreshHistory = true
         lastSelection = nil
         page.owner = self
+        if page.isUnfitForReuse {
+            // Construction or navigation failed before there was an owner.
+            // Report outside makeNSView, while this page is still ours.
+            DispatchQueue.main.async { [weak self, weak page] in
+                guard let self, let page, self.page === page else { return }
+                self.giveUpLoading()
+            }
+            return
+        }
         if let pinScroll {
             // A quick return can beat the last page's answer.
             waitingForPinOffset = true
@@ -759,7 +752,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         """
 
     func becomeReady() {
-        guard !isReady else { return }
+        guard !isReady, !gaveUpLoading else { return }
         isReady = true
         // The document's last page is still being read: its text loads once
         // that read is in, as the host then holds it.
@@ -1028,21 +1021,32 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
-    /// Without a successful read-back there is no baseline. Even a fresh
-    /// page may hold a partial document. Never show it or deliver it as an
-    /// edit on a report, release or quit. Retry once, then keep Swift's text.
-    private func recoverFromFailedLoad() {
-        guard let webView else { return }
+    private var gaveUpLoading = false
+
+    /// Invalidate outstanding reads before the host can switch surfaces or
+    /// release the page. Nothing on a failed page can become a saved edit.
+    fileprivate func giveUpLoading() {
+        guard !gaveUpLoading else { return }
+        gaveUpLoading = true
+        invalidateLoad()
+        onLoadFailure?()
+    }
+
+    private func invalidateLoad() {
         loadGeneration += 1
-        hasLoadedContent = false
-        updateVisibility()
-        loadAttempts += 1
-        page?.markUnfitForReuse()
-        guard loadAttempts <= 1 else {
-            onLoadFailure?()
-            return
-        }
         isReady = false
+        hasLoadedContent = false
+        awaitingReadBack = false
+        updateVisibility()
+        page?.markUnfitForReuse()
+    }
+
+    /// A failed read-back or terminated process gets one reload.
+    private func recoverFromFailedLoad() {
+        guard let webView, !gaveUpLoading else { return }
+        loadAttempts += 1
+        guard loadAttempts <= 1 else { return giveUpLoading() }
+        invalidateLoad()
         hasPainted = false
         appliedTheme = nil
         appliedBackgroundColor = nil
@@ -2284,6 +2288,13 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
         webView.stopLoading()
     }
 
+    func becameReady() {
+        isReady = true
+        webView.evaluateJavaScript("typeof window.editorAPI.load === 'function'") { [weak self] result, _ in
+            self?.canLoad = (result as? Bool) == true
+        }
+    }
+
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
@@ -2291,10 +2302,7 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
         if let body = message.body as? [String: Any], let type = body["type"] as? String {
             switch type {
             case "ready":
-                isReady = true
-                webView.evaluateJavaScript("typeof window.editorAPI.load === 'function'") { [weak self] result, _ in
-                    self?.canLoad = (result as? Bool) == true
-                }
+                becameReady()
             case "painted":
                 hasPainted = true
             default:
@@ -2310,8 +2318,7 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        hasFinishedLoading = true
-        owner?.webView(webView, didFail: navigation, withError: error)
+        navigationFailed(error)
     }
 
     func webView(
@@ -2319,8 +2326,14 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
-        hasFinishedLoading = true
-        owner?.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+        navigationFailed(error)
+    }
+
+    private func navigationFailed(_ error: Error) {
+        let error = error as NSError
+        guard error.domain != NSURLErrorDomain || error.code != NSURLErrorCancelled else { return }
+        markUnfitForReuse()
+        owner?.giveUpLoading()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -2443,9 +2456,12 @@ final class TipTapEditorPool {
     /// A page for one editor: the one waiting, or a new one loading.
     func page(libraryRootURL: URL, compact: Bool) -> TipTapEditorPage {
         let key = Key(libraryRootURL: libraryRootURL, compact: compact)
-        let page = spares.removeValue(forKey: key) ?? makePage(for: key)
         if warmKeys.contains(key) { prewarm(libraryRootURL: libraryRootURL, compact: compact) }
-        return page
+        if let spare = spares.removeValue(forKey: key) {
+            if !spare.isUnfitForReuse { return spare }
+            spare.tearDown()
+        }
+        return makePage(for: key)
     }
 
     /// Takes back a page its editor no longer shows. Kept only when the bundle
@@ -2524,14 +2540,6 @@ final class TipTapEditorPool {
             webView.loadFileURL(editorURL, allowingReadAccessTo: key.libraryRootURL)
         } catch {
             page.markUnfitForReuse()
-            let message = error.localizedDescription
-                .replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "<", with: "&lt;")
-                .replacingOccurrences(of: ">", with: "&gt;")
-            webView.loadHTMLString(
-                "<body style='font: 14px -apple-system; padding: 24px'>Visual editor unavailable.<br><small>\(message)</small></body>",
-                baseURL: nil
-            )
         }
         return page
     }

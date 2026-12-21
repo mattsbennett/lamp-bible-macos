@@ -538,8 +538,39 @@ enum WritingChatTurns {
         answerers[ObjectIdentifier(hold)] = nil
         holders[ObjectIdentifier(hold)] = nil
         guard let held = holds.removeValue(forKey: ObjectIdentifier(hold)) else { return }
+        if !isHeld(held.writingID),
+           let waiting = releaseWaiters.removeValue(forKey: LampExactID(held.writingID)) {
+            for continuation in waiting.values { continuation.resume() }
+        }
         mayOpen(held.writingID)
     }
+
+    private static var releaseWaiters: [LampExactID: [UUID: CheckedContinuation<Void, Never>]] = [:]
+
+    /// Registration and the last release run on the same actor. Cancellation
+    /// races release only for removal, and only the remover can resume.
+    static func waitUntilReleased(_ writingID: String) async {
+        let key = LampExactID(writingID)
+        let token = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, isHeld(writingID) else { return continuation.resume() }
+                releaseWaiters[key, default: [:]][token] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard let waiter = releaseWaiters[key]?.removeValue(forKey: token) else { return }
+                if releaseWaiters[key]?.isEmpty == true { releaseWaiters[key] = nil }
+                waiter.resume()
+            }
+        }
+    }
+
+    #if DEBUG || LAMP_MEASURE
+    static func waitingToOpen(_ writingID: String) -> Int {
+        releaseWaiters[LampExactID(writingID)]?.count ?? 0
+    }
+    #endif
 
     /// Posted, with a writing's id, as something that kept it from opening
     /// in an editor ends: an editor letting it go, its last save landing, a

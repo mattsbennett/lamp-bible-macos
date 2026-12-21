@@ -865,6 +865,9 @@ struct WritingOpenTally {
     // later turns. Only a measuring launch installs a process-wide tally.
     @MainActor final class Recording {
         var tally = WritingOpenTally()
+        var editorAppeared: ((LampMeasure.EditorControls) -> Void)?
+        var deckMonitors: [String] = []
+        var workspaceMonitors: [String] = []
     }
 
     @MainActor static var measurement: Recording?

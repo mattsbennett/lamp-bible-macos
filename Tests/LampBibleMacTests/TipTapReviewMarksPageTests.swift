@@ -14,6 +14,155 @@ import WebKit
 struct TipTapReviewMarksPageTests {
     let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
 
+    /// A spare whose page scripts never run. Only the pool's capability
+    /// check gets an answer, so no web process can race attachment.
+    private final class SilentView: WKWebView {
+        override func evaluateJavaScript(
+            _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            if script.contains("typeof window.editorAPI.load") { completionHandler?(true, nil) }
+        }
+    }
+
+    private func sparePage(in pool: TipTapEditorPool, root: URL) -> TipTapEditorPage {
+        let view = SilentView()
+        let page = TipTapEditorPage(webView: view, key: .init(libraryRootURL: root, compact: false))
+        view.navigationDelegate = page
+        page.becameReady()
+        view.isHidden = false
+        pool.giveBack(page)
+        #expect(view.isHidden)
+        return page
+    }
+
+    #if DEBUG || LAMP_MEASURE
+    enum OpeningCase: CaseIterable { case markdown, plainText, unavailable, draft }
+
+    @Test(arguments: OpeningCase.allCases)
+    func openingAWindowKeepsTheNativeEditorAvailable(_ scenario: OpeningCase) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.window.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let draft = scenario == .draft
+        let id = UUID().uuidString
+        let companion = LampWritingWorkspace.url(libraryRootURL: root, writingID: id).appendingPathComponent("Notes.txt")
+        if !draft {
+            try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: "Opening", content: text, isEditable: true
+            ))
+            if scenario == .plainText {
+                try FileManager.default.createDirectory(at: companion.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try Data("Plain notes".utf8).write(to: companion)
+            }
+        }
+        await model.refreshNow()
+        let stored = try await model.library.personalDevotionals()
+        let revision = model.devotionalsRevision
+        let pool = TipTapEditorPool.shared
+        var silent: TipTapEditorPage?
+        if scenario == .unavailable || draft {
+            // A file where the editor cache directory must go.
+            try Data().write(to: root.appendingPathComponent(".TipTapEditor"))
+        } else {
+            let page = sparePage(in: pool, root: root)
+            silent = page
+            // No reload follows, so the host never gets a ready message.
+            page.prepareForReload()
+        }
+        defer { silent?.tearDown() }
+        let hold = draft ? nil : WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        hold?.leave()
+        defer { hold?.release() }
+        let recording = WritingOpenTally.Recording()
+        model.writings.summaries.testRecording = recording
+        var controls: LampMeasure.EditorControls?
+        recording.editorAppeared = { controls = $0 }
+        defer { recording.editorAppeared = nil }
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentViewController = nil; window.close() }
+        let request = DevotionalEditorRequest(devotionalID: draft ? nil : id)
+        let editor = DevotionalEditorView(request: request, model: model, windowStarted: .now - .seconds(1))
+        let host = NSHostingController(rootView: editor.environmentObject(model).defaultAppStorage(temporary.defaults))
+        window.contentViewController = host
+        window.orderBack(nil)
+        func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+        func bodyText() -> MeasuredTextView? {
+            views(host.view).compactMap { $0 as? MeasuredTextView }.first { $0.measure != nil }
+        }
+        func draw() async {
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            host.view.layoutSubtreeIfNeeded()
+        }
+        func drawUntil(_ condition: () -> Bool) async throws {
+            while !condition() {
+                try Task.checkCancellation()
+                await draw()
+            }
+        }
+        try await drawUntil { controls != nil }
+        let actions = try #require(controls)
+        if !draft {
+            try await drawUntil { WritingChatTurns.waitingToOpen(id) == 1 }
+            await draw()
+            #expect(window.title == "Opening")
+            #expect(views(host.view).contains { $0 is NSProgressIndicator })
+            #expect(recording.deckMonitors.isEmpty)
+            #expect(recording.workspaceMonitors.isEmpty)
+            hold?.release()
+        }
+        // Preparation runs off the main actor. Wait for a mounted surface
+        // before draining the deferred failure or switching the editor.
+        try await drawUntil { bodyText() != nil || views(host.view).contains { $0 is WKWebView } }
+        if let silent {
+            try #require(silent.owner != nil)
+            #expect(silent.owner?.lastKnownMarkdown == text)
+            #expect(silent.owner?.hasLoadedContent == false)
+            if scenario == .plainText {
+                let note = try #require(actions.documentIDs().first)
+                actions.select(note)
+            } else {
+                actions.showMarkdown()
+            }
+        }
+        await draw()
+        await draw()
+        let field = try #require(bodyText())
+        let title = try #require(views(host.view).compactMap { $0 as? NSTextField }.first {
+            $0.placeholderString == "Untitled"
+        })
+        #expect(title.isEnabled)
+        #expect(field.isEditable)
+        #expect(window.makeFirstResponder(field))
+        #expect(field.string == (draft ? "" : scenario == .plainText ? "Plain notes" : text))
+        #expect(window.title == (draft ? "New Writing" : "Opening"))
+        #expect(recording.workspaceMonitors.count == 1)
+        #expect(recording.workspaceMonitors == recording.deckMonitors)
+        if !draft { #expect(recording.deckMonitors == [id]) }
+        window.contentViewController = nil
+        if !draft {
+            while WritingChatTurns.isHeld(id) {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+        #expect(model.devotionalsRevision == revision)
+        #expect(try await model.library.personalDevotionals() == stored)
+        if scenario == .plainText {
+            #expect(try String(contentsOf: companion, encoding: .utf8) == "Plain notes")
+        }
+    }
+    #endif
+
     @Test func undoImmediatelyAfterOpeningCannotEraseTheStoredWriting() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -91,6 +240,70 @@ struct TipTapReviewMarksPageTests {
             """) as? Int
     }
 
+    @Test(arguments: [false, true])
+    func onlyAnUncancelledNavigationFailsThePage(provisional: Bool) {
+        let view = WKWebView()
+        let page = TipTapEditorPage(webView: view, key: .init(
+            libraryRootURL: FileManager.default.temporaryDirectory, compact: false
+        ))
+        let owner = TipTapEditorCoordinator(mediaScopeID: "writing")
+        var failures = 0
+        owner.onLoadFailure = { failures += 1 }
+        owner.onContentChanged = { _ in Issue.record("Failed page delivered text") }
+        owner.setContent(text)
+        owner.attach(page)
+        defer { owner.detach() }
+        func fail(_ code: URLError.Code) {
+            if provisional {
+                page.webView(view, didFailProvisionalNavigation: nil, withError: URLError(code))
+            } else {
+                page.webView(view, didFail: nil, withError: URLError(code))
+            }
+        }
+        fail(.cancelled)
+        #expect(!page.isUnfitForReuse)
+        #expect(failures == 0)
+        fail(.cannotOpenFile)
+        fail(.cannotOpenFile)
+        #expect(page.isUnfitForReuse)
+        #expect(failures == 1)
+        owner.becomeReady()
+        #expect(!owner.awaitingReadBack)
+        #expect(!owner.hasLoadedContent)
+        #expect(owner.lastKnownMarkdown == text)
+    }
+
+    @Test func aPageThatDiedBeforeAttachmentReportsFailure() async {
+        let view = WKWebView()
+        let page = TipTapEditorPage(webView: view, key: .init(
+            libraryRootURL: FileManager.default.temporaryDirectory, compact: false
+        ))
+        page.webViewWebContentProcessDidTerminate(view)
+        let owner = TipTapEditorCoordinator(mediaScopeID: "writing")
+        var failures = 0
+        owner.onLoadFailure = { failures += 1 }
+        owner.attach(page)
+        defer { owner.detach() }
+        #expect(failures == 0)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(failures == 1)
+    }
+
+    @Test func anUnfitSpareIsDiscardedAtCheckout() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pool = TipTapEditorPool()
+        let spare = sparePage(in: pool, root: root)
+        defer { spare.tearDown() }
+        spare.prepareForReload()
+        spare.webViewWebContentProcessDidTerminate(spare.webView)
+        let next = pool.page(libraryRootURL: root, compact: false)
+        defer { next.tearDown() }
+        #expect(next !== spare)
+        #expect(spare.webView.navigationDelegate == nil)
+        #expect(!next.isUnfitForReuse)
+    }
+
     @Test func aPooledPageStaysHiddenAndSilentBetweenWritings() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -124,8 +337,10 @@ struct TipTapReviewMarksPageTests {
                 page.markUnfitForReuse()
                 _ = await evaluate(page.webView, "window.editorAPI.insertHorizontalRule(); true")
             }
+            page.webView.isHidden = false
             let giveUps = holdingGiveUps { owner.detach() }
             try await waitUntil("the page returns to the pool") { !PageReleaseReads.shared.isOwed(key) }
+            #expect(page.webView.isHidden)
             for giveUp in giveUps { giveUp() }
             if words.isEmpty { #expect(held.contains("---")) } else { #expect(held == words) }
         }
