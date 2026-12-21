@@ -698,11 +698,31 @@ struct DictionaryEntryDetail: View {
 }
 
 struct DictionaryEntryHeader: View {
+    let row: DictionaryListing.Row
+    let sources: [LampDictionarySource]
+    let lexiconKey: String?
+    let choose: (DictionaryListing.Row) -> Void
+
+    var chips: DictionaryEntryChips {
+        DictionaryEntryChips(row: row, sources: sources, choose: choose)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DictionaryTitle(title: row.selected.title, lexiconKey: lexiconKey)
+                .textSelection(.enabled)
+                .id(-1)
+            chips
+        }
+    }
+}
+
+struct DictionaryEntryChips: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let row: DictionaryListing.Row
     let sources: [LampDictionarySource]
-    let lexiconKey: String?
+    var shortcutsEnabled = true
     let choose: (DictionaryListing.Row) -> Void
 
     private func chipLabel(_ text: String, selected: Bool) -> some View {
@@ -728,35 +748,36 @@ struct DictionaryEntryHeader: View {
             .contentShape(Capsule())
     }
 
-    private func shortcut(for place: DictionaryArticlePlace) -> KeyboardShortcut? {
+    func shortcut(for place: DictionaryArticlePlace) -> KeyboardShortcut? {
+        guard shortcutsEnabled else { return nil }
         if row.adjacentEntry(-1) == place { return KeyboardShortcut(.leftArrow, modifiers: [.command, .option]) }
         if row.adjacentEntry(1) == place { return KeyboardShortcut(.rightArrow, modifiers: [.command, .option]) }
         return nil
     }
 
+    func select(_ place: DictionaryArticlePlace) {
+        guard !row.selected.place.sameEntry(as: place), let next = row.selecting(place) else { return }
+        choose(next)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            DictionaryTitle(title: row.selected.title, lexiconKey: lexiconKey)
-                .textSelection(.enabled)
-                .id(-1)
-            WrappingRow(constrainOversizedItems: true) {
-                ForEach(LampDictionaryIndex.entryLabels(for: row.words, sources: sources), id: \.word.place) { chip in
-                    let selected = row.selected.place == chip.word.place
-                    Button {
-                        if !selected, let next = row.selecting(chip.word.place) { choose(next) }
-                    } label: {
-                        ViewThatFits(in: .horizontal) {
-                            chipLabel(chip.label, selected: selected)
-                            chipLabel(chip.compactLabel, selected: selected)
-                        }
+        WrappingRow(constrainOversizedItems: true) {
+            ForEach(LampDictionaryIndex.entryLabels(for: row.words, sources: sources), id: \.word.place) { chip in
+                let selected = row.selected.place == chip.word.place
+                Button {
+                    select(chip.word.place)
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        chipLabel(chip.label, selected: selected)
+                        chipLabel(chip.compactLabel, selected: selected)
                     }
-                    .buttonStyle(.plain)
-                    .clipShape(Capsule())
-                    .keyboardShortcut(shortcut(for: chip.word.place))
-                    .accessibilityLabel(chip.label)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .help(chip.label)
                 }
+                .buttonStyle(.plain)
+                .clipShape(Capsule())
+                .keyboardShortcut(shortcut(for: chip.word.place))
+                .accessibilityLabel(chip.label)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(chip.label)
             }
         }
     }
@@ -774,20 +795,6 @@ private struct DictionaryTitle: View {
                 .foregroundStyle(lexiconKey != nil || UnifiedSearchView.isOriginalLanguage(title)
                                  ? Color.lampOriginalLanguage : .primary)
         }
-    }
-}
-
-struct OtherDictionary: View {
-    let word: LampDictionaryIndex.Headword
-    let name: String
-    var pin: ((LampPinnedItem) -> Void)?
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(name, isExpanded: $expanded) {
-            if expanded { DictionaryBody(place: word.place, lexicon: false, pin: pin) }
-        }
-        .disclosureGroupStyle(LampDisclosureStyle())
     }
 }
 

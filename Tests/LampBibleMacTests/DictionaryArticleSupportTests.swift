@@ -886,6 +886,168 @@ extension DictionaryArticleSupportTests {
         #expect(linked.group == groups.first?.id)
     }
 
+    private func installChipExamples(at root: URL) async throws -> LampLibrary {
+        let library = try await installExamples(at: root)
+        let json = #"""
+        {"meta":{"schemaVersion":"3.1","id":"smith","type":"dictionary","name":"Smith’s Bible Dictionary","keyType":"headword","language":"english"},
+         "entries":[{"key":"one","lemma":"Synagogue","blocks":[{"type":"paragraph","content":{"text":"First entry."}}]},
+                    {"key":"two","lemma":"Synagogue","blocks":[{"type":"paragraph","content":{"text":"Second entry."}}]}]}
+        """#
+        let file = try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "smith.json",
+                                                    destinationURL: root.appendingPathComponent("smith.lamp"))
+        _ = try await library.install(from: file.outputURL)
+        return library
+    }
+
+    @MainActor @Test func pinnedChipsSurviveAFailedReadAndRefreshWithTheInventory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installChipExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.pin.refresh.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        let pin = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "example-articles",
+                                 key: "synagogue", title: "Synagogue")
+        pane.pinBesideReader(pin)
+        let content = StudyPinnedItemView.DictionaryContent()
+        let inventory = model.dictionaryInventory
+        await content.loadArticle(pin, request: .init(id: pin.id, inventory: inventory), model: model)
+        let page = try #require(content.page)
+        let entries = try #require(content.entries)
+
+        // The module disappears before the pane hears about the inventory change.
+        try await library.remove(moduleID: "smith")
+        content.chips(entries, pane: pane, model: model).select(Place(moduleID: "smith", key: "two"))
+        let read = try #require(pane.articleTask)
+        await read.value
+        #expect(pane.study.showing == .pinned(pin))
+        #expect(content.page?.place == page.place)
+        #expect(content.entries?.row.words == entries.row.words)
+        #expect(content.entries?.row.selected.place == page.place)
+
+        await model.refreshNow()
+        let updated = model.dictionaryInventory
+        try #require(updated != inventory)
+        // Reproduce an interrupted index load with a current page and the previous chips.
+        content.show(page, inventory: updated, followingLink: true)
+        try #require(content.entries != nil)
+        await content.loadArticle(pin, request: .init(id: pin.id, inventory: updated), model: model)
+        #expect(content.page?.place == page.place)
+        #expect(content.entries == nil)
+    }
+
+    @MainActor @Test func pinnedEntryChipsKeepTheSetAndVisitTheChosenPin() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installChipExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.pin.chips.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        let catalog = try await model.dictionaryCatalog(for: model.dictionaryInventory)
+        let first = Place(moduleID: "example-articles", key: "synagogue")
+        let second = Place(moduleID: "smith", key: "two")
+        let page = try #require(try await DictionaryArticlePage.read(first, library: library))
+        let other = try #require(try await DictionaryArticlePage.read(second, library: library))
+        let sources = catalog.shelf.dictionaries
+        pane.pinBesideReader(page.dictionaryPin)
+        let content = StudyPinnedItemView.DictionaryContent()
+        let inventory = model.dictionaryInventory
+        await content.loadArticle(page.dictionaryPin, request: .init(id: page.dictionaryPin.id, inventory: inventory),
+                                  model: model)
+        let initial = try #require(content.entries)
+        let chips = content.chips(initial, pane: pane, model: model)
+        #expect(chips.row.words.map(\.place) == [first, Place(moduleID: "smith", key: "one"), second])
+        let visible = LampDictionaryIndex([Array(chips.row.words.dropFirst())])
+        let unlisted = try #require(PinnedDictionaryEntries(
+            pin: page.dictionaryPin, moduleName: page.entry.moduleName, index: visible,
+            sources: sources.filter { $0.id != first.moduleID }))
+        #expect(unlisted.row.words == chips.row.words)
+        #expect(unlisted.row.selected.place == first)
+        // A headword can file under a different spelling from the article title.
+        let words = initial.row.words.map { word in
+            word.place == second
+                ? LampDictionaryIndex.Headword(moduleID: word.moduleID, key: word.key, title: "SYNAGOGUE") : word
+        }
+        let variant = try #require(PinnedDictionaryEntries(
+            pin: page.dictionaryPin, moduleName: page.entry.moduleName, index: LampDictionaryIndex([words]), sources: sources))
+        var rows: [[Place]] = []
+        let observation = content.$entries.sink { rows.append($0?.row.words.map(\.place) ?? []) }
+        defer { observation.cancel() }
+        content.chips(variant, pane: pane, model: model).select(second)
+        await pane.articleTask?.value
+        #expect(content.page?.place == second)
+        await content.loadArticle(other.dictionaryPin, request: .init(id: other.dictionaryPin.id, inventory: inventory),
+                                  model: model)
+        #expect(rows.count >= 2)
+        #expect(rows.allSatisfy { $0 == chips.row.words.map(\.place) })
+        #expect(content.entries?.row.selected.place == second)
+        #expect(pane.study.pinned?.title == other.title)
+        #expect(pane.study.showing == .pinned(other.dictionaryPin))
+        #expect(pane.study.backSteps == [page.dictionaryPin])
+        #expect(pane.recentPins.entries == [other.dictionaryPin, page.dictionaryPin])
+        #expect(pane.recentPins.entries.first?.title == other.title)
+        #expect(content.entries?.row.words == chips.row.words)
+        pane.apply(.back)
+        #expect(pane.study.showing == .pinned(page.dictionaryPin))
+        #expect(pane.study.backSteps.isEmpty)
+        #expect(pane.recentPins.entries == [page.dictionaryPin, other.dictionaryPin])
+
+        if let path = ProcessInfo.processInfo.environment["LAMP_PIN_CHIP_CAPTURE"] {
+            let view = StudyPinnedItemView(item: page.dictionaryPin)
+                .environmentObject(model).environment(pane).defaultAppStorage(temporary.defaults)
+            for dark in [false, true] {
+                let name = "pin-chips-\(dark ? "dark" : "light").png"
+                let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(name)
+                try await EditableModuleListsTests().capture(
+                    view, size: CGSize(width: 280, height: 540), dark: dark, to: url
+                ) { host in
+                    func scroll(_ view: NSView) -> NSScrollView? {
+                        if let scroll = view as? NSScrollView { return scroll }
+                        return view.subviews.lazy.compactMap { scroll($0) }.first
+                    }
+                    // Only the three wrapped chips make this article taller than the viewport.
+                    guard let scroll = scroll(host), let document = scroll.documentView else { return false }
+                    return document.frame.height > scroll.contentSize.height
+                }
+                let pixels = try #require(NSBitmapImageRep(data: Data(contentsOf: url)))
+                let background = try #require(pixels.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+                #expect((background.brightnessComponent < 0.5) == dark)
+            }
+        }
+    }
+
+    @MainActor @Test func onlyTheSelectedReaderTabRegistersPinnedEntryShortcuts() async throws {
+        let groups = try await arkGroups()
+        let row = try #require(groups.first?.rows.first?.selecting(Place(moduleID: "one", key: "b")))
+        let shelf = DictionaryEntryHeader(row: row, sources: [], lexiconKey: nil) { _ in }.chips
+        let temporary = TemporaryDefaults("lamp.pin.keys.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults)
+        let item = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "one", key: "b", title: "ARK")
+        pane.pinBesideReader(item)
+        let entries = try #require(PinnedDictionaryEntries(
+            pin: item, moduleName: "One", index: LampDictionaryIndex([row.words]), sources: []))
+        func pin() -> DictionaryEntryChips { entries.chips(in: pane) { _ in } }
+        final class Changes { var count = 0 }
+        let changes = Changes()
+        withObservationTracking { _ = pin() } onChange: { changes.count += 1 }
+        for (step, key) in [(-1, KeyEquivalent.leftArrow), (1, .rightArrow)] {
+            let place = try #require(row.adjacentEntry(step))
+            let expected = KeyboardShortcut(key, modifiers: [.command, .option])
+            #expect(shelf.shortcut(for: place) == expected)
+            #expect(pin().shortcut(for: place) == expected)
+            pane.isOnScreen = false
+            #expect(changes.count == 1)
+            #expect(pin().shortcut(for: place) == nil)
+            pane.isOnScreen = true
+            #expect(pin().shortcut(for: place) == expected)
+        }
+    }
+
     @MainActor @Test func entryChipsWrapUnderTheTitle() async throws {
         let groups = try await arkGroups()
         let row = try #require(groups.first?.rows.first?.selecting(Place(moduleID: "one", key: "b")))
@@ -915,23 +1077,19 @@ extension DictionaryArticleSupportTests {
     @MainActor private func captureEntryDetail(in folder: URL) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = try await installExamples(at: root)
+        let library = try await installChipExamples(at: root)
         let temporary = TemporaryDefaults("lamp.entry.chips.")
         defer { temporary.remove() }
         let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
         let pane = StudyPaneState(defaults: temporary.defaults)
         let place = Place(moduleID: "example-articles", key: "synagogue")
         let page = try #require(try await DictionaryArticlePage.read(place, library: library))
-        let smith = LampDictionarySource(moduleID: "smith", name: "Smith’s Bible Dictionary",
-                                         isHeadword: true, abbreviation: "SBD")
-        let files = try await library.dictionarySourceFiles()
-        let catalog = DictionaryCatalog(files + [(smith, root)], hidden: [])
-        let row = DictionaryListing.Row(title: page.title, words: [
-            .init(moduleID: smith.moduleID, key: "one", title: page.title),
-            .init(moduleID: smith.moduleID, key: "two", title: page.title),
-            .init(moduleID: page.entry.moduleID, key: page.entry.key, title: page.title)
-        ])
-        let selected = try #require(row.selecting(page.place))
+        await model.refreshNow()
+        let catalog = try await model.dictionaryCatalog(for: model.dictionaryInventory)
+        let listing = try await catalog.load(.allDictionaries)
+        let groups = try await listing.groups(matching: "")
+        let selected = try #require(DictionaryListing.selection(in: groups, current: nil, linked: page.place, saved: nil).row)
+        #expect(selected.words.map(\.place) == [place, Place(moduleID: "smith", key: "one"), Place(moduleID: "smith", key: "two")])
         let detail = DictionaryEntryDetail(row: selected, linkedPage: page, catalog: catalog,
                                            choose: { _ in }, pinBesideReader: { _ in })
             .environmentObject(model).environment(pane).defaultAppStorage(temporary.defaults)
@@ -942,9 +1100,11 @@ extension DictionaryArticleSupportTests {
                 let url = folder.appendingPathComponent(name)
                 try await EditableModuleListsTests().capture(
                     detail, size: CGSize(width: width, height: 540), dark: dark, to: url)
-                guard width == 760 else { continue }
                 let data = try Data(contentsOf: url)
                 let pixels = try #require(NSBitmapImageRep(data: data))
+                let corner = try #require(pixels.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+                #expect((corner.brightnessComponent < 0.5) == dark)
+                guard width == 760 else { continue }
                 let scale = pixels.pixelsWide / width
                 // The first capsule meets the left margin near its middle and curves away above it.
                 func brightness(_ x: Int, _ y: Int) throws -> CGFloat {

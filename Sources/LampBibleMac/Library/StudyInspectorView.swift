@@ -134,7 +134,7 @@ final class StudyPaneState {
     /// incoming inspector and leaves the outgoing one laid out as it is.
     @ObservationIgnored var isOnScreen = true {
         didSet {
-            if oldValue != isOnScreen { showsPinnedWriting = isOnScreen }
+            if oldValue != isOnScreen { isSelectedTab = isOnScreen }
             if !isOnScreen {
                 cancelArticleRead()
             } else if !oldValue {
@@ -143,8 +143,11 @@ final class StudyPaneState {
         }
     }
 
+    // Kept views that must react to departure as well as arrival observe this.
+    private(set) var isSelectedTab = true
+
     // Chat covers the page in place. Only leaving the tab gives it back.
-    private(set) var showsPinnedWriting = true
+    var showsPinnedWriting: Bool { isSelectedTab }
 
     @ObservationIgnored let recentPins: LampRecentPins
     private(set) var study = LampStudyPane()

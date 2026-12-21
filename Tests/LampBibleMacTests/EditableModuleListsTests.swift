@@ -271,7 +271,7 @@ struct EditableModuleListsTests {
 
     func capture(
         _ view: some View, size: CGSize, dark: Bool, to url: URL,
-        ready: () -> Bool = { true }
+        ready: (NSView) -> Bool = { _ in true }
     ) async throws {
         let host = NSHostingView(rootView: view
             .background(Color(nsColor: .windowBackgroundColor))
@@ -286,11 +286,11 @@ struct EditableModuleListsTests {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         for _ in 0..<1000 {
-            if ready() { break }
+            if ready(host) { break }
             await Task.yield()
             host.layoutSubtreeIfNeeded()
         }
-        try #require(ready())
+        try #require(ready(host))
         window.displayIfNeeded()
         host.layoutSubtreeIfNeeded()
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -436,7 +436,7 @@ extension EditableModuleListsTests {
                 try await capture(
                     view.progressViewStyle(NotePreviewProgress { rendered += 1 }),
                     size: CGSize(width: 380, height: 440), dark: dark, to: url,
-                    ready: { rendered == rows.count }
+                    ready: { _ in rendered == rows.count }
                 )
             }
         }
