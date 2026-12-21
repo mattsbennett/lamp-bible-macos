@@ -163,6 +163,41 @@ struct LampMeasureTests {
 
     enum Start: CaseIterable { case draft, requested, layoutClearsSelection }
 
+    /// SwiftUI redraws every row, without asking whether it changed, until it
+    /// has set up its comparison for the row's type. That happens off the main
+    /// thread at the type's first use in a process, and is late on a busy
+    /// machine. A test that counts rows waits here for the first redraw that
+    /// leaves them alone. Turns are counted, not timed.
+    private func waitUntilRowsAreCompared(_ model: LibraryModel, defaults: UserDefaults) async throws {
+        var drawn = 0
+        func list() -> some View {
+            DevotionalsView(
+                initialDevotionalID: .constant(nil), requestedNewWriting: .constant(nil),
+                showImporter: {}, openReference: { _ in }, listOnly: true, rowDrawn: { _, _ in drawn += 1 }
+            ).environmentObject(model).defaultAppStorage(defaults)
+        }
+        let host = NSHostingView(rootView: list())
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 430, height: 720),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = host
+        var compared = false
+        for _ in 0..<2000 where !compared {
+            host.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                onNextIdle { _ in continuation.resume() }
+            }
+            let before = drawn
+            host.rootView = list()
+            host.layoutSubtreeIfNeeded()
+            compared = before > 0 && drawn == before
+        }
+        try #require(compared, "an unchanged row is always redrawn")
+    }
+
     /// Sample at the pane's own commit boundary, before it can advance.
     /// Starting with a draft leaves the first list choice no quiet period.
     @Test(arguments: Start.allCases)
@@ -187,6 +222,7 @@ struct LampMeasureTests {
         await model.refreshNow()
         await model.writings.summaries.batch?.value
         try #require(model.devotionals.count == 36)
+        try await waitUntilRowsAreCompared(model, defaults: temporary.defaults)
         var hostedIDs = Set<String>()
         var listedIDs = Set<String>()
         var rows: [Int] = []
