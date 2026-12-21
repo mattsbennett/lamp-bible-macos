@@ -273,6 +273,24 @@ struct TipTapReviewMarksPageTests {
         #expect(owner.lastKnownMarkdown == text)
     }
 
+    /// Open Link on a web link with no network fails in the page's main frame.
+    @Test func aFailedLinkLeavesALoadedPageWithItsWriting() async throws {
+        let (owner, webView) = try await editor()
+        defer { owner.detach() }
+        var failures = 0
+        var delivered = ""
+        owner.onLoadFailure = { failures += 1 }
+        owner.onContentChanged = { delivered = $0 }
+        let page = try #require(webView.navigationDelegate as? TipTapEditorPage)
+        page.webView(webView, didFailProvisionalNavigation: nil, withError: URLError(.notConnectedToInternet))
+        page.webView(webView, didFail: nil, withError: URLError(.cannotFindHost))
+        #expect(failures == 0)
+        #expect(!page.isUnfitForReuse)
+        #expect(owner.hasLoadedContent)
+        _ = await evaluate(webView, "window.editorAPI.insertHorizontalRule(); true")
+        try await waitUntil("the edit after the failed link") { delivered.contains("---") }
+    }
+
     @Test func aPageThatDiedBeforeAttachmentReportsFailure() async {
         let view = WKWebView()
         let page = TipTapEditorPage(webView: view, key: .init(

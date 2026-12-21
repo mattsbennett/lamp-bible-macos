@@ -600,9 +600,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         updateVisibility()
     }
 
-    /// A page that never reports painting — a failed load showing the error HTML,
-    /// or a bundle whose script did not run — must still be shown, or the editor
-    /// is a permanently blank pane.
+    /// A page that loads but never reports painting must still be shown, or the
+    /// editor is a permanently blank pane.
     private func scheduleRevealFallback() {
         guard !hasPainted else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -2332,6 +2331,9 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
     private func navigationFailed(_ error: Error) {
         let error = error as NSError
         guard error.domain != NSURLErrorDomain || error.code != NSURLErrorCancelled else { return }
+        // A loaded page keeps its document when a link opened from it fails.
+        // A reload clears `isReady` first, so its own failure still counts.
+        guard !isReady else { return }
         markUnfitForReuse()
         owner?.giveUpLoading()
     }
