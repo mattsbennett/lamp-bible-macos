@@ -8,14 +8,14 @@ public extension LampPresentationDeckSync {
     /// once decks have gone, as every caller on the Mac does.
     @discardableResult
     static func removeDecksOfDeletedWritings(
-        heldWritingIDs: Set<String>,
+        heldWritingIDs: Set<String>, openWritingIDs: Set<String> = [],
         deletedWritings: LampPersonalDeletionLedger,
         in libraryRoot: URL,
         fileManager: FileManager = .default,
         now: Date = Date()
     ) throws -> [String] {
         try removeDecksOfDeletedWritings(
-            heldWritingIDs: heldWritingIDs, deletedWritings: deletedWritings,
+            heldWritingIDs: heldWritingIDs, openWritingIDs: openWritingIDs, deletedWritings: deletedWritings,
             in: libraryRoot, fileManager: fileManager, now: now,
             afterRemovingDecks: { try? pruneUnreferencedAssets(in: libraryRoot, fileManager: fileManager) }
         )

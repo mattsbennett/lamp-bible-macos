@@ -2538,7 +2538,9 @@ final class LibraryModel: ObservableObject {
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at
         // a writing that is gone.
-        try await library.sweepWritingDecks()
+        // The ledger also names unrelated deletions whose editors may
+        // still put their writings back.
+        try await library.sweepWritingDecks(open: OpenWritingEditors.writingIDs)
     }
 
     nonisolated static func canNameModule(_ name: String) -> Bool {
@@ -3354,9 +3356,9 @@ private extension Array {
 }
 
 private extension LampLibrary {
-    func sweepWritingDecks() throws {
+    func sweepWritingDecks(open: Set<String>) throws {
         try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: Set(try heldWritingIDs()),
+            heldWritingIDs: Set(try heldWritingIDs()), openWritingIDs: open,
             deletedWritings: try personalDeletionLedger(),
             in: rootURL
         )

@@ -454,15 +454,19 @@ struct WritingListSpliceTests {
         let (model, root, temporary) = try model()
         defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
-        let held = freshID(), mine = freshID()
+        let held = freshID(), mine = freshID(), draft = freshID()
+        let token = UUID()
+        try #require(OpenWritingEditors.claim(PaneVisibility(), writingID: draft, token: token))
+        defer { OpenWritingEditors.unregister(writingID: draft, token: token) }
         try await saveModuleWritings([held], in: model.library)
         try await model.savePersonalDevotional(writing(mine, title: "Mine"))
         // A deletion from another device still names the writing held here.
         var ledger = LampPersonalDeletionLedger()
         ledger.recordDeletion(.devotional, held, at: 1_700_000_000_000)
+        ledger.recordDeletion(.devotional, draft, at: 1_700_000_000_000)
         try await model.library.mergePersonalDeletionLedger(ledger)
         let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
-        for id in [held, mine] {
+        for id in [held, mine, draft] {
             var deck = LampPresentationDeck(title: id, slides: [
                 .init(layout: .scripture, blocks: [.init(kind: .title, text: "Title")])
             ])
@@ -472,11 +476,11 @@ struct WritingListSpliceTests {
                 [.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)], ofItemAtPath: url.path
             )
         }
-        try #require(store.decks().count == 2)
+        try #require(store.decks().count == 3)
 
         try await model.deletePersonalDevotional(id: mine)
 
-        #expect(try store.decks().map(\.title) == [held])
+        #expect(Set(try store.decks().map(\.title)) == [held, draft])
     }
 
     @Test(arguments: [1, 2])
