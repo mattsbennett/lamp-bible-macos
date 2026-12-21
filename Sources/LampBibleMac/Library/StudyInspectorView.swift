@@ -1623,7 +1623,58 @@ private extension LampLibrary {
     }
 }
 
-private struct PersonalNoteEditor: View {
+/// Several windows can edit the same verse. A module editor can also
+/// recover its draft in My Notes if the module disappears.
+@MainActor
+enum OpenNoteEditors {
+    private static var editors: [UUID: Int] = [:]
+
+    static var verses: Set<Int> { Set(editors.values) }
+
+    @MainActor
+    final class Hold: ObservableObject {
+        private let token = UUID()
+
+        init(_ verse: Int) {
+            move(to: verse)
+        }
+
+        func move(to verse: Int) {
+            editors[token] = verse
+        }
+
+        isolated deinit {
+            editors[token] = nil
+        }
+
+        // A save or copy keeps its original verse even if the editor moves or closes.
+        @discardableResult
+        func run(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+            Task {
+                defer { withExtendedLifetime(self) {} }
+                await work()
+            }
+        }
+    }
+}
+
+/// A lazy row can disappear while SwiftUI keeps its draft. Keep the hold
+/// with that state, separate from the callbacks the web editor retains.
+private struct OpenNoteEditorRegistration: ViewModifier {
+    let reference: Int
+    @StateObject private var hold: OpenNoteEditors.Hold
+
+    init(_ reference: Int) {
+        self.reference = reference
+        _hold = StateObject(wrappedValue: OpenNoteEditors.Hold(reference))
+    }
+
+    func body(content: Content) -> some View {
+        content.onChange(of: reference) { _, verse in hold.move(to: verse) }
+    }
+}
+
+struct PersonalNoteEditor: View {
     @EnvironmentObject private var model: LibraryModel
     /// The tab's own reader, for its chapter and its verse: kept out of
     /// sight, a pane must go on showing its tab's, not follow the library to
@@ -1843,6 +1894,7 @@ private struct PersonalNoteEditor: View {
         // submitting its snapshot and loading the merged note.
         .disabled(isSaving)
         .lampCard(padding: 16)
+        .modifier(OpenNoteEditorRegistration(reference))
         .task(id: NoteEditorLoad(reference: reference, token: reloadToken)) {
             await load()
         }
@@ -1933,18 +1985,20 @@ private struct PersonalNoteEditor: View {
     /// TipTap reports edits on a debounce, so ⌘S struck straight after a keystroke
     /// would otherwise persist the note as it stood a moment earlier.
     private func save() {
+        // The editor can close before TipTap answers the read.
+        let hold = OpenNoteEditors.Hold(reference)
         guard let editorCoordinator else {
-            submit(content: content)
+            submit(content: content, hold: hold)
             return
         }
         isSaving = true
         editorCoordinator.getContent { latest in
             content = latest
-            submit(content: latest)
+            submit(content: latest, hold: hold)
         }
     }
 
-    private func submit(content submittedContent: String) {
+    private func submit(content submittedContent: String, hold: OpenNoteEditors.Hold) {
         let submittedMedia = mediaJSON
         let submittedTitle = title
         let submittedRangeEndVerse = rangeEndVerse
@@ -1956,7 +2010,7 @@ private struct PersonalNoteEditor: View {
             .map(\.id) ?? [])
         isSaving = true
         errorMessage = nil
-        Task {
+        hold.run {
             do {
                 try await studyPane.saveNote(
                     in: model, to: target, reference: reference,
@@ -2110,7 +2164,7 @@ private struct PersonalNoteEditor: View {
         panel.allowedContentTypes = [.image]
         guard panel.runModal() == .OK, let sourceURL = panel.url else { return }
         isAttaching = true
-        Task {
+        OpenNoteEditors.Hold(reference).run {
             defer { isAttaching = false }
             do {
                 let stored = try await destination.store(sourceURL, in: model.library)

@@ -5,9 +5,44 @@ import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
-/// The sweep that puts an idle writing's sources back on the server, after
-/// a pass. Core tests the policy. This suite exercises the Mac controller.
+/// Core tests the sweep policies. This suite exercises the Mac controller.
 extension LibrarySyncControllerPassTests {
+    @Test func aDeletedNotesPicturesWaitForTheLastEditorToClose() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let verse = 43_003_020
+        let library = harness.library
+        let destination = NoteMediaDestination(reference: verse, moduleID: LampPersonalModule.notes.id)
+        let source = harness.root.appendingPathComponent("sun.png")
+        let bytes = Data("sunrise".utf8)
+        try bytes.write(to: source)
+        let picture = try await destination.store(source, in: library)
+        let name = picture.lastPathComponent
+        let path = "NoteMedia/notes/\(verse)/\(name)"
+        let media = try LampPortableDevotionalMedia.appending(
+            LampMediaReference(id: "s", type: .image, filename: name, mimeType: "image/png"), to: nil)
+        try await library.setPersonalVerseNote(reference: verse, content: "Dawn", mediaJSON: media)
+        try #require(await harness.controller.sync(library: library))
+        try #require(harness.server.data(at: path) == bytes)
+
+        // An empty save removes the local folder. A new draft can attach
+        // another picture before its first save on that same verse.
+        try await library.setPersonalVerseNote(reference: verse, content: "")
+        try #require(!FileManager.default.fileExists(atPath: picture.path))
+        let draft: URL
+        do {
+            let editor = OpenNoteEditors.Hold(verse)
+            defer { withExtendedLifetime(editor) {} }
+            draft = try await destination.store(source, in: library)
+            #expect(await harness.controller.sync(library: library))
+            #expect(FileManager.default.fileExists(atPath: draft.path))
+            #expect(harness.server.data(at: path) == bytes)
+        }
+        #expect(await harness.controller.sync(library: library))
+        #expect(!FileManager.default.fileExists(atPath: draft.path))
+        #expect(harness.server.data(at: path) == nil)
+    }
+
     /// Sources on the server for an old writing, attached long ago, with the
     /// sweep turned on only now, so the setup's passes did not sweep.
     private func idleWriting(_ names: [String], inModule: Bool = false) async throws -> SyncHarness {
