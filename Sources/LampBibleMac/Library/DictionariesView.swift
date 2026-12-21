@@ -813,14 +813,22 @@ private struct DictionaryBody: View {
         Group {
             if let page = initial ?? page {
                 VStack(alignment: .leading, spacing: 12) {
+                    if showsTitle || pin != nil {
+                        HStack(alignment: .firstTextBaseline) {
+                            if showsTitle {
+                                Text(page.entry.moduleName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let pin {
+                                PinBesideReaderButton(item: page.dictionaryPin, pane: pane, alignment: .trailing, pin: pin)
+                                    .buttonStyle(.lampSecondary)
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
                     if showsTitle {
-                        Text(page.entry.moduleName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         DictionaryTitle(title: page.title, lexiconKey: lexicon ? page.entry.key : nil)
                             .id(-1)
-                    }
-                    if let pin {
-                        PinBesideReaderButton(item: page.dictionaryPin, pane: pane, pin: pin)
-                            .buttonStyle(.lampProminent)
                     }
                     Divider()
                     DictionaryArticleView(page: page)

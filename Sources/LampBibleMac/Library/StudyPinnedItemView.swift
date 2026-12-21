@@ -79,6 +79,7 @@ struct PinBesideReaderButton: View {
     let item: LampPinnedItem?
     let pane: StudyPaneState?
     var inToolbar = false
+    var alignment: HorizontalAlignment = .leading
     let pin: (LampPinnedItem) -> Void
 
     var replacementLine: String? { item.flatMap { pane?.replacementLine(for: $0) } }
@@ -93,7 +94,7 @@ struct PinBesideReaderButton: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: alignment, spacing: 2) {
             Button("Pin Beside Reader", systemImage: "pin", action: requestPin)
                 .disabled(item == nil)
                 .help(buttonHelp)
