@@ -752,6 +752,7 @@ struct DevotionalsView: View {
                     if let request = editing {
                         paneEditor(request)
                             .id(LampExactID(request.editorIdentity))
+                            .writingEditorFocus(editorFocus)
                             // Show the window's own ground. Keeping the editor
                             // here keeps its toolbar and its page until handoff.
                             .opacity(covered ? 0 : 1)
@@ -765,12 +766,20 @@ struct DevotionalsView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
-                            .environment(\.writingEditorFocus, editorFocus)
                     } else if covered {
-                        Color.clear
+                        Color.clear.overlay {
+                            if stage == .highlight, selectedDevotional != nil {
+                                // Keep the strip's shortcuts during the settle without
+                                // mounting the next page or toggling More.
+                                HStack { previewSteps(in: listSections) }
+                                    .opacity(0)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                     } else if let devotional = selectedDevotional,
                               !devotional.isEditable || openElsewhere == devotional.id {
-                        devotionalDetail(devotional)
+                        devotionalDetail(devotional, in: listSections)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
                     } else if selectedDevotional != nil {
@@ -1369,10 +1378,10 @@ struct DevotionalsView: View {
         }
     }
 
-    private func devotionalDetail(_ devotional: LampDevotional) -> some View {
+    private func devotionalDetail(_ devotional: LampDevotional, in sections: [WritingListSection]) -> some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                previewStrip(devotional)
+                previewStrip(devotional, in: sections)
                 Divider()
                 if previewFind.isVisible {
                     WritingFindBar(controller: previewFind)
@@ -1404,28 +1413,31 @@ struct DevotionalsView: View {
         .onAppear { previewFind.attach(previewFinder) }
     }
 
+    @ViewBuilder
+    private func previewSteps(in sections: [WritingListSection]) -> some View {
+        let neighbours = previewNeighbours(of: selection, in: sections)
+        Button("Previous Writing", systemImage: "chevron.left") {
+            step(forward: false, in: sections)
+        }
+        .labelStyle(.iconOnly)
+        .disabled(neighbours.previous == nil)
+        .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+        Button("Next Writing", systemImage: "chevron.right") {
+            step(forward: true, in: sections)
+        }
+        .buttonStyle(.lampSecondary)
+        .controlSize(.small)
+        .labelStyle(.iconOnly)
+        .disabled(neighbours.next == nil)
+        .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+    }
+
     /// The writing's own actions, over it, as Books puts a section's over
     /// the page: step through the list, then edit, share, set the type, and
     /// the rest. The window's toolbar keeps what acts on the list.
-    private func previewStrip(_ devotional: LampDevotional) -> some View {
-        let neighbours = previewNeighbours(of: devotional.id)
-        return HStack(spacing: 14) {
-            Button("Previous Writing", systemImage: "chevron.left") {
-                if let previous = neighbours.previous { choose(previous) }
-            }
-            .labelStyle(.iconOnly)
-            .disabled(neighbours.previous == nil)
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-
-            Button("Next Writing", systemImage: "chevron.right") {
-                if let next = neighbours.next { choose(next) }
-            }
-            .buttonStyle(.lampSecondary)
-            .controlSize(.small)
-            .labelStyle(.iconOnly)
-            .disabled(neighbours.next == nil)
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-
+    private func previewStrip(_ devotional: LampDevotional, in sections: [WritingListSection]) -> some View {
+        HStack(spacing: 14) {
+            previewSteps(in: sections)
             Spacer()
             if shownFileName == nil {
                 RequestStudyPinButton(item: devotional.writingPin)
@@ -1492,9 +1504,9 @@ struct DevotionalsView: View {
 
     /// The writings either side of this one, in the list's order.
     private func previewNeighbours(
-        of id: String?, in sections: [WritingListSection]? = nil
+        of id: String?, in sections: [WritingListSection]
     ) -> (previous: String?, next: String?) {
-        let ids = (sections ?? writingListSections(from: filteredDevotionals)).flatMap { $0.devotionals.map(\.id) }
+        let ids = sections.flatMap { $0.devotionals.map(\.id) }
         guard let index = ids.firstIndex(where: { LampExactID.same($0, id) }) else { return (nil, nil) }
         return (
             index > ids.startIndex ? ids[index - 1] : nil,

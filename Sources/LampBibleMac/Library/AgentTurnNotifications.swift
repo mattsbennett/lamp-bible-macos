@@ -207,13 +207,47 @@ final class WritingEditorFocusViews {
     func register(_ editor: TipTapEditorCoordinator) { editors.add(editor) }
     func register(_ view: NSView) { views.add(view) }
 
+    fileprivate weak var inside: NSView?
+    fileprivate weak var outside: NSView?
+
+    // SwiftUI can wrap either marker in several native views. Stop before
+    // their first shared ancestor, which can also contain the floating list.
+    private var pane: NSView? {
+        guard var root = inside, let outside, let window = root.window, outside.window === window else { return nil }
+        while let parent = root.superview, !outside.isDescendant(of: parent) {
+            root = parent
+        }
+        return root
+    }
+
     func resignFirstResponderInside() {
-        for view in views.allObjects + editors.allObjects.compactMap({ $0.webView }) {
-            guard let window = view.window, let responder = window.firstResponder as? NSView,
-                  responder.isDescendant(of: view) else { continue }
+        var roots = views.allObjects + editors.allObjects.compactMap { $0.webView }
+        if let pane { roots.append(pane) }
+        for view in roots {
+            guard let window = view.window, let responder = window.firstResponder as? NSView else { continue }
+            let text = responder as? NSTextView
+            let field = text?.isFieldEditor == true ? text?.delegate as? NSTextField : nil
+            guard responder.isDescendant(of: view) || field?.isDescendant(of: view) == true else { continue }
             window.makeFirstResponder(nil)
             return
         }
+    }
+}
+
+private struct WritingEditorFocusProbe: NSViewRepresentable {
+    let register: (NSView) -> Void
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { register(view) }
+}
+
+extension View {
+    // Give all of the editor, including Details and chat, one native
+    // subtree. The two backgrounds mark its inner and outer boundaries.
+    func writingEditorFocus(_ focus: WritingEditorFocusViews) -> some View {
+        background { WritingEditorFocusProbe { focus.inside = $0 }.allowsHitTesting(false) }
+            .compositingGroup()
+            .background { WritingEditorFocusProbe { focus.outside = $0 }.allowsHitTesting(false) }
+            .environment(\.writingEditorFocus, focus)
     }
 }
 

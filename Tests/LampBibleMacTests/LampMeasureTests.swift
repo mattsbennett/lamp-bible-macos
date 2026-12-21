@@ -369,11 +369,11 @@ struct LampMeasureTests {
         }
     }
 
-    private func descendant<T: NSView>(_ type: T.Type, in root: NSView?) -> T? {
+    private func descendant<T: NSView>(_ type: T.Type, in root: NSView?, matching: (T) -> Bool = { _ in true }) -> T? {
         guard let root else { return nil }
-        if let match = root as? T { return match }
+        if let match = root as? T, matching(match) { return match }
         for child in root.subviews {
-            if let match = descendant(type, in: child) { return match }
+            if let match = descendant(type, in: child, matching: matching) { return match }
         }
         return nil
     }
@@ -382,7 +382,7 @@ struct LampMeasureTests {
         MarkdownTextEditor(text: .constant("Opening words"), selection: .constant(NSRange(location: 0, length: 0)))
     }
 
-    enum Choice: CaseIterable { case step, draft, deselected, floating }
+    enum Choice: CaseIterable { case step, draft, deselected, floating, details }
 
     @Test(arguments: Choice.allCases)
     func coveringAnEditorReleasesTheKeysAndOnlyTheLastStepMounts(choice: Choice) async throws {
@@ -430,7 +430,10 @@ struct LampMeasureTests {
             initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
             paneProbe: .init(editor: { request in
-                AnyView(keyboardEditor.onAppear { mounted.append(request.devotionalID) })
+                let surface = choice == .details
+                    ? AnyView(TextField("Title", text: .constant("Outgoing title")))
+                    : AnyView(keyboardEditor)
+                return AnyView(surface.onAppear { mounted.append(request.devotionalID) })
             }, committed: { _, _ in }, choiceTime: instant, commands: { frame, next, new, selection, toggle in
                 if floating, frame.stage == .toolbar, mounted.isEmpty {
                     toggle()
@@ -448,6 +451,19 @@ struct LampMeasureTests {
                 guard frame.stage == .editor else { return }
                 editors += 1
                 guard editors == 1 else { return }
+                if choice == .details {
+                    guard let title = descendant(NSTextField.self, in: window.contentView,
+                                                 matching: { $0.stringValue == "Outgoing title" }) else {
+                        Issue.record("Missing title")
+                        return
+                    }
+                    #expect(window.makeFirstResponder(title))
+                    field = title.currentEditor()
+                    #expect(field != nil && window.firstResponder === field)
+                    next()
+                    #expect(window.firstResponder !== field)
+                    return
+                }
                 field = descendant(NSTextView.self, in: window.contentView)
                 guard let outgoing = field else { Issue.record("Missing editor"); return }
                 if floating {
@@ -481,6 +497,73 @@ struct LampMeasureTests {
         #expect(highlights == (draft ? 1 : floating ? 2 : 3))
         #expect(editors == 2)
         #expect(mounted == [ids[0], draft ? nil : ids[floating ? 2 : 3]])
+    }
+
+    @Test func repeatedShortcutsOpenOnlyTheLastInstalledWriting() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.readSteps.")
+        defer { temporary.remove() }
+        let library = LampLibrary(rootURL: root)
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let ids = (0..<4).map { "installed-\($0)" }
+        for id in ids {
+            _ = try await library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: LampPersonalModule.writing.id, moduleName: "My Writing",
+                title: id, content: "Opening words"))
+            let document = try await library.personalDevotionalDocument(id: id)
+            let file = root.appendingPathComponent(document.suggestedModuleFilename)
+            _ = try LampModuleCompiler().compile(data: document.jsonData, sourceFilename: document.suggestedJSONFilename,
+                                                 destinationURL: file)
+            _ = try await library.install(from: file)
+            try await library.deletePersonalDevotional(id: id)
+        }
+        await model.refreshNow()
+        await model.writings.summaries.batch?.value
+        try #require(model.devotionals.count == 4 && model.devotionals.allSatisfy { !$0.isEditable })
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentView = nil; window.close() }
+        var requested: String? = ids[0]
+        var opened: [String?] = []
+        var highlights: [String?] = []
+        let instant = ContinuousClock.now - .seconds(1)
+        let pane = DevotionalsView(
+            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { _, _ in },
+                             choiceTime: instant, commands: { frame, _, _, selection, _ in
+                switch frame.stage {
+                case .editor:
+                    opened.append(selection.wrappedValue)
+                    guard opened.count == 1 else { return }
+                case .highlight:
+                    highlights.append(selection.wrappedValue)
+                    #expect(frame.earliestCommit == instant + WritingChoiceSettle.quietPeriod)
+                    guard highlights.count < 3 else { return }
+                default: return
+                }
+                let key = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                    modifierFlags: [.command, .option, .function, .numericPad], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: key,
+                    charactersIgnoringModifiers: key, isARepeat: !highlights.isEmpty, keyCode: 124)!
+                #expect(window.performKeyEquivalent(with: event))
+            })
+        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })
+        window.orderBack(nil)
+        for _ in 0..<20 where opened.count < 2 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                onNextIdle { _ in continuation.resume() }
+            }
+        }
+        #expect(highlights == Array(ids.dropFirst()))
+        #expect(opened == [ids[0], ids[3]])
     }
 
     @Test func aFailedVisualPageEndsOpeningAndCannotBeReselected() {
