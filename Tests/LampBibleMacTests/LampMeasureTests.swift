@@ -93,27 +93,28 @@ struct LampMeasureTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let recorder = try LampMeasure.Recorder(.init(measure: "writing-place-open", output: root.appendingPathComponent("probe.jsonl")))
         var removed = false
-        WritingOpenTally.current = .init()
-        defer { WritingOpenTally.current = nil }
-        for stage in [WritingPaneOpening.Stage.ground, .list, .toolbar] {
-            WritingOpenTally.current?.mark(stage)
-            WritingOpenTally.current?.finishTurn(ms: 1)
-        }
-        let watch = LampMeasure.TurnWatch()
-        do {
-            _ = try await LampMeasure.finishOpenProbe(
-                visit: "warm ", watch: watch, sample: recorder.begin(),
-                removeKey: {
-                    await withCheckedContinuation { continuation in
-                        onNextIdle { _ in removed = true; continuation.resume() }
-                    }
-                },
-                recordTotals: { #expect(removed) }
-            )
-            Issue.record("A missing editor turn was accepted")
-        } catch {
-            #expect(String(describing: error) == "missing writing stage: editor")
-            #expect(removed)
+        let recording = WritingOpenTally.Recording()
+        await WritingOpenTally.$testRecording.withValue(recording) {
+            for stage in [WritingPaneOpening.Stage.ground, .list, .toolbar] {
+                recording.tally.mark(stage)
+                recording.tally.finishTurn(ms: 1)
+            }
+            let watch = LampMeasure.TurnWatch()
+            do {
+                _ = try await LampMeasure.finishOpenProbe(
+                    visit: "warm ", watch: watch, sample: recorder.begin(),
+                    removeKey: {
+                        await withCheckedContinuation { continuation in
+                            onNextIdle { _ in removed = true; continuation.resume() }
+                        }
+                    },
+                    recordTotals: { #expect(removed) }
+                )
+                Issue.record("A missing editor turn was accepted")
+            } catch {
+                #expect(String(describing: error) == "missing writing stage: editor")
+                #expect(removed)
+            }
         }
     }
 
@@ -128,16 +129,23 @@ struct LampMeasureTests {
         for name in ["First.md", "Second.md"] {
             try Data("Text".utf8).write(to: root.appendingPathComponent(name))
         }
-        WritingOpenTally.current = .init()
-        defer { WritingOpenTally.current = nil }
-        _ = editor.body
-        #expect(WritingOpenTally.current?.editorBodies == 1)
-        _ = WritingRowSummaries.entry(made: writing)
-        #expect(WritingOpenTally.current?.rowSummaries == 1)
-        #expect(WritingOpenTally.current?.fields["row summary ms on main"] is Double)
-        let read = WorkspaceRead.of(root, handOpened: [])
-        #expect(try read.companions.get().count == 2)
-        #expect(WritingOpenTally.current?.wholeFileReads == 2)
+        let recording = WritingOpenTally.Recording()
+        let hosted = WritingOpenTally.Recording()
+        model.writings.summaries.testRecording = hosted
+        try WritingOpenTally.$testRecording.withValue(recording) {
+            // A different task can be measuring when SwiftUI draws our
+            // editor. Only the pane's own recording should see this body.
+            _ = editor.body
+            #expect(hosted.tally.editorBodies == 1)
+            #expect(recording.tally.editorBodies == 0)
+            _ = WritingRowSummaries().entry(made: writing)
+            #expect(recording.tally.rowSummaries == 1)
+            #expect(recording.tally.fields["row summary ms on main"] is Double)
+            let read = WorkspaceRead.of(root, handOpened: [])
+            let companions = try read.companions.get()
+            #expect(companions.count == 2)
+            #expect(recording.tally.wholeFileReads == 2)
+        }
     }
 
     #if DEBUG
@@ -183,6 +191,9 @@ struct LampMeasureTests {
         var listedIDs = Set<String>()
         var rows: [Int] = []
         var hosts: [Int] = []
+        let recording = WritingOpenTally.Recording()
+        model.writings.summaries.testRecording = recording
+        var previousBodies = 0
         var previousHosts = 0
         var previous = 0
         var cleared = false
@@ -201,16 +212,16 @@ struct LampMeasureTests {
                 return AnyView(EditorBody(request: request, model: model))
             }, committed: { stage, select in
                 if stage == .list { listedIDs = hostedIDs }
-                let totalHosts = WritingOpenTally.current?.rowHosts ?? 0
+                let totalHosts = recording.tally.rowHosts
                 hosts.append(totalHosts - previousHosts)
                 previousHosts = totalHosts
-                let total = WritingOpenTally.current?.rowBodies ?? 0
+                let total = recording.tally.rowBodies
                 rows.append(total - previous)
                 previous = total
                 frames.append(stage)
-                bodies.append(WritingOpenTally.current?.editorBodies ?? -1)
+                bodies.append(recording.tally.editorBodies - previousBodies)
                 if startDraft, stage == .editor, frames.count == 4 {
-                    WritingOpenTally.current?.editorBodies = 0
+                    previousBodies = recording.tally.editorBodies
                     select(id)
                 }
             }, layingOutList: { selection in
@@ -222,10 +233,8 @@ struct LampMeasureTests {
                 }
             })
         ).environmentObject(model).defaultAppStorage(temporary.defaults)
-        WritingOpenTally.current = .init()
-        defer { WritingOpenTally.current = nil }
         let watch = LampMeasure.TurnWatch()
-        watch.start { WritingOpenTally.current?.finishTurn(ms: $0) }
+        watch.start { recording.tally.finishTurn(ms: $0) }
         defer { watch.stop() }
         let window = NSWindow(
             contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: start == .requested ? 4200 : 740),
@@ -265,7 +274,7 @@ struct LampMeasureTests {
             #expect(bodies[4] == 0)
             #expect(bodies[5] > 0)
         }
-        let turns = try #require(WritingOpenTally.current?.stages)
+        let turns = recording.tally.stages
         #expect(turns["ground"]?["row bodies"] == 0)
         #expect((turns["list"]?["row bodies"] ?? 0) > 0)
         for stage in frames { #expect(turns[stage.rawValue]?["turn ms"] != nil) }
@@ -336,27 +345,146 @@ struct LampMeasureTests {
             requested = writing.id
             mounted = nil
             frames = []
-            WritingOpenTally.current = .init()
+            let recording = WritingOpenTally.Recording()
+            model.writings.summaries.testRecording = recording
             let hold = warm && stillSaving
                 ? WritingChatTurns.hold(writing.id, revision: .distantPast, digest: nil) : nil
             defer { hold?.release() }
-            watch.start { WritingOpenTally.current?.finishTurn(ms: $0) }
-            defer { watch.stop(); WritingOpenTally.current = nil }
+            watch.start { recording.tally.finishTurn(ms: $0) }
+            defer { watch.stop() }
             host.rootView = section(.devotionals)
             for _ in 0..<20 where frames.last != .editor { await commit() }
             try #require(frames == [.ground, .list, .toolbar, .editor])
             if let hold {
                 #expect(mounted == nil)
-                #expect(WritingOpenTally.current?.stages["editor"] == nil)
+                #expect(recording.tally.stages["editor"] == nil)
                 hold.release()
                 for _ in 0..<20 where frames.count < 6 { await commit() }
                 try #require(frames.suffix(2) == [.highlight, .editor])
             }
             #expect(mounted == writing.id)
             #expect(requested == nil)
-            let turns = try #require(WritingOpenTally.current?.stages)
+            let turns = recording.tally.stages
             for frame in frames { #expect(turns[frame.rawValue] != nil) }
         }
+    }
+
+    private struct KeyboardEditor: NSViewRepresentable {
+        final class Field: NSView {
+            override var acceptsFirstResponder: Bool { true }
+        }
+
+        let mounted: (Field) -> Void
+
+        func makeNSView(context: Context) -> Field {
+            let field = Field()
+            mounted(field)
+            return field
+        }
+
+        func updateNSView(_ view: Field, context: Context) {}
+    }
+
+    @Test(arguments: [false, true])
+    func coveringAnEditorReleasesTheKeysAndOnlyTheLastStepMounts(draft: Bool) async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.keys.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let ids = (0..<4).map { _ in UUID().uuidString }
+        for (index, id) in ids.enumerated() {
+            _ = try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: "Writing \(index)", content: "Opening words", isEditable: true
+            ))
+        }
+        await model.refreshNow()
+        await model.writings.summaries.batch?.value
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentView = nil; window.close() }
+        // Put the whole burst in the past so the real run loop needn't
+        // wait. Check the deadline on the actual frame it commits.
+        let instant = ContinuousClock.now - .seconds(1)
+        var requested: String? = ids[0]
+        var mounted: [String?] = []
+        var field: NSView?
+        var editors = 0
+        var highlights = 0
+        let pane = DevotionalsView(
+            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            paneProbe: .init(editor: { request in
+                AnyView(KeyboardEditor { view in
+                    mounted.append(request.devotionalID)
+                    field = view
+                })
+            }, committed: { _, _ in }, choiceTime: instant, commands: { frame, next, new in
+                if frame.stage == .highlight {
+                    highlights += 1
+                    #expect(window.firstResponder !== field)
+                    #expect(mounted == [ids[0]])
+                    #expect(frame.earliestCommit == (draft ? nil : instant + WritingChoiceSettle.quietPeriod))
+                    if !draft, highlights < 3 { next() }
+                }
+                guard frame.stage == .editor else { return }
+                editors += 1
+                guard editors == 1, let outgoing = field else { return }
+                #expect(window.makeFirstResponder(outgoing))
+                #expect(window.firstResponder === outgoing)
+                if draft { new() } else { next() }
+                #expect(window.firstResponder !== outgoing)
+            })
+        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        window.contentView = NSHostingView(rootView: pane)
+        window.orderBack(nil)
+        for _ in 0..<20 where editors < 2 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                onNextIdle { _ in continuation.resume() }
+            }
+        }
+        #expect(highlights == (draft ? 1 : 3))
+        #expect(editors == 2)
+        #expect(mounted == [ids[0], draft ? nil : ids[3]])
+    }
+
+    @Test func aFailedVisualPageEndsOpeningAndCannotBeReselected() {
+        var page = WritingVisualPage()
+        #expect(page.unavailableReason(isMarkdown: true) == nil)
+        #expect(page.unavailableReason(isMarkdown: false) == "Plain text files use the Markdown editor")
+        #expect(!page.finishedOpening)
+        page.loadFailed()
+        #expect(!WritingTextProgress.shows(elapsed: .seconds(1), ready: page.finishedOpening))
+        page.loaded()
+        #expect(page.unavailableReason(isMarkdown: true) == "The visual editor couldn't load this writing")
+    }
+
+    @Test func aPendingSnippetReservesOneLineAndAnEmptyOneNone() {
+        func rowHeight(_ snippet: some View) -> CGFloat {
+            NSHostingView(rootView: VStack(spacing: 3) {
+                Color.clear.frame(height: 10)
+                snippet
+                Color.clear.frame(height: 10)
+            }.frame(width: 240)).fittingSize.height
+        }
+        func height(_ entry: WritingRowSummaries.Entry?) -> CGFloat {
+            rowHeight(WritingRowSnippet(entry: entry))
+        }
+        let stats = WritingStatistics.measuring(markdown: "Words")
+        let one = height(.init(snippet: "Words", statistics: stats))
+        let two = height(.init(snippet: "One\nTwo", statistics: stats))
+        let original = Text("Words").font(.system(size: LampMetrics.listDetailSize)).lineLimit(2).lineSpacing(1)
+        #expect(one == rowHeight(original))
+        #expect(height(nil) == one)
+        #expect(height(.init(snippet: nil, statistics: stats)) == rowHeight(EmptyView()))
+        #expect(two > one)
     }
 
     @Test func progressWaitsForSlowWritingText() {
@@ -396,8 +524,8 @@ struct LampMeasureTests {
                 if let entry { filled[id] = entry } else { pending.insert(id) }
             }
         ).environmentObject(model).defaultAppStorage(temporary.defaults)
-        WritingOpenTally.current = .init()
-        defer { WritingOpenTally.current = nil }
+        let recording = WritingOpenTally.Recording()
+        model.writings.summaries.testRecording = recording
         let host = NSHostingView(rootView: list)
         let window = NSWindow(
             contentRect: NSRect(x: -20000, y: -20000, width: 430, height: 720),
@@ -408,50 +536,52 @@ struct LampMeasureTests {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         #expect(pending == Set(rows.map(\.id)))
-        #expect(WritingOpenTally.current?.rowSummaries == 0)
+        #expect(recording.tally.rowSummaries == 0)
         let batch = try #require(summaries.batch)
         await batch.value
         // The rows observe their slots, so they redraw on a later turn of the
         // main run loop: give it a bounded number of turns, counted, not timed.
         for _ in 0..<100 where filled.count < rows.count {
-            RunLoop.main.run(mode: .default, before: .now)
             host.layoutSubtreeIfNeeded()
-            await Task.yield()
+            await withCheckedContinuation { continuation in
+                onNextIdle { _ in continuation.resume() }
+            }
         }
         for row in rows {
             #expect(filled[row.id]?.snippet == row.content)
             #expect(filled[row.id]?.statistics.wordCount == 4)
         }
-        #expect(WritingOpenTally.current?.rowSummaries == 0)
-        #expect(WritingOpenTally.current?.rowSummaryMilliseconds == 0)
+        #expect(recording.tally.rowSummaries == 0)
+        #expect(recording.tally.rowSummaryMilliseconds == 0)
     }
     #endif
 
     @Test func pageConstructionAndHandOffsCountOnlyIssuedCommands() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
-        WritingOpenTally.current = .init()
-        defer { WritingOpenTally.current = nil }
-        let cache = root.appendingPathComponent(".TipTapEditor")
-        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-        try Data("old".utf8).write(to: cache.appendingPathComponent("index.html"))
-        let page = TipTapEditorPool().page(libraryRootURL: root, compact: false)
-        defer { page.tearDown() }
-        #expect(WritingOpenTally.current?.pagesMade == 1)
-        #expect(WritingOpenTally.current?.bundleReads == 2)
-        let editor = TipTapEditorCoordinator(mediaScopeID: "probe")
-        editor.attach(page)
-        editor.setContent("")
-        #expect(WritingOpenTally.current?.pageLoads == 0)
-        editor.becomeReady()
-        #expect(WritingOpenTally.current?.pageLoads == 1)
-        #expect(WritingOpenTally.current?.setContentCalls == 0)
-        #expect(WritingOpenTally.current?.readBacks == 1)
-        editor.setContent("é ![A](lamp-media://probe/file.jpg)")
-        #expect(WritingOpenTally.current?.pageLoads == 1)
-        #expect(WritingOpenTally.current?.setContentCalls == 1)
-        #expect(WritingOpenTally.current?.readBacks == 2)
-        #expect(WritingOpenTally.current?.bytesHanded == "é ![A](media/file.jpg)".utf8.count)
+        let recording = WritingOpenTally.Recording()
+        try WritingOpenTally.$testRecording.withValue(recording) {
+            let cache = root.appendingPathComponent(".TipTapEditor")
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: cache.appendingPathComponent("index.html"))
+            let page = TipTapEditorPool().page(libraryRootURL: root, compact: false)
+            defer { page.tearDown() }
+            #expect(recording.tally.pagesMade == 1)
+            #expect(recording.tally.bundleReads == 2)
+            let editor = TipTapEditorCoordinator(mediaScopeID: "probe")
+            editor.attach(page)
+            editor.setContent("")
+            #expect(recording.tally.pageLoads == 0)
+            editor.becomeReady()
+            #expect(recording.tally.pageLoads == 1)
+            #expect(recording.tally.setContentCalls == 0)
+            #expect(recording.tally.readBacks == 1)
+            editor.setContent("é ![A](lamp-media://probe/file.jpg)")
+            #expect(recording.tally.pageLoads == 1)
+            #expect(recording.tally.setContentCalls == 1)
+            #expect(recording.tally.readBacks == 2)
+            #expect(recording.tally.bytesHanded == "é ![A](media/file.jpg)".utf8.count)
+        }
     }
 
     @Test func anOrdinaryLaunchStartsNothing() {

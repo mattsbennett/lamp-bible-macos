@@ -861,7 +861,15 @@ extension LampMeasure {
 /// HTML, separately from whole companion files returned by a workspace look.
 /// Hand-offs count the page commands issued, including the empty document.
 struct WritingOpenTally {
-    @MainActor static var current: Self?
+    // Keep a value snapshot at text arrival, even as the watch counts
+    // later turns. Only a measuring launch installs a process-wide tally.
+    @MainActor final class Recording {
+        var tally = WritingOpenTally()
+    }
+
+    @MainActor static var measurement: Recording?
+    @TaskLocal static var testRecording: Recording?
+    @MainActor static var current: Recording? { testRecording ?? measurement }
 
     private var pending = Set<WritingPaneOpening.Stage>()
 
@@ -899,7 +907,7 @@ struct WritingOpenTally {
 
     static func count(_ field: WritableKeyPath<Self, Int>, by amount: Int = 1) {
         guard Thread.isMainThread else { return }
-        MainActor.assumeIsolated { current?[keyPath: field] += amount }
+        MainActor.assumeIsolated { current?.tally[keyPath: field] += amount }
     }
 
     var fields: [String: Any] {
@@ -1097,15 +1105,14 @@ extension LampMeasure {
         try await removeKey()
         // A pooled page can report text before the editor turn commits.
         // Keep the full turn without delaying the key. Totals end at text.
-        if WritingOpenTally.current?.stages["editor"] == nil {
+        if WritingOpenTally.current?.tally.stages["editor"] == nil {
             openWait = visit + "editor commit after typing"
             await withCheckedContinuation { continuation in
                 onNextIdle { _ in continuation.resume() }
             }
         }
         watch.stop()
-        let stages = WritingOpenTally.current?.stages ?? [:]
-        WritingOpenTally.current = nil
+        let stages = WritingOpenTally.current?.tally.stages ?? [:]
         recordTotals()
         let expected = visit.isEmpty ? ["highlight", "editor"] : ["ground", "list", "toolbar", "editor"]
         for name in expected {
@@ -1124,7 +1131,7 @@ extension LampMeasure {
         defer {
             sample.end()
             watch.stop()
-            WritingOpenTally.current = nil
+            WritingOpenTally.measurement = nil
             openWait = nil
         }
         openWait = (visit.isEmpty ? "highlight" : visit + "ground") + " for " + fixture.id
@@ -1133,8 +1140,8 @@ extension LampMeasure {
         editorWritings.removeAll()
         let loaded = await loadedPage(for: nil, writing: fixture.id) {
             onNextIdle { drawn = $0 }
-            WritingOpenTally.current = .init()
-            watch.start { WritingOpenTally.current?.finishTurn(ms: $0) }
+            WritingOpenTally.measurement = .init()
+            watch.start { WritingOpenTally.current?.tally.finishTurn(ms: $0) }
             choose()
         }
         openWait = visit + "editor window"
@@ -1162,6 +1169,7 @@ extension LampMeasure {
         }
         sample.end()
 
+        WritingOpenTally.measurement = nil
         openWait = visit + "page replay frames"
         guard let phases = try await view.callAsyncJavaScript("""
             const api = window.editorAPI;
@@ -1514,7 +1522,7 @@ extension LampMeasure {
         // writing's own is not its text shown. The harness opens no empty one.
         guard hasText, let waiter = writingWaiter, documentKey.hasSuffix("/" + waiter.document) else { return }
         let loaded = LoadedPage(
-            view: webView, instant: .now, epoch: TypingClock.now(), work: WritingOpenTally.current ?? .init()
+            view: webView, instant: .now, epoch: TypingClock.now(), work: WritingOpenTally.current?.tally ?? .init()
         )
         if let writing = waiter.writing {
             let scope = String(documentKey.dropLast(waiter.document.count + 1))

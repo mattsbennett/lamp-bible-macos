@@ -27,9 +27,8 @@ enum WritingGroupBy: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// The library owns one slot per listed writing. A full publication replaces
-/// them all. A splice replaces only the edited row, so a late batch can only
-/// fill its old slot. Drawing a row never compares the writing's text.
+/// One slot per listed writing. A full read checks the inputs off main
+/// before publishing the list. Drawing a row never compares its text.
 @MainActor
 final class WritingRowSummaries {
     struct Entry: Sendable {
@@ -43,7 +42,7 @@ final class WritingRowSummaries {
         @ObservationIgnored var started = false
     }
 
-    private struct Key: Hashable {
+    struct Key: Hashable, Sendable {
         let module: LampExactID
         let id: LampExactID
         let editable: Bool
@@ -54,6 +53,12 @@ final class WritingRowSummaries {
             editable = writing.isEditable
         }
     }
+
+    #if DEBUG || LAMP_MEASURE
+    // SwiftUI renders on later turns, outside the task that hosted it.
+    var testRecording: WritingOpenTally.Recording?
+    var recording: WritingOpenTally.Recording? { testRecording ?? WritingOpenTally.current }
+    #endif
 
     private var slots: [Key: Slot] = [:]
     private(set) var batch: Task<Void, Never>?
@@ -66,10 +71,27 @@ final class WritingRowSummaries {
         return slot
     }
 
-    func reset() {
+    nonisolated static func sameInputs(_ a: LampDevotional, _ b: LampDevotional) -> Bool {
+        LampExactID.same(a.content, b.content) && LampExactID.same(a.contentJSON, b.contentJSON)
+            && LampExactID.same(a.summary, b.summary)
+    }
+
+    nonisolated static func reusable(from old: [LampDevotional], in updated: [LampDevotional]) -> Set<Key> {
+        guard !old.isEmpty else { return [] }
+        let previous = Dictionary(old.map { (Key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        var keep = Set<Key>()
+        for writing in updated {
+            let key = Key(writing)
+            if let held = previous[key], sameInputs(held, writing) { keep.insert(key) }
+        }
+        return keep
+    }
+
+    func reset(keeping keys: Set<Key> = []) {
         batch?.cancel()
         batch = nil
-        slots.removeAll()
+        slots = slots.filter { keys.contains($0.key) }
+        for slot in slots.values { slot.started = slot.entry != nil }
     }
 
     func splice(id: LampExactID, current: LampDevotional?, prepared: Entry?) {
@@ -81,36 +103,53 @@ final class WritingRowSummaries {
         }
     }
 
+    #if DEBUG
+    var didPublish: (([String]) -> Void)?
+    #endif
+
     func prepareMissing(_ writings: [LampDevotional]) {
+        // An appearance during preparation joins the existing work. If a
+        // splice needs a new batch, take along its still unfinished rows.
+        guard writings.contains(where: { !slot(for: $0).started }) else { return }
+        batch?.cancel()
         let missing = writings.compactMap { writing -> (LampDevotional, Slot)? in
             let slot = slot(for: writing)
-            guard !slot.started else { return nil }
+            guard slot.entry == nil else { return nil }
             slot.started = true
             return (writing, slot)
         }
-        guard !missing.isEmpty else { return }
-        batch = Task.detached(priority: .userInitiated) {
-            var results: [(Slot, Entry)] = []
-            for (writing, slot) in missing {
-                guard !Task.isCancelled else { return }
-                results.append((slot, Self.entry(made: writing)))
-            }
-            let finished = results
-            await MainActor.run {
-                for (slot, entry) in finished { slot.entry = entry }
+        batch = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            // List doesn't report a viewport at publication. Fill in
+            // library order, without waiting for the last long writing.
+            let chunkSize = 4
+            for start in stride(from: 0, to: missing.count, by: chunkSize) {
+                let chunk = missing[start...].prefix(chunkSize)
+                var results: [(Slot, Entry)] = []
+                for (writing, slot) in chunk {
+                    guard !Task.isCancelled else { return }
+                    results.append((slot, self.entry(made: writing)))
+                }
+                await MainActor.run { [results] in
+                    guard !Task.isCancelled else { return }
+                    for (slot, entry) in results { slot.entry = entry }
+                    #if DEBUG
+                    self.didPublish?(chunk.map { $0.0.id })
+                    #endif
+                }
             }
         }
     }
 
-    nonisolated static func entry(made devotional: LampDevotional) -> Entry {
+    nonisolated func entry(made devotional: LampDevotional) -> Entry {
         #if DEBUG || LAMP_MEASURE
         let start = Thread.isMainThread ? ContinuousClock.now : nil
         defer {
             if let start {
                 let elapsed = LampMeasure.milliseconds(.now - start)
                 MainActor.assumeIsolated {
-                    WritingOpenTally.current?.rowSummaries += 1
-                    WritingOpenTally.current?.rowSummaryMilliseconds += elapsed
+                    recording?.tally.rowSummaries += 1
+                    recording?.tally.rowSummaryMilliseconds += elapsed
                 }
             }
         }
@@ -131,26 +170,42 @@ extension WritingStatistics {
 }
 
 struct WritingRowSnippet: View {
-    let snippet: String?
+    let entry: WritingRowSummaries.Entry?
 
     var body: some View {
-        Text(snippet ?? " ")
-            .font(.system(size: LampMetrics.listDetailSize))
-            .foregroundStyle(Color.lampSecondaryText)
-            .lineLimit(2, reservesSpace: true)
-            .lineSpacing(1)
-            .accessibilityHidden(snippet == nil)
+        if let snippet = entry == nil ? " " : entry?.snippet {
+            Text(snippet)
+                .font(.system(size: LampMetrics.listDetailSize))
+                .foregroundStyle(Color.lampSecondaryText)
+                .lineLimit(2)
+                .lineSpacing(1)
+                .accessibilityHidden(entry == nil)
+        }
+    }
+}
+
+// A rename or a new date keeps the same summary but changes the row.
+struct WritingRowLabels: Hashable {
+    let title, module: String
+    let date, series: String?
+
+    init(_ writing: LampDevotional) {
+        title = writing.title
+        module = writing.moduleName
+        date = writing.date
+        series = writing.seriesName
     }
 }
 
 /// List asks for a row both to size it and to fill a cell. Share the
 /// immutable content for those two hosts only until the list commits.
 /// The slot is the version of the writing. Its entry goes from nil to
-/// filled once, and a save or reload replaces the slot.
+/// filled once, and a changed writing gets a new slot.
 @MainActor
 private final class OpeningRows {
     struct Key: Hashable {
         let slot: ObjectIdentifier
+        let labels: WritingRowLabels
         let filled: Bool
         let locale: Locale
         let mode: LampReadingMode
@@ -172,12 +227,13 @@ private final class OpeningRows {
     }
 }
 
-/// A publication or a save replaces the writing's summary slot. Reading
-/// the slot here also draws this row when a cold summary arrives. Selection
+/// A change of text replaces the slot. Reading its entry here also
+/// draws this row when a cold summary arrives. Selection
 /// and the menu stay outside, so their actions always see the current pane.
 private struct WritingListRow: View, Equatable {
     let devotional: LampDevotional
     let summary: WritingRowSummaries.Slot
+    let summaries: WritingRowSummaries
     let openingRows: OpeningRows
     let readingMode: LampReadingMode
     let wordsPerMinute: Int
@@ -188,20 +244,21 @@ private struct WritingListRow: View, Equatable {
     #endif
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.summary === rhs.summary && lhs.readingMode == rhs.readingMode
+        lhs.summary === rhs.summary && WritingRowLabels(lhs.devotional) == WritingRowLabels(rhs.devotional)
+            && lhs.readingMode == rhs.readingMode
             && lhs.wordsPerMinute == rhs.wordsPerMinute && lhs.deckCount == rhs.deckCount
     }
 
     var body: some View {
         #if DEBUG || LAMP_MEASURE
-        WritingOpenTally.count(\.rowHosts)
+        summaries.recording?.tally.rowHosts += 1
         #endif
         let entry = summary.entry
         #if DEBUG
         rowDrawn?(devotional.id, entry)
         #endif
         let key = OpeningRows.Key(
-            slot: ObjectIdentifier(summary), filled: entry != nil, locale: locale,
+            slot: ObjectIdentifier(summary), labels: WritingRowLabels(devotional), filled: entry != nil, locale: locale,
             mode: readingMode, speed: wordsPerMinute, decks: deckCount
         )
         return openingRows.content(for: key, slot: summary) { AnyView(rowBody(entry)) }
@@ -209,7 +266,7 @@ private struct WritingListRow: View, Equatable {
 
     private func rowBody(_ entry: WritingRowSummaries.Entry?) -> some View {
         #if DEBUG || LAMP_MEASURE
-        WritingOpenTally.count(\.rowBodies)
+        summaries.recording?.tally.rowBodies += 1
         #endif
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -230,7 +287,7 @@ private struct WritingListRow: View, Equatable {
                         .accessibilityLabel("Read only")
                 }
             }
-            WritingRowSnippet(snippet: entry?.snippet)
+            WritingRowSnippet(entry: entry)
             HStack(spacing: 5) {
                 Text(metadata(entry))
                     .lineLimit(1)
@@ -470,6 +527,7 @@ struct DevotionalsView: View {
     /// The window Writing is drawn in, for what Share and Export show once
     /// the writing is saved: the key window by then may be another.
     @State private var paneVisibility = PaneVisibility()
+    @State private var editorVisibility = PaneVisibility()
     @State private var layout = WritingInPlaceLayout()
     /// The editor's toolbar, declared here and kept from one writing to the
     /// next (`WritingEditorChrome`).
@@ -611,6 +669,8 @@ struct DevotionalsView: View {
         let editor: (DevotionalEditorRequest) -> AnyView
         let committed: (WritingPaneOpening.Stage, (String) -> Void) -> Void
         var layingOutList: ((Binding<String?>) -> Void)?
+        var choiceTime: ContinuousClock.Instant?
+        var commands: ((WritingPaneOpening.Frame, () -> Void, () -> Void) -> Void)?
     }
     var paneProbe: PaneProbe? = nil
     #endif
@@ -635,7 +695,7 @@ struct DevotionalsView: View {
         // Mark the render itself, before building its list or editor.
         // A writing still saving on its way out leaves an empty pane
         // until its hold is released. That turn built no editor.
-        if stage != .editor || editing != nil { WritingOpenTally.current?.mark(stage) }
+        if stage != .editor || editing != nil { rowSummaries.recording?.tally.mark(stage) }
         #endif
         let ground = stage == .ground
         let visibleDevotionals = ground ? [] : filteredDevotionals
@@ -689,6 +749,7 @@ struct DevotionalsView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
+                            .reportsVisibility(to: editorVisibility)
                     } else if covered {
                         Color.clear
                     } else if let devotional = selectedDevotional,
@@ -744,10 +805,10 @@ struct DevotionalsView: View {
             if toolbar {
                 // No Done: the writer's own writing is always edited here,
                 // and choosing another row is the way to it.
-                WritingEditorToolbar(chrome: editorChrome, done: nil)
-                if let open = editing == nil ? selectedDevotional : openWriting {
-                    ToolbarItem { openWritingMenu(open, in: listSections).disabled(covered) }
-                }
+                WritingEditorToolbar(chrome: editorChrome, done: nil, covered: covered)
+            }
+            if toolbar || stage == .highlight, let open = openWriting ?? selectedDevotional {
+                ToolbarItem { openWritingMenu(open, in: listSections, covered: covered) }
             }
         }
         // Outside the toolbar, so its own button sees it as the editor's do.
@@ -873,6 +934,7 @@ struct DevotionalsView: View {
             // Only when a row shown takes its place: a row gone from the
             // filter, as a saved title can take it, leaves the editor be.
             guard opening.frame.stage == .editor, old.id == new.id, new.id != nil, new.isEditable != nil else { return }
+            editorVisibility.resignFirstResponderInside()
             opening.request()
         }
         .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }
@@ -1236,7 +1298,8 @@ struct DevotionalsView: View {
 
     private func devotionalRow(_ devotional: LampDevotional) -> some View {
         var row = WritingListRow(
-            devotional: devotional, summary: rowSummaries.slot(for: devotional), openingRows: openingRows,
+            devotional: devotional, summary: rowSummaries.slot(for: devotional),
+            summaries: rowSummaries, openingRows: openingRows,
             readingMode: readingMode, wordsPerMinute: readingWordsPerMinute,
             deckCount: presentationDecks(for: devotional).count
         )
@@ -1329,7 +1392,7 @@ struct DevotionalsView: View {
     /// the page: step through the list, then edit, share, set the type, and
     /// the rest. The window's toolbar keeps what acts on the list.
     private func previewStrip(_ devotional: LampDevotional) -> some View {
-        let neighbours = previewNeighbours(of: devotional)
+        let neighbours = previewNeighbours(of: devotional.id)
         return HStack(spacing: 14) {
             Button("Previous Writing", systemImage: "chevron.left") {
                 if let previous = neighbours.previous { choose(previous) }
@@ -1413,10 +1476,10 @@ struct DevotionalsView: View {
 
     /// The writings either side of this one, in the list's order.
     private func previewNeighbours(
-        of devotional: LampDevotional, in sections: [WritingListSection]? = nil
+        of id: String?, in sections: [WritingListSection]? = nil
     ) -> (previous: String?, next: String?) {
         let ids = (sections ?? writingListSections(from: filteredDevotionals)).flatMap { $0.devotionals.map(\.id) }
-        guard let index = ids.firstIndex(of: devotional.id) else { return (nil, nil) }
+        guard let index = ids.firstIndex(where: { LampExactID.same($0, id) }) else { return (nil, nil) }
         return (
             index > ids.startIndex ? ids[index - 1] : nil,
             index + 1 < ids.endIndex ? ids[index + 1] : nil
@@ -1802,8 +1865,13 @@ struct DevotionalsView: View {
            filteredDevotionals.first(where: { LampExactID.same($0.id, chosen) })?.isEditable == true { return }
         blockedChoice = nil
         if chosen != nil {
+            editorVisibility.resignFirstResponderInside()
             pendingDraft = nil
+            #if DEBUG
+            opening.choose(at: paneProbe?.choiceTime ?? .now)
+            #else
             opening.choose(at: .now)
+            #endif
         } else if pendingDraft == nil, opening.frame.stage != .editor {
             // Invalidate the pending choice. A deselection leaves the
             // mounted editor alone.
@@ -1812,6 +1880,7 @@ struct DevotionalsView: View {
     }
 
     private func startDraft(_ request: DevotionalEditorRequest) {
+        editorVisibility.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
         selection = nil
@@ -1846,6 +1915,9 @@ struct DevotionalsView: View {
             guard opening.frame == frame else { return }
             #if DEBUG
             paneProbe?.committed(frame.stage, { choose($0) })
+            paneProbe?.commands?(frame, {
+                step(forward: true, in: writingListSections(from: filteredDevotionals))
+            }, { beginEditing(in: nil) })
             #endif
             guard let next = opening.committed(frame, at: now) else { return }
             if frame.stage == .list { openingRows.finish() }
@@ -1916,33 +1988,42 @@ struct DevotionalsView: View {
         return model.devotionals.first { $0.isEditable && LampExactID($0.id) == LampExactID(id) }
     }
 
+    // A repeated shortcut can arrive before the menu redraws. Read
+    // the live selection each time, even while its highlight settles.
+    private func step(forward: Bool, in sections: [WritingListSection]) {
+        let neighbours = previewNeighbours(of: selection, in: sections)
+        if let id = forward ? neighbours.next : neighbours.previous { choose(id) }
+    }
+
     /// What the read view's strip offered for the writer's own writing,
     /// which is never read here now: stepping, presenting, sharing,
     /// exporting and deleting. The deck's control is the editor's own.
     /// - Parameter sections: the list as `body` laid it out, not sorted
     ///   again for the menu.
-    private func openWritingMenu(_ devotional: LampDevotional, in sections: [WritingListSection]) -> some View {
-        let neighbours = previewNeighbours(of: devotional, in: sections)
+    private func openWritingMenu(
+        _ devotional: LampDevotional, in sections: [WritingListSection], covered: Bool
+    ) -> some View {
+        let neighbours = previewNeighbours(of: selection, in: sections)
         return Menu("More", systemImage: "ellipsis.circle") {
             Button("Present", systemImage: "play.rectangle") { present(devotional) }
+                .disabled(covered)
             Divider()
-            Button("Previous Writing", systemImage: "chevron.left") {
-                if let previous = neighbours.previous { choose(previous) }
-            }
-            .disabled(neighbours.previous == nil)
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-            Button("Next Writing", systemImage: "chevron.right") {
-                if let next = neighbours.next { choose(next) }
-            }
-            .disabled(neighbours.next == nil)
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            Button("Previous Writing", systemImage: "chevron.left") { step(forward: false, in: sections) }
+                .disabled(neighbours.previous == nil)
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            Button("Next Writing", systemImage: "chevron.right") { step(forward: true, in: sections) }
+                .disabled(neighbours.next == nil)
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Divider()
-            shareControl(devotional)
-            exportAction(devotional)
-            Divider()
-            Button("Delete", systemImage: "trash", role: .destructive) {
-                devotionalPendingDeletion = devotional
+            Group {
+                shareControl(devotional)
+                exportAction(devotional)
+                Divider()
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    devotionalPendingDeletion = devotional
+                }
             }
+            .disabled(covered)
         }
         .lampMenu()
         .help("Present, step through, share, export or delete this writing")

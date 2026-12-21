@@ -1223,7 +1223,8 @@ private struct WritingEditorLibraryRow: View, Equatable {
 
     /// What it is given; the locale draws it again itself.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.summary === rhs.summary && lhs.readingMode == rhs.readingMode && lhs.wordsPerMinute == rhs.wordsPerMinute
+        lhs.summary === rhs.summary && WritingRowLabels(lhs.writing) == WritingRowLabels(rhs.writing)
+            && lhs.readingMode == rhs.readingMode && lhs.wordsPerMinute == rhs.wordsPerMinute
     }
 
     var body: some View {
@@ -1231,10 +1232,9 @@ private struct WritingEditorLibraryRow: View, Equatable {
             Text(writing.title)
                 .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
                 .lineLimit(2)
-            WritingRowSnippet(snippet: summary.entry?.snippet)
+            WritingRowSnippet(entry: summary.entry)
             // The library row's line: its date and how long it takes to read.
             Text(metadata)
-                .lineLimit(1)
                 .font(.system(size: LampMetrics.listCaptionSize))
                 .foregroundStyle(Color.lampSecondaryText)
         }
@@ -1603,7 +1603,7 @@ struct DevotionalEditorView: View, Equatable {
     @State private var status = WritingEditorStatus()
     @State private var writes = WritingEditorWrites()
     @State private var visualEditorIsReady = false
-    @State private var openingPageReady = false
+    @State private var visualPage = WritingVisualPage()
     @State private var find = WritingFindController()
     @State private var markdownFinder = MarkdownTextFinder()
     /// Whether anything has been counted yet, so the first count is immediate
@@ -1721,10 +1721,13 @@ struct DevotionalEditorView: View, Equatable {
     /// Whether the open document can be written visually: the writing itself
     /// or any Markdown file beside it. A plain text file isn't Markdown, so it
     /// stays in the Markdown editor, which keeps it exactly as written.
-    private var activeDocumentSupportsVisual: Bool {
-        guard let document = activeWorkspaceDocument else { return true }
-        return WorkspaceTextFileStore.isMarkdown(document.url)
+    private var visualUnavailableReason: String? {
+        visualPage.unavailableReason(isMarkdown: activeWorkspaceDocument.map {
+            WorkspaceTextFileStore.isMarkdown($0.url)
+        } ?? true)
     }
+
+    private var activeDocumentSupportsVisual: Bool { visualUnavailableReason == nil }
 
     private var isEditingVisually: Bool {
         activeDocumentSupportsVisual && editorMode == .visual
@@ -1908,7 +1911,7 @@ struct DevotionalEditorView: View, Equatable {
         // Text set by anything but the page draws the editor again, which
         // hands it to the page and the Markdown view (`WritingProse`).
         #if DEBUG || LAMP_MEASURE
-        let _ = WritingOpenTally.count(\.editorBodies)
+        let _ = model.writings.summaries.recording?.tally.editorBodies += 1
         #endif
         let _ = prose.hostRevision
         let _ = workspace.hostRevision
@@ -2039,7 +2042,7 @@ struct DevotionalEditorView: View, Equatable {
         .task(id: request) {
             guard !isTurnedAway else { return }
             chrome?.claim(chromeToken, state: toolbarState, actions: toolbarActions, review: reviewSession)
-            editorMode = .visual
+            editorMode = visualPage.failed ? .markdown : .visual
             load()
         }
         .task(id: identifier) {
@@ -2961,7 +2964,7 @@ struct DevotionalEditorView: View, Equatable {
                 }
                 .overlay {
                     if let editorStarted, editorMode == .visual, selectedWorkspaceDocumentID == nil {
-                        WritingTextProgress(start: editorStarted, ready: openingPageReady)
+                        WritingTextProgress(start: editorStarted, ready: visualPage.finishedOpening)
                     }
                 }
             } else {
@@ -3047,14 +3050,21 @@ struct DevotionalEditorView: View, Equatable {
                     documentKey: pageKey(pageDocumentID),
                     onLoadFailure: {
                         guard pageDocumentID == selectedWorkspaceDocumentID else { return }
-                        switchEditorMode(to: .markdown)
+                        // No baseline exists to flush. Retire the page and
+                        // invalidate any outstanding switch back to Visual.
+                        visualPage.loadFailed()
+                        modeRequest += 1
+                        requestedEditorMode = nil
+                        editorMode = .markdown
+                        status.selectedWordCount = nil
                     },
                     onCoordinatorReady: { coordinator in
+                        guard !visualPage.failed else { return }
                         tipTapCoordinator = coordinator
                         visualEditorIsReady = true
                         // Only the opening waits. Coming back from another
                         // document must not restart an expired delay.
-                        openingPageReady = true
+                        visualPage.loaded()
                         // Only the page made for the document it was asked in: the
                         // last document's page can still report ready after a switch.
                         if let pending = pendingChatReveal, pending.documentID == pageDocumentID,
@@ -3603,7 +3613,7 @@ struct DevotionalEditorView: View, Equatable {
             historyEnabled: activeRevisionDocumentPath != nil,
             workspace: workspaceMenuState,
             surface: activeEditorMode,
-            supportsVisual: activeDocumentSupportsVisual,
+            visualUnavailableReason: visualUnavailableReason,
             showsDetails: showsDetails && !showingAgentWorkspace,
             showingAssistant: showingAgentWorkspace,
             decks: linkedPresentationDecks.map { .init(id: $0.id, title: $0.title) },
@@ -6792,7 +6802,7 @@ fileprivate struct WritingEditorToolbarState: Equatable {
     var historyEnabled = false
     var workspace = WritingWorkspaceMenuState()
     var surface: DevotionalEditorMode = .visual
-    var supportsVisual = true
+    var visualUnavailableReason: String?
     var showsDetails = false
     var showingAssistant = false
     var decks: [Deck] = []
@@ -6809,7 +6819,7 @@ fileprivate struct WritingEditorToolbarState: Equatable {
     // the controls it concerns (`WritingEditorChrome`).
     struct Surface: Equatable {
         var surface: DevotionalEditorMode = .visual
-        var supportsVisual = true
+        var visualUnavailableReason: String?
     }
     struct SidePanes: Equatable {
         var showsDetails = false
@@ -6826,7 +6836,7 @@ fileprivate struct WritingEditorToolbarState: Equatable {
         var canMarkSelectionAsReviewed = false
     }
 
-    var surfaceState: Surface { Surface(surface: surface, supportsVisual: supportsVisual) }
+    var surfaceState: Surface { Surface(surface: surface, visualUnavailableReason: visualUnavailableReason) }
     var sidePanes: SidePanes { SidePanes(showsDetails: showsDetails, showingAssistant: showingAssistant) }
     var deckState: Decks { Decks(decks: decks, canBuildDeck: canBuildDeck, hasSavableContent: hasSavableContent) }
     var reviewState: Review {
@@ -6996,24 +7006,26 @@ struct WritingEditorToolbar: ToolbarContent {
     let chrome: WritingEditorChrome
     /// The way back from editing, where the host offers one.
     let done: WritingEditorDone?
+    var covered = false
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .navigation) { WritingHistoryButton(chrome: chrome) }
-        ToolbarItem(placement: .navigation) { WritingWorkspaceToolbarMenu(chrome: chrome) }
-        ToolbarItem { WritingSurfacePicker(chrome: chrome) }
+        ToolbarItem(placement: .navigation) { WritingHistoryButton(chrome: chrome).disabled(covered) }
+        ToolbarItem(placement: .navigation) { WritingWorkspaceToolbarMenu(chrome: chrome).disabled(covered) }
+        ToolbarItem { WritingSurfacePicker(chrome: chrome).disabled(covered) }
         // The side pane's two kinds, named, together: two small unlabelled
         // icons were hunted for. One pressed shows its pane; pressed again,
         // it closes.
-        ToolbarItem { WritingSidePaneToggles(chrome: chrome) }
+        ToolbarItem { WritingSidePaneToggles(chrome: chrome).disabled(covered) }
         if chrome.showsReview {
-            ToolbarItem { WritingReviewToolbarControl(chrome: chrome) }
+            ToolbarItem { WritingReviewToolbarControl(chrome: chrome).disabled(covered) }
         }
         ToolbarItem {
             RequestStudyPinButton(item: chrome.pin, inToolbar: true)
                 .controlSize(.small)
                 .fittingToolbarLabel()
+                .disabled(covered)
         }
-        ToolbarItem { WritingDeckToolbarControl(chrome: chrome) }
+        ToolbarItem { WritingDeckToolbarControl(chrome: chrome).disabled(covered) }
         // The way out where the way in was, at the right; its shortcut is
         // Edit's (⇧⌘E: ⌘↩ is the editor's, ⌘E is Use Selection for Find).
         if let done {
@@ -7101,17 +7113,15 @@ fileprivate struct WritingSurfacePicker: View {
     let chrome: WritingEditorChrome
 
     var body: some View {
-        let supportsVisual = chrome.surface.supportsVisual
+        let unavailable = chrome.surface.visualUnavailableReason
         LampSegmentedPicker(
             "Writing Surface",
             selection: Binding(get: { chrome.surface.surface }, set: { chrome.actions.setSurface($0) }),
             items: DevotionalEditorMode.allCases.map { .init(id: $0, title: $0.title) }
         )
         .controlSize(.small)
-        .disabled(!chrome.isHeld || !supportsVisual)
-        .help(supportsVisual
-            ? "Choose the writing surface"
-            : "Plain text files use the Markdown editor")
+        .disabled(!chrome.isHeld || unavailable != nil)
+        .help(unavailable ?? "Choose the writing surface")
     }
 }
 
@@ -8636,6 +8646,25 @@ private struct BodyReveal {
 private struct PendingChatReveal {
     let documentID: String?
     let marked: String
+}
+
+/// A failed retry leaves only the native Markdown surface for this
+/// editor. A late ready callback cannot bring the failed page back.
+struct WritingVisualPage {
+    private(set) var finishedOpening = false
+    private(set) var failed = false
+
+    mutating func loaded() { finishedOpening = true }
+
+    mutating func loadFailed() {
+        failed = true
+        finishedOpening = true
+    }
+
+    func unavailableReason(isMarkdown: Bool) -> String? {
+        if failed { return "The visual editor couldn't load this writing" }
+        return isMarkdown ? nil : "Plain text files use the Markdown editor"
+    }
 }
 
 /// The delay starts at the editor stage, including the cost of mounting

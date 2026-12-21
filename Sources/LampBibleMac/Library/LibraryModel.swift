@@ -2308,7 +2308,7 @@ final class LibraryModel: ObservableObject {
                 // Gone: one row out of the list, not every writing read again.
                 await absorbDevotional(id: devotional.id, orElse: nil)
             } else {
-                publishDevotionals(try await readWritings())
+                try await publishDevotionals()
             }
             return outcome
         }
@@ -2373,8 +2373,8 @@ final class LibraryModel: ObservableObject {
         // in order even if another save finishes during preparation.
         var prepared: WritingRowSummaries.Entry?
         if let fallback {
-            prepared = await Task.detached(priority: .userInitiated) {
-                WritingRowSummaries.entry(made: fallback)
+            prepared = await Task.detached(priority: .userInitiated) { [summaries = writings.summaries] in
+                summaries.entry(made: fallback)
             }.value
         }
         await refreshHeldItemCaptions()
@@ -2383,10 +2383,7 @@ final class LibraryModel: ObservableObject {
         func read(_ library: isolated LampLibrary) throws -> (LampDevotional?, Bool) {
             let held = try library.heldWriting(id: id)
             guard let held, let fallback else { return (held, false) }
-            let matches = LampExactID(held.content) == LampExactID(fallback.content)
-                && held.contentJSON.map(LampExactID.init) == fallback.contentJSON.map(LampExactID.init)
-                && held.summary.map(LampExactID.init) == fallback.summary.map(LampExactID.init)
-            return (held, matches)
+            return (held, WritingRowSummaries.sameInputs(held, fallback))
         }
         let current: LampDevotional?
         do {
@@ -2423,10 +2420,24 @@ final class LibraryModel: ObservableObject {
         return current
     }
 
-    /// A full library read replaces every row.
-    private func publishDevotionals(_ updated: [LampDevotional]) {
-        writings.summaries.reset()
-        writings.publish(updated)
+    /// Compare before publishing so unchanged rows never draw empty.
+    /// If a save landed during the read or comparison, read again rather
+    /// than publishing the older copy over it.
+    private func publishDevotionals(quiet: Bool = false) async throws {
+        while !Task.isCancelled {
+            let current = devotionals, revision = devotionalsRevision
+            let listed = try await readWritings()
+            let keep = await Task.detached(priority: .userInitiated) { () -> Set<WritingRowSummaries.Key>? in
+                let keys = WritingRowSummaries.reusable(from: current, in: listed)
+                if quiet, keys.count == listed.count, listed == current { return nil }
+                return keys
+            }.value
+            guard devotionalsRevision == revision else { continue }
+            guard let keep, !Task.isCancelled else { return }
+            writings.summaries.reset(keeping: keep)
+            writings.publish(listed)
+            return
+        }
     }
 
     /// What a save needs to carry the writing's review marks across its
@@ -3019,18 +3030,7 @@ final class LibraryModel: ObservableObject {
     /// reason: a Spanish translation's Génesis matters when something shows
     /// that translation.
     private func loadTheRestOfTheLibrary(quiet: Bool = false) async {
-        if let listed = try? await readWritings() {
-            if quiet {
-                // Compared off the main thread: every writing's whole text.
-                // And published only if nothing was published meanwhile — a
-                // save — which the list read before it would undo.
-                let current = devotionals, revision = devotionalsRevision
-                let same = await Task.detached(priority: .utility) { listed == current }.value
-                if !same, !Task.isCancelled, devotionalsRevision == revision { publishDevotionals(listed) }
-            } else {
-                publishDevotionals(listed)
-            }
-        }
+        try? await publishDevotionals(quiet: quiet)
         if Task.isCancelled { return }
         let quizzes = (try? await library.quizModules()) ?? quizModules
         if quizzes != quizModules { quizModules = quizzes }

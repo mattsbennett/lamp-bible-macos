@@ -259,7 +259,7 @@ struct WritingEditorRedrawTests {
         #expect(window.contains("WritingEditorDone("))
         // In place there is no Done: the writer's own writing is always
         // edited there (always-edit plan, decision 1). The window keeps its.
-        #expect(section.contains("WritingEditorToolbar(chrome: editorChrome, done: nil)"))
+        #expect(section.contains("WritingEditorToolbar(chrome: editorChrome, done: nil, covered: covered)"))
         #expect(!section.contains("Stop editing and read the writing"))
         // Leaving Writing hands the open writing back, so coming back opens
         // it again (always-edit plan, item 6).
@@ -281,6 +281,20 @@ struct WritingEditorRedrawTests {
         #expect(try declaration(of: "WritingEditorWindow", in: editorSource).contains("WritingEditorToolbar(chrome:"))
         #expect(try declaration(of: "DevotionalsView", in: try source("DevotionalsAndQuizzesView.swift"))
             .contains("WritingEditorToolbar("))
+    }
+
+    @Test func coveredEditorControlsAreDisabledButSteppingRemainsAvailable() throws {
+        let toolbar = try declaration(of: "WritingEditorToolbar:", in: source("DevotionalEditorView.swift"))
+        for item in ["WritingHistoryButton", "WritingWorkspaceToolbarMenu", "WritingSurfacePicker",
+                     "WritingSidePaneToggles", "WritingReviewToolbarControl", "WritingDeckToolbarControl"] {
+            #expect(toolbar.contains("\(item)(chrome: chrome).disabled(covered)"))
+        }
+        let pin = try #require(toolbar.range(of: "RequestStudyPinButton("))
+        #expect(toolbar[pin.lowerBound...].prefix(200).contains(".disabled(covered)"))
+        let section = try source("DevotionalsAndQuizzesView.swift")
+        #expect(section.contains("ToolbarItem { openWritingMenu(open, in: listSections, covered: covered) }"))
+        #expect(section.contains("Button(\"Next Writing\", systemImage: \"chevron.right\") { step(forward: true, in: sections) }"))
+        #expect(section.contains("Button(\"Previous Writing\", systemImage: \"chevron.left\") { step(forward: false, in: sections) }"))
     }
 
     // MARK: The writings, published apart from the library

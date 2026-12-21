@@ -216,6 +216,17 @@ final class PaneVisibility {
         return shown.width > 1 && shown.height > 1
     }
 
+    /// A SwiftUI background and an embedded AppKit editor are siblings.
+    /// Check the responder's visible area in the pane's coordinates so a
+    /// list or search field beside it keeps the keys.
+    func resignFirstResponderInside() {
+        guard let view, let window = view.window, let responder = window.firstResponder as? NSView,
+              responder.window === window else { return }
+        let rect = view.convert(responder.visibleRect, from: responder)
+        guard !rect.isEmpty, view.bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return }
+        window.makeFirstResponder(nil)
+    }
+
     /// The window the pane is drawn in with room, whether or not it is in
     /// front: what a click on a notification brings forward. Nil for a pane
     /// folded away or in a tab behind another.

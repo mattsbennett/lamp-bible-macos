@@ -167,6 +167,86 @@ struct WritingListSpliceTests {
         #expect(LampWritingStarts.pending(inApplicationSupport: support).isEmpty)
     }
 
+    #if DEBUG
+    @Test func aFullReadKeepsFilledRowsAndPublishesChangesInChunks() async throws {
+        let (model, root, temporary) = try model()
+        defer { temporary.remove() }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summaries = model.writings.summaries
+        var chunks: [[String]] = []
+        var firstFill: [String] = []
+        summaries.didPublish = { [weak model] ids in
+            if chunks.isEmpty, let model {
+                firstFill = model.devotionals.filter {
+                    model.writings.summaries.slot(for: $0).entry != nil
+                }.map(\.id)
+            }
+            chunks.append(ids)
+        }
+        for i in 0..<10 {
+            _ = try await model.library.savePersonalDevotional(writing("row-\(i)", title: "Writing \(i)"))
+        }
+        await model.refreshNow()
+        await summaries.batch?.value
+        let rows = model.devotionals
+        try #require(rows.count == 10)
+        #expect(chunks.count > 1)
+        #expect(firstFill == chunks.first)
+        #expect(firstFill.count < rows.count)
+        #expect(chunks.flatMap { $0 } == rows.map(\.id))
+
+        let old = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, summaries.slot(for: $0)) })
+        chunks = []
+        let changed = rows[4].id
+        var kept: [String] = []
+        let observer = model.writings.changes.dropFirst().sink { listed in
+            kept = listed.filter {
+                let slot = summaries.slot(for: $0)
+                return slot === old[$0.id] && slot.entry != nil
+            }.map(\.id)
+        }
+        defer { observer.cancel() }
+        _ = try await model.library.savePersonalDevotional(writing(changed, title: "Changed"))
+        await model.refreshNow()
+        await summaries.batch?.value
+        #expect(Set(kept) == Set(rows.map(\.id)).subtracting([changed]))
+        #expect(chunks == [[changed]])
+        let listed = try #require(model.devotionals.first { $0.id == changed })
+        #expect(summaries.slot(for: listed).entry?.snippet == "The body of Changed.")
+    }
+
+    @Test func aSupersededBatchCannotFillItsOldSlots() async throws {
+        let summaries = WritingRowSummaries()
+        let rows = (0..<9).map { writing("id-\($0)", title: "Writing \($0)") }
+        let obsolete = summaries.slot(for: rows[0])
+        summaries.prepareMissing(rows)
+        let first = try #require(summaries.batch)
+        // No hop off main yet, so even a completed chunk is waiting to publish.
+        summaries.reset(keeping: WritingRowSummaries.reusable(from: rows, in: Array(rows.dropFirst())))
+        let remaining = Array(rows.dropFirst())
+        summaries.prepareMissing(remaining)
+        #expect(first.isCancelled)
+        await first.value
+        await summaries.batch?.value
+        #expect(obsolete.entry == nil)
+        #expect(remaining.allSatisfy { summaries.slot(for: $0).entry != nil })
+    }
+
+    @Test func onlyTheThreeSummaryInputsInvalidateASlot() {
+        func row(_ title: String = "Title", content: String = "é", json: String? = nil, summary: String? = nil) -> LampDevotional {
+            LampDevotional(id: "one", moduleID: "w", moduleName: "Writing", title: title,
+                           summary: summary, content: content, contentJSON: json, isEditable: true)
+        }
+        let original = row()
+        let rename = row("New title")
+        #expect(WritingRowLabels(original) != WritingRowLabels(rename))
+        #expect(WritingRowSummaries.reusable(from: [original], in: [rename]).count == 1)
+        for changed in [row(content: "e\u{301}"), row(json: "[]"), row(summary: "New")] {
+            #expect(WritingRowSummaries.reusable(from: [original], in: [changed]).isEmpty)
+        }
+    }
+    #endif
+
     /// A save prepares the row before publishing it.
     @Test func aSavedWritingsRowSummaryIsReadyBeforeItIsListed() async throws {
         let (model, root, temporary) = try model()
