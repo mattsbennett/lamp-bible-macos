@@ -80,6 +80,59 @@ private enum DevotionalSaveState: Equatable {
     case failed(String)
 }
 
+/// A snapshot of one published row and everything needed to open its prose.
+struct WritingEditorLoad: Sendable {
+    let writing: LampDevotional
+    let digest: String?
+    let page: TipTapOpening
+
+    nonisolated static func prepare(
+        _ writing: LampDevotional, root: URL,
+        probe: @Sendable () -> Void = {}
+    ) async -> Self {
+        probe()
+        let media = TipTapEditorCoordinator.MediaSource(
+            scopeID: writing.id, scope: .devotional, references: writing.mediaReferences, libraryRootURL: root
+        )
+        return Self(
+            writing: writing, digest: LampAgentRemoteWritingRevision.digest(of: writing),
+            page: TipTapOpening(markdown: writing.displayMarkdown, media: media)
+        )
+    }
+
+    /// A publication can replace a row even within the same stored second.
+    /// Check the list revision before applying, in the same main-actor turn.
+    @MainActor static func open(
+        id: String?, in model: LibraryModel, active: () -> Bool,
+        beforeApplying: (@MainActor () async -> Void)? = nil,
+        apply: (Self?) -> Void
+    ) async {
+        while !Task.isCancelled && active() {
+            // A window can return to A after its claim was released but
+            // before its outgoing page's last read and save have landed.
+            if let id, WritingChatTurns.isHeld(id) {
+                for await _ in NotificationCenter.default.notifications(named: WritingChatTurns.mayOpenNotification) {
+                    if !WritingChatTurns.isHeld(id) || Task.isCancelled || !active() { break }
+                }
+                continue
+            }
+            guard let id, let row = model.devotionals.first(where: {
+                $0.isEditable && LampExactID.same($0.id, id)
+            }) ?? model.devotionals.first(where: { LampExactID.same($0.id, id) }) else {
+                apply(nil)
+                return
+            }
+            let revision = model.devotionalsRevision
+            let prepared = await prepare(row, root: model.library.rootURL)
+            if let beforeApplying { await beforeApplying() }
+            guard !Task.isCancelled, active() else { return }
+            guard revision == model.devotionalsRevision, !WritingChatTurns.isHeld(id) else { continue }
+            apply(prepared)
+            return
+        }
+    }
+}
+
 /// Decodes a writing's media list, and keeps the answer against the JSON it
 /// was decoded from.
 ///
@@ -93,6 +146,11 @@ private final class DevotionalMediaReferenceCache {
     /// no media. Without that, a writing with no media decodes on every pass.
     private var decodedFrom: String??
     private var decoded: [LampDevotionalMediaReference] = []
+
+    func seed(_ load: WritingEditorLoad) {
+        decodedFrom = .some(load.writing.mediaJSON)
+        decoded = load.page.media.references
+    }
 
     func references(for json: String?) -> [LampDevotionalMediaReference] {
         if let decodedFrom, decodedFrom == json { return decoded }
@@ -947,7 +1005,7 @@ struct WritingEditorWindow: View {
             // as it goes (`flushPendingSaves`), and nothing of it is carried
             // into the next. Its toolbar is kept (`WritingEditorChrome`).
             WritingEditor(request: shown)
-                .id(shown.editorIdentity)
+                .id(LampExactID(shown.editorIdentity))
                 .environment(chrome)
                 .environment(\.writingEditorDone, done)
         }
@@ -1414,6 +1472,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Holds the media list last decoded from `mediaJSON`, so reading
     /// `mediaReferences` from `body` is a comparison rather than a parse.
     @State private var mediaCache = DevotionalMediaReferenceCache()
+    @State private var openingPage: TipTapOpening?
     @State private var footnotes = ""
     @State private var keyScriptures: [LampScriptureLink] = []
 
@@ -2009,6 +2068,7 @@ struct DevotionalEditorView: View, Equatable {
             .preference(key: WritingAssistantOpenKey.self, value: showingAgentWorkspace)
             .clipped()
         }
+        .disabled(!visualPage.finishedOpening)
         .frame(minWidth: minimumWidth, minHeight: 540)
         // The writing deleted on another device, said above the editor,
         // which stays open on it; and a writing this editor's save put back,
@@ -2043,9 +2103,10 @@ struct DevotionalEditorView: View, Equatable {
         })
         .task(id: request) {
             guard !isTurnedAway else { return }
-            chrome?.claim(chromeToken, state: toolbarState, actions: toolbarActions, review: reviewSession)
             editorMode = visualPage.failed(selectedWorkspaceDocumentID) ? .markdown : .visual
-            load()
+            await load()
+            guard hasLoaded, !Task.isCancelled, !isLeaving, !isTurnedAway else { return }
+            chrome?.claim(chromeToken, state: toolbarState, actions: toolbarActions, review: reviewSession)
         }
         .task(id: identifier) {
             guard !isTurnedAway else { return }
@@ -2949,17 +3010,10 @@ struct DevotionalEditorView: View, Equatable {
                     .writingPaneRow(.page, pageRowIndex(.format))
                 Divider()
             }
-            visualPage.surfaces(isMarkdown: activeDocumentIsMarkdown, documentID: selectedWorkspaceDocumentID,
-                                showsMarkdown: activeEditorMode == .markdown) {
-                // A keyed page reports ready after its first read-back.
-                // Give it the writing first, even when a pooled page can
-                // answer before the editor's load task runs.
-                if hasLoaded || editorStarted == nil {
-                    // Each document gets its own undo history.
-                    visualEditorPane.id(selectedWorkspaceDocumentID ?? "")
-                } else {
-                    Color.clear
-                }
+            visualPage.surfaces(hasLoaded: hasLoaded, isMarkdown: activeDocumentIsMarkdown,
+                                documentID: selectedWorkspaceDocumentID, showsMarkdown: activeEditorMode == .markdown) {
+                // Each document gets its own undo history.
+                visualEditorPane.id(selectedWorkspaceDocumentID ?? "")
             } markdown: {
                 markdownEditorPane
             }
@@ -3046,10 +3100,12 @@ struct DevotionalEditorView: View, Equatable {
                     proseTypeface: writingTypeface,
                     // Each document has a page of its own, read as it is let go.
                     documentKey: pageKey(pageDocumentID),
+                    opening: pageDocumentID == nil ? openingPage : nil,
                     onLoadFailure: {
                         guard pageDocumentID == selectedWorkspaceDocumentID else { return }
                         // No baseline exists to flush. Retire the page and
                         // invalidate any outstanding switch back to Visual.
+                        if pageDocumentID == nil { openingPage = nil }
                         visualPage.loadFailed(documentID: pageDocumentID)
                         modeRequest += 1
                         requestedEditorMode = nil
@@ -3058,6 +3114,7 @@ struct DevotionalEditorView: View, Equatable {
                     },
                     onCoordinatorReady: { coordinator in
                         guard !visualPage.failed(pageDocumentID) else { return }
+                        if pageDocumentID == nil { openingPage = nil }
                         tipTapCoordinator = coordinator
                         visualEditorIsReady = true
                         // Only the opening waits. Coming back from another
@@ -5601,15 +5658,16 @@ struct DevotionalEditorView: View, Equatable {
         trashing = []
     }
 
-    private func load() {
+    private func load() async {
+        await WritingEditorLoad.open(id: request.devotionalID, in: model, active: {
+            !isLeaving && !editorIsGone && !isTurnedAway && !hasLoaded
+        }, apply: applyOpening)
+    }
+
+    private func applyOpening(_ load: WritingEditorLoad?) {
         workspaceDocuments = []
         resetWorkspace()
-        guard let devotionalID = request.devotionalID,
-              // The writer's own of that exact id, as every later look for
-              // it matches (`isThisWriting`), before any other of it.
-              let devotional = model.devotionals.first(where: {
-                  $0.isEditable && LampExactID($0.id) == LampExactID(devotionalID)
-              }) ?? model.devotionals.first(where: { LampExactID($0.id) == LampExactID(devotionalID) }) else {
+        guard let load else {
             let destination = request.draftDestination(in: model.editableWritingModules)
             if destination.id != LampPersonalModule.writing.id {
                 let group = model.editors(in: destination.id)
@@ -5631,16 +5689,19 @@ struct DevotionalEditorView: View, Equatable {
             hasLoaded = true
             return
         }
+        let devotional = load.writing
         if request.opensAgentPane, aiFeaturesEnabled { showingAgentWorkspace = true }
         identifier = devotional.id
         keptEdits = nil
         keptCopyID = nil
         keptCopyText = nil
-        show(devotional)
+        mediaCache.seed(load)
+        openingPage = load.page
+        show(devotional, markdown: load.page.markdown)
         writingHold?.release()
         writingHold = takeHold(
             devotional.id, revision: devotional.lastModified ?? .distantPast,
-            digest: LampAgentRemoteWritingRevision.digest(of: devotional)
+            digest: load.digest
         )
     }
 
@@ -5699,7 +5760,7 @@ struct DevotionalEditorView: View, Equatable {
 
     /// Puts a stored copy of the writing in the editor as it stands: on
     /// opening, and when a newer one comes in.
-    private func show(_ devotional: LampDevotional) {
+    private func show(_ devotional: LampDevotional, markdown: String) {
         moduleID = devotional.moduleID
         moduleName = devotional.moduleName
         createdDate = devotional.created
@@ -5716,10 +5777,10 @@ struct DevotionalEditorView: View, Equatable {
         seriesOrder = devotional.seriesOrder ?? 0
         summary = devotional.summary ?? ""
         documentLineage += 1
-        content = devotional.displayMarkdown
+        content = markdown
         originalContentJSON = devotional.contentJSON
         originalPlainContent = devotional.content
-        originalProjectedMarkdown = devotional.displayMarkdown
+        originalProjectedMarkdown = markdown
         mediaJSON = devotional.mediaJSON
         footnotes = devotional.footnotes ?? ""
         keyScriptures = devotional.keyScriptures
@@ -5821,8 +5882,10 @@ struct DevotionalEditorView: View, Equatable {
         // Held before the text changes, as a draft taken in is: the marks a
         // turn on the other device made are anchored in this text, and this
         // window's clears and carries take marks only from texts it held.
-        reviewSession.holds(stored.displayMarkdown)
-        show(stored)
+        let markdown = stored.displayMarkdown
+        reviewSession.holds(markdown)
+        openingPage = nil
+        show(stored, markdown: markdown)
         writingHold?.update(
             revision: stored.lastModified ?? .distantPast,
             digest: LampAgentRemoteWritingRevision.digest(of: stored)
@@ -8663,11 +8726,16 @@ struct WritingVisualPage {
 
     @MainActor @ViewBuilder
     func surfaces<Visual: View, Markdown: View>(
-        isMarkdown: Bool, documentID: String?, showsMarkdown: Bool,
+        hasLoaded: Bool, isMarkdown: Bool, documentID: String?, showsMarkdown: Bool,
         @ViewBuilder visual: () -> Visual, @ViewBuilder markdown: () -> Markdown
     ) -> some View {
-        // Keep Markdown in the same branch when a hidden page fails.
-        if isMarkdown {
+        // A ready spare accepts its first document immediately. Mount
+        // neither surface until the binding holds this writing, even if
+        // that writing is an empty draft.
+        if !hasLoaded {
+            Color.clear
+        } else if isMarkdown {
+            // Keep Markdown in the same branch when a hidden page fails.
             ZStack {
                 if !failed(documentID) { visual() }
                 if showsMarkdown { markdown() }

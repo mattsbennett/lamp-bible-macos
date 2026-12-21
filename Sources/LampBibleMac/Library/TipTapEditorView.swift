@@ -52,6 +52,25 @@ enum TipTapTextStyle {
     case outdent
 }
 
+/// The first hand-off, including the quoted JavaScript argument. Only the
+/// exact text it was made from can use it, even if the page waits for a read.
+struct TipTapOpening: Sendable {
+    let markdown: String
+    let argument: String
+    let byteCount: Int
+    let media: TipTapEditorCoordinator.MediaSource
+    let map: [String: String]
+
+    nonisolated init(markdown: String, media: TipTapEditorCoordinator.MediaSource) {
+        self.markdown = markdown
+        let editor = LampPortableDevotionalMedia.editorMarkdown(from: markdown)
+        argument = TipTapEditorCoordinator.javascriptString(editor)
+        byteCount = editor.utf8.count
+        self.media = media
+        map = media.list()
+    }
+}
+
 /// A native macOS host for the same TipTap bundle used by the iOS devotional
 /// editor. Markdown remains the persisted source of truth; the web editor only
 /// provides a visual editing surface for it.
@@ -93,6 +112,8 @@ struct TipTapEditorView: NSViewRepresentable {
     /// one document's page into the next one's binding.
     var documentKey: String?
     var pinScroll: ReaderScrollMemory.WritingPin?
+    /// Only the writing's own first page has a prepared document.
+    var opening: TipTapOpening?
     var onLoadFailure: (() -> Void)?
     var onCoordinatorReady: (TipTapEditorCoordinator) -> Void
 
@@ -125,6 +146,7 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.setViewMode(viewMode)
         coordinator.usesLineBreaks = lineBreaks
         coordinator.setFootnoteClicks(footnoteClicks)
+        coordinator.seed(opening)
         coordinator.setMediaMap(coordinator.mediaMap(
             scopeID: mediaScopeID,
             scope: mediaScope,
@@ -500,6 +522,14 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         richMediaIDs = ids
     }
 
+    private var opening: TipTapOpening?
+
+    func seed(_ opening: TipTapOpening?) {
+        guard let opening else { return }
+        self.opening = opening
+        listedMedia = (opening.media, opening.map)
+    }
+
     /// What the document's media folder holds, as the page addresses it: a map
     /// from each filename, and from each reference's identifier, to a URL the
     /// web view may load.
@@ -517,47 +547,48 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         references: [LampMediaReference],
         libraryRootURL: URL
     ) -> [String: String] {
-        // The scope's own folder. This was the third place `Media/Devotionals`
-        // was written out, and the one that decided whether a picture is
-        // found: a note's file is under Media/Notes, so a note reopened after
-        // a save showed a broken image while the two core copies were right.
-        let directory = LampPortableDevotionalMedia.folderURL(
-            rootURL: libraryRootURL, scope: scope, ownerID: scopeID
-        ) ?? libraryRootURL
-            .appendingPathComponent("Media", isDirectory: true)
-            .appendingPathComponent(scope.folder, isDirectory: true)
-            .appendingPathComponent(scopeID, isDirectory: true)
-        let source = MediaSource(
-            directory: directory,
-            references: references,
-            changedAt: LampFileModification.date(of: directory)
-        )
+        let source = MediaSource(scopeID: scopeID, scope: scope, references: references, libraryRootURL: libraryRootURL)
         if let listedMedia, listedMedia.source == source { return listedMedia.map }
-
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: []
-        )) ?? []
-        var map = Dictionary(uniqueKeysWithValues: files.map {
-            ($0.lastPathComponent, $0.absoluteString)
-        })
-        for reference in references where
-            LampPortableDevotionalMedia.isSafePathComponent(reference.filename) {
-            let url = directory.appendingPathComponent(reference.filename)
-            if FileManager.default.fileExists(atPath: url.path) {
-                map[reference.id] = url.absoluteString
-            }
-        }
+        let map = source.list()
         listedMedia = (source, map)
         return map
     }
 
     /// Everything a media listing is drawn from.
-    struct MediaSource: Equatable {
+    struct MediaSource: Equatable, Sendable {
         let directory: URL
         let references: [LampDevotionalMediaReference]
         let changedAt: Date?
+
+        nonisolated init(scopeID: String, scope: LampMediaScope, references: [LampMediaReference], libraryRootURL: URL) {
+            directory = LampPortableDevotionalMedia.folderURL(
+                rootURL: libraryRootURL, scope: scope, ownerID: scopeID
+            ) ?? libraryRootURL
+                .appendingPathComponent("Media", isDirectory: true)
+                .appendingPathComponent(scope.folder, isDirectory: true)
+                .appendingPathComponent(scopeID, isDirectory: true)
+            self.references = references
+            changedAt = LampFileModification.date(of: directory)
+        }
+
+        nonisolated func list() -> [String: String] {
+            let files = (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: []
+            )) ?? []
+            var map = Dictionary(uniqueKeysWithValues: files.map {
+                ($0.lastPathComponent, $0.absoluteString)
+            })
+            for reference in references where
+                LampPortableDevotionalMedia.isSafePathComponent(reference.filename) {
+                let url = directory.appendingPathComponent(reference.filename)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    map[reference.id] = url.absoluteString
+                }
+            }
+            return map
+        }
     }
 
     /// Driven by the page reporting that it has produced a frame. Neither `ready`
@@ -806,8 +837,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // are see-through, where WebKit sends no first paint and a page shows
         // only by its fallback (`scheduleRevealFallback`), so a time to the
         // showing would time the fallback. Every load that went in, with
-        // whether it carried text: a page can take an empty document before
-        // the writing's own arrives. A load given up on is not reported.
+        // whether it carried text. A load given up on is not reported.
         if let documentKey, let webView {
             LampMeasure.writingPageLoaded(
                 webView, documentKey: documentKey, isFirst: isFirst,
@@ -945,11 +975,20 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // The first text an editor gives its page starts a fresh undo history
         // where the bundle can, so neither the page's last document nor an empty
         // page is one undo away. Later text replaces in place, as an edit would.
-        let text = editorMarkdown(from: markdown)
-        let content = Self.javascriptString(text)
+        let content: String
+        let byteCount: Int
+        if let opening, LampExactID.same(opening.markdown, markdown) {
+            content = opening.argument
+            byteCount = opening.byteCount
+        } else {
+            let text = editorMarkdown(from: markdown)
+            content = Self.javascriptString(text)
+            byteCount = text.utf8.count
+        }
+        opening = nil
         #if DEBUG || LAMP_MEASURE
         WritingOpenTally.count(needsFreshHistory ? \.pageLoads : \.setContentCalls)
-        WritingOpenTally.count(\.bytesHanded, by: text.utf8.count)
+        WritingOpenTally.count(\.bytesHanded, by: byteCount)
         WritingOpenTally.count(\.readBacks)
         #endif
         let replace: String
@@ -2081,7 +2120,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
-    private static func javascriptString(_ value: String) -> String {
+    nonisolated fileprivate static func javascriptString(_ value: String) -> String {
         guard let data = try? JSONEncoder().encode(value),
               let result = String(data: data, encoding: .utf8) else { return "\"\"" }
         return result
@@ -2414,6 +2453,7 @@ final class TipTapEditorPool {
     /// waiting already; emptied first, so no note's text sits in a spare, and
     /// its search ended, since a search lasts from one document to the next.
     func giveBack(_ page: TipTapEditorPage) {
+        page.webView.isHidden = true
         page.owner = nil
         guard page.canLoad, page.isReady, !page.isUnfitForReuse, spares[page.key] == nil else {
             page.tearDown()

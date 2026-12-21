@@ -577,10 +577,28 @@ struct LampMeasureTests {
         #expect(page.unavailableReason(isMarkdown: true) == "The visual editor couldn't load this writing")
     }
 
+    @Test func neitherSurfaceMountsBeforeTheWritingIsLoaded() {
+        let page = WritingVisualPage()
+        var mounted: [String] = []
+        func surfaces(_ loaded: Bool) -> some View {
+            page.surfaces(hasLoaded: loaded, isMarkdown: true, documentID: nil, showsMarkdown: true) {
+                let _ = mounted.append("visual")
+                Color.clear
+            } markdown: {
+                let _ = mounted.append("markdown")
+                Color.clear
+            }
+        }
+        _ = surfaces(false)
+        #expect(mounted.isEmpty)
+        _ = surfaces(true)
+        #expect(mounted == ["visual", "markdown"])
+    }
+
     @Test func aFailedCompanionKeepsProseVisualAndMarkdownMounted() throws {
         var page = WritingVisualPage()
         func surfaces() -> some View {
-            page.surfaces(isMarkdown: true, documentID: "notes.md", showsMarkdown: true) {
+            page.surfaces(hasLoaded: true, isMarkdown: true, documentID: "notes.md", showsMarkdown: true) {
                 Color.clear
             } markdown: {
                 keyboardEditor
@@ -688,31 +706,168 @@ struct LampMeasureTests {
     }
     #endif
 
-    @Test func pageConstructionAndHandOffsCountOnlyIssuedCommands() throws {
+    @Test func openingPreparesTheWholeWritingOffMain() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
+        let writing = try LampMeasure.OpenFixture.largePictures.writing(root: root)
+        let load = await confirmation("prepared off main") { ran in
+            await WritingEditorLoad.prepare(writing, root: root) {
+                #expect(!Thread.isMainThread)
+                ran()
+            }
+        }
+        #expect(load.digest == LampAgentRemoteWritingRevision.digest(of: writing))
+        #expect(load.page.markdown == writing.content)
+        #expect(load.page.media.references.count == 40)
+        #expect(load.page.map["picture-39"]?.hasSuffix("/picture-39.jpg") == true)
+        let file = try #require(load.page.map["picture-39.jpg"].flatMap(URL.init(string:)))
+        let rich = try #require(load.page.map["picture-39"].flatMap(URL.init(string:)))
+        #expect(file.resolvingSymlinksInPath() == rich.resolvingSymlinksInPath())
+        let argument = try JSONDecoder().decode(String.self, from: Data(load.page.argument.utf8))
+        #expect(argument == LampPortableDevotionalMedia.editorMarkdown(from: writing.content))
+    }
+
+    @Test func aReplacementDuringPreparationWinsEvenInTheSameSecond() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.open.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let id = UUID().uuidString
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        func row(_ body: String) -> LampDevotional {
+            LampDevotional(id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+                           title: body, content: body, lastModified: date, isEditable: true)
+        }
+        try await model.library.savePersonalDevotional(row("Old"), preserveLastModified: true)
+        await model.refreshNow()
+        let first = try #require(model.devotionals.first)
+        var attempts = 0
+        var applied: [WritingEditorLoad] = []
+        await WritingEditorLoad.open(id: id, in: model, active: { true }, beforeApplying: {
+            attempts += 1
+            guard attempts == 1 else { return }
+            do {
+                try await model.library.savePersonalDevotional(row("New"), preserveLastModified: true)
+                await model.refreshNow()
+            } catch { Issue.record(error) }
+        }) { if let load = $0 { applied.append(load) } }
+        let current = try #require(model.devotionals.first)
+        #expect(first.lastModified == current.lastModified)
+        #expect(attempts == 2)
+        #expect(applied.map(\.page.markdown) == ["New"])
+        #expect(applied.first?.writing == current)
+        #expect(applied.first?.digest == LampAgentRemoteWritingRevision.digest(of: current))
+    }
+
+    @Test func aReopenWaitsForThePreviousEditorsLastSave() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.reopen.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let id = UUID().uuidString
+        func row(_ words: String) -> LampDevotional {
+            LampDevotional(id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+                           title: "Held", content: words, isEditable: true)
+        }
+        try await model.library.savePersonalDevotional(row("Before"))
+        await model.refreshNow()
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        hold.leave()
+        defer { hold.release() }
+        var save: Task<Void, Never>?
+        var attempts = 0
+        var opened: String?
+        await WritingEditorLoad.open(id: id, in: model, active: {
+            // The leaving editor's read finishes on the next suspension.
+            if save == nil {
+                save = Task { @MainActor in
+                    defer { hold.release() }
+                    do { try await model.savePersonalDevotional(row("Last typing")) }
+                    catch { Issue.record(error) }
+                }
+            }
+            return true
+        }, beforeApplying: {
+            attempts += 1
+            await save?.value
+        }) { opened = $0?.page.markdown }
+        #expect(attempts == 1)
+        #expect(opened == "Last typing")
+    }
+
+    @Test func onlyTheLastOpenCanLandWhenReturningToA() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.open.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let a = UUID().uuidString, b = UUID().uuidString
+        for id in [a, b] {
+            try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: id, content: "Writing " + id, isEditable: true
+            ))
+        }
+        await model.refreshNow()
+        var applied: [String] = []
+        var leaving = false
+        // A is cancelled while preparing. B leaves (as on quit) without
+        // cancellation. Both finish after the return to A.
+        let first = Task { @MainActor in
+            await WritingEditorLoad.open(id: a, in: model, active: { true }, beforeApplying: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                await Task { @MainActor in
+                    await WritingEditorLoad.open(id: b, in: model, active: { !leaving }, beforeApplying: {
+                        leaving = true
+                        await WritingEditorLoad.open(id: a, in: model, active: { true }) {
+                            applied.append($0?.page.markdown ?? "draft")
+                        }
+                    }) { _ in applied.append("B") }
+                }.value
+            }) { _ in applied.append("first A") }
+        }
+        await first.value
+        #expect(applied == ["Writing " + a])
+    }
+
+    @Test func pageConstructionAndHandOffsCountOnlyIssuedCommands() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writing = try LampMeasure.OpenFixture.small.writing(root: root)
+        let load = await WritingEditorLoad.prepare(writing, root: root)
         let recording = WritingOpenTally.Recording()
         try WritingOpenTally.$testRecording.withValue(recording) {
             let cache = root.appendingPathComponent(".TipTapEditor")
             try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
             try Data("old".utf8).write(to: cache.appendingPathComponent("index.html"))
             let page = TipTapEditorPool().page(libraryRootURL: root, compact: false)
-            defer { page.tearDown() }
             #expect(recording.tally.pagesMade == 1)
             #expect(recording.tally.bundleReads == 2)
             let editor = TipTapEditorCoordinator(mediaScopeID: "probe")
+            editor.seed(load.page)
+            editor.setContent(load.page.markdown)
             editor.attach(page)
-            editor.setContent("")
             #expect(recording.tally.pageLoads == 0)
             editor.becomeReady()
             #expect(recording.tally.pageLoads == 1)
             #expect(recording.tally.setContentCalls == 0)
             #expect(recording.tally.readBacks == 1)
+            #expect(recording.tally.bytesHanded == writing.content.utf8.count)
+            // A later edit still replaces this document in place.
             editor.setContent("é ![A](lamp-media://probe/file.jpg)")
             #expect(recording.tally.pageLoads == 1)
             #expect(recording.tally.setContentCalls == 1)
             #expect(recording.tally.readBacks == 2)
-            #expect(recording.tally.bytesHanded == "é ![A](media/file.jpg)".utf8.count)
+            #expect(recording.tally.bytesHanded == writing.content.utf8.count + "é ![A](media/file.jpg)".utf8.count)
+            page.webView.isHidden = false
+            page.markUnfitForReuse()
+            editor.detach()
+            #expect(page.webView.isHidden)
         }
     }
 

@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import LampCore
+import LampModuleKit
+import SwiftUI
 import Testing
 import WebKit
 @testable import LampBibleMac
@@ -11,6 +13,123 @@ import WebKit
 @Suite(.serialized, .timeLimit(.minutes(5)))
 struct TipTapReviewMarksPageTests {
     let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
+
+    @Test func undoImmediatelyAfterOpeningCannotEraseTheStoredWriting() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.undo.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let id = UUID().uuidString
+        _ = try await model.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+            title: "Opening", content: text, isEditable: true
+        ))
+        await model.refreshNow()
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        try await waitUntil("the spare can load a writing") { page.canLoad || page.isUnfitForReuse }
+        try #require(page.canLoad)
+        TipTapEditorPool.shared.giveBack(page)
+        // Count only this host's commands, after the pool emptied the spare.
+        let installed = await evaluate(page.webView, """
+            (() => {
+              const api = window.editorAPI;
+              window.handOffs = [0, 0, 0];
+              ['load', 'setContent', 'getContent'].forEach((name, i) => {
+                const original = api[name];
+                api[name] = function (...args) {
+                  window.handOffs[i]++;
+                  return original.apply(this, args);
+                };
+              });
+              return true;
+            })()
+            """) as? Bool
+        try #require(installed == true)
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1100, height: 740),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: WritingEditor(request: .init(devotionalID: id))
+            .environmentObject(model).defaultAppStorage(temporary.defaults))
+        window.orderBack(nil)
+        try await waitUntil("the writing's read-back") {
+            guard let owner = page.owner else { return false }
+            return owner.hasLoadedContent && !owner.awaitingReadBack && owner.lastKnownMarkdown == text
+        }
+        page.markUnfitForReuse()
+        let owner = try #require(page.owner)
+        let commands = await evaluate(page.webView, "window.handOffs.slice()") as? [Int]
+        #expect(commands == [1, 0, 1])
+        #expect(await undoDepth(page.webView) == 0)
+        let before = await evaluate(page.webView, "window.editorAPI.getContent()") as? String
+        try #require(before == text)
+        await holdTimers(page.webView)
+        // ProseMirror takes the key with nothing to undo, so the text is the test.
+        _ = await press(page.webView)
+        let after = await evaluate(page.webView, "window.editorAPI.getContent()") as? String
+        await runHeldTimers(page.webView)
+        let ask = try #require(WritingChatTurns.askStored(id).open.first)
+        #expect(await ask.ask() == .stored)
+        let stored = try await model.library.personalDevotionals().first { $0.id == id }
+        #expect(after == before)
+        #expect(owner.currentText?() == text)
+        #expect(stored?.content == text)
+        window.contentView = nil
+        try await waitUntil("the editor releases its writing") {
+            WritingChatTurns.askStored(id).leaving.isEmpty && page.owner == nil
+        }
+    }
+
+    private func undoDepth(_ view: WKWebView) async -> Int? {
+        await evaluate(view, """
+            document.querySelector('.ProseMirror').editor.state['history$'].done.eventCount
+            """) as? Int
+    }
+
+    @Test func aPooledPageStaysHiddenAndSilentBetweenWritings() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pool = TipTapEditorPool.shared
+        let page = pool.page(libraryRootURL: root, compact: false)
+        try await waitUntil("the page can be reused") { page.canLoad || page.isUnfitForReuse }
+        try #require(page.canLoad)
+        for (index, words) in ["A", "B", "A", ""].enumerated() {
+            if index > 0 {
+                let next = pool.page(libraryRootURL: root, compact: false)
+                try #require(next === page)
+                #expect(next.webView.isHidden)
+            }
+            let owner = TipTapEditorCoordinator(mediaScopeID: "writing-\(index)")
+            let key = UUID().uuidString
+            owner.documentKey = key
+            var held = words
+            owner.currentText = { held }
+            owner.onContentChanged = { held = $0 }
+            owner.attach(page)
+            #expect(page.webView.isHidden)
+            #expect(!owner.hasLoadedContent)
+            owner.flush { }
+            await pageHasAnswered(page.webView)
+            #expect(held == words)
+            owner.setContent(words)
+            try await waitUntil("this writing's text") { owner.hasLoadedContent }
+            #expect(await evaluate(page.webView, "window.editorAPI.getContent()") as? String == words)
+            #expect(await undoDepth(page.webView) == 0)
+            if words.isEmpty {
+                page.markUnfitForReuse()
+                _ = await evaluate(page.webView, "window.editorAPI.insertHorizontalRule(); true")
+            }
+            let giveUps = holdingGiveUps { owner.detach() }
+            try await waitUntil("the page returns to the pool") { !PageReleaseReads.shared.isOwed(key) }
+            for giveUp in giveUps { giveUp() }
+            if words.isEmpty { #expect(held.contains("---")) } else { #expect(held == words) }
+        }
+    }
 
     /// A coordinator on a fresh page holding `markdown` (`text` unless
     /// said), ready. Shared with the page-text tests, in this suite so the
