@@ -64,6 +64,7 @@ struct MarkdownTextEditor: NSViewRepresentable {
         context.coordinator.isUpdating = true
         defer { context.coordinator.isUpdating = false }
         let scrollView = NSScrollView()
+        context.environment.writingEditorFocus?.register(scrollView)
         // TextKit 1, as `scrollableTextView()` would set it up with TextKit 2:
         // the find bar tints matches with temporary attributes, which TextKit 1
         // redraws as they change. TextKit 2's rendering attributes stayed on

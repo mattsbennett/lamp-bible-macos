@@ -110,6 +110,7 @@ struct TipTapEditorView: NSViewRepresentable {
         // note inspector made one every time a verse was selected.
         let page = TipTapEditorPool.shared.page(libraryRootURL: libraryRootURL, compact: compactLayout)
         let webView = page.webView
+        context.environment.writingEditorFocus?.register(coordinator)
         webView.setContentHuggingPriority(.defaultLow, for: .horizontal)
         webView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 

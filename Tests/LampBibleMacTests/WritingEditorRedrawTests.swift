@@ -292,6 +292,7 @@ struct WritingEditorRedrawTests {
         let pin = try #require(toolbar.range(of: "RequestStudyPinButton("))
         #expect(toolbar[pin.lowerBound...].prefix(200).contains(".disabled(covered)"))
         let section = try source("DevotionalsAndQuizzesView.swift")
+        #expect(section.contains("if toolbar, let open = openWriting ?? selectedDevotional"))
         #expect(section.contains("ToolbarItem { openWritingMenu(open, in: listSections, covered: covered) }"))
         #expect(section.contains("Button(\"Next Writing\", systemImage: \"chevron.right\") { step(forward: true, in: sections) }"))
         #expect(section.contains("Button(\"Previous Writing\", systemImage: \"chevron.left\") { step(forward: false, in: sections) }"))

@@ -1722,9 +1722,11 @@ struct DevotionalEditorView: View, Equatable {
     /// or any Markdown file beside it. A plain text file isn't Markdown, so it
     /// stays in the Markdown editor, which keeps it exactly as written.
     private var visualUnavailableReason: String? {
-        visualPage.unavailableReason(isMarkdown: activeWorkspaceDocument.map {
-            WorkspaceTextFileStore.isMarkdown($0.url)
-        } ?? true)
+        visualPage.unavailableReason(isMarkdown: activeDocumentIsMarkdown, documentID: selectedWorkspaceDocumentID)
+    }
+
+    private var activeDocumentIsMarkdown: Bool {
+        activeWorkspaceDocument.map { WorkspaceTextFileStore.isMarkdown($0.url) } ?? true
     }
 
     private var activeDocumentSupportsVisual: Bool { visualUnavailableReason == nil }
@@ -2042,7 +2044,7 @@ struct DevotionalEditorView: View, Equatable {
         .task(id: request) {
             guard !isTurnedAway else { return }
             chrome?.claim(chromeToken, state: toolbarState, actions: toolbarActions, review: reviewSession)
-            editorMode = visualPage.failed ? .markdown : .visual
+            editorMode = visualPage.failed(selectedWorkspaceDocumentID) ? .markdown : .visual
             load()
         }
         .task(id: identifier) {
@@ -2936,39 +2938,35 @@ struct DevotionalEditorView: View, Equatable {
                     .background(Color(nsColor: .controlBackgroundColor))
                 Divider()
             }
-            if activeDocumentSupportsVisual {
-                // Outside the page's identity, which is the document's: inside
-                // it, each tab made a format bar of its own, and the new bar
-                // slid into place on every switch of tab.
-                if editorMode == .visual {
-                    // Drawn in a scope of its own, which is all a change of
-                    // style under the caret draws again
-                    // (`TipTapSelectionHolder`).
-                    OwnObservationScope { visualFormattingToolbar }
-                        .writingPaneRow(.page, pageRowIndex(.format))
-                    Divider()
+            // Outside the page's identity, which is the document's: inside
+            // it, each tab made a format bar of its own, and the new bar
+            // slid into place on every switch of tab.
+            if isEditingVisually {
+                // Drawn in a scope of its own, which is all a change of
+                // style under the caret draws again
+                // (`TipTapSelectionHolder`).
+                OwnObservationScope { visualFormattingToolbar }
+                    .writingPaneRow(.page, pageRowIndex(.format))
+                Divider()
+            }
+            visualPage.surfaces(isMarkdown: activeDocumentIsMarkdown, documentID: selectedWorkspaceDocumentID,
+                                showsMarkdown: activeEditorMode == .markdown) {
+                // A keyed page reports ready after its first read-back.
+                // Give it the writing first, even when a pooled page can
+                // answer before the editor's load task runs.
+                if hasLoaded || editorStarted == nil {
+                    // Each document gets its own undo history.
+                    visualEditorPane.id(selectedWorkspaceDocumentID ?? "")
+                } else {
+                    Color.clear
                 }
-                ZStack {
-                    // A keyed page reports ready after its first read-back.
-                    // Give it the writing first, even when a pooled page can
-                    // answer before the editor's load task runs.
-                    if hasLoaded || editorStarted == nil {
-                        // Each document gets its own undo history.
-                        visualEditorPane.id(selectedWorkspaceDocumentID ?? "")
-                    } else {
-                        Color.clear
-                    }
-                    if editorMode == .markdown {
-                        markdownEditorPane
-                    }
-                }
-                .overlay {
-                    if let editorStarted, editorMode == .visual, selectedWorkspaceDocumentID == nil {
-                        WritingTextProgress(start: editorStarted, ready: visualPage.finishedOpening)
-                    }
-                }
-            } else {
+            } markdown: {
                 markdownEditorPane
+            }
+            .overlay {
+                if let editorStarted, isEditingVisually, selectedWorkspaceDocumentID == nil {
+                    WritingTextProgress(start: editorStarted, ready: visualPage.finishedOpening)
+                }
             }
         }
         .onChange(of: selectedWorkspaceDocumentID) { _, selected in
@@ -3052,14 +3050,14 @@ struct DevotionalEditorView: View, Equatable {
                         guard pageDocumentID == selectedWorkspaceDocumentID else { return }
                         // No baseline exists to flush. Retire the page and
                         // invalidate any outstanding switch back to Visual.
-                        visualPage.loadFailed()
+                        visualPage.loadFailed(documentID: pageDocumentID)
                         modeRequest += 1
                         requestedEditorMode = nil
                         editorMode = .markdown
                         status.selectedWordCount = nil
                     },
                     onCoordinatorReady: { coordinator in
-                        guard !visualPage.failed else { return }
+                        guard !visualPage.failed(pageDocumentID) else { return }
                         tipTapCoordinator = coordinator
                         visualEditorIsReady = true
                         // Only the opening waits. Coming back from another
@@ -8648,21 +8646,39 @@ private struct PendingChatReveal {
     let marked: String
 }
 
-/// A failed retry leaves only the native Markdown surface for this
-/// editor. A late ready callback cannot bring the failed page back.
+/// A failed retry leaves only the native Markdown surface for that
+/// document. A late ready callback cannot bring the failed page back.
 struct WritingVisualPage {
     private(set) var finishedOpening = false
-    private(set) var failed = false
+    private var failures: Set<String?> = []
+
+    func failed(_ documentID: String?) -> Bool { failures.contains(documentID) }
 
     mutating func loaded() { finishedOpening = true }
 
-    mutating func loadFailed() {
-        failed = true
+    mutating func loadFailed(documentID: String? = nil) {
+        failures.insert(documentID)
         finishedOpening = true
     }
 
-    func unavailableReason(isMarkdown: Bool) -> String? {
-        if failed { return "The visual editor couldn't load this writing" }
+    @MainActor @ViewBuilder
+    func surfaces<Visual: View, Markdown: View>(
+        isMarkdown: Bool, documentID: String?, showsMarkdown: Bool,
+        @ViewBuilder visual: () -> Visual, @ViewBuilder markdown: () -> Markdown
+    ) -> some View {
+        // Keep Markdown in the same branch when a hidden page fails.
+        if isMarkdown {
+            ZStack {
+                if !failed(documentID) { visual() }
+                if showsMarkdown { markdown() }
+            }
+        } else {
+            markdown()
+        }
+    }
+
+    func unavailableReason(isMarkdown: Bool, documentID: String? = nil) -> String? {
+        if failed(documentID) { return "The visual editor couldn't load this writing" }
         return isMarkdown ? nil : "Plain text files use the Markdown editor"
     }
 }

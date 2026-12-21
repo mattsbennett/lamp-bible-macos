@@ -195,6 +195,32 @@ extension Notification.Name {
     static let lampShowAgentTurn = Notification.Name("lampShowAgentTurn")
 }
 
+/// The floating list overlaps the editor. Only the editor's own native
+/// surfaces (including WebKit's child views) give up the keys on a choice.
+@MainActor
+final class WritingEditorFocusViews {
+    private let views = NSHashTable<NSView>.weakObjects()
+
+    // A pooled web view can move to a different editor after detach.
+    private let editors = NSHashTable<TipTapEditorCoordinator>.weakObjects()
+
+    func register(_ editor: TipTapEditorCoordinator) { editors.add(editor) }
+    func register(_ view: NSView) { views.add(view) }
+
+    func resignFirstResponderInside() {
+        for view in views.allObjects + editors.allObjects.compactMap({ $0.webView }) {
+            guard let window = view.window, let responder = window.firstResponder as? NSView,
+                  responder.isDescendant(of: view) else { continue }
+            window.makeFirstResponder(nil)
+            return
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var writingEditorFocus: WritingEditorFocusViews?
+}
+
 /// Whether a pane is where the reader is looking, asked at the moment a
 /// turn ends rather than tracked: Lamp is active, the pane's window is the
 /// key window, and the pane is drawn there with room. A reader tab behind
@@ -214,17 +240,6 @@ final class PaneVisibility {
               !view.isHiddenOrHasHiddenAncestor else { return false }
         let shown = view.visibleRect
         return shown.width > 1 && shown.height > 1
-    }
-
-    /// A SwiftUI background and an embedded AppKit editor are siblings.
-    /// Check the responder's visible area in the pane's coordinates so a
-    /// list or search field beside it keeps the keys.
-    func resignFirstResponderInside() {
-        guard let view, let window = view.window, let responder = window.firstResponder as? NSView,
-              responder.window === window else { return }
-        let rect = view.convert(responder.visibleRect, from: responder)
-        guard !rect.isEmpty, view.bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return }
-        window.makeFirstResponder(nil)
     }
 
     /// The window the pane is drawn in with room, whether or not it is in

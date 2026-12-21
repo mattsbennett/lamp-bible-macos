@@ -89,7 +89,6 @@ final class WritingRowSummaries {
 
     func reset(keeping keys: Set<Key> = []) {
         batch?.cancel()
-        batch = nil
         slots = slots.filter { keys.contains($0.key) }
         for slot in slots.values { slot.started = slot.entry != nil }
     }
@@ -104,6 +103,7 @@ final class WritingRowSummaries {
     }
 
     #if DEBUG
+    var beforePublishing: (() -> Void)?
     var didPublish: (([String]) -> Void)?
     #endif
 
@@ -111,8 +111,9 @@ final class WritingRowSummaries {
         // An appearance during preparation joins the existing work. If a
         // splice needs a new batch, take along its still unfinished rows.
         guard writings.contains(where: { !slot(for: $0).started }) else { return }
-        batch?.cancel()
-        let missing = writings.compactMap { writing -> (LampDevotional, Slot)? in
+        let previous = batch
+        previous?.cancel()
+        let pending = writings.compactMap { writing -> (LampDevotional, Slot)? in
             let slot = slot(for: writing)
             guard slot.entry == nil else { return nil }
             slot.started = true
@@ -120,21 +121,36 @@ final class WritingRowSummaries {
         }
         batch = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
+            // Let the last chunk land in any slots we kept before measuring
+            // those same writings again.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let missing = await MainActor.run { pending.filter { $0.1.entry == nil } }
             // List doesn't report a viewport at publication. Fill in
             // library order, without waiting for the last long writing.
             let chunkSize = 4
             for start in stride(from: 0, to: missing.count, by: chunkSize) {
                 let chunk = missing[start...].prefix(chunkSize)
-                var results: [(Slot, Entry)] = []
+                var results: [(Key, Slot, Entry)] = []
                 for (writing, slot) in chunk {
-                    guard !Task.isCancelled else { return }
-                    results.append((slot, self.entry(made: writing)))
+                    if Task.isCancelled { break }
+                    results.append((Key(writing), slot, self.entry(made: writing)))
                 }
+                guard !results.isEmpty else { return }
                 await MainActor.run { [results] in
-                    guard !Task.isCancelled else { return }
-                    for (slot, entry) in results { slot.entry = entry }
                     #if DEBUG
-                    self.didPublish?(chunk.map { $0.0.id })
+                    self.beforePublishing?()
+                    var published: [String] = []
+                    #endif
+                    for (key, slot, entry) in results {
+                        guard self.slots[key] === slot else { continue }
+                        slot.entry = entry
+                        #if DEBUG
+                        published.append(key.id.string)
+                        #endif
+                    }
+                    #if DEBUG
+                    if !published.isEmpty { self.didPublish?(published) }
                     #endif
                 }
             }
@@ -527,7 +543,7 @@ struct DevotionalsView: View {
     /// The window Writing is drawn in, for what Share and Export show once
     /// the writing is saved: the key window by then may be another.
     @State private var paneVisibility = PaneVisibility()
-    @State private var editorVisibility = PaneVisibility()
+    @State private var editorFocus = WritingEditorFocusViews()
     @State private var layout = WritingInPlaceLayout()
     /// The editor's toolbar, declared here and kept from one writing to the
     /// next (`WritingEditorChrome`).
@@ -670,7 +686,7 @@ struct DevotionalsView: View {
         let committed: (WritingPaneOpening.Stage, (String) -> Void) -> Void
         var layingOutList: ((Binding<String?>) -> Void)?
         var choiceTime: ContinuousClock.Instant?
-        var commands: ((WritingPaneOpening.Frame, () -> Void, () -> Void) -> Void)?
+        var commands: ((WritingPaneOpening.Frame, () -> Void, () -> Void, Binding<String?>, () -> Void) -> Void)?
     }
     var paneProbe: PaneProbe? = nil
     #endif
@@ -749,7 +765,7 @@ struct DevotionalsView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
-                            .reportsVisibility(to: editorVisibility)
+                            .environment(\.writingEditorFocus, editorFocus)
                     } else if covered {
                         Color.clear
                     } else if let devotional = selectedDevotional,
@@ -807,7 +823,7 @@ struct DevotionalsView: View {
                 // and choosing another row is the way to it.
                 WritingEditorToolbar(chrome: editorChrome, done: nil, covered: covered)
             }
-            if toolbar || stage == .highlight, let open = openWriting ?? selectedDevotional {
+            if toolbar, let open = openWriting ?? selectedDevotional {
                 ToolbarItem { openWritingMenu(open, in: listSections, covered: covered) }
             }
         }
@@ -934,7 +950,7 @@ struct DevotionalsView: View {
             // Only when a row shown takes its place: a row gone from the
             // filter, as a saved title can take it, leaves the editor be.
             guard opening.frame.stage == .editor, old.id == new.id, new.id != nil, new.isEditable != nil else { return }
-            editorVisibility.resignFirstResponderInside()
+            editorFocus.resignFirstResponderInside()
             opening.request()
         }
         .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }
@@ -1865,7 +1881,7 @@ struct DevotionalsView: View {
            filteredDevotionals.first(where: { LampExactID.same($0.id, chosen) })?.isEditable == true { return }
         blockedChoice = nil
         if chosen != nil {
-            editorVisibility.resignFirstResponderInside()
+            editorFocus.resignFirstResponderInside()
             pendingDraft = nil
             #if DEBUG
             opening.choose(at: paneProbe?.choiceTime ?? .now)
@@ -1880,7 +1896,7 @@ struct DevotionalsView: View {
     }
 
     private func startDraft(_ request: DevotionalEditorRequest) {
-        editorVisibility.resignFirstResponderInside()
+        editorFocus.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
         selection = nil
@@ -1917,7 +1933,7 @@ struct DevotionalsView: View {
             paneProbe?.committed(frame.stage, { choose($0) })
             paneProbe?.commands?(frame, {
                 step(forward: true, in: writingListSections(from: filteredDevotionals))
-            }, { beginEditing(in: nil) })
+            }, { beginEditing(in: nil) }, listSelection, { layout.toggleList(saved: &showsWritingList) })
             #endif
             guard let next = opening.committed(frame, at: now) else { return }
             if frame.stage == .list { openingRows.finish() }
@@ -1991,7 +2007,7 @@ struct DevotionalsView: View {
     // A repeated shortcut can arrive before the menu redraws. Read
     // the live selection each time, even while its highlight settles.
     private func step(forward: Bool, in sections: [WritingListSection]) {
-        let neighbours = previewNeighbours(of: selection, in: sections)
+        let neighbours = previewNeighbours(of: selection ?? paneWritingID, in: sections)
         if let id = forward ? neighbours.next : neighbours.previous { choose(id) }
     }
 
@@ -2003,7 +2019,7 @@ struct DevotionalsView: View {
     private func openWritingMenu(
         _ devotional: LampDevotional, in sections: [WritingListSection], covered: Bool
     ) -> some View {
-        let neighbours = previewNeighbours(of: selection, in: sections)
+        let neighbours = previewNeighbours(of: selection ?? paneWritingID, in: sections)
         return Menu("More", systemImage: "ellipsis.circle") {
             Button("Present", systemImage: "play.rectangle") { present(devotional) }
                 .disabled(covered)

@@ -215,6 +215,20 @@ struct WritingListSpliceTests {
         #expect(summaries.slot(for: listed).entry?.snippet == "The body of Changed.")
     }
 
+    @Test func aCancelledBatchKeepsFinishedRowsThatAreStillCurrent() async throws {
+        let summaries = WritingRowSummaries()
+        let rows = (0..<4).map { writing("id-\($0)", title: "Writing \($0)") }
+        let slots = rows.map { summaries.slot(for: $0) }
+        let keep = WritingRowSummaries.reusable(from: rows, in: Array(rows.dropFirst()))
+        summaries.beforePublishing = { [weak summaries] in summaries?.reset(keeping: keep) }
+        summaries.prepareMissing(rows)
+        let batch = try #require(summaries.batch)
+        await batch.value
+        #expect(batch.isCancelled)
+        #expect(slots[0].entry == nil)
+        #expect(slots.dropFirst().allSatisfy { $0.entry != nil })
+    }
+
     @Test func aSupersededBatchCannotFillItsOldSlots() async throws {
         let summaries = WritingRowSummaries()
         let rows = (0..<9).map { writing("id-\($0)", title: "Writing \($0)") }

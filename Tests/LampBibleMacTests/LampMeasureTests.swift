@@ -369,24 +369,25 @@ struct LampMeasureTests {
         }
     }
 
-    private struct KeyboardEditor: NSViewRepresentable {
-        final class Field: NSView {
-            override var acceptsFirstResponder: Bool { true }
+    private func descendant<T: NSView>(_ type: T.Type, in root: NSView?) -> T? {
+        guard let root else { return nil }
+        if let match = root as? T { return match }
+        for child in root.subviews {
+            if let match = descendant(type, in: child) { return match }
         }
-
-        let mounted: (Field) -> Void
-
-        func makeNSView(context: Context) -> Field {
-            let field = Field()
-            mounted(field)
-            return field
-        }
-
-        func updateNSView(_ view: Field, context: Context) {}
+        return nil
     }
 
-    @Test(arguments: [false, true])
-    func coveringAnEditorReleasesTheKeysAndOnlyTheLastStepMounts(draft: Bool) async throws {
+    private var keyboardEditor: some View {
+        MarkdownTextEditor(text: .constant("Opening words"), selection: .constant(NSRange(location: 0, length: 0)))
+    }
+
+    enum Choice: CaseIterable { case step, draft, deselected, floating }
+
+    @Test(arguments: Choice.allCases)
+    func coveringAnEditorReleasesTheKeysAndOnlyTheLastStepMounts(choice: Choice) async throws {
+        let draft = choice == .draft
+        let floating = choice == .floating
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
         let temporary = TemporaryDefaults("lamp.keys.")
@@ -402,7 +403,7 @@ struct LampMeasureTests {
         await model.refreshNow()
         await model.writings.summaries.batch?.value
         let window = NSWindow(
-            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+            contentRect: NSRect(x: -20000, y: -20000, width: floating ? 760 : 1200, height: 740),
             styleMask: .borderless, backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
@@ -417,32 +418,59 @@ struct LampMeasureTests {
         var field: NSView?
         var editors = 0
         var highlights = 0
+        func down() {
+            let key = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                         characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 125)!
+            (window.firstResponder as? NSTableView)?.keyDown(with: event)
+        }
+        var table: NSTableView?
         let pane = DevotionalsView(
             initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
             paneProbe: .init(editor: { request in
-                AnyView(KeyboardEditor { view in
-                    mounted.append(request.devotionalID)
-                    field = view
-                })
-            }, committed: { _, _ in }, choiceTime: instant, commands: { frame, next, new in
+                AnyView(keyboardEditor.onAppear { mounted.append(request.devotionalID) })
+            }, committed: { _, _ in }, choiceTime: instant, commands: { frame, next, new, selection, toggle in
+                if floating, frame.stage == .toolbar, mounted.isEmpty {
+                    toggle()
+                }
                 if frame.stage == .highlight {
                     highlights += 1
                     #expect(window.firstResponder !== field)
                     #expect(mounted == [ids[0]])
                     #expect(frame.earliestCommit == (draft ? nil : instant + WritingChoiceSettle.quietPeriod))
-                    if !draft, highlights < 3 { next() }
+                    if floating {
+                        #expect(window.firstResponder === table)
+                        if highlights < 2 { down() }
+                    } else if !draft, highlights < 3 { next() }
                 }
                 guard frame.stage == .editor else { return }
                 editors += 1
-                guard editors == 1, let outgoing = field else { return }
+                guard editors == 1 else { return }
+                field = descendant(NSTextView.self, in: window.contentView)
+                guard let outgoing = field else { Issue.record("Missing editor"); return }
+                if floating {
+                    table = descendant(NSTableView.self, in: window.contentView)
+                    guard let table else { Issue.record("Missing list"); return }
+                    let overlap = outgoing.convert(table.visibleRect, from: table)
+                    #expect(!overlap.isEmpty && outgoing.bounds.contains(overlap))
+                    #expect(window.makeFirstResponder(table))
+                    down()
+                    #expect(window.firstResponder === table)
+                    return
+                }
+                if choice == .deselected {
+                    selection.wrappedValue = nil
+                    #expect(selection.wrappedValue == nil)
+                }
                 #expect(window.makeFirstResponder(outgoing))
                 #expect(window.firstResponder === outgoing)
                 if draft { new() } else { next() }
                 #expect(window.firstResponder !== outgoing)
             })
         ).environmentObject(model).defaultAppStorage(temporary.defaults)
-        window.contentView = NSHostingView(rootView: pane)
+        window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })
         window.orderBack(nil)
         for _ in 0..<20 where editors < 2 {
             window.contentView?.layoutSubtreeIfNeeded()
@@ -450,9 +478,9 @@ struct LampMeasureTests {
                 onNextIdle { _ in continuation.resume() }
             }
         }
-        #expect(highlights == (draft ? 1 : 3))
+        #expect(highlights == (draft ? 1 : floating ? 2 : 3))
         #expect(editors == 2)
-        #expect(mounted == [ids[0], draft ? nil : ids[3]])
+        #expect(mounted == [ids[0], draft ? nil : ids[floating ? 2 : 3]])
     }
 
     @Test func aFailedVisualPageEndsOpeningAndCannotBeReselected() {
@@ -464,6 +492,27 @@ struct LampMeasureTests {
         #expect(!WritingTextProgress.shows(elapsed: .seconds(1), ready: page.finishedOpening))
         page.loaded()
         #expect(page.unavailableReason(isMarkdown: true) == "The visual editor couldn't load this writing")
+    }
+
+    @Test func aFailedCompanionKeepsProseVisualAndMarkdownMounted() throws {
+        var page = WritingVisualPage()
+        func surfaces() -> some View {
+            page.surfaces(isMarkdown: true, documentID: "notes.md", showsMarkdown: true) {
+                Color.clear
+            } markdown: {
+                keyboardEditor
+            }
+        }
+        let host = NSHostingView(rootView: surfaces())
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        host.layoutSubtreeIfNeeded()
+        let text = try #require(descendant(NSTextView.self, in: host))
+        page.loadFailed(documentID: "notes.md")
+        host.rootView = surfaces()
+        host.layoutSubtreeIfNeeded()
+        #expect(descendant(NSTextView.self, in: host) === text)
+        #expect(page.unavailableReason(isMarkdown: true, documentID: "notes.md") != nil)
+        #expect(page.unavailableReason(isMarkdown: true) == nil)
     }
 
     @Test func aPendingSnippetReservesOneLineAndAnEmptyOneNone() {
