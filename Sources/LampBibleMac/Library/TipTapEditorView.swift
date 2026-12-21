@@ -93,6 +93,7 @@ struct TipTapEditorView: NSViewRepresentable {
     /// one document's page into the next one's binding.
     var documentKey: String?
     var pinScroll: ReaderScrollMemory.WritingPin?
+    var onLoadFailure: (() -> Void)?
     var onCoordinatorReady: (TipTapEditorCoordinator) -> Void
 
     func makeCoordinator() -> TipTapEditorCoordinator {
@@ -134,6 +135,7 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.setTheme(isDark: context.environment.colorScheme == .dark)
         coordinator.setProseTypeface(proseTypeface)
         coordinator.setPlaceholder(placeholder)
+        coordinator.onLoadFailure = onLoadFailure
         coordinator.onReady = { [weak coordinator] in coordinator.map(onCoordinatorReady) }
         // Last: a page that is already ready takes everything above at once.
         coordinator.attach(page)
@@ -279,8 +281,14 @@ struct TipTapEditorView: NSViewRepresentable {
         let cacheDirectory = libraryRootURL
             .appendingPathComponent(".TipTapEditor", isDirectory: true)
         let cachedURL = cacheDirectory.appendingPathComponent("index.html")
+        #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.count(\.bundleReads)
+        #endif
         let bundledData = try Data(contentsOf: bundledURL)
         let cachedData = try? Data(contentsOf: cachedURL)
+        #if DEBUG || LAMP_MEASURE
+        if cachedData != nil { WritingOpenTally.count(\.bundleReads) }
+        #endif
         if cachedData != bundledData {
             try FileManager.default.createDirectory(
                 at: cacheDirectory,
@@ -346,6 +354,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// Called once the editor can take commands, on a later turn of the run
     /// loop than the one that made it ready. See `reportReady`.
     var onReady: (() -> Void)?
+    var onLoadFailure: (() -> Void)?
     /// Called once the editor has given its page back, also on a later turn,
     /// so a host can let go of it. Another editor may have reported ready
     /// first, so a host clears only the editor it still holds.
@@ -717,7 +726,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         (function () { try { return window.editorAPI.getContent(); } catch (error) { return null; } })()
         """
 
-    private func becomeReady() {
+    func becomeReady() {
         guard !isReady else { return }
         isReady = true
         // The document's last page is still being read: its text loads once
@@ -787,8 +796,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// load, and a page let go then is not read (`detach`), so a formatting
     /// command followed at once by a tab switch would be lost. Reporting ready
     /// only now leaves the host nothing to send in that time.
-    /// `succeeded`: the text went in, as against a load given up on.
-    private func contentDidLoad(succeeded: Bool) {
+    private func contentDidLoad() {
         let isFirst = !hasLoadedContent
         hasLoadedContent = true
         if isFirst, documentKey != nil { reportReady() }
@@ -799,7 +807,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // showing would time the fallback. Every load that went in, with
         // whether it carried text: a page can take an empty document before
         // the writing's own arrives. A load given up on is not reported.
-        if succeeded, let documentKey, let webView {
+        if let documentKey, let webView {
             LampMeasure.writingPageLoaded(
                 webView, documentKey: documentKey, isFirst: isFirst,
                 hasText: !(markdownAsLoaded ?? "").isEmpty
@@ -936,7 +944,13 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // The first text an editor gives its page starts a fresh undo history
         // where the bundle can, so neither the page's last document nor an empty
         // page is one undo away. Later text replaces in place, as an edit would.
-        let content = Self.javascriptString(editorMarkdown(from: markdown))
+        let text = editorMarkdown(from: markdown)
+        let content = Self.javascriptString(text)
+        #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.count(needsFreshHistory ? \.pageLoads : \.setContentCalls)
+        WritingOpenTally.count(\.bytesHanded, by: text.utf8.count)
+        WritingOpenTally.count(\.readBacks)
+        #endif
         let replace: String
         if needsFreshHistory {
             Self.nextDocumentToken += 1
@@ -966,7 +980,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 return
             }
             self.markdownAsLoaded = Self.nativeText(editorMarkdown)
-            self.contentDidLoad(succeeded: true)
+            self.contentDidLoad()
             self.loadAttempts = 0
             self.applyReviewMarks()
             self.applyPendingReveal()
@@ -974,17 +988,18 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
-    /// The text did not go in, or the page's process died: start the page again
-    /// and give it the text once more. A fresh page holds no other document, so
-    /// if the second attempt fails too its text is still only ever this
-    /// editor's, and it is shown rather than held back for ever.
+    /// Without a successful read-back there is no baseline. Even a fresh
+    /// page may hold a partial document. Never show it or deliver it as an
+    /// edit on a report, release or quit. Retry once, then keep Swift's text.
     private func recoverFromFailedLoad() {
         guard let webView else { return }
+        loadGeneration += 1
+        hasLoadedContent = false
+        updateVisibility()
         loadAttempts += 1
         page?.markUnfitForReuse()
         guard loadAttempts <= 1 else {
-            contentDidLoad(succeeded: false)
-            updateVisibility()
+            onLoadFailure?()
             return
         }
         isReady = false
@@ -1051,6 +1066,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// picture's ID, say — and an untouched file would be saved as edited.
     private func deliver(pageMarkdown pageText: String) {
         let editorMarkdown = Self.nativeText(pageText)
+        // A release or flush can already be in flight when the load fails.
+        guard let markdownAsLoaded else { return }
         if !hasEdits, editorMarkdown == markdownAsLoaded { return }
         let markdown = portableMarkdown(from: editorMarkdown)
         hasEdits = true
@@ -2445,6 +2462,9 @@ final class TipTapEditorPool {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.count(\.pagesMade)
+        #endif
         let webView = TipTapWebView(frame: .zero, configuration: configuration)
         let page = TipTapEditorPage(webView: webView, key: key)
         webView.page = page

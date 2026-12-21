@@ -9,6 +9,13 @@ into a scratch home; launches the copy once per sample set, in the background,
 with sync off and its windows off-screen; and prints each measure's stages:
 n, median, p90, min and max, in milliseconds.
 
+- Writing opens run last, after an automatic writing-open-seed launch.
+  Each launch records any fixture differences and resets the text before
+  timing. The details pane is hidden. Each sidebar launch alternates Books and
+  Writing twice, cold then warm. Writing opens the small fixture. Row
+  selections leave the same short writing. Each stage reports its full
+  main-thread turn and row bodies. Totals end at text. The page replays
+  load and getContent after the typing probe removes its key.
 - Measure on a quiet Mac. Before each launch the script waits until the
   one-minute load is under --max-load and no swift-frontend runs, and gives
   up after --quiet-wait minutes.
@@ -34,7 +41,7 @@ n, median, p90, min and max, in milliseconds.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
 
-Adding a measure: an entry in `LampMeasure.measures` (or its writing or browse
+Adding a measure: an entry in `LampMeasure.measures` (or its writing, open or browse
 lists) and a line in MEASURES.
 """
 
@@ -73,6 +80,13 @@ MEASURES = [
     ("writing-typing-markdown", 1),
     ("writing-typing-assistant", 1),
     ("writing-typing-review", 1),
+    # The seed changes which writing is longest. Keep this group last.
+    ("writing-open-seed", 1),
+    ("writing-place-open", 6),
+    ("writing-open-small", 6),
+    ("writing-open-large", 6),
+    ("writing-open-pictures", 6),
+    ("writing-open-large-pictures", 6),
 ]
 
 # Measures whose copy syncs, to an empty folder the app makes in the scratch
@@ -96,6 +110,13 @@ PREFERENCES["writing-typing-unmarked"] = [
     (key, kind, "false" if key == "writing.reviewMarks" else value)
     for key, kind, value in WRITING_PREFERENCES
 ]
+
+OPENING = {name for name, _ in MEASURES if name.startswith("writing-open-") or name == "writing-place-open"}
+for name in OPENING:
+    PREFERENCES[name] = [
+        (key, kind, "false" if key == "devotional.editor.showsDetails" else value)
+        for key, kind, value in WRITING_PREFERENCES
+    ]
 
 BUNDLE_ID = "com.neus.Lamp-Bible.macOS.measure"
 REPO = Path(__file__).resolve().parent.parent
@@ -512,11 +533,15 @@ def main():
         if not (REPO.parent / sibling).exists():
             die(f"the Xcode project reads ../{sibling}, and there is none beside {REPO}")
     known = dict(MEASURES)
-    # Each measure once, in the order given: a launch's file is its measure's.
+    # Each measure once, preserving order within the two groups.
     chosen = list(dict.fromkeys(name.strip() for name in arguments.measures.split(",") if name.strip()))
     unknown = [name for name in chosen if name not in known]
     if unknown:
         die(f"no measure named {', '.join(unknown)}")
+
+    opening = [name for name in chosen if name in OPENING and name != "writing-open-seed"]
+    if OPENING.intersection(chosen):
+        chosen = [name for name in chosen if name not in OPENING] + ["writing-open-seed"] + opening
 
     work.mkdir(parents=True, exist_ok=True)
     built = work / "dd" / "Build" / "Products" / "Release" / "Lamp Bible.app"
@@ -529,6 +554,7 @@ def main():
     descriptor = descriptor_stamp()
 
     samples = []
+    opening_notes = []
     loads = []
     failures = []
     guard = None
@@ -559,8 +585,15 @@ def main():
                     # A launch that failed partway counts for nothing.
                     failures.append(f"{measure} {number}: {problem}")
                     print(f"  failed: {problem}", flush=True)
-                else:
-                    samples += [line for line in read_lines(output) if line.get("kind") == "sample"]
+                for line in read_lines(output):
+                    if not problem and line.get("kind") == "sample":
+                        samples.append(line)
+                    elif "changed fixture" in line or "missing fixture" in line or (
+                            not problem and ("open" in line or "seed" in line)):
+                        opening_notes.append(f"{measure} {number} " + json.dumps(
+                            {k: v for k, v in line.items() if k not in ("kind", "measure")}, sort_keys=True))
+                if problem and measure == "writing-open-seed":
+                    stopped = True
                 for root in (Path.home(), home):
                     shutil.rmtree(root / "Library" / "Saved Application State" / f"{BUNDLE_ID}.savedState",
                                   ignore_errors=True)
@@ -579,6 +612,8 @@ def main():
     header = (f"Lamp measures, {time.strftime('%Y-%m-%d %H:%M')}, {commits}, Release arm64, "
               f"load {min(loads, default=0):.2f}–{max(loads, default=0):.2f}, ms")
     report = header + "\n\n" + (table(samples) if samples else "no samples")
+    if opening_notes:
+        report += "\n\nWriting opens (full turns and row bodies by stage, totals through text, page replay after typing)\n" + "\n".join(opening_notes)
     report += "\n\n" + FOOTNOTE
     if failures:
         report += "\n\nfailed:\n" + "\n".join(f"- {failure}" for failure in failures)

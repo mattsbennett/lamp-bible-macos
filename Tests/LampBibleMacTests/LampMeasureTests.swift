@@ -1,6 +1,9 @@
+import AppKit
 import Foundation
+import LampModuleKit
 import LampCore
 import Testing
+import SwiftUI
 @testable import LampBibleMac
 import LampBibleMacSupport
 
@@ -10,8 +13,447 @@ import LampBibleMacSupport
 /// The measurement harness's parts that don't need the app running: what
 /// starts it, what it refuses, the deck it measures on, and that the script
 /// launching it names the same measures.
-@MainActor
+@MainActor @Suite(.serialized)
 struct LampMeasureTests {
+    private func scratch() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("open-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func fixturesRoundTripWithFixedSizesAndInlineJPEGs() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root)
+        let cases: [(LampMeasure.OpenFixture, Int, Int)] = [
+            (.small, 6208, 0), (.large, 310498, 0), (.pictures, 7398, 40), (.largePictures, 311688, 40),
+        ]
+        for (fixture, bytes, pictures) in cases {
+            let input = try fixture.writing(root: root)
+            _ = try await library.savePersonalDevotional(input)
+            let all = try await library.personalDevotionals()
+            let writing = try #require(all.first { $0.id == fixture.id })
+            #expect(writing.content.utf8.count == bytes)
+            #expect(writing.content.components(separatedBy: "![Picture](media/").count - 1 == pictures)
+            let references = try JSONDecoder().decode([LampMediaReference].self, from: Data((writing.mediaJSON ?? "[]").utf8))
+            #expect(references.count == pictures)
+            let map = TipTapEditorCoordinator(mediaScopeID: fixture.id).mediaMap(
+                scopeID: fixture.id, scope: .devotional, references: references, libraryRootURL: root
+            )
+            var files = Set<URL>()
+            for ref in references {
+                #expect(writing.content.contains("](media/\(ref.id))"))
+                let url = try #require(map[ref.id].flatMap(URL.init(string:)))
+                let data = try Data(contentsOf: url)
+                #expect(data.starts(with: [0xff, 0xd8]))
+                #expect(data.count == ref.size)
+                let image = try #require(NSBitmapImageRep(data: data))
+                #expect(image.pixelsWide == 640 && image.pixelsHigh == 480)
+                files.insert(url)
+            }
+            #expect(files.count == pictures)
+        }
+    }
+
+    @Test func eachLaunchNotesAndRepairsChangedFixturesInTheLoadedLibrary() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.reseed.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let fixture = LampMeasure.OpenFixture.small
+        let changed = "Tt" + fixture.content.dropFirst()
+        _ = try await model.library.savePersonalDevotional(LampDevotional(
+            id: fixture.id, moduleID: "personal-devotionals", moduleName: "My Writing",
+            title: "Changed", content: changed, isEditable: true
+        ))
+        await model.refreshNow()
+        try #require(model.devotionals.first?.content == changed)
+        let file = root.appendingPathComponent("probe.jsonl")
+        let recorder = try LampMeasure.Recorder(.init(measure: "writing-place-open", output: file))
+        try await LampMeasure.prepareOpenFixtures(model: model, recorder: recorder)
+        let stored = try await model.library.personalDevotionals()
+        for item in LampMeasure.OpenFixture.allCases {
+            #expect(stored.first { $0.id == item.id }?.content == item.content)
+            #expect(model.devotionals.first { $0.id == item.id }?.content == item.content)
+        }
+        #expect(model.devotionals.first { $0.id == "lamp-measure-start" }?.content == fixture.content)
+        let lines = try Data(contentsOf: file).split(separator: 10).compactMap {
+            try JSONSerialization.jsonObject(with: Data($0)) as? [String: Any]
+        }
+        let note = try #require(lines.first { $0["changed fixture"] as? String == fixture.id })
+        #expect(note["kind"] as? String == "note")
+        #expect(note["offset"] as? Int == 1)
+        #expect((note["actual"] as? [Int])?.first == 116)
+        #expect((note["expected"] as? [Int])?.first == 104)
+    }
+
+    @Test func aMissingEditorTurnFailsOnlyAfterRemovingTheProbeKey() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recorder = try LampMeasure.Recorder(.init(measure: "writing-place-open", output: root.appendingPathComponent("probe.jsonl")))
+        var removed = false
+        WritingOpenTally.current = .init()
+        defer { WritingOpenTally.current = nil }
+        for stage in [WritingPaneOpening.Stage.ground, .list, .toolbar] {
+            WritingOpenTally.current?.mark(stage)
+            WritingOpenTally.current?.finishTurn(ms: 1)
+        }
+        let watch = LampMeasure.TurnWatch()
+        do {
+            _ = try await LampMeasure.finishOpenProbe(
+                visit: "warm ", watch: watch, sample: recorder.begin(),
+                removeKey: {
+                    await withCheckedContinuation { continuation in
+                        onNextIdle { _ in removed = true; continuation.resume() }
+                    }
+                },
+                recordTotals: { #expect(removed) }
+            )
+            Issue.record("A missing editor turn was accepted")
+        } catch {
+            #expect(String(describing: error) == "missing writing stage: editor")
+            #expect(removed)
+        }
+    }
+
+    @Test func editorBodyRowMissAndCompanionReadsCountOnMain() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.open.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let writing = try LampMeasure.OpenFixture.small.writing(root: root)
+        let editor = DevotionalEditorView(request: DevotionalEditorRequest(devotionalID: writing.id), model: model)
+        for name in ["First.md", "Second.md"] {
+            try Data("Text".utf8).write(to: root.appendingPathComponent(name))
+        }
+        WritingOpenTally.current = .init()
+        defer { WritingOpenTally.current = nil }
+        _ = editor.body
+        #expect(WritingOpenTally.current?.editorBodies == 1)
+        _ = WritingRowSummaries.entry(made: writing)
+        #expect(WritingOpenTally.current?.rowSummaries == 1)
+        #expect(WritingOpenTally.current?.fields["row summary ms on main"] is Double)
+        let read = WorkspaceRead.of(root, handOpened: [])
+        #expect(try read.companions.get().count == 2)
+        #expect(WritingOpenTally.current?.wholeFileReads == 2)
+    }
+
+    #if DEBUG
+    /// Evaluate the real body and its counter, without mounting the page
+    /// or claiming the writing in the process-wide editor registry.
+    private struct EditorBody: View {
+        let request: DevotionalEditorRequest
+        let model: LibraryModel
+
+        var body: some View {
+            let _ = DevotionalEditorView(request: request, model: model).body
+            Color.clear
+        }
+    }
+
+    enum Start: CaseIterable { case draft, requested, layoutClearsSelection }
+
+    /// Sample at the pane's own commit boundary, before it can advance.
+    /// Starting with a draft leaves the first list choice no quiet period.
+    @Test(arguments: Start.allCases)
+    func thePaneCommitsGroundAndHighlightBeforeBuildingTheEditor(start: Start) async throws {
+        let startDraft = start == .draft
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.pane.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let id = UUID().uuidString
+        _ = try await model.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+            title: "Chosen", content: "Opening words", isEditable: true
+        ))
+        for index in 1..<36 {
+            _ = try await model.library.savePersonalDevotional(LampDevotional(
+                id: UUID().uuidString, moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: "Another writing \(index)", content: "Opening words", isEditable: true
+            ))
+        }
+        await model.refreshNow()
+        await model.writings.summaries.batch?.value
+        try #require(model.devotionals.count == 36)
+        var hostedIDs = Set<String>()
+        var listedIDs = Set<String>()
+        var rows: [Int] = []
+        var hosts: [Int] = []
+        var previousHosts = 0
+        var previous = 0
+        var cleared = false
+        var frames: [WritingPaneOpening.Stage] = []
+        var bodies: [Int] = []
+        var draft = startDraft ? DevotionalEditorRequest() : nil
+        var requested: String? = id
+        var shown: [String?] = []
+        let pane = DevotionalsView(
+            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedNewWriting: Binding(get: { draft }, set: { draft = $0 }),
+            showImporter: {}, openReference: { _ in },
+            rowDrawn: { id, _ in hostedIDs.insert(id) },
+            paneProbe: .init(editor: { request in
+                shown.append(request.devotionalID)
+                return AnyView(EditorBody(request: request, model: model))
+            }, committed: { stage, select in
+                if stage == .list { listedIDs = hostedIDs }
+                let totalHosts = WritingOpenTally.current?.rowHosts ?? 0
+                hosts.append(totalHosts - previousHosts)
+                previousHosts = totalHosts
+                let total = WritingOpenTally.current?.rowBodies ?? 0
+                rows.append(total - previous)
+                previous = total
+                frames.append(stage)
+                bodies.append(WritingOpenTally.current?.editorBodies ?? -1)
+                if startDraft, stage == .editor, frames.count == 4 {
+                    WritingOpenTally.current?.editorBodies = 0
+                    select(id)
+                }
+            }, layingOutList: { selection in
+                // Clear either the first requested row or the choice
+                // replacing a draft, before its highlight commits.
+                if start != .requested, !cleared, selection.wrappedValue == id {
+                    cleared = true
+                    selection.wrappedValue = nil
+                }
+            })
+        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        WritingOpenTally.current = .init()
+        defer { WritingOpenTally.current = nil }
+        let watch = LampMeasure.TurnWatch()
+        watch.start { WritingOpenTally.current?.finishTurn(ms: $0) }
+        defer { watch.stop() }
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: start == .requested ? 4200 : 740),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: pane)
+        window.orderBack(nil)
+        var expected: [WritingPaneOpening.Stage] = [.ground, .list, .toolbar, .editor]
+        if startDraft { expected += [.highlight, .editor] }
+        for _ in 0..<20 where frames.count < expected.count {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                onNextIdle { _ in continuation.resume() }
+            }
+        }
+        if start != .requested { #expect(cleared) }
+        try #require(frames == expected)
+        // A normal viewport hosts only part of the list, sometimes
+        // asking twice for a row. The tall one fits every writing.
+        #expect(!listedIDs.isEmpty)
+        #expect(rows[1] == listedIDs.count)
+        if start == .requested { #expect(listedIDs == Set(model.devotionals.map(\.id))) }
+        for index in frames.indices.dropFirst(2) {
+            #expect(hosts[index] <= 1, "\(frames[index]) rebuilt row hosts")
+            #expect(rows[index] <= 1, "\(frames[index]) rebuilt rows")
+        }
+        #expect(draft == nil && requested == nil)
+        #expect(shown.last == id)
+        #expect(Array(bodies.prefix(3)) == [0, 0, 0])
+        #expect(bodies[3] > 0)
+        if startDraft {
+            #expect(shown.first == .some(nil))
+            #expect(bodies[4] == 0)
+            #expect(bodies[5] > 0)
+        }
+        let turns = try #require(WritingOpenTally.current?.stages)
+        #expect(turns["ground"]?["row bodies"] == 0)
+        #expect((turns["list"]?["row bodies"] ?? 0) > 0)
+        for stage in frames { #expect(turns[stage.rawValue]?["turn ms"] != nil) }
+    }
+
+    /// The next page may be ready as the pane builds it. Observe the stage
+    /// there too, before SwiftUI sends the pane's change notifications.
+    @Test(arguments: [false, true])
+    func booksToTheSameWritingTwice(stillSaving: Bool) async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.reentry.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let writing = try LampMeasure.OpenFixture.small.writing(root: root)
+        _ = try await model.library.savePersonalDevotional(writing)
+        await model.refreshNow()
+        var requested: String?
+        var frames: [WritingPaneOpening.Stage] = []
+        var mounted: String?
+        var warm = false
+        let watch = LampMeasure.TurnWatch()
+        let pane = DevotionalsView(
+            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            paneProbe: .init(editor: { request in
+                // End the warm observation at construction, before another
+                // idle can rescue a late frame notification.
+                if warm, mounted == nil { watch.stop() }
+                mounted = request.devotionalID
+                return AnyView(EditorBody(request: request, model: model))
+            }, committed: { stage, _ in
+                if stage != .editor { #expect(mounted == nil) }
+                frames.append(stage)
+            })
+        )
+        func section(_ selected: LibrarySection) -> some View {
+            Group {
+                if selected == .books {
+                    BookModulesView(showImporter: {}, openReference: { _ in })
+                } else {
+                    pane
+                }
+            }.environmentObject(model).defaultAppStorage(temporary.defaults)
+        }
+        let host = NSHostingView(rootView: section(.books))
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentView = nil; window.close() }
+        window.contentView = host
+        window.orderBack(nil)
+        func commit() async {
+            host.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                onNextIdle { _ in continuation.resume() }
+            }
+        }
+        for visit in 0..<2 {
+            warm = visit == 1
+            host.rootView = section(.books)
+            await commit()
+            if warm { #expect(requested == writing.id) }
+            requested = writing.id
+            mounted = nil
+            frames = []
+            WritingOpenTally.current = .init()
+            let hold = warm && stillSaving
+                ? WritingChatTurns.hold(writing.id, revision: .distantPast, digest: nil) : nil
+            defer { hold?.release() }
+            watch.start { WritingOpenTally.current?.finishTurn(ms: $0) }
+            defer { watch.stop(); WritingOpenTally.current = nil }
+            host.rootView = section(.devotionals)
+            for _ in 0..<20 where frames.last != .editor { await commit() }
+            try #require(frames == [.ground, .list, .toolbar, .editor])
+            if let hold {
+                #expect(mounted == nil)
+                #expect(WritingOpenTally.current?.stages["editor"] == nil)
+                hold.release()
+                for _ in 0..<20 where frames.count < 6 { await commit() }
+                try #require(frames.suffix(2) == [.highlight, .editor])
+            }
+            #expect(mounted == writing.id)
+            #expect(requested == nil)
+            let turns = try #require(WritingOpenTally.current?.stages)
+            for frame in frames { #expect(turns[frame.rawValue] != nil) }
+        }
+    }
+
+    @Test func progressWaitsForSlowWritingText() {
+        #expect(!WritingTextProgress.shows(elapsed: .milliseconds(299), ready: false))
+        #expect(WritingTextProgress.shows(elapsed: .milliseconds(300), ready: false))
+        #expect(WritingTextProgress.shows(elapsed: .seconds(1), ready: false))
+        #expect(!WritingTextProgress.shows(elapsed: .milliseconds(300), ready: true))
+        #expect(!WritingTextProgress.shows(elapsed: .seconds(1), ready: true))
+    }
+
+    @Test func coldWritingListFillsEveryRowOffMain() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.rows.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        for id in ["one", "two", "three"] {
+            _ = try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: id, content: "Opening words for " + id, isEditable: true
+            ))
+        }
+        await model.refreshNow()
+        let rows = model.devotionals
+        try #require(rows.count == 3)
+        let summaries = model.writings.summaries
+        await summaries.batch?.value
+        try #require(rows.allSatisfy { summaries.slot(for: $0).entry != nil })
+        summaries.reset()
+
+        var pending = Set<String>()
+        var filled = [String: WritingRowSummaries.Entry]()
+        let list = DevotionalsView(
+            initialDevotionalID: .constant(nil), requestedNewWriting: .constant(nil),
+            showImporter: {}, openReference: { _ in }, listOnly: true,
+            rowDrawn: { id, entry in
+                if let entry { filled[id] = entry } else { pending.insert(id) }
+            }
+        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        WritingOpenTally.current = .init()
+        defer { WritingOpenTally.current = nil }
+        let host = NSHostingView(rootView: list)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 430, height: 720),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        #expect(pending == Set(rows.map(\.id)))
+        #expect(WritingOpenTally.current?.rowSummaries == 0)
+        let batch = try #require(summaries.batch)
+        await batch.value
+        // The rows observe their slots, so they redraw on a later turn of the
+        // main run loop: give it a bounded number of turns, counted, not timed.
+        for _ in 0..<100 where filled.count < rows.count {
+            RunLoop.main.run(mode: .default, before: .now)
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        for row in rows {
+            #expect(filled[row.id]?.snippet == row.content)
+            #expect(filled[row.id]?.statistics.wordCount == 4)
+        }
+        #expect(WritingOpenTally.current?.rowSummaries == 0)
+        #expect(WritingOpenTally.current?.rowSummaryMilliseconds == 0)
+    }
+    #endif
+
+    @Test func pageConstructionAndHandOffsCountOnlyIssuedCommands() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        WritingOpenTally.current = .init()
+        defer { WritingOpenTally.current = nil }
+        let cache = root.appendingPathComponent(".TipTapEditor")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: cache.appendingPathComponent("index.html"))
+        let page = TipTapEditorPool().page(libraryRootURL: root, compact: false)
+        defer { page.tearDown() }
+        #expect(WritingOpenTally.current?.pagesMade == 1)
+        #expect(WritingOpenTally.current?.bundleReads == 2)
+        let editor = TipTapEditorCoordinator(mediaScopeID: "probe")
+        editor.attach(page)
+        editor.setContent("")
+        #expect(WritingOpenTally.current?.pageLoads == 0)
+        editor.becomeReady()
+        #expect(WritingOpenTally.current?.pageLoads == 1)
+        #expect(WritingOpenTally.current?.setContentCalls == 0)
+        #expect(WritingOpenTally.current?.readBacks == 1)
+        editor.setContent("é ![A](lamp-media://probe/file.jpg)")
+        #expect(WritingOpenTally.current?.pageLoads == 1)
+        #expect(WritingOpenTally.current?.setContentCalls == 1)
+        #expect(WritingOpenTally.current?.readBacks == 2)
+        #expect(WritingOpenTally.current?.bytesHanded == "é ![A](media/file.jpg)".utf8.count)
+    }
+
     @Test func anOrdinaryLaunchStartsNothing() {
         #expect(LampMeasure.launch(from: ["/Applications/Lamp Bible.app/Contents/MacOS/Lamp Bible"]) == nil)
         #expect(LampMeasure.launch(from: ["Lamp Bible", "--lamp-measure", "studio-edit"]) == nil)
@@ -86,7 +528,7 @@ struct LampMeasureTests {
             return parts.count >= 2 ? String(parts[1]) : nil
         }
         let names = LampMeasure.measures.map(\.name) + LampMeasure.writingMeasures.map(\.name)
-            + LampMeasure.browseMeasures.map(\.name)
+            + LampMeasure.browseMeasures.map(\.name) + LampMeasure.openMeasures
         #expect(Set(names).count == names.count)
         // In the script's own order, which runs those that write into the
         // clone after those that must find it as it was.

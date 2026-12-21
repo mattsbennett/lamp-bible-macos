@@ -531,7 +531,7 @@ struct WritingEditorRedrawTests {
         let start = try #require(model.range(of: "private func absorbDevotional("))
         let end = try #require(model.range(of: "private func publishDevotionals("))
         let splice = model[start.upperBound..<end.lowerBound]
-        #expect(splice.components(separatedBy: "await library.").count == 2)
+        #expect(splice.components(separatedBy: "library.").count == 2)
         #expect(splice.contains("library.heldWriting(id: id)"))
         #expect(!splice.contains("readWritings()"))
     }

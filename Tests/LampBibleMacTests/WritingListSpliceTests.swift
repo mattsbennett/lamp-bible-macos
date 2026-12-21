@@ -167,10 +167,7 @@ struct WritingListSpliceTests {
         #expect(LampWritingStarts.pending(inApplicationSupport: support).isEmpty)
     }
 
-    /// A saved writing's row summary is worked out before the list shows
-    /// it, away from the main thread: the rows drawn as the list changed
-    /// worked it out there otherwise, about 35 ms for a long writing, just
-    /// as the writer took up typing again.
+    /// A save prepares the row before publishing it.
     @Test func aSavedWritingsRowSummaryIsReadyBeforeItIsListed() async throws {
         let (model, root, temporary) = try model()
         defer { temporary.remove() }
@@ -180,8 +177,7 @@ struct WritingListSpliceTests {
         _ = try await model.savePersonalDevotional(writing(id, title: "Lamp"))
 
         let listed = try #require(model.devotionals.first { $0.id == id })
-        #expect(WritingRowSummaries.shared.holds(listed))
-        #expect(WritingRowSummaries.shared.snippet(for: listed) == "The body of Lamp.")
+        #expect(model.writings.summaries.slot(for: listed).entry?.snippet == "The body of Lamp.")
     }
 
     @Test func aDeletedWritingLeavesTheList() async throws {

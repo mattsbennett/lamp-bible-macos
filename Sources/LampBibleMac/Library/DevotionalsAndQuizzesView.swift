@@ -27,92 +27,237 @@ enum WritingGroupBy: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// Each writing's row snippet and reading statistics, worked out once for the
-/// writing as it stands. Both read the whole text, and for writing made on the
-/// phone that first means turning its blocks into Markdown, while the list
-/// draws every row again each time it is shown.
-///
-/// One for the app rather than one per appearance of the list: the list is
-/// rebuilt every time Writing is chosen in the sidebar, and its rows haven't
-/// changed. Each entry is checked against the writing it was made from.
+/// The library owns one slot per listed writing. A full publication replaces
+/// them all. A splice replaces only the edited row, so a late batch can only
+/// fill its old slot. Drawing a row never compares the writing's text.
 @MainActor
 final class WritingRowSummaries {
-    static let shared = WritingRowSummaries()
-
-    private struct Entry: Sendable {
-        let content: String
-        let contentJSON: String?
-        let summary: String?
+    struct Entry: Sendable {
         let snippet: String?
         let statistics: WritingStatistics
+    }
 
-        func isMade(from devotional: LampDevotional) -> Bool {
-            content == devotional.content
-                && contentJSON == devotional.contentJSON
-                && summary == devotional.summary
+    @MainActor @Observable
+    final class Slot {
+        var entry: Entry?
+        @ObservationIgnored var started = false
+    }
+
+    private struct Key: Hashable {
+        let module: LampExactID
+        let id: LampExactID
+        let editable: Bool
+
+        init(_ writing: LampDevotional) {
+            module = LampExactID(writing.moduleID)
+            id = LampExactID(writing.id)
+            editable = writing.isEditable
         }
     }
 
-    private var entries: [String: Entry] = [:]
+    private var slots: [Key: Slot] = [:]
+    private(set) var batch: Task<Void, Never>?
 
-    func snippet(for devotional: LampDevotional) -> String? {
-        entry(for: devotional).snippet
+    func slot(for writing: LampDevotional) -> Slot {
+        let key = Key(writing)
+        if let slot = slots[key] { return slot }
+        let slot = Slot()
+        slots[key] = slot
+        return slot
     }
 
-    func statistics(for devotional: LampDevotional) -> WritingStatistics {
-        entry(for: devotional).statistics
+    func reset() {
+        batch?.cancel()
+        batch = nil
+        slots.removeAll()
     }
 
-    /// Whether the entry for `devotional`, as it stands, is made already.
-    func holds(_ devotional: LampDevotional) -> Bool {
-        entries[devotional.id]?.isMade(from: devotional) == true
-    }
-
-    /// Works `devotional`'s entry out away from the main thread and keeps
-    /// it, so the rows drawn once it is put in the list find it ready.
-    ///
-    /// For a save, which puts the writing just typed into the list a second
-    /// and a half after the last keystroke: worked out as the rows were
-    /// drawn, a long writing's statistics held the main thread for about
-    /// 35 ms, measured, just as the writer took up typing again.
-    func prepare(_ devotional: LampDevotional) async {
-        if let entry = entries[devotional.id], entry.isMade(from: devotional) { return }
-        let entry = await Task.detached(priority: .userInitiated) {
-            Self.entry(made: devotional)
-        }.value
-        entries[devotional.id] = entry
-    }
-
-    private func entry(for devotional: LampDevotional) -> Entry {
-        if let entry = entries[devotional.id], entry.isMade(from: devotional) {
-            // Equal but freshly loaded text is a second copy of it: keep the
-            // library's instead, so the cache never holds text of its own and
-            // the next comparison is the quick one between identical strings.
-            let current = Entry(
-                content: devotional.content,
-                contentJSON: devotional.contentJSON,
-                summary: devotional.summary,
-                snippet: entry.snippet,
-                statistics: entry.statistics
-            )
-            entries[devotional.id] = current
-            return current
+    func splice(id: LampExactID, current: LampDevotional?, prepared: Entry?) {
+        slots = slots.filter { !$0.key.editable || $0.key.id != id }
+        if let current, let prepared {
+            let slot = slot(for: current)
+            slot.started = true
+            slot.entry = prepared
         }
-        let entry = Self.entry(made: devotional)
-        entries[devotional.id] = entry
-        return entry
     }
 
-    private nonisolated static func entry(made devotional: LampDevotional) -> Entry {
+    func prepareMissing(_ writings: [LampDevotional]) {
+        let missing = writings.compactMap { writing -> (LampDevotional, Slot)? in
+            let slot = slot(for: writing)
+            guard !slot.started else { return nil }
+            slot.started = true
+            return (writing, slot)
+        }
+        guard !missing.isEmpty else { return }
+        batch = Task.detached(priority: .userInitiated) {
+            var results: [(Slot, Entry)] = []
+            for (writing, slot) in missing {
+                guard !Task.isCancelled else { return }
+                results.append((slot, Self.entry(made: writing)))
+            }
+            let finished = results
+            await MainActor.run {
+                for (slot, entry) in finished { slot.entry = entry }
+            }
+        }
+    }
+
+    nonisolated static func entry(made devotional: LampDevotional) -> Entry {
+        #if DEBUG || LAMP_MEASURE
+        let start = Thread.isMainThread ? ContinuousClock.now : nil
+        defer {
+            if let start {
+                let elapsed = LampMeasure.milliseconds(.now - start)
+                MainActor.assumeIsolated {
+                    WritingOpenTally.current?.rowSummaries += 1
+                    WritingOpenTally.current?.rowSummaryMilliseconds += elapsed
+                }
+            }
+        }
+        #endif
         let source = devotional.summary?.isEmpty == false ? devotional.summary! : devotional.content
         let snippet = WritingStatistics.snippet(from: source, limit: 120)
         return Entry(
-            content: devotional.content,
-            contentJSON: devotional.contentJSON,
-            summary: devotional.summary,
             snippet: snippet.isEmpty ? nil : snippet,
             statistics: WritingStatistics.measuring(markdown: devotional.displayMarkdown)
         )
+    }
+}
+
+extension WritingStatistics {
+    func duration(mode: LampReadingMode, wordsPerMinute: Int) -> String? {
+        wordCount > 0 ? readingTimeDescription(mode: mode, wordsPerMinute: wordsPerMinute) : nil
+    }
+}
+
+struct WritingRowSnippet: View {
+    let snippet: String?
+
+    var body: some View {
+        Text(snippet ?? " ")
+            .font(.system(size: LampMetrics.listDetailSize))
+            .foregroundStyle(Color.lampSecondaryText)
+            .lineLimit(2, reservesSpace: true)
+            .lineSpacing(1)
+            .accessibilityHidden(snippet == nil)
+    }
+}
+
+/// List asks for a row both to size it and to fill a cell. Share the
+/// immutable content for those two hosts only until the list commits.
+/// The slot is the version of the writing. Its entry goes from nil to
+/// filled once, and a save or reload replaces the slot.
+@MainActor
+private final class OpeningRows {
+    struct Key: Hashable {
+        let slot: ObjectIdentifier
+        let filled: Bool
+        let locale: Locale
+        let mode: LampReadingMode
+        let speed: Int
+        let decks: Int
+    }
+
+    // Hold the slot while using its identity. A reload can replace all
+    // slots before the list commits.
+    private var rows: [Key: (slot: WritingRowSummaries.Slot, view: AnyView)]? = [:]
+
+    func finish() { rows = nil }
+
+    func content(for key: Key, slot: WritingRowSummaries.Slot, make: () -> AnyView) -> AnyView {
+        if let row = rows?[key] { return row.view }
+        let row = make()
+        rows?[key] = (slot, row)
+        return row
+    }
+}
+
+/// A publication or a save replaces the writing's summary slot. Reading
+/// the slot here also draws this row when a cold summary arrives. Selection
+/// and the menu stay outside, so their actions always see the current pane.
+private struct WritingListRow: View, Equatable {
+    let devotional: LampDevotional
+    let summary: WritingRowSummaries.Slot
+    let openingRows: OpeningRows
+    let readingMode: LampReadingMode
+    let wordsPerMinute: Int
+    let deckCount: Int
+    @Environment(\.locale) private var locale
+    #if DEBUG
+    var rowDrawn: ((String, WritingRowSummaries.Entry?) -> Void)?
+    #endif
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.summary === rhs.summary && lhs.readingMode == rhs.readingMode
+            && lhs.wordsPerMinute == rhs.wordsPerMinute && lhs.deckCount == rhs.deckCount
+    }
+
+    var body: some View {
+        #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.count(\.rowHosts)
+        #endif
+        let entry = summary.entry
+        #if DEBUG
+        rowDrawn?(devotional.id, entry)
+        #endif
+        let key = OpeningRows.Key(
+            slot: ObjectIdentifier(summary), filled: entry != nil, locale: locale,
+            mode: readingMode, speed: wordsPerMinute, decks: deckCount
+        )
+        return openingRows.content(for: key, slot: summary) { AnyView(rowBody(entry)) }
+    }
+
+    private func rowBody(_ entry: WritingRowSummaries.Entry?) -> some View {
+        #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.count(\.rowBodies)
+        #endif
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(devotional.title)
+                    .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
+                    .lineLimit(2)
+                    // Two lines when it needs them: beside the lock badge the
+                    // row measured it as one and cut it off.
+                    .fixedSize(horizontal: false, vertical: true)
+                // Only installed entries are worth badging. Nearly everything
+                // in this list is the reader's own writing, so a badge on
+                // every editable row marked nothing at all.
+                if !devotional.isEditable {
+                    Image(systemName: "lock")
+                        .imageScale(.small)
+                        .foregroundStyle(.tertiary)
+                        .help("Installed writing — read only")
+                        .accessibilityLabel("Read only")
+                }
+            }
+            WritingRowSnippet(snippet: entry?.snippet)
+            HStack(spacing: 5) {
+                Text(metadata(entry))
+                    .lineLimit(1)
+                // A status, said in the row's quietest line, as a book's
+                // place is said under its author.
+                if deckCount > 0 {
+                    let description = deckCount == 1 ? "Has a deck" : "Has \(deckCount) decks"
+                    Image(systemName: LinkedPresentationDeckLookup.systemImage)
+                        .imageScale(.small)
+                        .help(description)
+                        .accessibilityLabel(description)
+                }
+            }
+            .font(.system(size: LampMetrics.listCaptionSize))
+            .foregroundStyle(Color.lampSecondaryText)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func metadata(_ entry: WritingRowSummaries.Entry?) -> String {
+        let duration = entry?.statistics.duration(mode: readingMode, wordsPerMinute: wordsPerMinute)
+        let date = devotional.date.flatMap { value -> String? in
+            guard !value.isEmpty else { return nil }
+            guard let day = LampCalendarDate.date(from: value) else { return value }
+            return day.formatted(.dateTime.day().month(.abbreviated).year().locale(locale))
+        }
+        return devotional.writingRowMetadata(date: date, duration: duration, pending: entry == nil)
     }
 }
 
@@ -241,7 +386,9 @@ extension LampDevotional {
         isEditable && moduleID != LampPersonalModule.writing.id ? moduleName : nil
     }
 
-    func writingRowMetadata(date: String?, duration: String?, sidebar: Bool = false) -> String {
+    func writingRowMetadata(
+        date: String?, duration: String?, sidebar: Bool = false, pending: Bool = false
+    ) -> String {
         var parts = [editableWritingModuleName].compactMap { $0 }
         if !sidebar {
             if let seriesName, !seriesName.isEmpty {
@@ -251,7 +398,8 @@ extension LampDevotional {
             }
         }
         parts += [date, duration].compactMap { $0 }
-        return parts.isEmpty ? "Empty draft" : parts.joined(separator: " · ")
+        if parts.isEmpty { return pending ? " " : "Empty draft" }
+        return parts.joined(separator: " · ")
     }
 
     func matchesWritingSidebar(_ query: String) -> Bool {
@@ -307,10 +455,11 @@ struct DevotionalsView: View {
     /// The writer's own writing shown read, because an editor in another
     /// window has it (`WritingPaneChoice.readOpenElsewhere`).
     @State private var openElsewhere: String?
-    /// When a choice in the list opens (`WritingChoiceSettle`), and the
-    /// opening it is waiting to make.
-    @State private var settle = WritingChoiceSettle()
-    @State private var opening: Task<Void, Never>?
+    @State private var opening = WritingPaneOpening()
+    @State private var openingRows = OpeningRows()
+    @State private var editorStarted: ContinuousClock.Instant?
+    @State private var pendingDraft: DevotionalEditorRequest?
+    @State private var quietTimer: Timer?
     /// The chosen writing, settled on, that could not open yet: it waits
     /// for an editor to let it go or a bar to lift. Only it is opened when
     /// that ends; a row the list is passing over waits its turn.
@@ -367,7 +516,7 @@ struct DevotionalsView: View {
     @State private var presentationDecksByDevotionalID: [String: [LampPresentationDeck]] = [:]
     /// Which writings hold the query in their body, found off the main actor.
     @State private var bodyMatches: BodyMatches?
-    private let rowSummaries = WritingRowSummaries.shared
+    private var rowSummaries: WritingRowSummaries { model.writings.summaries }
 
     /// A writing a search result asked for. Cleared once taken, so coming
     /// back to this section later does not jump to it again.
@@ -380,13 +529,12 @@ struct DevotionalsView: View {
 
     /// Edits the new writing asked for, and forgets the request.
     private func takeRequestedNewWriting() {
-        guard let request = requestedNewWriting else { return }
+        guard opening.frame.stage != .ground, let request = requestedNewWriting else { return }
         requestedNewWriting = nil
         // Over the writing handed back when Writing was left: asked for, a
         // new one comes first.
         initialDevotionalID = nil
-        editing = request
-        selection = nil
+        startDraft(request)
     }
 
     /// Selects the writing a search result named, and forgets the request.
@@ -394,8 +542,8 @@ struct DevotionalsView: View {
     /// Taken rather than left standing: without clearing it, returning to
     /// this section days later would jump back to the same writing.
     private func takeRequestedDevotional() {
-        guard let id = initialDevotionalID else { return }
-        selection = id
+        guard opening.frame.stage != .ground, let id = initialDevotionalID else { return }
+        choose(id)
         initialDevotionalID = nil
     }
 
@@ -455,6 +603,16 @@ struct DevotionalsView: View {
     #if DEBUG
     // Draw the list without mounting an editor or taking in agent requests.
     var listOnly = false
+    var rowDrawn: ((String, WritingRowSummaries.Entry?) -> Void)? = nil
+
+    /// Host the pane without registering a live editor, taking requests
+    /// from other apps or starting a WebKit page.
+    struct PaneProbe {
+        let editor: (DevotionalEditorRequest) -> AnyView
+        let committed: (WritingPaneOpening.Stage, (String) -> Void) -> Void
+        var layingOutList: ((Binding<String?>) -> Void)?
+    }
+    var paneProbe: PaneProbe? = nil
     #endif
 
     @ViewBuilder var body: some View {
@@ -471,15 +629,28 @@ struct DevotionalsView: View {
     }
 
     private var writingSection: some View {
-        let visibleDevotionals = filteredDevotionals
+        let stage = opening.frame.stage
+        #if DEBUG || LAMP_MEASURE
+        // A pooled page can be built before onChange reports the frame.
+        // Mark the render itself, before building its list or editor.
+        // A writing still saving on its way out leaves an empty pane
+        // until its hold is released. That turn built no editor.
+        if stage != .editor || editing != nil { WritingOpenTally.current?.mark(stage) }
+        #endif
+        let ground = stage == .ground
+        let visibleDevotionals = ground ? [] : filteredDevotionals
         // Strictly what the list says is selected. Falling back to the first entry
         // put a document in the preview that no row was highlighting, and pointed
         // the Present button at it too.
-        let selectedDevotional = visibleDevotionals.first { $0.id == selection }
-        let listSections = writingListSections(from: visibleDevotionals)
+        let selectedDevotional = visibleDevotionals.first { LampExactID.same($0.id, selection) }
+        let listSections = ground ? [] : writingListSections(from: visibleDevotionals)
+        let preparing = pendingDraft != nil || selectedDevotional?.isEditable == true
+        let toolbar = editing != nil || (stage == .toolbar && preparing)
+        let covered = stage != .editor
+        let reservesEditor = editing != nil || ground || stage == .list || (covered && preparing)
 
         return Group {
-            if model.devotionals.isEmpty, editing == nil {
+            if !ground, model.devotionals.isEmpty, editing == nil, pendingDraft == nil {
                 WritingEmptyState(newWriting: beginEditing)
             } else {
                 // Columns as Books lays them out: a list of a width the
@@ -489,25 +660,37 @@ struct DevotionalsView: View {
                 WritingColumns(
                     preferredListWidth: $preferredWritingListWidth,
                     showsList: layout.showsList(saved: showsWritingList),
-                    isEditing: editing != nil,
-                    listFloats: editing != nil && !layout.hasRoomForList,
+                    isEditing: reservesEditor,
+                    listFloats: reservesEditor && !layout.hasRoomForList,
                     roomChanged: { fits in
                         listFitsBesideAnEditor = fits
-                        measureRoom()
+                        measureRoom(reservesEditor)
                     }
                 ) {
-                    writingList(listSections, shown: visibleDevotionals.count)
+                    if ground {
+                        Color.clear
+                    } else {
+                        writingList(listSections, shown: visibleDevotionals.count)
+                    }
                 } pane: {
                     if let request = editing {
-                        InPlaceWritingEditor(request: request, editing: $editing, openElsewhere: $openElsewhere)
-                            .id(request.editorIdentity)
+                        paneEditor(request)
+                            .id(LampExactID(request.editorIdentity))
+                            // Show the window's own ground. Keeping the editor
+                            // here keeps its toolbar and its page until handoff.
+                            .opacity(covered ? 0 : 1)
+                            .allowsHitTesting(!covered)
+                            .accessibilityHidden(covered)
                             .environment(editorChrome)
                             .environment(\.writingEditorMinimumWidth, nil)
+                            .environment(\.writingEditorStarted, editorStarted)
                             .onPreferenceChange(WritingAssistantOpenKey.self) { open in
                                 withAnimation(.lampPaneReveal) { layout.setAssistantOpen(open) }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
+                    } else if covered {
+                        Color.clear
                     } else if let devotional = selectedDevotional,
                               !devotional.isEditable || openElsewhere == devotional.id {
                         devotionalDetail(devotional)
@@ -558,17 +741,17 @@ struct DevotionalsView: View {
             ToolbarItem(placement: .navigation) {
                 listToggle
             }
-            if editing != nil {
+            if toolbar {
                 // No Done: the writer's own writing is always edited here,
                 // and choosing another row is the way to it.
                 WritingEditorToolbar(chrome: editorChrome, done: nil)
-                if let open = openWriting {
-                    ToolbarItem { openWritingMenu(open, in: listSections) }
+                if let open = editing == nil ? selectedDevotional : openWriting {
+                    ToolbarItem { openWritingMenu(open, in: listSections).disabled(covered) }
                 }
             }
         }
         // Outside the toolbar, so its own button sees it as the editor's do.
-        .toolbarLabelsFit(from: editing == nil ? ToolbarLabelFit.writingList : ToolbarLabelFit.writingEditor)
+        .toolbarLabelsFit(from: toolbar ? ToolbarLabelFit.writingEditor : ToolbarLabelFit.writingList)
         .confirmationDialog(
             "Delete this writing?",
             isPresented: Binding(
@@ -585,16 +768,26 @@ struct DevotionalsView: View {
         } message: {
             Text(deletionWarning)
         }
-        .onAppear {
-            takeRequestedNewWriting()
-            takeRequestedDevotional()
-            selectFirstIfNeeded()
+        .onChange(of: opening.frame, initial: true) { _, frame in
+            #if DEBUG || LAMP_MEASURE
+            LampMeasure.writingStage(frame.stage, selection: selection)
+            #endif
+            #if DEBUG
+            if frame.stage == .list || frame.stage == .highlight, let layout = paneProbe?.layingOutList {
+                let binding = listSelection
+                onNextIdle { _ in layout(binding) }
+            }
+            #endif
+            observeCommit(of: frame)
         }
+        .onChange(of: reservesEditor) { _, reserves in measureRoom(reserves) }
         #if DEBUG || LAMP_MEASURE
-        .onAppear {
+        .onChange(of: ground) { _, bare in
+            guard !bare else { return }
             LampMeasure.writingListAppeared(LampMeasure.ListControls(
                 // Those a choice opens in the editor: the row shown for an
                 // id is the first listed (`open`).
+                writingCount: { model.devotionals.count },
                 editableIDs: {
                     let visible = filteredDevotionals
                     var firstOfID: [LampExactID: LampDevotional] = [:]
@@ -605,7 +798,7 @@ struct DevotionalsView: View {
                         row.isEditable && firstOfID[LampExactID(row.id)] == row
                     }.map(\.id)
                 },
-                select: { selection = $0 },
+                select: { choose($0) },
                 openID: { paneWritingID },
                 revision: { model.devotionalsRevision }
             ))
@@ -630,13 +823,16 @@ struct DevotionalsView: View {
         // while an editor was open leaves it alone (`selectFirstIfNeeded`).
         // Found by a Codex review.
         .onChange(of: editing == nil) { _, reading in
-            measureRoom()
             guard reading else { return }
             layout.setAssistantOpen(false)
+            guard opening.frame.stage == .editor else { return }
             selectFirstIfNeeded()
             // Still chosen and the writer's own: opened again, or shown read
             // where another window has it; a Delete's bar leaves it be.
-            if let selection { open(selection) }
+            if let selection, LampExactID.same(selection, selectedDevotional?.id),
+               selectedDevotional?.isEditable == true, blockedChoice == nil {
+                opening.request()
+            }
         }
         .onDisappear {
             // Coming back to Writing chooses it again, and so opens it
@@ -644,16 +840,19 @@ struct DevotionalsView: View {
             // it is listed yet: a new writing's first save can be the one
             // its way out makes. One never saved is not listed when Writing
             // comes back, and the first row is chosen instead.
-            if let id = lastPaneWritingID ?? selection {
+            let chosen = opening.frame.stage == .highlight ? selection : nil
+            if let id = chosen ?? lastPaneWritingID ?? selection, initialDevotionalID == nil {
                 initialDevotionalID = id
             }
+            quietTimer?.invalidate()
+            opening.leave()
+            openingRows = OpeningRows()
+            pendingDraft = nil
+            blockedChoice = nil
             editing = nil
         }
-        // A writing chosen in the list opens in the pane once the list has
-        // settled on it (`WritingChoiceSettle`). No selection leaves the
-        // pane as it is: the list loses its selection when a draft starts,
-        // and writes nil while it lays out.
-        .onChange(of: selection) { _, chosen in choose(chosen) }
+        // An editor reporting its first save or a recovered id already
+        // shows the text. Update only the highlight, without a new opening.
         .onChange(of: paneWritingID) { old, id in
             lastPaneWritingID = id ?? (editing == nil ? nil : lastPaneWritingID)
             if let id, let editing, LampExactID.same(selection, old),
@@ -664,34 +863,42 @@ struct DevotionalsView: View {
         // What kept the chosen writing from opening has ended: another
         // window let it go, its last save landed, or a Delete's bar lifted.
         .onReceive(NotificationCenter.default.publisher(for: WritingChatTurns.mayOpenNotification)) { note in
-            guard let id = note.object as? String, let blocked = blockedChoice, opening == nil,
-                  LampExactID(id) == LampExactID(blocked), selection == blocked else { return }
-            open(blocked)
+            guard let id = note.object as? String, let blocked = blockedChoice, opening.frame.stage == .editor,
+                  LampExactID(id) == LampExactID(blocked), LampExactID.same(selection, blocked) else { return }
+            opening.request()
         }
         // The same id, now another row: a filter can swap an installed
         // copy for the writer's own of that id, and the selection stays.
         .onChange(of: ChosenRow(id: selection, isEditable: selectedDevotional?.isEditable)) { old, new in
             // Only when a row shown takes its place: a row gone from the
             // filter, as a saved title can take it, leaves the editor be.
-            guard old.id == new.id, let id = new.id, new.isEditable != nil else { return }
-            open(id)
+            guard opening.frame.stage == .editor, old.id == new.id, new.id != nil, new.isEditable != nil else { return }
+            opening.request()
         }
         .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }
         .onChange(of: moduleFilter) { _, _ in selectFirstIfNeeded() }
         .onChange(of: seriesFilter) { _, _ in selectFirstIfNeeded() }
         // A series renamed or emptied away takes its filter with it, or the
         // list would stand empty under a menu with nothing to untick.
-        .onChange(of: devotionalSeries) { _, series in
+        .onChange(of: ground ? [] : devotionalSeries) { _, series in
             // Kept, under the spelling now shown, where the series is still
             // there in another case.
             guard let key = LampWritingSeries.foldedKey(seriesFilter) else { return }
             let held = series.first { LampWritingSeries.foldedKey($0) == key }
             if held != seriesFilter { self.seriesFilter = held }
         }
-        .task { await monitorLinkedPresentationDecks() }
+        .task(id: ground) {
+            if !ground { await monitorLinkedPresentationDecks() }
+        }
         // Writings an agent in another app asked for turn up here, which is
         // where the reader will look for them.
-        .task { await model.takeInRequestedWritings() }
+        .task(id: ground) {
+            guard !ground else { return }
+            #if DEBUG
+            if paneProbe != nil { return }
+            #endif
+            await model.takeInRequestedWritings()
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             StartedWritingNotice()
                 .padding(.horizontal, 12)
@@ -717,8 +924,8 @@ struct DevotionalsView: View {
 
     /// Looks again at whether the list fits beside an editor. Reading needs
     /// no room: only an editor asks for a width.
-    private func measureRoom() {
-        let room = editing == nil || listFitsBesideAnEditor
+    private func measureRoom(_ reservesEditor: Bool) {
+        let room = !reservesEditor || listFitsBesideAnEditor
         // Written only when it changes: this view filters and groups the
         // whole library each time it is drawn.
         if room != layout.hasRoomForList { layout.setHasRoomForList(room) }
@@ -850,6 +1057,7 @@ struct DevotionalsView: View {
             Divider()
             writingListRows(listSections)
         }
+        .onAppear { rowSummaries.prepareMissing(model.devotionals) }
         // The query, and the writings it is asked of: a new letter or a save
         // starts the scan again, and `task(id:)` cancels the one in flight.
         .task(id: BodySearchKey(query: trimmedQuery, revision: model.devotionalsRevision)) {
@@ -984,8 +1192,17 @@ struct DevotionalsView: View {
         }
     }
 
+    // List can clear its selection while laying out rows. Keep a pending
+    // choice until it opens. Another non-nil choice always supersedes it.
+    private var listSelection: Binding<String?> {
+        Binding(get: { selection }, set: { id in
+            if id == nil, opening.frame.stage != .editor { return }
+            choose(id)
+        })
+    }
+
     private func writingListTable(_ listSections: [WritingListSection]) -> some View {
-        List(selection: $selection) {
+        List(selection: listSelection) {
             ForEach(listSections) { section in
                 // Always in a section: an inset list draws its row rules
                 // only inside one, and Books' rows have them.
@@ -1017,80 +1234,40 @@ struct DevotionalsView: View {
         }
     }
 
-    /// Set as a book's row is: the title, then a quieter line under it.
-    /// Writing adds its opening words, which are what tell two drafts
-    /// apart, and keeps its actions in the context menu and the strip over
-    /// the preview, as Books does, rather than a button on every row.
     private func devotionalRow(_ devotional: LampDevotional) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(devotional.title)
-                    .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
-                    .lineLimit(2)
-                    // Two lines when it needs them: beside the lock badge the
-                    // row measured it as one and cut it off.
-                    .fixedSize(horizontal: false, vertical: true)
-                // Only installed entries are worth badging. Nearly everything
-                // in this list is the reader's own writing, so a badge on
-                // every editable row marked nothing at all.
-                if !devotional.isEditable {
-                    Image(systemName: "lock")
-                        .imageScale(.small)
-                        .foregroundStyle(.tertiary)
-                        .help("Installed writing — read only")
-                        .accessibilityLabel("Read only")
-                }
+        var row = WritingListRow(
+            devotional: devotional, summary: rowSummaries.slot(for: devotional), openingRows: openingRows,
+            readingMode: readingMode, wordsPerMinute: readingWordsPerMinute,
+            deckCount: presentationDecks(for: devotional).count
+        )
+        #if DEBUG
+        row.rowDrawn = rowDrawn
+        #endif
+        return row.equatable()
+            // Ruled between rows, as Books' list is.
+            .listRowSeparator(.visible)
+            .tag(devotional.id)
+            .lampListRow(isSelected: LampExactID.same(selection, devotional.id))
+            // Explicitly adopt the clicked row. The former simultaneous double-click
+            // recognizer competed with List's native selection, leaving keyboard
+            // navigation working while pointer clicks failed to update the preview.
+            .onTapGesture {
+                choose(devotional.id)
             }
-            // Auto-titled drafts all read "Untitled Devotional", so the
-            // opening line is the only thing that tells two of them apart.
-            if let snippet = rowSnippet(for: devotional) {
-                // The list's detail line, as a book's author is.
-                Text(snippet)
-                    .font(.system(size: LampMetrics.listDetailSize))
-                    .foregroundStyle(Color.lampSecondaryText)
-                    .lineLimit(2)
-                    .lineSpacing(1)
-            }
-            HStack(spacing: 5) {
-                Text(rowMetadata(for: devotional))
-                    .lineLimit(1)
-                // A status, said in the row's quietest line, as a book's
-                // place is said under its author.
-                if !presentationDecks(for: devotional).isEmpty {
-                    Image(systemName: LinkedPresentationDeckLookup.systemImage)
-                        .imageScale(.small)
-                        .help(presentationDescription(for: devotional))
-                        .accessibilityLabel(presentationDescription(for: devotional))
-                }
-            }
-            .font(.system(size: LampMetrics.listCaptionSize))
-            .foregroundStyle(Color.lampSecondaryText)
-        }
-        .padding(.vertical, 6)
-        // Ruled between rows, as Books' list is.
-        .listRowSeparator(.visible)
-        .tag(devotional.id)
-        .lampListRow(isSelected: selection == devotional.id)
-        // Explicitly adopt the clicked row. The former simultaneous double-click
-        // recognizer competed with List's native selection, leaving keyboard
-        // navigation working while pointer clicks failed to update the preview.
-        .onTapGesture {
-            selection = devotional.id
-        }
-        .contextMenu {
-            Button("Present", systemImage: "play.rectangle") { present(devotional) }
-            presentationActions(for: devotional)
-            Divider()
-            shareControl(devotional)
-            if devotional.isEditable {
+            .contextMenu {
+                Button("Present", systemImage: "play.rectangle") { present(devotional) }
+                presentationActions(for: devotional)
                 Divider()
-                exportAction(devotional)
-                Divider()
-                Button("Delete", systemImage: "trash", role: .destructive) {
-                    devotionalPendingDeletion = devotional
+                shareControl(devotional)
+                if devotional.isEditable {
+                    Divider()
+                    exportAction(devotional)
+                    Divider()
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        devotionalPendingDeletion = devotional
+                    }
                 }
             }
-        }
     }
 
     @ViewBuilder
@@ -1155,14 +1332,14 @@ struct DevotionalsView: View {
         let neighbours = previewNeighbours(of: devotional)
         return HStack(spacing: 14) {
             Button("Previous Writing", systemImage: "chevron.left") {
-                if let previous = neighbours.previous { selection = previous }
+                if let previous = neighbours.previous { choose(previous) }
             }
             .labelStyle(.iconOnly)
             .disabled(neighbours.previous == nil)
             .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
 
             Button("Next Writing", systemImage: "chevron.right") {
-                if let next = neighbours.next { selection = next }
+                if let next = neighbours.next { choose(next) }
             }
             .buttonStyle(.lampSecondary)
             .controlSize(.small)
@@ -1488,23 +1665,11 @@ struct DevotionalsView: View {
         }
     }
 
-    private func rowSnippet(for devotional: LampDevotional) -> String? {
-        rowSummaries.snippet(for: devotional)
-    }
-
-    private func rowMetadata(for devotional: LampDevotional) -> String {
-        let statistics = rowSummaries.statistics(for: devotional)
-        let duration = statistics.wordCount > 0
-            ? statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: readingWordsPerMinute) : nil
-        return devotional.writingRowMetadata(
-            date: devotional.date.flatMap { $0.isEmpty ? nil : formattedDate($0) }, duration: duration)
-    }
-
     /// Author, date, series and length. Reading time belongs beside them: these
     /// are written to a length, and "how long is this" is part of choosing what
     /// to read next.
     private func detailMetadata(_ devotional: LampDevotional) -> some View {
-        let statistics = rowSummaries.statistics(for: devotional)
+        let statistics = rowSummaries.slot(for: devotional).entry?.statistics
         return WrappingRow(spacing: 12) {
             if let author = devotional.author, !author.isEmpty {
                 Label(author, systemImage: "person")
@@ -1515,7 +1680,7 @@ struct DevotionalsView: View {
             if let series = devotional.seriesName, !series.isEmpty {
                 Label(series, systemImage: "square.stack")
             }
-            if statistics.wordCount > 0 {
+            if let statistics, statistics.wordCount > 0 {
                 ReadingTimeMenu(statistics: statistics, showsIcon: true)
             }
         }
@@ -1617,19 +1782,93 @@ struct DevotionalsView: View {
         WritingListGrouping.collectionName(of: devotional)
     }
 
-    /// A row chosen: opened at once, or once the list has settled on it.
+    @ViewBuilder
+    private func paneEditor(_ request: DevotionalEditorRequest) -> some View {
+        let editor = InPlaceWritingEditor(request: request, editing: $editing, openElsewhere: $openElsewhere)
+        #if DEBUG
+        if let paneProbe { paneProbe.editor(request) } else { editor }
+        #else
+        editor
+        #endif
+    }
+
+    /// Publish a choice and its frame together. Waiting for onChange of
+    /// selection can lose a change that List undoes within the same turn,
+    /// leaving a discarded callback with no replacement.
     private func choose(_ chosen: String?) {
-        opening?.cancel()
-        opening = nil
+        guard opening.frame.stage != .ground, !LampExactID.same(selection, chosen) else { return }
+        selection = chosen
+        if opening.frame.stage == .editor, let chosen, LampExactID.same(chosen, paneWritingID),
+           filteredDevotionals.first(where: { LampExactID.same($0.id, chosen) })?.isEditable == true { return }
         blockedChoice = nil
-        guard let chosen else { return }
-        let wait = settle.wait(choosingAt: .now)
-        guard wait > .zero else { return open(chosen) }
-        opening = Task {
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled, selection == chosen else { return }
-            opening = nil
-            open(chosen)
+        if chosen != nil {
+            pendingDraft = nil
+            opening.choose(at: .now)
+        } else if pendingDraft == nil, opening.frame.stage != .editor {
+            // Invalidate the pending choice. A deselection leaves the
+            // mounted editor alone.
+            opening.request()
+        }
+    }
+
+    private func startDraft(_ request: DevotionalEditorRequest) {
+        pendingDraft = request
+        blockedChoice = nil
+        selection = nil
+        opening.request()
+    }
+
+    /// Register from the view that actually drew this frame. A held key's
+    /// timer only arms the observer. Only the observer advances the pane.
+    private func observeCommit(of frame: WritingPaneOpening.Frame) {
+        quietTimer?.invalidate()
+        if quietTimer != nil { quietTimer = nil }
+        if frame.stage == .editor {
+            #if DEBUG
+            if paneProbe == nil { return }
+            #else
+            return
+            #endif
+        }
+        let now = ContinuousClock.now
+        if let deadline = frame.earliestCommit, deadline > now {
+            let wait = (deadline - now).components
+            let timer = Timer(timeInterval: Double(wait.seconds) + Double(wait.attoseconds) / 1e18, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    if opening.frame == frame { observeCommit(of: frame) }
+                }
+            }
+            quietTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            return
+        }
+        onNextIdle { now in
+            guard opening.frame == frame else { return }
+            #if DEBUG
+            paneProbe?.committed(frame.stage, { choose($0) })
+            #endif
+            guard let next = opening.committed(frame, at: now) else { return }
+            if frame.stage == .list { openingRows.finish() }
+            if next == .list {
+                // Mount List with its highlight already chosen, before
+                // its first layout can write to the selection binding.
+                takeRequestedNewWriting()
+                takeRequestedDevotional()
+                selectFirstIfNeeded()
+            } else if next == .editor {
+                editorStarted = now
+                if let draft = pendingDraft {
+                    pendingDraft = nil
+                    openElsewhere = nil
+                    editing = draft
+                } else if let selection {
+                    open(selection)
+                }
+            }
+            #if DEBUG || LAMP_MEASURE
+            LampMeasure.writingStage(next, selection: selection, pending: true)
+            #endif
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
 
@@ -1688,12 +1927,12 @@ struct DevotionalsView: View {
             Button("Present", systemImage: "play.rectangle") { present(devotional) }
             Divider()
             Button("Previous Writing", systemImage: "chevron.left") {
-                if let previous = neighbours.previous { selection = previous }
+                if let previous = neighbours.previous { choose(previous) }
             }
             .disabled(neighbours.previous == nil)
             .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Next Writing", systemImage: "chevron.right") {
-                if let next = neighbours.next { selection = next }
+                if let next = neighbours.next { choose(next) }
             }
             .disabled(neighbours.next == nil)
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
@@ -1764,17 +2003,11 @@ struct DevotionalsView: View {
     }
 
     private func beginEditing(in moduleID: String?) {
-        editing = DevotionalEditorRequest(moduleID: moduleID)
-        selection = nil
+        startDraft(DevotionalEditorRequest(moduleID: moduleID))
     }
 
     private func presentationDecks(for devotional: LampDevotional) -> [LampPresentationDeck] {
         presentationDecksByDevotionalID[devotional.id] ?? []
-    }
-
-    private func presentationDescription(for devotional: LampDevotional) -> String {
-        let count = presentationDecks(for: devotional).count
-        return count == 1 ? "Has a deck" : "Has \(count) decks"
     }
 
     private func openPresentationDeck(
@@ -1929,9 +2162,9 @@ struct DevotionalsView: View {
     private func selectFirstIfNeeded() {
         // Not while an editor is open: a save that takes the writing out of the
         // filter would otherwise move the editor to another, or to a draft.
-        guard editing == nil else { return }
-        if !filteredDevotionals.contains(where: { $0.id == selection }) {
-            selection = filteredDevotionals.first?.id
+        guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil else { return }
+        if !filteredDevotionals.contains(where: { LampExactID.same($0.id, selection) }) {
+            choose(filteredDevotionals.first?.id)
         }
     }
 }

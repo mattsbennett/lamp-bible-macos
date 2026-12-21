@@ -9,6 +9,67 @@ import WebKit
 /// the turn the coordinator learns it. In the review-marks suite, which is
 /// serialized, so no two pages run side by side.
 extension TipTapReviewMarksPageTests {
+    /// Supply the load's read-back and the answer at quit separately.
+    /// A failed script can leave a readable empty or partial document.
+    private final class OpeningPage: WKWebView {
+        var baseline: String?
+        var remainingText = ""
+        var attempts = 0
+        override func reload() -> WKNavigation? { nil }
+        override func evaluateJavaScript(
+            _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            if script.contains("editorAPI.load(") {
+                attempts += 1
+                completionHandler?(baseline, nil)
+            } else {
+                completionHandler?(script.contains("editorAPI.getContent()") ? remainingText : nil, nil)
+            }
+        }
+    }
+
+    @Test(arguments: ["", "Alpha"])
+    func aFailedOpeningCannotReplaceTheWritingOnQuit(remaining: String) {
+        let page = OpeningPage()
+        page.remainingText = remaining
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "writing")
+        coordinator.documentKey = "writing/#writing"
+        coordinator.webView = page
+        var failures = 0
+        coordinator.onLoadFailure = { failures += 1 }
+        var held = text
+        coordinator.currentText = { held }
+        coordinator.onContentChanged = { held = $0 }
+        coordinator.setContent(text)
+        coordinator.becomeReady()
+        coordinator.becomeReady()
+        #expect(page.attempts == 2)
+        #expect(failures == 1)
+        var answered = false
+        coordinator.flush { answered = true }
+        #expect(answered)
+        #expect(held == text)
+        #expect(!coordinator.hasLoadedContent)
+    }
+
+    @Test func anUntouchedReadBackIsOnlyABaselineButAnActualDeletionStillSaves() {
+        let page = OpeningPage()
+        page.baseline = "Alpha"
+        page.remainingText = "Alpha"
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "writing")
+        coordinator.webView = page
+        var held = text
+        coordinator.currentText = { held }
+        coordinator.onContentChanged = { held = $0 }
+        coordinator.setContent(text)
+        coordinator.becomeReady()
+        coordinator.flush {}
+        #expect(held == text)
+        page.remainingText = ""
+        coordinator.flush {}
+        #expect(held.isEmpty)
+    }
+
     /// An edit made in the page itself, as typing makes one, which the page
     /// has not reported yet: it reports after a pause.
     private func typeInPage(_ webView: WKWebView) async {

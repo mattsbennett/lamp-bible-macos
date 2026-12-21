@@ -98,6 +98,51 @@ struct WritingInPlaceLayoutTests {
         #expect(settle.wait(choosingAt: start + .milliseconds(80) + quiet) == .zero)
     }
 
+    @Test func placeAndChoiceWaitForTheirOwnCommits() {
+        var pane = WritingPaneOpening()
+        let now = ContinuousClock.now
+        let ground = pane.frame
+        #expect(ground.stage == .ground)
+        #expect(pane.committed(ground, at: now) == .list)
+        #expect(pane.committed(ground, at: now) == nil)
+        let list = pane.frame
+        #expect(pane.committed(list, at: now) == .toolbar)
+        #expect(pane.frame.stage == .toolbar)
+        #expect(pane.committed(pane.frame, at: now) == .editor)
+        pane.choose(at: now)
+        #expect(pane.frame.stage == .highlight)
+        #expect(pane.committed(pane.frame, at: now) == .editor)
+        #expect(pane.committed(pane.frame, at: now) == nil)
+    }
+
+    @Test func onlyTheLatestHighlightMayMountAnEditor() {
+        var pane = WritingPaneOpening()
+        let now = ContinuousClock.now
+        pane.choose(at: now)
+        let first = pane.frame
+        pane.choose(at: now + .seconds(1))
+        let second = pane.frame
+        #expect(pane.committed(first, at: now + .seconds(2)) == nil)
+        #expect(pane.frame == second)
+        pane.leave()
+        #expect(pane.committed(second, at: now + .seconds(2)) == nil)
+        #expect(pane.frame.stage == .ground)
+    }
+
+    @Test func commitsDoNotShortenTheQuietPeriod() {
+        var pane = WritingPaneOpening()
+        let now = ContinuousClock.now
+        let quiet = WritingChoiceSettle.quietPeriod
+        pane.choose(at: now)
+        pane.choose(at: now + .milliseconds(40))
+        let last = now + .milliseconds(80)
+        pane.choose(at: last)
+        let frame = pane.frame
+        #expect(frame.earliestCommit == last + quiet)
+        #expect(pane.committed(frame, at: last + quiet - .milliseconds(1)) == nil)
+        #expect(pane.committed(frame, at: last + quiet) == .editor)
+    }
+
     /// The writer's own writing opens in the editor, unless another
     /// window's editor has it (read, with the way there), or an editor is
     /// still saving it on its way out, or a Delete or an undo is weighing it

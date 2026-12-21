@@ -128,6 +128,7 @@ actor LexiconMappingStore {
 @MainActor
 @Observable
 final class LibraryWritings {
+    let summaries = WritingRowSummaries()
     fileprivate(set) var list: [LampDevotional] = []
     /// Bumped whenever `list` changes, so a view that works something out
     /// from the list off the main actor can tell whether its answer is still
@@ -139,6 +140,7 @@ final class LibraryWritings {
     @ObservationIgnored let changes = CurrentValueSubject<[LampDevotional], Never>([])
 
     fileprivate func publish(_ updated: [LampDevotional]) {
+        summaries.prepareMissing(updated)
         list = updated
         revision += 1
         changes.send(updated)
@@ -2367,15 +2369,30 @@ final class LibraryModel: ObservableObject {
     /// The copy put in the list, or nil where the writing is gone.
     @discardableResult
     private func absorbDevotional(id: String, orElse fallback: LampDevotional?) async -> LampDevotional? {
-        // The row's summary of the copy just written, worked out away from
-        // the main thread, where drawing the list would otherwise work it
-        // out. Before the read, not between it and the list being set: two
-        // saves' reads are put in the list in the order they were made.
-        if let fallback { await WritingRowSummaries.shared.prepare(fallback) }
+        // Prepare before the authoritative read. Keep the read and splice
+        // in order even if another save finishes during preparation.
+        var prepared: WritingRowSummaries.Entry?
+        if let fallback {
+            prepared = await Task.detached(priority: .userInitiated) {
+                WritingRowSummaries.entry(made: fallback)
+            }.value
+        }
         await refreshHeldItemCaptions()
+        // Verify the saved text on the library actor. The database may
+        // already hold a different copy with the same modification date.
+        func read(_ library: isolated LampLibrary) throws -> (LampDevotional?, Bool) {
+            let held = try library.heldWriting(id: id)
+            guard let held, let fallback else { return (held, false) }
+            let matches = LampExactID(held.content) == LampExactID(fallback.content)
+                && held.contentJSON.map(LampExactID.init) == fallback.contentJSON.map(LampExactID.init)
+                && held.summary.map(LampExactID.init) == fallback.summary.map(LampExactID.init)
+            return (held, matches)
+        }
         let current: LampDevotional?
         do {
-            current = try await library.heldWriting(id: id)
+            let (held, matches) = try await read(library)
+            current = held
+            if !matches { prepared = nil }
         } catch {
             current = fallback
         }
@@ -2386,8 +2403,9 @@ final class LibraryModel: ObservableObject {
         // for the same. Found by a Codex review.
         let key = LampExactID(id)
         let isThisWriting = { (listed: LampDevotional) in listed.isEditable && LampExactID(listed.id) == key }
+        writings.summaries.splice(id: key, current: current, prepared: prepared)
         guard let current else {
-            publishDevotionals(updated.filter { !isThisWriting($0) })
+            writings.publish(updated.filter { !isThisWriting($0) })
             return nil
         }
         if let at = updated.firstIndex(where: isThisWriting) {
@@ -2401,13 +2419,13 @@ final class LibraryModel: ObservableObject {
             let at = updated.firstIndex { LampDevotional.libraryOrder(current, $0) }
             updated.insert(current, at: at ?? updated.endIndex)
         }
-        publishDevotionals(updated)
+        writings.publish(updated)
         return current
     }
 
-    /// The one place the list of writings is set, so the revision beside it
-    /// cannot be forgotten.
+    /// A full library read replaces every row.
     private func publishDevotionals(_ updated: [LampDevotional]) {
+        writings.summaries.reset()
         writings.publish(updated)
     }
 

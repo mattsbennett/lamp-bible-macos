@@ -438,13 +438,12 @@ public enum WritingPaneRoom {
 
 
 /// When a writing chosen in Writing's list opens in the editor. A choice
-/// made after the list has been still for the quiet period opens at once;
-/// one made sooner, as a held arrow key makes them, waits until the list
+/// made after the list has been still can open as soon as its highlight
+/// commits. One made sooner, as a held arrow key makes them, waits until the list
 /// has been still that long, so stepping past a writing opens no editor
 /// for it. Each choice starts the wait again.
 public struct WritingChoiceSettle: Sendable {
-    /// Item 1's measures: an editor opens in about 100 ms, and a held key
-    /// repeats every 30 to 80.
+    /// A held arrow key repeats every 30 to 80 ms.
     public static let quietPeriod: Duration = .milliseconds(250)
     private var lastChoice: ContinuousClock.Instant?
 
@@ -455,6 +454,61 @@ public struct WritingChoiceSettle: Sendable {
         defer { lastChoice = now }
         guard let lastChoice, now - lastChoice < Self.quietPeriod else { return .zero }
         return Self.quietPeriod
+    }
+}
+
+/// Each frame advances at most once. Even two choices of the same row
+/// have different frame numbers, so a late callback cannot open a row
+/// whose highlight has yet to be drawn.
+public struct WritingPaneOpening: Sendable {
+    public enum Stage: String, Sendable {
+        case ground, list, toolbar, highlight, editor
+    }
+
+    public struct Frame: Equatable, Sendable {
+        public let stage: Stage
+        public let earliestCommit: ContinuousClock.Instant?
+        fileprivate let number: UInt64
+    }
+
+    public private(set) var frame = Frame(stage: .ground, earliestCommit: nil, number: 0)
+    private var settle = WritingChoiceSettle()
+
+    public init() {}
+
+    private mutating func show(_ stage: Stage, after deadline: ContinuousClock.Instant? = nil) {
+        frame = Frame(stage: stage, earliestCommit: deadline, number: frame.number &+ 1)
+    }
+
+    /// The first selection is part of drawing the list. Subsequent choices
+    /// keep the toolbar and cover the editor until the highlight commits.
+    public mutating func choose(at now: ContinuousClock.Instant) {
+        let wait = settle.wait(choosingAt: now)
+        show(frame.stage == .list ? .list : .highlight, after: wait > .zero ? now + wait : nil)
+    }
+
+    /// A draft or an editor freed by another window needs no quiet period.
+    public mutating func request() {
+        show(frame.stage == .list ? .list : .highlight)
+    }
+
+    public mutating func leave() {
+        settle = WritingChoiceSettle()
+        show(.ground)
+    }
+
+    /// Only the callback for the current frame, after any quiet period,
+    /// can advance. The editor is the last frame.
+    @discardableResult
+    public mutating func committed(_ drawn: Frame, at now: ContinuousClock.Instant) -> Stage? {
+        guard drawn == frame, drawn.earliestCommit.map({ now >= $0 }) ?? true else { return nil }
+        switch drawn.stage {
+        case .ground: show(.list)
+        case .list: show(.toolbar)
+        case .toolbar, .highlight: show(.editor)
+        case .editor: return nil
+        }
+        return frame.stage
     }
 }
 

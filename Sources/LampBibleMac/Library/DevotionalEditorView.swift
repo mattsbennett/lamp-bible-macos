@@ -1129,7 +1129,10 @@ private struct WritingEditorLibrary: View {
                         // A view of its own, drawn again only when what it
                         // shows has changed: a save changes one writing,
                         // and every row was drawn again for it.
-                        WritingEditorLibraryRow(writing: writing, readingMode: readingMode, wordsPerMinute: wordsPerMinute)
+                        WritingEditorLibraryRow(
+                            writing: writing, summary: model.writings.summaries.slot(for: writing),
+                            readingMode: readingMode, wordsPerMinute: wordsPerMinute
+                        )
                             .equatable()
                             .padding(.vertical, 5)
                             .listRowSeparator(.visible)
@@ -1141,6 +1144,7 @@ private struct WritingEditorLibrary: View {
             .listStyle(.inset)
             // A `List` paints a ground of its own, over the pane's step.
             .scrollContentBackground(.hidden)
+            .onAppear { model.writings.summaries.prepareMissing(model.writings.list) }
         }
     }
 
@@ -1210,6 +1214,7 @@ private struct WritingEditorLibraryChip: Identifiable, Equatable {
 /// the saved writing's row.
 private struct WritingEditorLibraryRow: View, Equatable {
     let writing: LampDevotional
+    let summary: WritingRowSummaries.Slot
     let readingMode: LampReadingMode
     let wordsPerMinute: Int
     /// What its date is written in. Read here, so a change of region draws
@@ -1218,7 +1223,7 @@ private struct WritingEditorLibraryRow: View, Equatable {
 
     /// What it is given; the locale draws it again itself.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.writing == rhs.writing && lhs.readingMode == rhs.readingMode && lhs.wordsPerMinute == rhs.wordsPerMinute
+        lhs.summary === rhs.summary && lhs.readingMode == rhs.readingMode && lhs.wordsPerMinute == rhs.wordsPerMinute
     }
 
     var body: some View {
@@ -1226,25 +1231,20 @@ private struct WritingEditorLibraryRow: View, Equatable {
             Text(writing.title)
                 .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
                 .lineLimit(2)
-            if let snippet = WritingRowSummaries.shared.snippet(for: writing) {
-                Text(snippet)
-                    .font(.system(size: LampMetrics.listDetailSize))
-                    .foregroundStyle(Color.lampSecondaryText)
-                    .lineLimit(2)
-                    .lineSpacing(1)
-            }
+            WritingRowSnippet(snippet: summary.entry?.snippet)
             // The library row's line: its date and how long it takes to read.
             Text(metadata)
+                .lineLimit(1)
                 .font(.system(size: LampMetrics.listCaptionSize))
                 .foregroundStyle(Color.lampSecondaryText)
         }
     }
 
     private var metadata: String {
-        let statistics = WritingRowSummaries.shared.statistics(for: writing)
-        let duration = statistics.wordCount > 0
-            ? statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: wordsPerMinute) : nil
-        return writing.writingRowMetadata(date: displayDate(writing.date), duration: duration, sidebar: true)
+        let duration = summary.entry?.statistics.duration(mode: readingMode, wordsPerMinute: wordsPerMinute)
+        return writing.writingRowMetadata(
+            date: displayDate(writing.date), duration: duration, sidebar: true, pending: summary.entry == nil
+        )
     }
 
     /// A stored date as the library shows it, or as stored if unreadable.
@@ -1322,6 +1322,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Done, where the host gives one: the way back from editing.
     @Environment(\.writingEditorDone) private var done
     @Environment(\.writingEditorMinimumWidth) private var minimumWidth
+    @Environment(\.writingEditorStarted) private var editorStarted
     /// Whether AI features are shown (`AIFeatures`): off, the editor has no
     /// Agent button and no agent pane. The workspace on disk is kept.
     @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
@@ -1602,6 +1603,7 @@ struct DevotionalEditorView: View, Equatable {
     @State private var status = WritingEditorStatus()
     @State private var writes = WritingEditorWrites()
     @State private var visualEditorIsReady = false
+    @State private var openingPageReady = false
     @State private var find = WritingFindController()
     @State private var markdownFinder = MarkdownTextFinder()
     /// Whether anything has been counted yet, so the first count is immediate
@@ -1905,6 +1907,9 @@ struct DevotionalEditorView: View, Equatable {
     var body: some View {
         // Text set by anything but the page draws the editor again, which
         // hands it to the page and the Markdown view (`WritingProse`).
+        #if DEBUG || LAMP_MEASURE
+        let _ = WritingOpenTally.count(\.editorBodies)
+        #endif
         let _ = prose.hostRevision
         let _ = workspace.hostRevision
         GeometryReader { geometry in
@@ -2941,13 +2946,22 @@ struct DevotionalEditorView: View, Equatable {
                     Divider()
                 }
                 ZStack {
-                    visualEditorPane
-                        // Each document gets an editor of its own: giving one editor
-                        // new text adds it to that editor's undo history, where Undo
-                        // would bring back the document that was there before.
-                        .id(selectedWorkspaceDocumentID ?? "")
+                    // A keyed page reports ready after its first read-back.
+                    // Give it the writing first, even when a pooled page can
+                    // answer before the editor's load task runs.
+                    if hasLoaded || editorStarted == nil {
+                        // Each document gets its own undo history.
+                        visualEditorPane.id(selectedWorkspaceDocumentID ?? "")
+                    } else {
+                        Color.clear
+                    }
                     if editorMode == .markdown {
                         markdownEditorPane
+                    }
+                }
+                .overlay {
+                    if let editorStarted, editorMode == .visual, selectedWorkspaceDocumentID == nil {
+                        WritingTextProgress(start: editorStarted, ready: openingPageReady)
                     }
                 }
             } else {
@@ -3031,9 +3045,16 @@ struct DevotionalEditorView: View, Equatable {
                     proseTypeface: writingTypeface,
                     // Each document has a page of its own, read as it is let go.
                     documentKey: pageKey(pageDocumentID),
+                    onLoadFailure: {
+                        guard pageDocumentID == selectedWorkspaceDocumentID else { return }
+                        switchEditorMode(to: .markdown)
+                    },
                     onCoordinatorReady: { coordinator in
                         tipTapCoordinator = coordinator
                         visualEditorIsReady = true
+                        // Only the opening waits. Coming back from another
+                        // document must not restart an expired delay.
+                        openingPageReady = true
                         // Only the page made for the document it was asked in: the
                         // last document's page can still report ready after a switch.
                         if let pending = pendingChatReveal, pending.documentID == pageDocumentID,
@@ -8514,6 +8535,9 @@ struct WorkspaceRead: Sendable {
             }
             reopened.append(snapshot)
         }
+        #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.count(\.wholeFileReads, by: ((try? companions.get())?.count ?? 0) + reopened.count)
+        #endif
         return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted,
                              unreadable: unreadable, hadReadFailure: hadReadFailure)
     }
@@ -8581,6 +8605,8 @@ struct WritingAssistantOpenKey: PreferenceKey {
 
 extension EnvironmentValues {
     @Entry var writingEditorDone: WritingEditorDone?
+    /// When the in-place editor stage began, before mounting the page.
+    @Entry var writingEditorStarted: ContinuousClock.Instant?
     /// The editor's least width: comfortable in a window of its own, none
     /// beside Writing's list, which gives way instead (`WritingPaneRoom`).
     @Entry var writingEditorMinimumWidth: CGFloat? = CGFloat(WritingPaneRoom.comfortableEditorWidth)
@@ -8610,4 +8636,35 @@ private struct BodyReveal {
 private struct PendingChatReveal {
     let documentID: String?
     let marked: String
+}
+
+/// The delay starts at the editor stage, including the cost of mounting
+/// the editor. Only the overlay redraws when the delay expires.
+struct WritingTextProgress: View {
+    let start: ContinuousClock.Instant
+    let ready: Bool
+    @State private var elapsed: Duration = .zero
+    private static let delay: Duration = .milliseconds(300)
+
+    static func shows(elapsed: Duration, ready: Bool) -> Bool {
+        !ready && elapsed >= delay
+    }
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if Self.shows(elapsed: elapsed, ready: ready) {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .allowsHitTesting(false)
+            .task(id: ready) {
+                guard !ready else { return }
+                do {
+                    try await Task.sleep(until: start + Self.delay, clock: .continuous)
+                    try Task.checkCancellation()
+                    elapsed = .now - start
+                } catch { return }
+            }
+    }
 }
