@@ -29,13 +29,13 @@ public enum LampMCPPromptCatalog {
                     name: "source",
                     description:
                         "The writing or study the deck is built from. Paste the prose itself.",
-                    required: false
+                    isRequired: false
                 ),
                 Prompt.Argument(
                     name: "deck",
                     description:
                         "An existing deck's JSON, when revising rather than starting one.",
-                    required: false
+                    isRequired: false
                 ),
             ]
         ),
@@ -55,13 +55,13 @@ public enum LampMCPPromptCatalog {
                 Prompt.Argument(
                     name: "writing",
                     description: "The piece to audit. Paste the prose itself.",
-                    required: false
+                    isRequired: false
                 ),
                 Prompt.Argument(
                     name: "claim",
                     description:
                         "One sentence or claim to adjudicate, instead of auditing a whole piece.",
-                    required: false
+                    isRequired: false
                 ),
             ]
         ),
@@ -81,17 +81,17 @@ public enum LampMCPPromptCatalog {
                 Prompt.Argument(
                     name: "passage",
                     description: "The reference to read, such as Romans 8:3.",
-                    required: false
+                    isRequired: false
                 ),
                 Prompt.Argument(
                     name: "question",
                     description: "What is being asked of the passage or the word.",
-                    required: false
+                    isRequired: false
                 ),
                 Prompt.Argument(
                     name: "writing",
                     description: "Writing whose Hebrew or Greek claims should be audited.",
-                    required: false
+                    isRequired: false
                 ),
             ]
         ),
@@ -125,7 +125,7 @@ public enum LampMCPPromptCatalog {
         if let writing = arguments?["writing"], !writing.isEmpty {
             text += "\n\n## The writing to audit\n\n\(writing)"
         }
-        return [.user(.text(text: text))]
+        return [.user(.text(text))]
     }
 
     private static func auditMessages(arguments: [String: String]?) throws -> [Prompt.Message] {
@@ -146,7 +146,7 @@ public enum LampMCPPromptCatalog {
                 ? "Writing supplied as context for this claim" : "The writing to audit"
             text += "\n\n## \(heading)\n\n\(writing)"
         }
-        return [.user(.text(text: text))]
+        return [.user(.text(text))]
     }
 
     private static func deckMessages(arguments: [String: String]?) -> [Prompt.Message] {
@@ -165,7 +165,7 @@ public enum LampMCPPromptCatalog {
             \(deck)
             """
         }
-        return [.user(.text(text: text))]
+        return [.user(.text(text))]
     }
 
     /// The same entrypoint installed in workspaces, not a condensed second copy.

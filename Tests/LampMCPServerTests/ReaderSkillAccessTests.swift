@@ -66,7 +66,7 @@ struct ReaderSkillAccessTests {
 
     private func text(_ result: CallTool.Result) -> String {
         result.content.compactMap {
-            if case .text(let value) = $0 { value.text } else { nil }
+            if case .text(let text, _, _) = $0 { text } else { nil }
         }.joined()
     }
 

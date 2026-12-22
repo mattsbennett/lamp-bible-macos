@@ -300,16 +300,8 @@ public actor LampMCPToolHandler {
             // caller with no folder cannot read it off disk afterwards.
             return CallTool.Result(
                 content: [
-                    .text(
-                        text: String(decoding: built.reportJSON, as: UTF8.self),
-                        annotations: nil,
-                        _meta: nil
-                    ),
-                    .text(
-                        text: String(decoding: built.deckJSON, as: UTF8.self),
-                        annotations: nil,
-                        _meta: nil
-                    ),
+                    .text(String(decoding: built.reportJSON, as: UTF8.self)),
+                    .text(String(decoding: built.deckJSON, as: UTF8.self)),
                 ],
                 structuredContent: Value?.some(
                     try structuredContent(from: built.reportJSON)
@@ -444,33 +436,16 @@ public actor LampMCPToolHandler {
             designSession: { [self] in try await self.designRenderer() }
         )
         var content: [Tool.Content] = [
-            .text(
-                text: String(decoding: rendered.reportJSON, as: UTF8.self),
-                annotations: nil,
-                _meta: nil
-            ),
+            .text(String(decoding: rendered.reportJSON, as: UTF8.self)),
         ]
         if !rendered.unreadable.isEmpty {
-            content.append(.text(
-                text: "These slides were drawn but their pictures could not be read back: "
+            content.append(.text("These slides were drawn but their pictures could not be read back: "
                     + rendered.unreadable.map(String.init).joined(separator: ", ")
-                    + ".",
-                annotations: nil,
-                _meta: nil
-            ))
+                    + "."))
         }
         for image in rendered.images {
-            content.append(.text(
-                text: "Slide \(image.slideNumber): \(image.title)",
-                annotations: nil,
-                _meta: nil
-            ))
-            content.append(.image(
-                data: image.pngData.base64EncodedString(),
-                mimeType: "image/png",
-                annotations: nil,
-                _meta: nil
-            ))
+            content.append(.text("Slide \(image.slideNumber): \(image.title)"))
+            content.append(.image(image.pngData, mimeType: "image/png"))
         }
         return CallTool.Result(
             content: content,
@@ -524,17 +499,9 @@ public actor LampMCPToolHandler {
                 case .bool(let flag): settings[name] = .bool(flag)
                 case .int(let number): settings[name] = .number(Double(number))
                 case .double(let number): settings[name] = .number(number)
+                // A data URL too arrives as the text it was, and is held to
+                // the same bounds as any text (`LampDesignTool`).
                 case .string(let text): settings[name] = .text(text)
-                // The SDK reads a data URL as data: kept as the text it was,
-                // as the command line keeps it, within the same bounds
-                // (Codex, round 3 on item 6).
-                case .data(let mimeType, let data):
-                    guard data.count <= LampDesignRenderer.longestAttribute else {
-                        throw LampDesignTool.ToolError.badSetting(
-                            "‘\(name.prefix(40))’ is over \(LampDesignRenderer.longestAttribute) characters."
-                        )
-                    }
-                    settings[name] = .text(data.dataURLEncoded(mimeType: mimeType))
                 default:
                     throw LampMCPToolError.invalidArgument("settings", "‘\(name.prefix(40))’ is to be true or false, a number or text.")
                 }
@@ -544,8 +511,8 @@ public actor LampMCPToolHandler {
         let request = LampDesignTool.Request(page: page, source: source, settings: settings)
         let drawn = try await LampDesignTool.render(request, in: workspaceURL, session: session)
         return CallTool.Result(content: [
-            .text(text: String(decoding: drawn.json, as: UTF8.self), annotations: nil, _meta: nil),
-            .image(data: drawn.sample.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil),
+            .text(String(decoding: drawn.json, as: UTF8.self)),
+            .image(drawn.sample, mimeType: "image/jpeg"),
         ], structuredContent: Value?.some(try structuredContent(from: drawn.json)), isError: false)
     }
 
@@ -624,8 +591,8 @@ public actor LampMCPToolHandler {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             return CallTool.Result(content: [
-                .text(text: String(decoding: try encoder.encode(report), as: UTF8.self), annotations: nil, _meta: nil),
-                .image(data: drawn.sample.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil),
+                .text(String(decoding: try encoder.encode(report), as: UTF8.self)),
+                .image(drawn.sample, mimeType: "image/jpeg"),
             ], structuredContent: .object(report), isError: false)
         }
         let rendered = try await LampAnimationRenderer.render(
@@ -662,13 +629,11 @@ public actor LampMCPToolHandler {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         var content: [Tool.Content] = [
-            .text(text: String(decoding: try encoder.encode(report), as: UTF8.self), annotations: nil, _meta: nil),
+            .text(String(decoding: try encoder.encode(report), as: UTF8.self)),
         ]
         for sample in rendered.samples {
-            content.append(.text(text: String(format: "At %.1f s", sample.seconds), annotations: nil, _meta: nil))
-            content.append(.image(
-                data: sample.jpeg.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil
-            ))
+            content.append(.text(String(format: "At %.1f s", sample.seconds)))
+            content.append(.image(sample.jpeg, mimeType: "image/jpeg"))
         }
         return CallTool.Result(content: content, structuredContent: .object(report), isError: false)
     }
@@ -802,17 +767,15 @@ public actor LampMCPToolHandler {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         var content: [Tool.Content] = [
-            .text(text: String(decoding: try encoder.encode(report), as: UTF8.self), annotations: nil, _meta: nil),
+            .text(String(decoding: try encoder.encode(report), as: UTF8.self)),
         ]
         for sample in prepared.samples {
-            content.append(.text(text: String(format: "At %.1f s", sample.seconds), annotations: nil, _meta: nil))
-            content.append(.image(data: sample.jpeg.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil))
+            content.append(.text(String(format: "At %.1f s", sample.seconds)))
+            content.append(.image(sample.jpeg, mimeType: "image/jpeg"))
         }
         if let seam = prepared.seam {
-            content.append(.text(
-                text: String(format: "The last frame, at %.2f s, which the first follows", seam.lastAt), annotations: nil, _meta: nil
-            ))
-            content.append(.image(data: seam.lastFrame.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil))
+            content.append(.text(String(format: "The last frame, at %.2f s, which the first follows", seam.lastAt)))
+            content.append(.image(seam.lastFrame, mimeType: "image/jpeg"))
         }
         return CallTool.Result(content: content, structuredContent: .object(report), isError: false)
     }
@@ -1332,7 +1295,7 @@ public actor LampMCPToolHandler {
         let data = try encoder.encode(output)
         let text = String(decoding: data, as: UTF8.self)
         return CallTool.Result(
-            content: [.text(text: text, annotations: nil, _meta: nil)],
+            content: [.text(text)],
             structuredContent: Value?.some(try structuredContent(from: data)),
             isError: false
         )

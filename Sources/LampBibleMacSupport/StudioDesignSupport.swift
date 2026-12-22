@@ -86,9 +86,9 @@ public enum LampDesignTool {
             if case .text(let text) = given, text.utf16.count > 5 * LampDesignRenderer.longestAttribute {
                 throw ToolError.badSetting("‘\(name.prefix(40))’ is over \(LampDesignRenderer.longestAttribute) characters.")
             }
-            // A data URL in one spelling, whichever way it came: the MCP
-            // SDK reads one as data, the command line keeps its text
-            // (Codex, round 4 on item 6).
+            // A data URL in one spelling, however it was written, so the
+            // page is given the same text by `render_design` and the
+            // command line (Codex, round 4 on item 6).
             if case .text(let text) = given, let canonical = canonicalDataURL(text) { value = .text(canonical) }
             checked[name] = value
             guard name.range(of: LampDesignRenderer.namePattern, options: .regularExpression) != nil else {
@@ -106,8 +106,8 @@ public enum LampDesignTool {
     }
 
     /// `text` as a data URL in one spelling, `data:<type>;base64,<data>`,
-    /// where it is one as the MCP SDK reads one (RFC 2397: a media type,
-    /// then optionally a charset, then optionally `base64`); nil otherwise.
+    /// where it is one (RFC 2397: a media type, then optionally a charset,
+    /// then optionally `base64`); nil otherwise.
     static func canonicalDataURL(_ text: String) -> String? {
         guard text.hasPrefix("data:"), let comma = text.firstIndex(of: ",") else { return nil }
         let header = text[text.index(text.startIndex, offsetBy: 5)..<comma]

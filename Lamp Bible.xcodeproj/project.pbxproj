@@ -1400,7 +1400,7 @@
 			repositoryURL = "https://github.com/modelcontextprotocol/swift-sdk.git";
 			requirement = {
 				kind = exactVersion;
-				version = 0.12.1;
+				version = 1.0.0;
 			};
 		};
 		G10000000000000000000009 /* XCRemoteSwiftPackageReference "SwiftyChat" */ = {

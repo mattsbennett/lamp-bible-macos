@@ -8,7 +8,7 @@ struct SolaScripturaPromptTests {
     @Test func oneClaimDoesNotGetInventedWritingInput() throws {
         let prompt = try #require(LampMCPPromptCatalog.prompt(named: "sola-scriptura"))
         #expect(prompt.arguments?.map(\.name).sorted() == ["claim", "writing"])
-        #expect(prompt.arguments?.allSatisfy { $0.required != true } == true)
+        #expect(prompt.arguments?.allSatisfy { !$0.isRequired } == true)
         let text = try studyPromptText("sola-scriptura", arguments: ["claim": "A claim to examine."])
         #expect(text.contains("## The claim to adjudicate"))
         #expect(text.contains("A claim to examine."))

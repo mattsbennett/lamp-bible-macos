@@ -70,21 +70,19 @@ class Package:
 
 # Keyed by Package.resolved identity. Verified against the Debug build's compiled modules.
 PACKAGES: dict[str, Package] = {
-    "eventsource": Package("EventSource", "MIT", "lamp-mcp helper, via MCP Swift SDK"),
     "grdb.swift": Package("GRDB.swift", "MIT", "app and lamp-mcp helper, via LampCore"),
     "kingfisher": Package("Kingfisher", "MIT", "app, via SwiftyChat"),
     "sparkle": Package("Sparkle", "MIT", "app (software updates)"),
-    "swift-atomics": Package("Swift Atomics", "Apache-2.0", "lamp-mcp helper, via SwiftNIO"),
-    "swift-collections": Package("Swift Collections", "Apache-2.0", "lamp-mcp helper, via SwiftNIO"),
     "swift-cmark": Package("swift-cmark", "BSD-2-Clause AND MIT", "app and lamp-mcp helper, via swift-markdown"),
+    "swift-crypto": Package("Swift Crypto", "Apache-2.0", "lamp-mcp helper, via MCP Swift SDK"),
     "swift-log": Package("SwiftLog", "Apache-2.0", "lamp-mcp helper, via MCP Swift SDK"),
     "swift-markdown": Package("swift-markdown", "Apache-2.0", "app and lamp-mcp helper, via LampCore"),
-    "swift-nio": Package("SwiftNIO", "Apache-2.0", "lamp-mcp helper, via MCP Swift SDK"),
     "swift-sdk": Package("MCP Swift SDK", "Apache-2.0 AND MIT", "lamp-mcp helper"),
     "swift-system": Package("Swift System", "Apache-2.0", "lamp-mcp helper, via MCP Swift SDK"),
     "swiftterm": Package("SwiftTerm", "MIT", "app (agent terminal)"),
     "swiftuiektensions": Package("SwiftUIEKtensions", "NOASSERTION", "app, via SwiftyChat"),
     "swiftychat": Package("SwiftyChat", "Apache-2.0", "app (agent chat)"),
+    "yams": Package("Yams", "MIT", "lamp-mcp helper, via MCP Swift SDK"),
 }
 
 # Shipped packages with a known licence gap that the project owner has decided to accept.
@@ -133,6 +131,12 @@ MAC_EDITOR_REVIEW = (
 # Resolved but not linked into anything that ships.
 EXCLUDED: dict[str, str] = {
     "swift-argument-parser": "build-time only; no shipped target links it",
+    # The MCP Swift SDK's manifest names these for its conformance server and examples, and
+    # swift-crypto for its extras; the helper links none of them.
+    "swift-asn1": "resolved through swift-crypto; no shipped target links it",
+    "swift-atomics": "resolved through SwiftNIO; no shipped target links it",
+    "swift-collections": "resolved through SwiftNIO; no shipped target links it",
+    "swift-nio": "resolved through the MCP Swift SDK's examples; no shipped target links it",
 }
 
 # iOS notice files that describe the TipTap editor bundle's JavaScript dependencies.

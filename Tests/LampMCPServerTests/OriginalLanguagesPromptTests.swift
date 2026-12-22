@@ -9,7 +9,7 @@ struct OriginalLanguagesPromptTests {
     @Test func passageQuestionAndWritingAreAvailableWithoutRequiringAllThree() throws {
         let prompt = try #require(LampMCPPromptCatalog.prompt(named: "original-languages"))
         #expect(prompt.arguments?.map(\.name).sorted() == ["passage", "question", "writing"])
-        #expect(prompt.arguments?.allSatisfy { $0.required != true } == true)
+        #expect(prompt.arguments?.allSatisfy { !$0.isRequired } == true)
         let text = try studyPromptText("original-languages", arguments: [
             "passage": "Romans 8:3", "question": "Why do renderings differ?",
             "writing": "The aorist proves this happened once for all.",
@@ -97,7 +97,7 @@ struct StudySkillDeliveryTests {
 func studyPromptText(_ name: String, arguments: [String: String]? = nil) throws -> String {
     let messages = try #require(try LampMCPPromptCatalog.messages(for: name, arguments: arguments))
     let first = try #require(messages.first)
-    guard case let .text(text) = first.content else {
+    guard case let .text(text, _, _) = first.content else {
         throw NSError(domain: "StudyPromptTests", code: 1)
     }
     return text

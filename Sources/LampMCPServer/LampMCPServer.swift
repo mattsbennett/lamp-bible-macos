@@ -36,34 +36,29 @@ public enum LampMCPServerFactory {
             readerChatProviderID: readerChatProviderID
         )
         let server = Server(
-            name: "lamp-bible",
-            version: "1.0.0",
-            title: "Lamp Bible",
+            info: Implementation(name: "lamp-bible", version: "1.0.0", title: "Lamp Bible"),
             instructions: instructions,
-            capabilities: .init(
-                prompts: .init(listChanged: false),
-                tools: .init(listChanged: false)
-            ),
-            // Not `.strict`. A client on MCP 2026-07-28 opens with
-            // `server/discover` and falls back to `initialize` only when it
-            // is told the method is unknown. Strict mode throws on any
-            // request before `initialize` and the SDK drops that error
-            // unanswered, so such a client waits, times out and goes on
-            // without Lamp's tools, saying nothing: Antigravity's `agy` did,
-            // and so will any other client once it moves to that revision.
-            // Lenient, an unknown method is answered as one, with its id.
+            // Declared, not derived from the handlers: neither list changes
+            // while the helper runs, since every tool stays listed and
+            // refuses by its own setting.
+            capabilities: [.prompts, .tools],
+            // Both protocol eras. Claude Code and agy open with MCP
+            // 2026-07-28's `server/discover` and are served at that revision,
+            // each request standing alone; Codex and OpenCode `initialize`
+            // and are served as before. Not `.strict`: a handshake-era client
+            // that asks before it initializes is answered, not dropped.
             configuration: .default
         )
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: LampMCPToolCatalog.tools(workspace: workspaceURL != nil))
         }
         // Lamp's skills, for an app with no workspace folder to read them
         // from. The deck skill's shell steps become the deck tools.
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             let offered = await handler.offeredPromptNames
             return .init(prompts: LampMCPPromptCatalog.prompts.filter { offered.contains($0.name) })
         }
-        await server.withMethodHandler(GetPrompt.self) { parameters in
+        await server.setHandler(for: GetPrompt.self) { parameters, _ in
             guard await handler.offeredPromptNames.contains(parameters.name)
                     || LampMCPPromptCatalog.prompt(named: parameters.name) == nil else {
                 throw MCPError.invalidParams(
@@ -77,30 +72,39 @@ public enum LampMCPServerFactory {
                 throw MCPError.invalidParams("Unknown Lamp prompt: \(parameters.name).")
             }
             return .init(
-                description: LampMCPPromptCatalog.prompt(named: parameters.name)?.description,
-                messages: messages
+                messages: messages,
+                description: LampMCPPromptCatalog.prompt(named: parameters.name)?.description
             )
         }
-        await server.withMethodHandler(CallTool.self) { parameters in
-            do {
-                return try await handler.call(
-                    name: parameters.name,
-                    arguments: parameters.arguments
-                )
-            } catch {
-                return .init(
-                    content: [.text(
-                        text: error.localizedDescription,
-                        annotations: nil,
-                        _meta: nil
-                    )],
-                    isError: true
-                )
+        await server.setHandler(for: CallTool.self) { parameters, _ in
+            try await toolResult {
+                try await handler.call(name: parameters.name, arguments: parameters.arguments)
             }
         }
         return server
     }
 
+    /// A tool's answer, with its own failure reported as MCP has a tool
+    /// report one: a result marked as an error, which the model reads and
+    /// can act on, an unknown tool's included. A cancellation and a protocol
+    /// error are not the tool's to report: they go back as they are, so a
+    /// cancelled request ends cancelled rather than as a tool that failed.
+    static func toolResult(
+        _ call: () async throws -> CallTool.Result
+    ) async throws -> CallTool.Result {
+        do {
+            return try await call()
+        } catch let error as CancellationError {
+            throw error
+        } catch let error as MCPError {
+            throw error
+        } catch {
+            return .init(content: [.text(error.localizedDescription)], isError: true)
+        }
+    }
+
+    /// Serves Lamp over standard input and output until the client closes
+    /// its end. The descriptors are given so a test can own them.
     public static func runStdio(
         library: LampAgentLibrary,
         libraryRootURL: URL? = nil,
@@ -110,7 +114,9 @@ public enum LampMCPServerFactory {
         workspaceURL: URL? = nil,
         skillsURL: URL? = nil,
         readerChatID: UUID? = nil,
-        readerChatProviderID: String? = nil
+        readerChatProviderID: String? = nil,
+        input: FileDescriptor = .standardInput,
+        output: FileDescriptor = .standardOutput
     ) async throws {
         let server = await makeServer(
             library: library,
@@ -130,53 +136,7 @@ public enum LampMCPServerFactory {
             readerChatID: readerChatID,
             readerChatProviderID: readerChatProviderID
         )
-        // Client messages reach the SDK through a pipe, so each can be made
-        // decodable first; see `compatibleClientMessage`.
-        let pipe = Pipe()
-        forwardStandardInput(to: pipe.fileHandleForWriting)
-        let transport = StdioTransport(
-            input: FileDescriptor(rawValue: pipe.fileHandleForReading.fileDescriptor)
-        )
-        try await server.start(transport: transport)
-        await server.waitUntilCompleted()
-    }
-
-    /// Copies standard input to `output` a line — one JSON-RPC message — at a
-    /// time, closing it at end of input so the transport sees the client leave.
-    private static func forwardStandardInput(to output: FileHandle) {
-        Thread.detachNewThread {
-            let input = FileHandle.standardInput
-            var pending = Data()
-            while true {
-                let chunk = input.availableData
-                if chunk.isEmpty { break }
-                pending.append(chunk)
-                while let newline = pending.firstIndex(of: 0x0A) {
-                    let line = Data(pending[pending.startIndex..<newline])
-                    pending.removeSubrange(pending.startIndex...newline)
-                    output.write(compatibleClientMessage(line) + Data([0x0A]))
-                }
-            }
-            if !pending.isEmpty { output.write(compatibleClientMessage(pending)) }
-            try? output.close()
-        }
-    }
-
-    /// The SDK decodes a client's `experimental` capabilities as strings, but
-    /// the MCP specification makes each one an object — which is what Codex
-    /// sends (`"codex/auth-change": {}`), and the whole handshake then fails.
-    /// Lamp offers nothing experimental, so the field is dropped; every other
-    /// message passes through untouched.
-    static func compatibleClientMessage(_ line: Data) -> Data {
-        guard var message = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              message["method"] as? String == "initialize",
-              var parameters = message["params"] as? [String: Any],
-              var capabilities = parameters["capabilities"] as? [String: Any],
-              capabilities["experimental"] != nil
-        else { return line }
-        capabilities["experimental"] = nil
-        parameters["capabilities"] = capabilities
-        message["params"] = parameters
-        return (try? JSONSerialization.data(withJSONObject: message)) ?? line
+        try await server.start(transport: StdioTransport(input: input, output: output))
+        try await server.waitUntilFinished()
     }
 }

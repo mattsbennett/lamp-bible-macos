@@ -1,4 +1,4 @@
-MCP Swift SDK 0.12.1
+MCP Swift SDK 1.0.0
 https://github.com/modelcontextprotocol/swift-sdk.git
 Licence: Apache-2.0 AND MIT
 

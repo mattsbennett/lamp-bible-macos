@@ -12,7 +12,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../lamp-bible-core"),
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.1"),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
         // 1.12+ compiles optional Metal shaders in Xcode and therefore requires
         // Apple's separately installed Metal toolchain. 1.11.2 has the same PTY
         // API used here without imposing that unrelated build prerequisite.

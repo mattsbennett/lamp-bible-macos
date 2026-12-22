@@ -618,32 +618,35 @@ struct DesignToolTests {
         #expect(assets == ["cards.html"], "\(assets)")
     }
 
-    /// A picture given as a setting in a data URL, which the MCP SDK reads
-    /// as data, reaches the page as the text it was, within the same bound
-    /// as other text (Codex, round 3 on item 6).
+    /// A picture given as a setting in a data URL reaches the page as the
+    /// text it was sent as, within the same bound as other text (Codex,
+    /// round 3 on item 6). The settings are decoded from the wire, as the
+    /// SDK decodes a call's arguments.
     @Test func aDataURLSettingIsKeptAsText() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let picture = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4])
         let theme: Value = .object([
             "backgroundColor": .string("#000000"), "foregroundColor": .string("#FFFFFF"), "accentColor": .string("#FF0000"),
         ])
+        func settings(_ url: String) throws -> Value {
+            try JSONDecoder().decode(Value.self, from: Data(#"{"photo":"\#(url)"}"#.utf8))
+        }
+        let url = "data:image/png;base64,\(Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]).base64EncodedString())"
+        #expect(try settings(url) == .object(["photo": .string(url)]))
         let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
-            "page": .string("Assets/cards.html"), "theme": theme,
-            "settings": .object(["photo": .data(mimeType: "image/png", picture)]),
+            "page": .string("Assets/cards.html"), "theme": theme, "settings": try settings(url),
         ]))
-        #expect((drawn["applied"] as? [String: Any])?["photo"] as? String == "data:image/png;base64,\(picture.base64EncodedString())")
-        await #expect(throws: LampDesignTool.ToolError.self) {
+        #expect((drawn["applied"] as? [String: Any])?["photo"] as? String == url)
+        let long = "data:image/png;base64,\(Data(count: 300).base64EncodedString())"
+        await #expect(throws: LampDesignTool.ToolError.badSetting("‘photo’ is over 200 characters.")) {
             try await fixture.handler.call(name: "render_design", arguments: [
-                "page": .string("Assets/cards.html"), "theme": theme,
-                "settings": .object(["photo": .data(mimeType: "image/png", Data(count: 300))]),
+                "page": .string("Assets/cards.html"), "theme": theme, "settings": try settings(long),
             ])
         }
     }
 
     /// A data URL setting is one spelling whichever way it comes: through
-    /// MCP, which the SDK reads as data, and through the command line's
-    /// function, as its text. Both draw with the same fingerprint, and both
+    /// MCP and through the command line's function, each as its text. Both draw with the same fingerprint, and both
     /// refuse one past the limit in its one spelling (Codex, round 4 on
     /// item 6).
     @Test func aDataURLSettingIsOneSettingEitherWay() async throws {
