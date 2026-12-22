@@ -2242,9 +2242,35 @@ final class TipTapWebView: WKWebView {
     }
 }
 
+/// A link followed out of a writing's editor.
+@MainActor
+enum WritingLink {
+    /// Asks this copy of Lamp for its own links, and the system for others.
+    static var open: (URL) -> Void = { url in
+        guard url.scheme?.lowercased() == "lampbible" else {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        NSWorkspace.shared.open(
+            [url], withApplicationAt: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil
+        )
+    }
+
+    static func follow(_ url: URL) {
+        // A writing open in a window is shown there, with no library window
+        // raised over it on the way.
+        if case .writing(let id)? = LampMacLink(url: url), OpenWritingEditors.bringForward(id) { return }
+        // Not a file or a script a writing from elsewhere could name.
+        guard ["lampbible", "http", "https", "mailto", "tel"].contains(url.scheme?.lowercased()) else { return }
+        open(url)
+    }
+}
+
 final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let webView: WKWebView
     let key: TipTapEditorPool.Key
+    /// The bundle's file, the only thing the page loads.
+    fileprivate(set) var pageURL: URL?
     weak var owner: TipTapEditorCoordinator?
     private(set) var isReady = false
     private(set) var hasPainted = false
@@ -2299,6 +2325,28 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
             }
         }
         owner?.userContentController(userContentController, didReceive: message)
+    }
+
+    /// The page only ever loads itself. A link opened from its menu goes
+    /// where links go, and the writing stays.
+    func webView(
+        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        let url = action.request.url
+        // A video in the page loads in a frame of its own.
+        if action.navigationType != .linkActivated,
+           action.targetFrame?.isMainFrame == false || url.map(isOwnPage) ?? true {
+            return decisionHandler(.allow)
+        }
+        decisionHandler(.cancel)
+        if let url, action.navigationType == .linkActivated { WritingLink.follow(url) }
+    }
+
+    private func isOwnPage(_ url: URL) -> Bool {
+        url.isFileURL && url.lastPathComponent == pageURL?.lastPathComponent
+            && url.deletingLastPathComponent().standardizedFileURL
+                == pageURL?.deletingLastPathComponent().standardizedFileURL
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -2529,6 +2577,7 @@ final class TipTapEditorPool {
 
         do {
             let editorURL = try TipTapEditorView.cachedEditorURL(in: key.libraryRootURL)
+            page.pageURL = editorURL
             webView.loadFileURL(editorURL, allowingReadAccessTo: key.libraryRootURL)
         } catch {
             page.markUnfitForReuse()

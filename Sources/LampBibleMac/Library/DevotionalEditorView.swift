@@ -8684,6 +8684,7 @@ private struct WritingEditorStatusBar: View {
                     .controlSize(.mini)
             } else if activeDocument == nil, let keptEdits, !isDirty {
                 Button("Open Your Edits") {
+                    if OpenWritingEditors.bringForward(keptEdits.id) { return }
                     openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: keptEdits.id))
                 }
                 .controlSize(.mini)

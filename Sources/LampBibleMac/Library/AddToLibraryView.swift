@@ -200,6 +200,7 @@ struct AddToLibraryView: View {
             WritingImportResultSheet(
                 receipt: receipt,
                 openWriting: { id in
+                    if OpenWritingEditors.bringForward(id) { return }
                     openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: id))
                 },
                 openDeck: { id in

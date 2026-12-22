@@ -412,6 +412,16 @@ enum OpenWritingEditors {
         if let key = NSApp.keyWindow, shown.contains(key) { return key }
         return NSApp.orderedWindows.first { shown.contains($0) } ?? shown.first
     }
+
+    /// Brings forward the window that has the writing open, as it stands:
+    /// a link to it opens no other. False when no window shows it.
+    @discardableResult
+    static func bringForward(_ writingID: String) -> Bool {
+        guard let window = window(showing: writingID) else { return false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
 }
 
 /// Keep the old editor registered while a recovery reserves its destination.
@@ -543,9 +553,7 @@ struct AgentTurnRouteReceiver: ViewModifier {
                     }
                 case .writing(let id):
                     guard let window = host.window, window === AgentTurnRouteWindows.target() else { return }
-                    if let showing = OpenWritingEditors.window(showing: id) {
-                        if showing.isMiniaturized { showing.deminiaturize(nil) }
-                        showing.makeKeyAndOrderFront(nil)
+                    if OpenWritingEditors.bringForward(id) {
                         // Its assistant shown too, where the reply or the
                         // request waiting is.
                         NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)

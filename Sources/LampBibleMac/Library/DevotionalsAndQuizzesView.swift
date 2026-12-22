@@ -1507,10 +1507,7 @@ struct DevotionalsView: View {
             // window's editor has it: the way to that editor.
             if devotional.isEditable {
                 Button("Show Editor Window", systemImage: "macwindow") {
-                    guard let window = OpenWritingEditors.window(showing: devotional.id) else { return }
-                    // Minimized, it still has the writing.
-                    if window.isMiniaturized { window.deminiaturize(nil) }
-                    window.makeKeyAndOrderFront(nil)
+                    OpenWritingEditors.bringForward(devotional.id)
                 }
                 .labelStyle(.titleAndIcon)
                 .help("Bring forward the window where this writing is open")

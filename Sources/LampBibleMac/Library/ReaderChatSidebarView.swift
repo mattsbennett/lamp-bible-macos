@@ -158,6 +158,10 @@ struct ReaderChatSidebarView: View {
     }
 
     private func open(writingID: String) {
+        if OpenWritingEditors.bringForward(writingID) {
+            NotificationCenter.default.post(name: .lampShowWritingAssistant, object: writingID)
+            return
+        }
         openWindow(
             id: "devotional-editor",
             value: DevotionalEditorRequest(devotionalID: writingID, opensAgentPane: true)

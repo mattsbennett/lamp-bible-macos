@@ -2315,9 +2315,25 @@ extension LibraryRootView {
         return WritingDestination(id: LampExactID(id), module: module)
     }
 
+    /// Whether another window has the writing open to edit. An installed
+    /// writing of the same id is another writing, and is read here.
+    static func isShownElsewhere(_ destination: WritingDestination, in writings: [LampDevotional]) -> Bool {
+        guard let window = OpenWritingEditors.window(showing: destination.id.string), !window.isKeyWindow else {
+            return false
+        }
+        guard let module = destination.module else { return true }
+        return !writings.contains {
+            LampExactID($0.id) == destination.id && LampExactID($0.moduleID) == module && !$0.isEditable
+        }
+    }
+
     // MARK: Palette rows
 
     private func openWriting(_ destination: WritingDestination) {
+        if Self.isShownElsewhere(destination, in: model.devotionals) {
+            OpenWritingEditors.bringForward(destination.id.string)
+            return
+        }
         requestedWriting = destination
         select(.devotionals)
     }
