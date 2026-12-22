@@ -1267,6 +1267,58 @@ struct NotesInspectorTests {
         }
     }
 
+    /// Another verse's page is still being let go of, and this one is typed in meanwhile.
+    @Test(arguments: [true, false])
+    func closingByKeysReadsThePageAgainAfterAnothersIsLetGo(typesOn: Bool) async throws {
+        let tabs = Tabs(), reads = PageReleaseReads.shared, patience = reads.patience
+        // The second read begins when it will, so its wait can't be held.
+        reads.patience = 600
+        defer { reads.patience = patience }
+        try await withPane(tabs: tabs) { shown in
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            let other = shown.pane.openNoteDraft(on: six, in: NoteTarget(mine, in: shown.model))
+            let letGo = reads.begin(other.pageKey)
+            tabs.pressCommandW()
+            for reply in web.answers { reply("As loaded") }
+            web.answers = []
+            await turn()
+            #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
+            reads.end(other.pageKey, letGo)
+            other.isSaving = true
+            other.isSaving = false
+            try await wait(shown.host) { !web.answers.isEmpty || !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
+            for reply in web.answers { reply(typesOn ? "Typed on" : "As loaded") }
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed == (typesOn ? [] : [tabs.ids[0]]))
+            #expect(tabs.kept == (typesOn ? [NoteDraftKey(eight, mine)] : []))
+            #expect(draft.current.content == (typesOn ? "Typed on" : "As loaded"))
+            web.answers = []
+        }
+    }
+
+    /// ⌘T while ⌘W waits: the new tab was never asked, so the window stays.
+    @Test func aWindowStaysWhereATabIsOpenedAsItWaits() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            let (_, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            tabs.closeWindow()
+            _ = pages.holdingGiveUps { _ = tabs.pool.show(tabs.ids[1]) }
+            for reply in web.answers { reply("As loaded") }
+            web.answers = []
+            await turn()
+            await turn()
+            #expect(!shown.pane.isClosing && tabs.windowsClosed == 0 && tabs.kept.isEmpty)
+            tabs.closeWindow()
+            for reply in web.answers { reply("As loaded") }
+            try await wait(shown.host) { tabs.windowsClosed > 0 || !tabs.kept.isEmpty }
+            #expect(tabs.windowsClosed == 1)
+            web.answers = []
+        }
+    }
+
     /// An answer about the text before a reload says nothing of what is there now.
     @Test func aReadOvertakenByAReloadIsNotAnAnswer() async throws {
         try await withPane { shown in

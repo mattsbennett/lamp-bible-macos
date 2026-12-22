@@ -364,11 +364,13 @@ final class StudyPaneState {
 
     // MARK: Closing by ⌘W
 
-    /// What closing has asked and still waits to hear, and the notes saved
-    /// meanwhile, whose pages may have been typed in since they were read.
+    /// What closing has asked and still waits to hear. Waiting for more than
+    /// the pages it read, it `readsAgain`: any may have been typed in since.
     @ObservationIgnored private var closing: (
-        id: UUID, preferred: Int?, saved: Set<NoteDraftKey>, answer: (NoteDraftKey?) -> Void
+        id: UUID, preferred: Int?, readsAgain: Bool, answer: (NoteDraftKey?) -> Void
     )?
+
+    var isClosing: Bool { closing != nil }
 
     /// Finds a note that closing this pane's tab would lose, `verse`'s first,
     /// once every page has handed over its words and every save has ended:
@@ -383,23 +385,24 @@ final class StudyPaneState {
             if self?.closing?.id == id { self?.answerClosing(isLate: true) }
         }
         readNotePages()
-        closing = (id, verse, [], answer)
+        closing = (id, verse, false, answer)
         answerClosing()
     }
 
     private func answerClosing(isLate: Bool = false) {
         guard let closing else { return }
         if !isLate {
-            self.closing?.saved.formUnion(noteDrafts.filter { $0.value.draft.isSaving }.keys)
+            if noteDrafts.values.contains(where: { $0.draft.isSavingOrLettingGo }) { self.closing?.readsAgain = true }
             guard !noteDrafts.values.contains(where: { $0.draft.isSettling }) else { return }
-            if !closing.saved.isEmpty {
-                self.closing?.saved = []
+            if closing.readsAgain {
+                self.closing?.readsAgain = false
                 readNotePages()
                 return answerClosing()
             }
         }
         self.closing = nil
-        let lost = noteDrafts.filter { $0.value.draft.isLostByClosing || closing.saved.contains($0.key) }.keys.sorted()
+        let lost = noteDrafts.filter { $0.value.draft.isLostByClosing || closing.readsAgain && $0.value.draft.isOnAPage }
+            .keys.sorted()
         let onVerse = lost.filter { $0.reference == closing.preferred }
         closing.answer(onVerse.first { $0.module == noteTarget.map { LampExactID($0.id) } } ?? onVerse.first ?? lost.first)
     }
@@ -2129,7 +2132,8 @@ final class PersonalNoteDraft {
         hasUnsavedEdits || isAttaching || hasUnseenError || isSettling
     }
     /// Whether a page still owes its words, or a save is on its way.
-    fileprivate var isSettling: Bool { isSaving || pageReads > 0 || PageReleaseReads.shared.isOwed(pageKey) }
+    fileprivate var isSettling: Bool { isSavingOrLettingGo || pageReads > 0 }
+    fileprivate var isSavingOrLettingGo: Bool { isSaving || PageReleaseReads.shared.isOwed(pageKey) }
     /// As `wouldLoseWork`, but a failure that is in sight has been told.
     fileprivate var isLostByClosing: Bool {
         hasUnsavedEdits || isAttaching || isSettling || (pageIsUnread && isOnAPage) || (hasUnseenError && !isShown)

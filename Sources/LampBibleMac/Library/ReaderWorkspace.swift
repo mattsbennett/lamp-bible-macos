@@ -1188,6 +1188,9 @@ final class ReaderTabPool: ObservableObject {
     private var forwarding: AnyCancellable?
     private var pressure: DispatchSourceMemoryPressure?
 
+    /// How often another tab has come on screen.
+    private(set) var changes = 0
+
     init() {
         let id = UUID()
         let workspace = ReaderWorkspace(recentChapters: recentChapters)
@@ -1237,6 +1240,7 @@ final class ReaderTabPool: ObservableObject {
         workspaces[tab] = workspace
         if studyPanes[tab] == nil { studyPanes[tab] = newStudyPane() }
         if tab != currentID {
+            changes += 1
             studyPanes[currentID]?.isOnScreen = false
             // Its note's page may hold typing it hasn't reported. The tab is
             // kept until the page has answered.
@@ -1339,12 +1343,16 @@ extension ReaderTabPool {
 
     /// Whether the window can close, as far as is known at once: nothing in
     /// any of its tabs would be lost. `closeLater` runs where that is found
-    /// out only later, and `keep` for the first tab that would lose a note.
+    /// out only later, and not once another tab has been shown: a tab asked
+    /// already can be typed in again, and a new one was never asked. `keep`
+    /// runs for the first tab that would lose a note.
     func canCloseWindow(
         closeLater: @escaping () -> Void, keep: @escaping (UUID, StudyPaneState, NoteDraftKey) -> Void
     ) -> Bool {
         var isAsking = true, isClear = false
+        let asked = changes
         func ask(_ tabs: ArraySlice<UUID>) {
+            guard changes == asked else { return }
             guard let tab = tabs.first else {
                 if isAsking { isClear = true } else { closeLater() }
                 return
