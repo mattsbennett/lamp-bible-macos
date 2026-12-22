@@ -22,6 +22,7 @@ struct ReaderReferenceActions: Equatable {
     /// window has no tabs to open one in, and a button that cannot do what it
     /// says is worse than one that isn't there.
     var opensTabs = true
+    var go: (LibraryRoute) -> Void = { _ in }
     /// A link to a place elsewhere in the app, opened in this window: a
     /// book's section, in Books (the owner's call, M4).
     var openPlace: (LampApplicationLink) -> Void = { _ in }
@@ -61,7 +62,7 @@ extension ReaderReferenceActions {
             openInCurrent: { leaveIfOutside($0); current($0) },
             openInNewTab: { leaveIfOutside($0); newTab($0) },
             opensTabs: opensTabs,
-            openPlace: openPlace,
+            go: go, openPlace: openPlace,
             followCommentary: followCommentary,
             beginCommentaryLink: beginCommentaryLink
         )

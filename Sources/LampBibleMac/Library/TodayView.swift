@@ -39,7 +39,7 @@ struct TodayView: View {
     let openAllReadings: (PlanReadingMode) -> Void
     let continueReading: () -> Void
     let openQuiz: (String) -> Void
-    let openWriting: (String) -> Void
+    let openWriting: (LampDevotional) -> Void
 
     private var dayNumber: Int { LampPlanCalendar.dayNumber(for: date) }
     private var year: Int { LampPlanCalendar.year(for: date) }
@@ -362,7 +362,7 @@ struct TodayView: View {
                             footnote: writing.lastModified.map {
                                 "Edited \($0.formatted(.relative(presentation: .named)))"
                             },
-                            action: ("Keep Writing", { openWriting(writing.id) })
+                            action: ("Keep Writing", { openWriting(writing) })
                         )
                     }
                 }

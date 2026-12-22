@@ -222,8 +222,8 @@ struct StudyPinControl: View {
             if let place = item.dictionaryPlace {
                 Button("Open in Dictionaries") { references.openPlace(place.link) }
             }
-            if let link = item.writingLink(in: model.devotionals) {
-                Button("Open in Writing") { references.openPlace(link) }
+            if let route = item.writingRoute(in: model.devotionals) {
+                Button("Open in Writing") { references.go(route) }
             }
             Button("Unpin") { pane.apply(.unpin) }
         }

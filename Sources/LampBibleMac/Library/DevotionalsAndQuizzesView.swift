@@ -536,7 +536,8 @@ struct WritingFilters: Equatable {
 
     mutating func reveal(
         _ destination: WritingDestination, in writings: [LampDevotional],
-        bodyMatches: Set<WritingRowSummaries.Key>?
+        bodyMatches: Set<WritingRowSummaries.Key>?,
+        precedes: (LampDevotional, LampDevotional) -> Bool = { _, _ in false }
     ) {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let copies = writings.filter { LampExactID($0.id) == destination.id }
@@ -550,14 +551,12 @@ struct WritingFilters: Equatable {
         if !includesSeries(of: row) { series = nil }
         if !matchesSearch(row, needle: needle, bodies: bodyMatches) { query = "" }
         if !LampExactID.same(module, row.moduleID) { module = nil }
-        // The list selects by id. Narrow it only if another copy is visible.
-        if copies.count > 1 {
-            let remaining = query.isEmpty ? "" : needle
-            if copies.contains(where: {
-                !LampExactID.same($0.moduleID, row.moduleID) && includes($0, needle: remaining, bodies: bodyMatches)
-            }) {
-                module = row.moduleID
-            }
+        // Selection by id opens the first matching row in the list's sort order.
+        let remaining = query.isEmpty ? "" : needle
+        if copies.count > 1, let first = copies.sorted(by: precedes).first(where: {
+            includes($0, needle: remaining, bodies: bodyMatches)
+        }), !LampExactID.same(first.moduleID, row.moduleID) {
+            module = row.moduleID
         }
     }
 }
@@ -675,8 +674,10 @@ struct DevotionalsView: View {
     /// this section days later would jump back to the same writing.
     private func takeRequestedDevotional() {
         guard opening.frame.stage != .ground, let destination = requestedWriting else { return }
+        // The window can open from a link before the first writings read finishes.
+        guard model.writings.readState == .ready || !model.devotionals.isEmpty else { return }
         let bodies = matchingBodies
-        filters.reveal(destination, in: model.devotionals, bodyMatches: bodies)
+        filters.reveal(destination, in: model.devotionals, bodyMatches: bodies, precedes: devotionalPrecedes)
         choose(destination.id.string)
         requestedWriting = nil
     }
@@ -942,7 +943,11 @@ struct DevotionalsView: View {
         #endif
         .onChange(of: requestedWriting) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
-        .onChange(of: model.devotionals) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: model.writings.readState) { _, _ in takeRequestedDevotional() }
+        .onChange(of: model.devotionals) { _, _ in
+            takeRequestedDevotional()
+            selectFirstIfNeeded()
+        }
         .onChange(of: model.writingModuleIDs) { _, ids in
             if let moduleFilter = filters.module, !ids.contains(LampExactID(moduleFilter)) {
                 self.filters.module = nil

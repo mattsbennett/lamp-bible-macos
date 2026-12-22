@@ -175,6 +175,13 @@ struct StudyContentPinTests {
         #expect(OpenWritingEditors.claim(PaneVisibility(), writingID: id, token: other))
     }
 
+    @Test func installedPinKeepsItsModuleBesideAnEditableTwin() {
+        let installed = LampDevotional(id: Self.writing.id, moduleID: "book", moduleName: "Book",
+                                       title: "Reading", content: "Installed")
+        let route = installed.writingPin.writingRoute(in: [Self.writing, installed])
+        #expect(route == .writing(installed.id, module: LampExactID("book")))
+    }
+
     @Test func writingFollowsSavesAndBecomesUnavailableAfterDeletion() async throws {
         let temporary = TemporaryDefaults("lamp.pin.writing.")
         defer { temporary.remove() }
@@ -186,7 +193,7 @@ struct StudyContentPinTests {
         let pin = writing.writingPin
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
         pane.pinBesideReader(pin)
-        #expect(pin.writingLink(in: model.devotionals) == .writing(id: writing.id))
+        #expect(pin.writingRoute(in: model.devotionals) == .writing(writing.id, module: LampExactID(writing.moduleID)))
         #expect(pin.writing(in: model.devotionals)?.displayMarkdown == Self.writing.content)
         let updated = LampDevotional(id: writing.id, moduleID: writing.moduleID, moduleName: writing.moduleName,
                                      title: writing.title, content: "New text", isEditable: true)
@@ -194,7 +201,7 @@ struct StudyContentPinTests {
         #expect(pin.writing(in: model.devotionals)?.displayMarkdown == "New text")
         try await model.deletePersonalDevotional(id: writing.id)
         #expect(pin.writing(in: model.devotionals) == nil)
-        #expect(pin.writingLink(in: model.devotionals) == nil)
+        #expect(pin.writingRoute(in: model.devotionals) == nil)
         let other = LampDevotional(id: writing.id, moduleID: "other", moduleName: "Other", title: "Other", content: "")
         #expect(pin.writing(in: [other]) == nil)
         #expect(LampPinnedItem.writing(moduleID: "other", id: "é", title: "").writing(in: [

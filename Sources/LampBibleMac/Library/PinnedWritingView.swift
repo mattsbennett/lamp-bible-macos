@@ -11,8 +11,8 @@ extension LampPinnedItem {
         return Self(kind: .writing, moduleID: moduleID, key: id, title: name.isEmpty ? "Untitled" : name)
     }
 
-    func writingLink(in writings: [LampDevotional]) -> LampApplicationLink? {
-        writing(in: writings).map { .writing(id: $0.id) }
+    func writingRoute(in writings: [LampDevotional]) -> LibraryRoute? {
+        writing(in: writings).map { .writing($0.id, module: LampExactID($0.moduleID)) }
     }
 
     func writing(in writings: [LampDevotional]) -> LampDevotional? {

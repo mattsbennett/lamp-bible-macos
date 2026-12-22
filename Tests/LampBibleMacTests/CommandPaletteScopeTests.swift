@@ -84,24 +84,33 @@ struct CommandPaletteScopeTests {
         }
     }
 
-    @Test func searchKeepsTheModuleAndLinksPreferTheEditableCopy() {
+    @Test func searchKeepsTheModuleAndLinksPreferTheEditableCopy() throws {
         let rows = ["installed", "mine"].map {
             LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: "Morning",
                            content: $0, isEditable: $0 == "mine")
         }
         let hit = LampModuleSearchResult(id: "devotional:installed:shared", kind: .devotional,
                                          moduleID: "installed", moduleName: "Book", title: "Morning", snippet: "")
-        guard case .writing(let id, let module) = LibraryRootView.libraryRoute(for: hit, placement: .here) else {
-            Issue.record("Expected a writing route")
-            return
-        }
-        let destination = WritingDestination(id: LampExactID(id), module: module)
-        #expect(module == LampExactID("installed"))
+        let route = LibraryRootView.libraryRoute(for: hit, placement: .here)
+        let destination = try #require(LibraryRootView.writingDestination(for: route))
+        #expect(destination == WritingDestination(id: LampExactID("shared"), module: LampExactID("installed")))
         var filters = WritingFilters()
         filters.reveal(destination, in: rows, bodyMatches: nil)
-        #expect(filters.module == "installed")
+        #expect(filters.module == nil)
         filters.reveal(WritingDestination(id: LampExactID("shared")), in: rows, bodyMatches: nil)
         #expect(filters.module == "mine")
+    }
+
+    @Test func returningToTheFirstListedTwinKeepsOtherModulesVisible() {
+        let rows = ["Zulu", "Alpha"].map {
+            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: $0, content: "")
+        }
+        var filters = WritingFilters()
+        let target = WritingDestination(id: LampExactID("shared"), module: LampExactID("Alpha"))
+        filters.reveal(target, in: rows, bodyMatches: nil, precedes: { $0.title < $1.title })
+        #expect(filters.module == nil)
+        filters.reveal(target, in: rows, bodyMatches: nil, precedes: { $0.title > $1.title })
+        #expect(filters.module == "Alpha")
     }
 
     @Test func movingAWritingLeavesTheOldModulesOtherRowsAlone() {
@@ -139,7 +148,8 @@ struct CommandPaletteScopeTests {
         #expect(filters.module == "b")
     }
 
-    @Test func choosingTheSecondWritingOpensItsModule() async throws {
+    @Test(.serialized, arguments: [false, true])
+    func choosingTheSecondWritingOpensItsModule(beforeRead: Bool) async throws {
         let writings = ["first", "second"].map {
             LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: "Morning", content: $0)
         }
@@ -151,7 +161,7 @@ struct CommandPaletteScopeTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
                                  agentApplicationSupportURL: nil)
-        try await model.writings.read(quiet: false) { writings }
+        if !beforeRead { try await model.writings.read(quiet: false) { writings } }
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -178,10 +188,11 @@ struct CommandPaletteScopeTests {
         #expect(destination.module?.string == "second")
         var requested: WritingDestination? = destination
         var selected: LampDevotional?
+        var mountedList = false
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
-            paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { _, _ in },
+            paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { stage, _ in if stage == .list { mountedList = true } },
                              selected: { selected = $0 }, choiceTime: .now - WritingChoiceSettle.quietPeriod)
         ).environmentObject(model).defaultAppStorage(temporary.defaults)
         func section(_ section: LibrarySection) -> some View {
@@ -195,6 +206,12 @@ struct CommandPaletteScopeTests {
         func commit() async {
             host.layoutSubtreeIfNeeded()
             await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
+        if beforeRead {
+            for _ in 0..<20 where !mountedList { await commit() }
+            try #require(mountedList)
+            #expect(requested == destination)
+            try await model.writings.read(quiet: false) { writings }
         }
         for _ in 0..<20 where selected == nil { await commit() }
         try #require(selected?.content == "second")

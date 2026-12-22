@@ -157,7 +157,7 @@ struct LibraryRootView: View {
                                 readerSidebar = .study
                             },
                             showWriting: { id in
-                                go(to: .writing(id))
+                                go(to: .writing(id, module: LampExactID(LampPersonalModule.writing.id)))
                             })
                     }
             } else {
@@ -577,7 +577,7 @@ struct LibraryRootView: View {
             go(to: .commentary(.link(link)))
         case .writing(let id):
             // A link from one imported writing to another.
-            go(to: .writing(id))
+            go(to: .writing(id, module: nil))
         case .section(let section):
             select(LibrarySection(link: section))
         case .moduleFile(let url):
@@ -1219,13 +1219,14 @@ struct LibraryRootView: View {
             owner: ObjectIdentifier(readerLexicalHoverStore),
             openInCurrent: { openReferenceInCurrentTab($0) },
             openInNewTab: { openReferenceInNewTab($0) },
+            go: go(to:),
             openPlace: { link in
                 switch link {
                 case .book(let moduleID?, let sectionID, let anchor):
                     // A book's section, from a commentary's link: Books, here.
                     go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
                 case .writing(let id):
-                    go(to: .writing(id))
+                    go(to: .writing(id, module: nil))
                 case .dictionaryEntry:
                     go(to: .dictionaryArticle(link))
                 case .commentaryPassage, .commentaryFrontMatter:
@@ -1735,8 +1736,8 @@ struct LibraryRootView: View {
                     requestedQuizModuleID = moduleID
                     select(.quizzes)
                 },
-                openWriting: { id in
-                    go(to: .writing(id))
+                openWriting: { writing in
+                    go(to: .writing(writing.id, module: LampExactID(writing.moduleID)))
                 }
             )
         case .section(.plans):
@@ -1769,7 +1770,7 @@ struct LibraryRootView: View {
             )
         case .section(.presentations):
             PresentationsLibraryView(openWriting: { id in
-                go(to: .writing(id))
+                go(to: .writing(id, module: nil))
             })
         case .section(.quizzes):
             QuizzesView(
@@ -2023,7 +2024,7 @@ enum LibraryRoute: Equatable {
     init?(macLink url: URL) {
         guard let link = LampMacLink(url: url) else { return nil }
         switch link {
-        case .writing(let id): self = .writing(id)
+        case .writing(let id): self = .writing(id, module: nil)
         case .plan(let id): self = .plan(id)
         case .quiz(let id): self = .quiz(id)
         case .deck(let id): self = .deck(id)
@@ -2047,7 +2048,7 @@ enum LibraryRoute: Equatable {
     /// The reader, one passage back in its history or forward.
     case history(forward: Bool)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
-    case writing(String, module: LampExactID? = nil)
+    case writing(String, module: LampExactID?)
     case plan(String)
     case quiz(String)
     case deck(String)
@@ -2172,8 +2173,8 @@ extension LibraryRootView {
                 requestedBookID = moduleID
                 requestedBookSectionID = sectionID
             }
-        case .writing(let id, let module):
-            openWriting(WritingDestination(id: LampExactID(id), module: module))
+        case .writing:
+            if let destination = Self.writingDestination(for: route) { openWriting(destination) }
         case .plan(let id):
             requestedPlanID = id
             select(.plans)
@@ -2285,6 +2286,11 @@ extension LibraryRootView {
             }
             return .passage(start: start, end: result.endReference, translationID: translationID, placement: placement)
         }
+    }
+
+    static func writingDestination(for route: LibraryRoute) -> WritingDestination? {
+        guard case .writing(let id, let module) = route else { return nil }
+        return WritingDestination(id: LampExactID(id), module: module)
     }
 
     // MARK: Palette rows
