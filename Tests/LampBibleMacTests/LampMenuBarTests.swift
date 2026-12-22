@@ -592,6 +592,8 @@ struct LampMenuBarTests {
         #expect(closing(Self.reader()) == several)
         #expect(closing(Self.writing()) == several)
         #expect(closing(Self.reader { $0.tabs = .init(kind: .reader, count: 1) }) == ["Close ⌘W"])
+        // The new key closes the window however many tabs it has.
+        #expect(try Self.row("file.close", in: Self.article).alternates.map(\.description) == ["⇧⌘W"])
         #expect(closing(Self.article) == ["Close ⌘W"])
         // The tab bar is hidden in plan mode.
         #expect(closing(Self.planMode) == ["Close ⌘W"])

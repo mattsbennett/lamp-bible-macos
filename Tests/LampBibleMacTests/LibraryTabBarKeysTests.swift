@@ -14,7 +14,7 @@ struct LibraryTabBarKeysTests {
             kind: .reader,
             items: ids.map { LibraryTabStripItem(id: $0, title: "John 11", isNamed: false) }, selectedID: ids[0],
             select: { chosen = $0 },
-            close: { _ in }, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
+            close: { _ in }, closeInFront: { _ in false }, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
             clearNameTitle: "", newTabHelp: "", newTab: {}
         )
         let window = NSWindow(

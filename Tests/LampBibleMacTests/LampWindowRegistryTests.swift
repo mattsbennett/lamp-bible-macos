@@ -33,6 +33,7 @@ struct LampWindowRegistryTests {
         override var parent: NSWindow? { get { popoverOf } set { popoverOf = newValue } }
         override var attachedSheet: NSWindow? { attached }
         override func makeKeyAndOrderFront(_ sender: Any?) { asked.append("key") }
+        override func performClose(_ sender: Any?) { asked.append("close") }
         override func deminiaturize(_ sender: Any?) {
             asked.append("restore")
             minimised = false
@@ -51,8 +52,17 @@ struct LampWindowRegistryTests {
         var later: [@MainActor () -> Void] = []
         lazy var registry = CommandPaletteWindows.Registry(
             keyWindow: { [unowned self] in key }, windows: { [unowned self] in windows }, notifications: notifications,
-            now: { [unowned self] in now }, nextTurn: { [unowned self] in later.append($0) }
+            now: { [unowned self] in now }, nextTurn: { [unowned self] in later.append($0) },
+            closeKeyWindow: { [unowned self] in
+                closes += 1
+                return canClose
+            },
+            beep: { [unowned self] in beeps += 1 }
         )
+        /// How often the window that has the keys was to close, and whether it could.
+        var closes = 0
+        var canClose = true
+        var beeps = 0
         /// Each command posted, with the window it named.
         var posted: [(command: PendingLibraryCommands.Command?, window: NSWindow?)] = []
         private var watch: AnyCancellable?
@@ -883,6 +893,25 @@ struct LampWindowRegistryTests {
         #expect(desk.registry.steps == nil)
     }
 
+    @Test func aTabBarOnItsWayOutTakesNothingFromTheOneThatCame() {
+        let host = CommandPaletteWindows.Host(kind: .library), going = UUID(), coming = UUID()
+        let documents = LampMenuContext.Tabs(kind: .document, count: 1), reader = LampMenuContext.Tabs(kind: .reader, count: 2)
+        host.publishTabs(documents, by: going)
+        host.publishTabs(reader, by: coming)
+        // Its documents, read in only now.
+        host.publishTabs(.init(kind: .document, count: 3), by: going)
+        #expect(host.tabs == reader && host.hasTabs(of: coming) && !host.hasTabs(of: going))
+        host.publishTabs(nil, by: going)
+        #expect(host.tabs == reader && host.hasTabs(of: coming))
+        // One that came late, and goes: those behind it are there again.
+        host.publishTabs(documents, by: going)
+        #expect(host.tabs == documents && host.hasTabs(of: going))
+        host.publishTabs(nil, by: going)
+        #expect(host.tabs == reader && host.hasTabs(of: coming))
+        host.publishTabs(nil, by: coming)
+        #expect(host.tabs == nil && !host.hasTabs(of: coming))
+    }
+
     /// The keys are then with a sheet, or with Settings, and a step would
     /// move something behind it.
     @Test func nothingStepsBehindASheetOrAWindowThatDoesNotRegister() {
@@ -928,6 +957,12 @@ struct LampWindowRegistryTests {
             selected = ids[0]
         }
         var index: Int? { ids.firstIndex(of: selected) }
+        func close(_ chosen: UUID?) -> Bool {
+            guard ids.count > 1, let index = ids.firstIndex(of: chosen ?? selected) else { return false }
+            let id = ids.remove(at: index)
+            if selected == id { selected = ids[min(index, ids.count - 1)] }
+            return true
+        }
     }
     @Observable fileprivate final class Shown { var place: LampLibraryPlace = .reader; var inPlan = false }
 
@@ -941,7 +976,7 @@ struct LampWindowRegistryTests {
             LibraryTabBar(
                 kind: bar.kind, items: bar.ids.map { LibraryTabStripItem(id: $0, title: "John 11", isNamed: false) },
                 selectedID: bar.selected, select: { bar.selected = $0 },
-                close: { _ in }, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
+                close: { _ in }, closeInFront: bar.close, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
                 clearNameTitle: "", newTabHelp: "", newTab: {}
             )
         }
@@ -1013,6 +1048,158 @@ struct LampWindowRegistryTests {
         #expect(await step([1], in: reader) == [1])
         shown.inPlan = true
         await check(nil, "a plan, which has no bar")
+    }
+
+    /// The rows are chosen as they were left, before they are drawn for what
+    /// has changed.
+    @Test func closeTabIsForTheTabsAsTheyAreWhenItIsChosen() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk(notifications: NotificationCenter.default)
+        let (window, host) = desk.open(.library)
+        let shown = Shown(), reader = Bar(.reader, 1), search = Bar(.search, 2)
+        let view = NSHostingView(rootView: TabbedPlaces(shown: shown, reader: reader, search: search)
+            .frame(width: 600, height: 60).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        let menu = NSHostingMenu(rootView: CloseRows(windows: desk.registry))
+        /// Holds the rows, those for Shift and Option among them, against the model.
+        @MainActor func check(_ titles: [String], areSeveral: Bool) async {
+            for _ in 0..<5 {
+                await turns(view)
+                menu.update()
+            }
+            let live = menu.items.map(LampMeasure.MenuRow.init), model = LampMenuBar.closing(areSeveral: areSeveral)
+            #expect(live.map { "\($0.isAlternate ? "or " : "")\($0.title) \($0.shortcut?.description ?? "")" } == titles)
+            let rows = live.filter { !$0.isAlternate }
+            #expect(rows.map(\.title) == model.map(\.title) && rows.map(\.shortcut) == model.map(\.shortcut))
+            #expect(rows.map(\.isEnabled) == model.map(\.isEnabled))
+        }
+        let one = ["Close ⌘W", "or Close Window ⇧⌘W", "or Close All ⌥⌘W"]
+        let several = ["Close Tab ⌘W", "or Close All ⌥⌘W", "Close Window ⇧⌘W"]
+
+        // Close, with a second tab open since: the tab in front, not the window.
+        await check(one, areSeveral: false)
+        let first = reader.selected
+        reader.ids.append(UUID())
+        reader.selected = reader.ids[1]
+        menu.performActionForItem(at: 0)
+        #expect(reader.ids == [first] && reader.selected == first && desk.closes == 0)
+        await check(one, areSeveral: false)
+        menu.performActionForItem(at: 0)
+        #expect(reader.ids == [first] && desk.closes == 1)
+
+        // Close Tab, with the others gone since.
+        reader.ids.append(UUID())
+        await check(several, areSeveral: true)
+        reader.ids.removeLast()
+        menu.performActionForItem(at: 0)
+        #expect(reader.ids == [first] && desk.closes == 2)
+
+        // A tab just chosen, which the pane has yet to open, is the one in front.
+        let others = [UUID(), UUID()]
+        reader.ids += others
+        await check(several, areSeveral: true)
+        desk.registry.step(.tab(forward: true))
+        #expect(reader.selected == first)
+        menu.performActionForItem(at: 0)
+        #expect(reader.ids == [first, others[1]])
+        await check(several, areSeveral: true)
+        #expect(reader.selected == first)
+
+        // Search's own, with the reader's behind it.
+        shown.place = .search
+        await check(several, areSeveral: true)
+        let kept = search.ids[1]
+        menu.performActionForItem(at: 0)
+        #expect(search.ids == [kept] && reader.ids.count == 2 && desk.closes == 2)
+
+        // A place without a bar, and a plan, whose tabs are out of sight.
+        for hide in [{ shown.place = .books }, { shown.place = .reader; shown.inPlan = true }] {
+            hide()
+            await check(one, areSeveral: false)
+            let closes = desk.closes
+            menu.performActionForItem(at: 0)
+            #expect(reader.ids.count == 2 && desk.closes == closes + 1)
+        }
+        #expect(desk.beeps == 0)
+    }
+
+    /// Each window group brings the system's Close, and the last one's stays.
+    @Test func theLastWindowGroupHasTheRowsThatClose() throws {
+        let app = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/App/LampBibleMacApp.swift"), encoding: .utf8)
+        let last = try #require(app.components(separatedBy: "        WindowGroup(").last)
+        #expect(last.components(separatedBy: "\n        }\n").dropFirst().first?.contains(".commands { CloseCommands() }") == true)
+        #expect(app.components(separatedBy: "CloseCommands()").count == 2)
+    }
+
+    /// A sheet, a popover, Settings: what has the keys closes if it can, and
+    /// no tab of the window behind it does.
+    @Test func whatHasTheKeysClosesBeforeAnythingBehindIt() {
+        let desk = Desk()
+        var asked: [NSWindow?] = []
+        let watch = desk.notifications.publisher(for: .lampCloseTab).sink { note in
+            asked.append(note.object as? NSWindow)
+            (note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab)?.isDone = true
+        }
+        defer { watch.cancel() }
+        let (window, _) = desk.open(.library)
+        let sheet = FakeWindow(), popover = FakeWindow(), settings = FakeWindow()
+        sheet.sheetOf = window
+        popover.popoverOf = window
+        for key in [sheet, popover, settings] {
+            desk.bringForward(key)
+            desk.closes = 0
+            desk.registry.closeTab()
+            #expect(asked.isEmpty && desk.closes == 1)
+        }
+        for key in [window, nil] {
+            desk.key = key
+            asked = []
+            desk.closes = 0
+            desk.registry.closeTab()
+            #expect(asked == [window] && desk.closes == 0)
+        }
+
+        // Close Window closes the window that a popover belongs to.
+        for (key, closes, own) in [(window, 1, 0), (sheet, 1, 0), (settings, 1, 0), (popover, 0, 1)] {
+            desk.key = key
+            desk.closes = 0
+            window.asked = []
+            desk.registry.closeWindow()
+            #expect(desk.closes == closes && window.asked.filter { $0 == "close" }.count == own)
+        }
+
+        #expect(desk.beeps == 0)
+        desk.canClose = false
+        desk.key = sheet
+        desk.registry.closeTab()
+        desk.registry.closeWindow()
+        #expect(desk.beeps == 2)
+    }
+
+    @Test func lampBibleBringsTheLibraryForwardOrOpensIt() {
+        let desk = Desk()
+        var opened = 0
+        // Pressed twice before the window is there, it opens one.
+        for _ in 0..<2 { desk.registry.showLibrary { opened += 1 } }
+        #expect(opened == 1)
+        // A command asked for meanwhile is that window's to carry out.
+        desk.registry.send(.route(.section(.books))) { opened += 1 }
+        let (library, _) = desk.open(.library)
+        desk.turn()
+        #expect(opened == 1 && desk.posted.map(\.command) == [.route(.section(.books))])
+
+        let (writing, _) = desk.open(.writing)
+        desk.bringForward(writing)
+        desk.registry.showLibrary { opened += 1 }
+        #expect(library.asked == ["key"])
+        library.minimised = true
+        desk.registry.showLibrary { opened += 1 }
+        #expect(library.asked == ["key", "restore", "key"])
+        #expect(opened == 1 && desk.posted.count == 1)
     }
 
     @Test func theStepPairIsNamedForWhatItMovesByAndDrawnOnlyWhenThatChanges() async throws {
@@ -2377,7 +2564,8 @@ struct LampWindowRegistryTests {
         #expect(changes == 2)
     }
 
-    /// By Window's pair and by the bar's own ⌃⇥ and ⌃⇧⇥, the prose among them.
+    /// By Window's pair and by the bar's own ⌃⇥ and ⌃⇧⇥, the prose among them,
+    /// and closed one by one.
     @Test(.timeLimit(.minutes(5))) func aWritingsDocumentsAreSteppedInItsWindow() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -2471,6 +2659,20 @@ struct LampWindowRegistryTests {
                 #expect(find(NSTextView.self, in: view) { $0.string.hasPrefix("Unsaved ") } != nil)
             }
         }
+        // Close Tab, each time the document in front, until there is one.
+        func close() -> Bool {
+            let asked = CommandPaletteWindows.Host.CloseTab()
+            NotificationCenter.default.post(name: .lampCloseTab, object: window, userInfo: ["asked": asked])
+            return asked.isDone
+        }
+        for left in [2, 1] {
+            let front = editor.tabs().front
+            #expect(close())
+            try await until { editor.tabs().shown.count == left }
+            #expect(!editor.tabs().shown.contains(front) && editor.tabs().shown.contains(editor.tabs().front))
+        }
+        #expect(!close())
+        #expect(editor.tabs().shown.count == 1)
         window.contentView = nil
         window.close()
         while OpenWritingEditors.isOpen(id) || !WritingChatTurns.askStored(id).leaving.isEmpty {
@@ -2566,12 +2768,11 @@ struct LampWindowRegistryTests {
                 .modifier(offer(\.newTabAction, "tab", isOffered: typing.hasTabs))
                 .modifier(offer(\.newWritingAction, "writing"))
                 .modifier(offer(\.writingSave, "save"))
-                .modifier(offer(\.writingCloseTab, "close", isOffered: typing.hasTabs))
         }
     }
 
     private static let focusedRows = [
-        "New Tab", "New Writing", "Save", "Close Tab", "Find",
+        "New Tab", "New Writing", "Save", "Find",
         "Link Study Tool Scrolling",
     ]
 
@@ -2590,7 +2791,6 @@ struct LampWindowRegistryTests {
             NewTabRow()
             NewWritingRow()
             SaveRow()
-            CloseTabRow()
             FindMenu()
             LinkStudyScrollingRow()
         })
@@ -2621,7 +2821,7 @@ struct LampWindowRegistryTests {
         typing.hasTabs = false
         await settle()
         let after = drawn().merging(before) { $0 - $1 }.filter { $0.value != 0 }
-        #expect(Set(after.keys) == ["New Tab", "Close Tab"])
+        #expect(Set(after.keys) == ["New Tab"])
     }
 
     /// The library's writing would start behind its sheet, whatever the menu

@@ -422,6 +422,13 @@ struct UnifiedSearchView: View {
         )
     }
 
+    private func closeTab(_ id: UUID) {
+        tabs.close(id)
+        // What that tab was showing goes with it, so the dictionary holds the
+        // open tabs and not every tab this window ever had.
+        tabViewState[id] = nil
+    }
+
     private func clearDevotionalFilters() {
         devotionalDate = ""
         devotionalTag = ""
@@ -439,12 +446,11 @@ struct UnifiedSearchView: View {
             },
             selectedID: tabs.selectedID,
             select: { tabs.select($0) },
-            close: { id in
-                tabs.close(id)
-                // What that tab was showing goes with it, so the
-                // dictionary holds the open tabs and not every tab this
-                // window ever had.
-                tabViewState[id] = nil
+            close: closeTab,
+            closeInFront: { chosen in
+                guard tabs.tabs.count > 1 else { return false }
+                closeTab(chosen ?? tabs.selectedID)
+                return true
             },
             duplicate: { settleTyping(); tabs.duplicate($0) },
             rename: { tabs.rename($0, to: $1) },

@@ -383,6 +383,20 @@ public enum LampMenuBar {
 
     public static let importStudyData = item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]), built: true)
 
+    /// What closes the tab in front, where there are several, and the window.
+    /// With one tab, Close Window takes Close's place while Shift is held.
+    public static func closing(areSeveral: Bool) -> [LampMenuItem] {
+        areSeveral
+            ? [
+                item("file.closeTab", "Close Tab", close, built: true),
+                item("file.closeWindow", "Close Window", closeWindow, built: true),
+            ]
+            : [item("file.close", "Close", close, alternates: [closeWindow], built: true)]
+    }
+
+    /// The library window, brought forward or opened.
+    public static let library = item("window.library", "Lamp Bible", .init("0"), built: true)
+
     // MARK: - Chords
 
     public static let editorShortcuts: [LampMenuShortcut: String] = [
@@ -527,6 +541,45 @@ public enum LampMenuBar {
     }
 }
 
+// MARK: - Help's search
+
+public extension LampMenuBar {
+    /// A row found by another name than its title.
+    struct FoundRow: Equatable, Sendable {
+        /// The titles of the menus it is in, from the bar down.
+        public let menus: [String]
+        public let title: String
+        /// All it may be titled on screen, where what is in front has changed.
+        public let names: [String]
+    }
+
+    /// The rows a former name of which `matches`, in the bar's order, for a
+    /// search of Help. The system lists those whose titles match, so one of
+    /// them is here only for the whole of an old name, to say what it is now.
+    /// A list runs nothing itself: its rows that are on answer for it.
+    static func found(
+        _ words: String, in context: LampMenuContext, isOnScreen: (LampMenuItem) -> Bool = \.isBuilt,
+        matches: (String) -> Bool
+    ) -> [FoundRow] {
+        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return [] }
+        func answers(_ row: LampMenuItem) -> Bool {
+            row.formerNames.contains { $0.caseInsensitiveCompare(words) == .orderedSame }
+                || (!matches(row.title) && row.formerNames.contains(where: matches))
+        }
+        func search(_ rows: [LampMenuItem], under menus: [String], all: Bool = false) -> [FoundRow] {
+            rows.filter { isOnScreen($0) && $0.kind != .separator && $0.kind != .heading }.flatMap { row in
+                guard row.items.isEmpty else {
+                    return search(row.items, under: menus + [row.title], all: all || answers(row))
+                }
+                let isFound = all ? row.isEnabled : answers(row)
+                return isFound ? [FoundRow(menus: menus, title: row.title, names: [row.title] + row.formerNames)] : []
+            }
+        }
+        return self.menus(context).flatMap { search($0.items, under: [$0.title]) }
+    }
+}
+
 // MARK: - The menus
 
 private extension LampMenuBar {
@@ -548,12 +601,6 @@ private extension LampMenuBar {
     static func file(_ context: LampMenuContext) -> [[LampMenuItem]] {
         let reader = context.isReaderInFront
         let search = context.window == .library && context.place == .search
-        let closing: [LampMenuItem] = context.hasSeveralTabs
-            ? [
-                item("file.closeTab", "Close Tab", close, built: context.tabs?.kind == .document),
-                item("file.closeWindow", "Close Window", closeWindow),
-            ]
-            : [system("file.close", "Close", close)]
         let recent = context.openRecent.map { item("file.openRecent.\($0.id)", $0.title) }
         let canSave = context.writing?.isEditing == true || context.isEditingNote
             || context.window == .skill || context.window == .slideStudio
@@ -585,7 +632,7 @@ private extension LampMenuBar {
                 item("file.save", "Save", .init("s"), enabled: canSave, built: true),
                 item("file.recoveryCopies", "Recovery Copies…", built: true),
             ],
-            closing,
+            closing(areSeveral: context.hasSeveralTabs),
         ]
     }
 
@@ -888,7 +935,7 @@ private extension LampMenuBar {
             ],
             [
             ] + tabPair(areSeveral: context.hasSeveralTabs) + [
-                item("window.library", "Lamp Bible", .init("0")),
+                library,
             ],
             [
                 system("window.bringAllToFront", "Bring All to Front"),

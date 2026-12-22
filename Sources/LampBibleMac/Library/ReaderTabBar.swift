@@ -79,6 +79,7 @@ struct ReaderTabBar: View {
     let selectedID: UUID
     let select: (UUID) -> Void
     let close: (UUID) -> Void
+    let closeInFront: (_ chosen: UUID?) -> Bool
     let duplicate: (UUID) -> Void
     let rename: (UUID, String?) -> Void
     let move: (UUID, Int) -> Void
@@ -94,6 +95,7 @@ struct ReaderTabBar: View {
             selectedID: selectedID,
             select: select,
             close: close,
+            closeInFront: closeInFront,
             duplicate: duplicate,
             rename: rename,
             move: move,

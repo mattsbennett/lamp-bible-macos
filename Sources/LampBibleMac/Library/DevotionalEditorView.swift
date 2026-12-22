@@ -2696,10 +2696,6 @@ struct DevotionalEditorView: View, Equatable {
         // The `Divider()` under it draws the line, as the one under the
         // assistant's header does, so the two lines meet across the window.
         .background { LibraryTabBarTrack(drawsBottomLine: false) }
-        .modifier(StepsTabs(tabs: .init(kind: .document, count: shownTabs.count)) { forward in
-            Self.stepDocument(from: selectedWorkspaceDocumentID, in: shownTabs, forward: forward,
-                              event: NSApp.currentEvent, select: selectWorkspaceDocument)
-        })
     }
 
     /// One step per press. Use the same handoff as a click so the outgoing
@@ -3288,9 +3284,16 @@ struct DevotionalEditorView: View, Equatable {
         .onChange(of: WritingWorkspaceTabs.closedPaths(closedTabs, in: workspaceDocuments)) { _, closed in
             WritingClosedTabs().setClosed(closed, inWriting: identifier)
         }
-        // ⌘W: see `WritingCloseTabKey`.
-        .modifier(OffersMenuAction(key: \.writingCloseTab, ofScene: true, isOffered: shownTabs.count > 1) {
+        // On the editor rather than its tab bar, which comes with the first
+        // document. The last tab closes the window, so that the editor never
+        // shows nothing.
+        .modifier(StepsTabs(tabs: .init(kind: .document, count: shownTabs.count)) { forward in
+            Self.stepDocument(from: selectedWorkspaceDocumentID, in: shownTabs, forward: forward,
+                              event: NSApp.currentEvent, select: selectWorkspaceDocument)
+        } close: {
+            guard shownTabs.count > 1 else { return false }
             closeTab(selectedWorkspaceDocumentID)
+            return true
         })
         .confirmationDialog(
             "Move “\(trashRequest.map(tabTitle) ?? "")” to the Trash?",

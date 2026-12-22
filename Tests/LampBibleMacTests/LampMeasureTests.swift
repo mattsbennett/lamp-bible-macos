@@ -1075,6 +1075,7 @@ struct LampMeasureTests {
 
     private static let systemsAlternates: [Alternate] = [
         ("Lamp Bible", "Quit and Keep Windows", "q", [.option, .command]), ("File", "Close All", "w", [.option, .command]),
+        ("File", "Close Window", "w", [.shift, .command]),
         ("Window", "Minimize All", "m", [.option, .command]), ("Window", "Zoom All", "", .option),
         ("Window", "Arrange in Front", "", .option),
     ]
@@ -1232,17 +1233,24 @@ struct LampMeasureTests {
         ])
     }
 
-    /// A row that a focused value draws is let go only while it isn't there.
-    @Test func theMenuAuditLetsAFocusedRowGoUndrawn() throws {
-        let bar = menuBar(libraryContext()), owed = LampMeasure.MenusOwed(undrawn: ["file.newWriting": "a focused value"])
-        #expect(audit(bar, owed: owed).differences == ["file.newWriting: drawn without a focused value"])
-
-        let file = try submenu("File", of: bar)
-        file.removeItem(try #require(file.items.first { $0.title == "New Writing" }))
-        #expect(audit(bar).differences.contains("File › New Writing: not in the bar"))
-        let result = audit(bar, owed: owed)
-        #expect(!result.differences.contains { $0.contains("New Writing") })
-        #expect(result.unfocused.contains("File › New Writing, not drawn"))
+    /// With one tab, holding Shift shows Close Window for Close.
+    @Test func theMenuAuditWantsCloseWindowBehindClose() {
+        let systems = Self.systemsAlternates.filter { $0.title != "Close Window" }
+        #expect(audit(menuBar(libraryContext(), alternates: systems)).differences == [
+            "File › Close Window ⇧⌘W: shown nowhere while another key is held",
+        ])
+        var several = libraryContext()
+        several.tabs = .init(kind: .reader, count: 2)
+        func differences(_ alternates: [Alternate]) -> [String] {
+            LampMeasure.compareMenus(
+                LampMeasure.MenuRow.rows(of: menuBar(several, alternates: alternates)), with: LampMenuBar.menus(several)
+            ).differences
+        }
+        #expect(differences(systems) == [])
+        #expect(differences(Self.systemsAlternates) == [
+            "File › Close Window: ⇧⌘W, which File › Close Window has",
+            "File › Close Window: shown while another key is held, with ⇧⌘W",
+        ])
     }
 
     @Test func theMenuAuditHoldsTheOrderAndWhatStandsBetweenRows() throws {
@@ -1425,8 +1433,8 @@ struct LampMeasureTests {
         addAlternate("Close All", "x", [.option, .command], to: file)
         addAlternate("New Presenter Window", "", .option, to: file)
         #expect(audit(bar).differences == [
-            "File › Close All: shown while Option is held, with ⌥⌘X",
-            "File › New Presenter Window: shown while Option is held, with no key",
+            "File › Close All: shown while another key is held, with ⌥⌘X",
+            "File › New Presenter Window: shown while another key is held, with no key",
         ])
     }
 
@@ -1440,8 +1448,8 @@ struct LampMeasureTests {
         #expect(audit(menuBar(libraryContext(), alternates: alternates)).differences == [
             "Lamp Bible › Quit and Keep Windows: ⌥⌘Q, which Lamp Bible › Quit and Close All Windows has",
             "Lamp Bible › Quit and Close All Windows ⌥⌘Q or Lamp Bible › Quit and Keep Windows ⌥⌘Q: "
-                + "shown 2 times while Option is held",
-            "Window › Zoom All: shown nowhere while Option is held",
+                + "shown 2 times while another key is held",
+            "Window › Zoom All: shown nowhere while another key is held",
         ])
     }
 

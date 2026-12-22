@@ -362,6 +362,13 @@ enum LampMeasure {
     /// before it touches anything.
     static func prepare() {
         guard let launch else { return }
+        // A copy that crashes exits, with no report of it on the Mac's display:
+        // the script says that it ended without finishing.
+        NSSetUncaughtExceptionHandler { exception in
+            NSLog("LampMeasure: %@", exception.description)
+            _exit(1)
+        }
+        for crash in [SIGTRAP, SIGABRT, SIGSEGV, SIGILL, SIGBUS] { signal(crash) { _ in _exit(1) } }
         do {
             recorder = try Recorder(launch)
         } catch {
@@ -1344,8 +1351,6 @@ extension LampMeasure {
         var separators: [String: String] = [:]
         /// Rows with two separators after them, by place.
         var doubled: [String: String] = [:]
-        /// Rows a focused value draws, by id: with no key window they aren't there.
-        var undrawn: [String: String] = [:]
     }
 
     static let menusOwed = MenusOwed(
@@ -1355,8 +1360,7 @@ extension LampMeasure {
         enabling: ["file.save": "item 20"],
         moves: ["file.recoveryCopies": "item 20"],
         separators: ["view.fullScreen": "item 11"],
-        // SwiftUI draws the two above Close in any app.
-        doubled: ["File › Save": "item 21"]
+        doubled: ["File › Save": "SwiftUI’s own, above Close in any app"]
     )
 
     /// The rows AppKit shows in another's place while Option is held, by
@@ -1366,6 +1370,9 @@ extension LampMeasure {
         ["Lamp Bible › Quit and Keep Windows ⌥⌘Q", "Lamp Bible › Quit and Close All Windows ⌥⌘Q"],
         ["File › Close All ⌥⌘W"], ["Window › Minimize All ⌥⌘M"], ["Window › Zoom All"], ["Window › Arrange in Front"],
     ]
+    /// The rows of Lamp's shown in another's place while Shift is held, by
+    /// the id of the row whose place it is.
+    static let shiftAlternates = ["file.close": "File › Close Window ⇧⌘W"]
     /// The hidden copies AppKit gives its own rows for another key, likewise.
     static let systemHiddenCopies: Set<String> = [
         "Edit › Start Dictation… Globe-d", "Edit › Emoji & Symbols ⌃⌘Space", "Edit › Emoji & Symbols Globe-e",
@@ -1412,8 +1419,8 @@ extension LampMeasure {
         var moves = owed.moves
         var separators = owed.separators
         var doubled = owed.doubled
-        var undrawn = owed.undrawn
         var alternates: [String] = []
+        let shifted = menus.flatMap(\.items).filter(\.isBuilt).compactMap { shiftAlternates[$0.id] }.map { Set([$0]) }
         func compare(_ all: [MenuRow], with items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
             let rows = all.filter { !$0.isHidden && !$0.isAlternate && !$0.isWindow }
             var matched: [Int: LampMenuItem] = [:]
@@ -1421,11 +1428,7 @@ extension LampMeasure {
                 let place = path + item.title
                 let found = rows.indices.filter { matched[$0] == nil && rows[$0].isCommand && rows[$0].title == item.title }
                 guard let index = found.first(where: { rows[$0].shortcut == item.shortcut }) ?? found.first else {
-                    if undrawn.removeValue(forKey: item.id) != nil {
-                        audit.unfocused.append("\(place), not drawn")
-                    } else {
-                        audit.differences.append("\(place): not in the bar")
-                    }
+                    audit.differences.append("\(place): not in the bar")
                     continue
                 }
                 matched[index] = item
@@ -1484,10 +1487,10 @@ extension LampMeasure {
                     if row.takesKey, let key, !systemHiddenCopies.contains(known) {
                         audit.differences.append("\(path)\(row.title): hidden, and takes \(key)")
                     }
-                } else if systemAlternates.contains(where: { $0.contains(known) }) {
+                } else if (systemAlternates + shifted).contains(where: { $0.contains(known) }) {
                     alternates.append(known)
                 } else {
-                    audit.differences.append("\(path)\(row.title): shown while Option is held, with \(key ?? "no key")")
+                    audit.differences.append("\(path)\(row.title): shown while another key is held, with \(key ?? "no key")")
                 }
             }
 
@@ -1564,12 +1567,12 @@ extension LampMeasure {
             }
             compare(row?.items ?? [], with: menu.items, under: menu.title + " › ")
         }
-        for spellings in systemAlternates
+        for spellings in systemAlternates + shifted
         where live.contains(where: { menu in spellings.contains { $0.hasPrefix(menu.title + " › ") } }) {
             let count = alternates.filter(spellings.contains).count
             if count != 1 {
                 audit.differences.append("\(spellings.sorted().joined(separator: " or ")): "
-                    + "shown \(count == 0 ? "nowhere" : "\(count) times") while Option is held")
+                    + "shown \(count == 0 ? "nowhere" : "\(count) times") while another key is held")
             }
         }
         audit.differences += rest.map { "\($0.title): \(titles.contains($0.title) ? "in the bar twice" : "not in the model")" }
@@ -1580,7 +1583,6 @@ extension LampMeasure {
         audit.differences += unused.sorted { $0.key < $1.key }.map { "\($0.key): not in the bar, and still owed to \($0.value)" }
         audit.differences += doubled.sorted { $0.key < $1.key }
             .map { "\($0.key): two separators after it (\($0.value)), and there aren't" }
-        audit.differences += undrawn.sorted { $0.key < $1.key }.map { "\($0.key): drawn without \($0.value)" }
         return audit
     }
 
@@ -1669,7 +1671,8 @@ extension LampMeasure {
         }
         var differing = 0
         func audit(_ name: String, _ context: LampMenuContext) async throws {
-            // For a second after a menu fills itself in, AppKit gives it as it was.
+            // Read for more than its keys, a menu can be as it was for up to a
+            // second after it filled itself in. A key looked for brings it up to date.
             try await pause(.milliseconds(1_100))
             var context = context
             if let reader = model.activeReader {
@@ -1682,12 +1685,7 @@ extension LampMeasure {
             openMenus()
             let live = MenuRow.rows(of: bar)
             let menus = LampMenuBar.menus(context)
-            var owed = menusOwed
-            if context.tabs?.areSeveral == true {
-                owed.extras["File › Close"] = .init("item 21", .init("w"), isEnabled: false)
-                if context.tabs?.kind == .document { owed.undrawn["file.closeTab"] = "a focused value" }
-            }
-            let result = compareMenus(live, with: menus, owed: owed, unfocused: focusedMenuRows)
+            let result = compareMenus(live, with: menus, owed: menusOwed, unfocused: focusedMenuRows)
             recorder.note([
                 "menus": name, "bar": live.map(\.fields), "differences": result.differences, "extras": result.extras,
                 "layout owed": result.layout,
@@ -1772,6 +1770,7 @@ extension LampMeasure {
         if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }
         try await openFromFileMenu(settled: settled)
         try await goFromMenu()
+        try await closeByKeys(model: model, openWindow: openWindow)
     }
 
     private static let john11 = 43_011_001
@@ -1827,22 +1826,160 @@ extension LampMeasure {
         // more than one drawing, off while a passage or a book is read in.
         // A new tab has a history of its own.
         // Books has no tabs, and the reader then has one more.
-        let steps = "Go’s steps", tabs = "Window’s tabs", history = ["Go’s Back and Forward", "Reading History"]
-        guard place.filter({ $0.key != steps }) == ["Go’s places": 1, "Duplicate Tab": 1, tabs: 1],
-              place[steps] != nil, tab[tabs] == 1,
-              tab.allSatisfy({ [steps, tabs].contains($0.key) || history.contains($0.key) }), stored.isEmpty else {
+        let steps = "Go’s steps", tabs = "Window’s tabs", close = "Close", history = ["Go’s Back and Forward", "Reading History"]
+        guard place.filter({ $0.key != steps }) == ["Go’s places": 1, "Duplicate Tab": 1, tabs: 1, close: 1],
+              place[steps] != nil, tab[tabs] == 1, tab[close] == 1,
+              tab.allSatisfy({ [steps, tabs, close].contains($0.key) || history.contains($0.key) }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
 
     /// Brings the bar's menus up to date as opening each does: SwiftUI leaves
-    /// a menu's rows as they were until then, or until a key is looked for.
+    /// a menu's rows as they were until then, or until a key is looked for on
+    /// a later turn than the change.
     private static func openMenus() {
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
             MenuRow.open(menu)
             guard menu.title == "Go" else { continue }
             for list in menu.items.compactMap(\.submenu) { MenuRow.open(list) }
         }
+    }
+
+    /// A key typed with Command. With Shift it types one character and is
+    /// known by another, which only an event of the system's own has right.
+    private static func commandKey(_ keyCode: UInt16, _ others: CGEventFlags = []) -> NSEvent? {
+        let typed = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
+        typed?.flags = others.union(.maskCommand)
+        return typed.flatMap(NSEvent.init(cgEvent:))
+    }
+
+    /// Has `window` say that it has the keys for as long as `work` runs: no
+    /// window of the copy's ever does, and what closes acts on the one that has.
+    private static func withKeys<T>(in window: NSWindow?, _ work: () throws -> T) rethrows -> T {
+        let app = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.keyWindow))!
+        let own = class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isKeyWindow))!
+        let key: @convention(block) (NSApplication) -> NSWindow? = { [weak window] _ in window }
+        let isKey: @convention(block) (NSWindow) -> Bool = { [weak window] in $0 === window }
+        let before = (method_setImplementation(app, imp_implementationWithBlock(key)),
+                      method_setImplementation(own, imp_implementationWithBlock(isKey)))
+        defer {
+            method_setImplementation(app, before.0)
+            method_setImplementation(own, before.1)
+        }
+        return try work()
+    }
+
+    /// Presses ⌘W, ⇧⌘W or ⌘0 in the window in front, with the menus as they
+    /// were left, and waits for `isDone`.
+    private static func pressClosing(_ chord: String, _ outcome: String, _ isDone: () -> Bool) async throws {
+        guard let bar = NSApp.mainMenu, let event = commandKey(chord == "⌘0" ? 29 : 13, chord == "⇧⌘W" ? .maskShift : []) else {
+            throw MeasureError("the app has no menu bar, or no key to press")
+        }
+        // ⌘0 is for whichever window ends up in front, which one said to have the keys would hide.
+        let taken = chord == "⌘0" ? bar.performKeyEquivalent(with: event)
+            : withKeys(in: CommandPaletteWindows.registry.front?.window) { bar.performKeyEquivalent(with: event) }
+        guard taken else { throw MeasureError("\(chord): the bar didn't take it") }
+        try await waitFor("\(chord): \(outcome)", isDone)
+        try await pause(.milliseconds(500))
+        guard isDone() else { throw MeasureError("\(chord): \(outcome), and then not") }
+        recorder?.note(["chosen from File": ["\(chord): \(outcome)"]])
+    }
+
+    /// Closes the reader's tabs and then its window by ⌘W, once with the
+    /// second tab only just open. Then ⌘0 with no library window, and with
+    /// one behind a writing's, and ⇧⌘W in a window with two tabs.
+    private static func closeByKeys(model: LibraryModel, openWindow: OpenWindowAction) async throws {
+        var front: CommandPaletteWindows.Host? { CommandPaletteWindows.registry.front }
+        var libraries: [NSWindow] {
+            NSApp.orderedWindows.filter { $0.isVisible && $0.identifier?.rawValue.hasPrefix("reader") == true }
+        }
+        func openTab() throws {
+            guard let translation = model.activeReader?.selectedTranslationID ?? model.translations.first?.id else {
+                throw MeasureError("the clone has no translation to read")
+            }
+            let location = ReaderLocation.typed(reference: john11, through: john11, in: translation)
+            CommandPaletteWindows.send(.route(.location(location, placement: .newTab))) {}
+        }
+        func hasTabs(_ count: Int) -> Bool { front?.place == .reader && front?.tabs?.count == count }
+
+        for window in libraries.dropFirst() { window.close() }
+        CommandPaletteWindows.send(.route(.section(.reader))) {}
+        try await waitFor("the Reader in front, with its tabs") { front?.place == .reader && front?.tabs != nil }
+        while let count = front?.tabs?.count, count > 1 {
+            try await pressClosing("⌘W", "a tab fewer, of \(count)") { hasTabs(count - 1) && libraries.count == 1 }
+        }
+        try openTab()
+        try await waitFor("a second tab") { hasTabs(2) }
+        try await pressClosing("⌘W", "the tab just opened gone, and its window still there") { hasTabs(1) && libraries.count == 1 }
+        // On the turn it opens.
+        try openTab()
+        for _ in 0..<2_000 where !hasTabs(2) {
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
+        try await pressClosing("⌘W", "a tab gone on the turn it opened, and its window still there") {
+            hasTabs(1) && libraries.count == 1
+        }
+        try await pressClosing("⌘W", "with one tab, the window closed") { libraries.isEmpty }
+        try await pressClosing("⌘0", "a library window opened") { libraries.count == 1 && front?.kind == .library }
+        openWindow(id: "devotional-editor", value: DevotionalEditorRequest())
+        try await waitFor("a writing's window in front") { front?.kind == .writing }
+        let writing = front?.window
+        try await pressClosing("⌘0", "the library's in front of a writing's") {
+            libraries.count == 1 && NSApp.orderedWindows.first === libraries.first && front?.kind == .library
+        }
+        writing?.close()
+        CommandPaletteWindows.send(.route(.section(.reader))) {}
+        try openTab()
+        try await waitFor("several tabs") { (front?.tabs?.count ?? 0) > 1 }
+        try await pressClosing("⇧⌘W", "the window closed, with its tabs") { libraries.isEmpty }
+        try await pressClosing("⌘0", "a library window opened") { libraries.count == 1 && front?.kind == .library }
+        try await waitFor("the Reader in front") { front?.place == .reader && front?.tabs != nil }
+        while let count = front?.tabs?.count, count > 1 {
+            try await pressClosing("⌘W", "a tab fewer, of \(count)") { hasTabs(count - 1) && libraries.count == 1 }
+        }
+        try await pressClosing("⇧⌘W", "with one tab, the window closed") { libraries.isEmpty }
+    }
+
+    /// Presses a key a turn after the row it is for came on, with the menus
+    /// as they were left: Forward after Back, and the next tab on reaching the
+    /// Reader from a place with none.
+    private static func pressInARow(model: LibraryModel) async throws {
+        guard let reader = model.activeReader, let bar = NSApp.mainMenu else { throw MeasureError("no reader in front, or no menu bar") }
+        // An event of its own each time: AppKit remembers one the bar didn't take.
+        func press(_ keyCode: UInt16, _ others: CGEventFlags = []) -> Bool {
+            commandKey(keyCode, others).map(bar.performKeyEquivalent(with:)) ?? false
+        }
+        func turn(until isReady: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            repeat {
+                guard ContinuousClock.now < deadline else { throw MeasureError("nothing for a second key to do in 15 seconds") }
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+            } while !isReady()
+        }
+        let john12 = john11 + 1_000
+        try await read(john11, in: model)
+        try await read(john12, in: model)
+        guard !reader.canGoForwardInHistory, !press(30) else { throw MeasureError("Go › Forward: on, with nothing to go forward to") }
+        guard press(33) else { throw MeasureError("Go › Back: the bar didn't take its key") }
+        try await turn(until: { reader.canGoForwardInHistory })
+        guard press(30) else { throw MeasureError("Go › Forward: its key not taken straight after Back's") }
+        try await waitFor("John 12 again") { isReading(john12, in: model) && !reader.canGoForwardInHistory }
+        recorder?.note(["chosen from Go": ["Forward, by its key straight after Back's: John 12 again"]])
+
+        CommandPaletteWindows.send(.route(.section(.books))) {}
+        try await waitFor("Books, with no tabs") {
+            CommandPaletteWindows.registry.front?.place == .books && CommandPaletteWindows.registry.tabs == nil
+        }
+        try await pause(.milliseconds(500))
+        openMenus()
+        CommandPaletteWindows.send(.route(.section(.reader))) {}
+        try await turn(until: { CommandPaletteWindows.registry.tabs != nil })
+        guard press(30, .maskShift) else { throw MeasureError("Window › Show Next Tab: its key not taken on reaching the Reader") }
+        try await waitFor("the reader's other tab") { model.activeReader !== reader }
+        recorder?.note(["chosen from Window": ["Show Next Tab, by its key on reaching the Reader: the other tab"]])
+        try await pause(.milliseconds(500))
+        try await pressStep("Show Previous Tab", "the first again") { model.activeReader === reader }
+        try await read(john11, in: model)
     }
 
     /// Presses the key of a row that steps: one of Go's pairs, Back or
@@ -1858,11 +1995,7 @@ extension LampMeasure {
             : [.command, .option, .function, .numericPad]
         if title.hasSuffix("Bible Book") { modifiers.insert(.shift) }
         let keyCode: UInt16 = isBracket ? (forward ? 30 : 33) : (forward ? 124 : 123)
-        // With Shift a key types one character and is known by another, which
-        // only an event of the system's own has right.
-        let typed = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
-        typed?.flags = [.maskCommand, .maskShift]
-        let event = isTab ? typed.flatMap(NSEvent.init(cgEvent:)) : NSEvent.keyEvent(
+        let event = isTab ? commandKey(keyCode, .maskShift) : NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: 0, context: nil, characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false,
             keyCode: keyCode
@@ -1889,6 +2022,7 @@ extension LampMeasure {
         try await pressStep("Show Next Tab", "the first again, after the last") { model.activeReader === first }
         try await pressStep("Show Previous Tab", "the last, before the first") { model.activeReader !== first }
         try await pressStep("Show Previous Tab", "the first again") { model.activeReader === first }
+        try await pressInARow(model: model)
 
         // The window's searches, kept as they change.
         func searches() -> SearchTabCollection? {
@@ -1940,7 +2074,13 @@ extension LampMeasure {
                 try await pressStep(title, next ?? "the prose") { editor.tabs().front == next }
             }
         }
-        NSApp.orderedWindows.first { CommandPaletteWindows.registry.front?.window === $0 }?.close()
+        guard let window = CommandPaletteWindows.registry.front?.window else { throw MeasureError("no writing's window in front") }
+        while case let count = editor.tabs().shown.count, count > 1 {
+            try await pressClosing("⌘W", "a document's tab fewer, of \(count)") {
+                editor.tabs().shown.count == count - 1 && window.isVisible
+            }
+        }
+        try await pressClosing("⌘W", "with one tab, the writing's window closed") { !window.isVisible }
     }
 
     /// The tabs of the writing in front, as its editor has them, once its
@@ -2718,6 +2858,8 @@ extension LampMeasure {
         let request = DevotionalEditorRequest(devotionalID: longest.id, opensAgentPane: surface == .assistant)
         let webView = await page(for: nil) { openWindow(id: "devotional-editor", value: request) }
         let opened = milliseconds(.now - asked)
+        // A page kept ready can have its text before it is put in the window.
+        try await waitFor("the writing's page in a window") { webView.window != nil }
         guard let window = webView.window else { throw MeasureError("the writing's page is in no window") }
         switch surface {
         case .companion:

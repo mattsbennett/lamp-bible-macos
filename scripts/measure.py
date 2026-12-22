@@ -532,7 +532,7 @@ def menu_report(line):
     if "menu redraws" in line:
         return [f"drawn again for a {change}: " + (", ".join(f"{name} {times}" for name, times in drawn.items()) or "nothing")
                 for change, drawn in line["menu redraws"].items()]
-    for chosen in ("chosen from Go", "chosen from Window"):
+    for chosen in ("chosen from Go", "chosen from Window", "chosen from File"):
         if chosen in line:
             return [f"{chosen}:"] + [f"  {outcome}" for outcome in line[chosen]]
     report = [f"{line['menus']}: {len(line['differences'])} differences"]
@@ -640,7 +640,7 @@ def main():
                 for line in read_lines(output):
                     if any(name in line for name in (
                             "menus", "menu titles", "menu redraws", "chosen from Go",
-                            "chosen from Window")):
+                            "chosen from Window", "chosen from File")):
                         menu_notes += menu_report(line)
                     elif not problem and line.get("kind") == "sample":
                         samples.append(line)

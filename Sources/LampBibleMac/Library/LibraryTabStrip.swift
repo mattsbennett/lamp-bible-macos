@@ -95,6 +95,9 @@ struct LibraryTabBar: View {
     let selectedID: UUID
     let select: (UUID) -> Void
     let close: (UUID) -> Void
+    /// Closes the tab just `chosen`, which the pane has yet to open, or else
+    /// the open one, and says whether there was another to leave.
+    let closeInFront: (_ chosen: UUID?) -> Bool
     let duplicate: (UUID) -> Void
     let rename: (UUID, String?) -> Void
     let move: (UUID, Int) -> Void
@@ -159,7 +162,7 @@ struct LibraryTabBar: View {
         // The bar a shade down from the content, so the open tab — the
         // content's own colour — reads as the page it opens on.
         .background { LibraryTabBarTrack() }
-        .modifier(StepsTabs(tabs: .init(kind: kind, count: items.count), step: step))
+        .modifier(StepsTabs(tabs: .init(kind: kind, count: items.count), step: step, close: closeTabInFront))
     }
 
     private func step(forward: Bool) {
@@ -167,6 +170,12 @@ struct LibraryTabBar: View {
         guard let shown = choosingID ?? current.selectedID,
               let id = LibraryTabStrip.neighbour(of: shown, in: current.ids, forward: forward) else { return }
         choose(id)
+    }
+
+    private func closeTabInFront() -> Bool {
+        let chosen = choosingID
+        choosingID = nil
+        return closeInFront(chosen)
     }
 
     /// The tab drawn as the open one: the one just clicked, until the pane
@@ -188,6 +197,8 @@ struct LibraryTabBar: View {
         guard id != (choosingID ?? current.selectedID) else { return }
         choosingID = id
         afterNextDraw {
+            // Closed since, or another chosen.
+            guard choosingID == id else { return }
             select(id)
             choosingID = nil
         }

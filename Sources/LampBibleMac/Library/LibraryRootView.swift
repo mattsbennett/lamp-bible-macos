@@ -821,6 +821,13 @@ struct LibraryRootView: View {
         readerPool.close(id)
     }
 
+    /// Closes the tab just `chosen`, or the open one, where there are others.
+    private func closeReaderTabInFront(_ chosen: UUID?) -> Bool {
+        guard planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
+        closeReaderTab(chosen ?? readerTabs.selectedID)
+        return true
+    }
+
     /// Frees a closed tab's conversation, and takes the workspace with it
     /// where nothing was ever said in it.
     ///
@@ -1477,6 +1484,7 @@ struct LibraryRootView: View {
                     selectedID: readerTabs.selectedID,
                     select: selectReaderTab,
                     close: closeReaderTab,
+                    closeInFront: closeReaderTabInFront,
                     duplicate: duplicateReaderTab,
                     rename: renameReaderTab,
                     move: { readerTabs.move($0, to: $1) },
@@ -2641,6 +2649,16 @@ enum CommandPaletteWindows {
         registry.send(command, openLibrary: openLibrary)
     }
 
+    /// As the system's Close does, which is off where this returns false: on
+    /// a sheet, or a window without a close button.
+    static func closeKeyWindow() -> Bool {
+        let action = #selector(NSWindow.performClose(_:))
+        let row = NSMenuItem(title: "Close", action: action, keyEquivalent: "")
+        guard let target = NSApp.target(forAction: action, to: nil, from: row),
+              (target as? NSMenuItemValidation)?.validateMenuItem(row) != false else { return false }
+        return NSApp.sendAction(action, to: target, from: row)
+    }
+
     /// One window's command object: what it tells the menu bar. Its window
     /// writes to it and a menu row reads it, and only the rows that read a
     /// property are drawn again when it changes. It holds no closures: a
@@ -2676,6 +2694,11 @@ enum CommandPaletteWindows {
             case tab(forward: Bool)
         }
 
+        /// Asks a window to close its tab in front, and has the answer.
+        @MainActor final class CloseTab {
+            var isDone = false
+        }
+
         /// A passage the Reader has left, by its name in the history.
         struct Visit: Equatable {
             let location: ReaderLocation
@@ -2695,10 +2718,11 @@ enum CommandPaletteWindows {
         /// its steps before the old one says it has none.
         @ObservationIgnored private var stepper: UUID?
 
-        /// The tabs on screen, as `StepsTabs` last said for their bar, and
-        /// which bar: as with the steps, one can come before another goes.
+        /// The tabs on screen, as `StepsTabs` last said for their bar.
         private(set) var tabs: LampMenuContext.Tabs?
-        @ObservationIgnored private var tabBar: UUID?
+        /// The bars there are, the last to come last. As one place gives way
+        /// to another both can be there, and the one going can still speak.
+        @ObservationIgnored private var tabBars: [(bar: UUID, tabs: LampMenuContext.Tabs)] = []
 
         init(kind: LampMenuContext.Window) { self.kind = kind }
 
@@ -2715,12 +2739,17 @@ enum CommandPaletteWindows {
         func isStepped(by view: UUID) -> Bool { stepper == view }
 
         func publishTabs(_ tabs: LampMenuContext.Tabs?, by bar: UUID) {
-            guard tabs != nil || tabBar == bar else { return }
-            tabBar = tabs == nil ? nil : bar
-            if self.tabs != tabs { self.tabs = tabs }
+            let index = tabBars.firstIndex { $0.bar == bar }
+            switch (tabs, index) {
+            case (let tabs?, let index?): tabBars[index].tabs = tabs
+            case (let tabs?, nil): tabBars.append((bar, tabs))
+            case (nil, let index?): tabBars.remove(at: index)
+            case (nil, nil): return
+            }
+            if self.tabs != tabBars.last?.tabs { self.tabs = tabBars.last?.tabs }
         }
 
-        func hasTabs(of bar: UUID) -> Bool { tabBar == bar }
+        func hasTabs(of bar: UUID) -> Bool { tabBars.last?.bar == bar }
     }
 
     @MainActor @Observable final class Registry {
@@ -2741,6 +2770,9 @@ enum CommandPaletteWindows {
         @ObservationIgnored private let notifications: NotificationCenter
         @ObservationIgnored private let now: @MainActor () -> Date
         @ObservationIgnored private let nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
+        /// Closes the window that has the keys, or says that it can't.
+        @ObservationIgnored private let closeKeyWindow: @MainActor () -> Bool
+        @ObservationIgnored private let beep: @MainActor () -> Void
         @ObservationIgnored private var watches: Set<AnyCancellable> = []
         /// Commands that, finding no library window, had one opened, which
         /// takes them as it registers. Past a few seconds the request is
@@ -2761,8 +2793,12 @@ enum CommandPaletteWindows {
             now: @escaping @MainActor () -> Date = { Date() },
             nextTurn: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = { work in
                 DispatchQueue.main.async { MainActor.assumeIsolated(work) }
-            }
+            },
+            closeKeyWindow: @escaping @MainActor () -> Bool = { CommandPaletteWindows.closeKeyWindow() },
+            beep: @escaping @MainActor () -> Void = { NSSound.beep() }
         ) {
+            self.closeKeyWindow = closeKeyWindow
+            self.beep = beep
             self.keyWindow = keyWindow
             self.windows = windows
             self.notifications = notifications
@@ -2809,15 +2845,27 @@ enum CommandPaletteWindows {
         /// Some window always takes it, so a menu row that sends one is never
         /// disabled. One for a window already open goes by `sendIfOpen`.
         func send(_ command: PendingLibraryCommands.Command, openLibrary: () -> Void) {
+            if let library = libraryComingForward(for: command, openLibrary: openLibrary) { post(command, to: library) }
+        }
+
+        /// Brings the frontmost library window forward as it is, or has
+        /// `openLibrary` open one.
+        func showLibrary(openLibrary: () -> Void) {
+            _ = libraryComingForward(for: nil, openLibrary: openLibrary)
+        }
+
+        private func libraryComingForward(
+            for command: PendingLibraryCommands.Command?, openLibrary: () -> Void
+        ) -> NSWindow? {
             guard let library = frontmostLibrary()?.window else {
-                if isWindowComing {
+                if !isWindowComing {
+                    requested = (command.map { [$0] } ?? [], now())
+                    openLibrary()
+                } else if let command {
                     requested?.commands.removeAll { $0 == command || ($0 != .recovery && command != .recovery) }
                     requested?.commands.append(command)
-                } else {
-                    requested = ([command], now())
-                    openLibrary()
                 }
-                return
+                return nil
             }
             if library.isMiniaturized { library.deminiaturize(nil) }
             // A popover of the window's has the keys: they go back to the
@@ -2832,7 +2880,7 @@ enum CommandPaletteWindows {
                 // Nothing says that a window came forward without becoming key.
                 update()
             }
-            post(command, to: library)
+            return library
         }
 
         /// Sends `command` as `send` does where a library window is open, and
@@ -2892,6 +2940,28 @@ enum CommandPaletteWindows {
         func step(_ step: Host.Step) {
             guard !isCovered, let window = front?.window else { return }
             notifications.post(name: .lampStep, object: window, userInfo: ["step": step])
+        }
+
+        /// Closes the tab in front in the window that has the keys, where it
+        /// has several, by its bar as it stands now. Otherwise the window
+        /// closes, as from a sheet, a panel or Settings.
+        func closeTab() {
+            if let window = keyWindow() ?? front?.window, hosts.object(forKey: window) != nil {
+                let asked = Host.CloseTab()
+                notifications.post(name: .lampCloseTab, object: window, userInfo: ["asked": asked])
+                if asked.isDone { return }
+            }
+            if !closeKeyWindow() { beep() }
+        }
+
+        /// Closes the window that has the keys, or whose popover has them.
+        func closeWindow() {
+            let key = keyWindow()
+            if let owner = owner(of: key), !owner.bySheet, let window = owner.host.window, window !== key {
+                window.performClose(nil)
+            } else if !closeKeyWindow() {
+                beep()
+            }
         }
 
         fileprivate func update(closing: NSWindow? = nil) {
@@ -2989,11 +3059,15 @@ struct TakesSteps: ViewModifier {
 }
 
 /// Has Window's tab pair, and ⌃⇥ and ⌃⇧⇥, step the tabs of the bar this is
-/// on, for as long as the bar is there and enabled: the Reader's stays, out
-/// of sight and disabled, behind the library's other places.
+/// on, and Close Tab close the one in front, for as long as the bar is there
+/// and enabled: the Reader's stays, out of sight and disabled, behind the
+/// library's other places.
 struct StepsTabs: ViewModifier {
     let tabs: LampMenuContext.Tabs
     let step: (_ forward: Bool) -> Void
+    /// Closes the tab in front, or says that there is only the one. Asked of
+    /// the tabs themselves: one can open or close after the last drawing.
+    let close: () -> Bool
     @Environment(\.commandHost) private var host
     @Environment(\.isEnabled) private var isEnabled
     @State private var id = UUID()
@@ -3009,6 +3083,11 @@ struct StepsTabs: ViewModifier {
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.hasTabs(of: id),
                       case .tab(let forward) = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
                 step(forward)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .lampCloseTab)) { note in
+                guard let host, let window = note.object as? NSWindow, window === host.window, host.hasTabs(of: id),
+                      let asked = note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab else { return }
+                asked.isDone = close()
             }
     }
 }

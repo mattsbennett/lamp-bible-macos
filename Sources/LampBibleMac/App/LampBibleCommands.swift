@@ -54,14 +54,6 @@ struct WritingSaveKey: FocusedValueKey {
     typealias Value = MenuAction
 }
 
-/// ⌘W in the writing editor, while it shows more than one tab: the tab in
-/// front closes, Main Prose's included, as a tab does in Safari. With one
-/// tab left the editor publishes none, and ⌘W is the system's Close again,
-/// so the last tab closes the window and the editor never shows nothing.
-struct WritingCloseTabKey: FocusedValueKey {
-    typealias Value = MenuAction
-}
-
 struct NewTabActionKey: FocusedValueKey {
     typealias Value = MenuAction
 }
@@ -81,6 +73,10 @@ extension Notification.Name {
     /// A step (`Host.Step`) for the window it names (`object`), sent by
     /// `CommandPaletteWindows.Registry.step`.
     static let lampStep = Notification.Name("lampStep")
+
+    /// Asks the window it names (`object`) to close the tab in front, where
+    /// it has several (`Host.CloseTab`). Sent by `Registry.closeTab`.
+    static let lampCloseTab = Notification.Name("lampCloseTab")
 }
 
 extension FocusedValues {
@@ -106,11 +102,6 @@ extension FocusedValues {
     var writingSave: MenuAction? {
         get { self[WritingSaveKey.self] }
         set { self[WritingSaveKey.self] = newValue }
-    }
-
-    var writingCloseTab: MenuAction? {
-        get { self[WritingCloseTabKey.self] }
-        set { self[WritingCloseTabKey.self] = newValue }
     }
 }
 
@@ -172,7 +163,6 @@ struct LampBibleCommands: Commands {
             Divider()
 
             SaveRow()
-            CloseTabRow()
         }
 
         CommandGroup(after: .textEditing) {
@@ -226,9 +216,22 @@ struct LampBibleCommands: Commands {
 
         CommandGroup(after: .windowSize) {
             WindowTabs()
+            LibraryWindowRow()
         }
 
         SidebarCommands()
+    }
+}
+
+/// The rows that close, in place of the system's Close, which would take ⌘W
+/// from Close Tab. Not among the bar's other commands: each window group brings
+/// the system's Close with it, and the last group's is the one there is. So
+/// these belong to that group.
+struct CloseCommands: Commands {
+    var body: some Commands {
+        CommandGroup(replacing: .saveItem) {
+            CloseRows()
+        }
     }
 }
 
@@ -472,10 +475,6 @@ struct NewWritingRow: View {
 /// kept; the editor's status bar is what says so. It is here because ⌘S is a
 /// reflex, and a shortcut that beeps reads as work not saved.
 ///
-/// Among File's own rows rather than in `CommandGroup(replacing: .saveItem)`:
-/// that placement rendered nothing at all in a running copy, since the app is
-/// not document-based and has no save item to replace.
-///
 /// Enabled whenever a writing editor is in front, whether or not anything is
 /// waiting to be written, so that the shortcut is always claimed and never
 /// beeps; greyed out elsewhere in Lamp, where there is nothing for ⌘S to mean.
@@ -490,18 +489,48 @@ struct SaveRow: View {
     }
 }
 
-/// Only while a writing editor shows more than one tab, and then ahead of the
-/// system's Close in this menu, so it takes ⌘W. Gone otherwise rather than
-/// disabled, which would leave ⌘W claimed by an item that does nothing.
-struct CloseTabRow: View {
-    @FocusedValue(\.writingCloseTab) private var writingCloseTab
+/// Brings the library window forward, or opens one.
+struct LibraryWindowRow: View {
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let _ = menuDrawn("Close Tab")
-        if let writingCloseTab {
-            Button("Close Tab") { writingCloseTab() }
-                .keyboardShortcut("w", modifiers: .command)
+        CommandRow(row: LampMenuBar.library) {
+            CommandPaletteWindows.registry.showLibrary { openWindow(id: "reader") }
         }
+    }
+}
+
+/// ⌘W closes the tab in front where there are several, as in Safari, and the
+/// window where there is one. The rows can be a moment behind the tabs, so
+/// which it is, is asked as either is chosen.
+struct CloseRows: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Close", reading: windows)
+        ForEach(LampMenuBar.closing(areSeveral: windows.tabs?.areSeveral == true)) { row in
+            switch row.id {
+            case "file.closeWindow":
+                CommandRow(row: row) { windows.closeWindow() }
+            case "file.close":
+                CommandRow(row: row) { windows.closeTab() }
+                    .modifierKeyAlternate(.shift) {
+                        ForEach(LampMenuBar.closing(areSeveral: true).filter { $0.id == "file.closeWindow" }) { row in
+                            CommandRow(row: row) { windows.closeWindow() }
+                        }
+                    }
+                    .modifierKeyAlternate(.option) { closeAll }
+            default:
+                CommandRow(row: row) { windows.closeTab() }
+                    .modifierKeyAlternate(.option) { closeAll }
+            }
+        }
+    }
+
+    /// As the system's, which comes and goes with its Close.
+    private var closeAll: some View {
+        Button("Close All") { NSApp.sendAction(Selector(("closeAll:")), to: nil, from: nil) }
+            .keyboardShortcut("w", modifiers: [.command, .option])
     }
 }
 

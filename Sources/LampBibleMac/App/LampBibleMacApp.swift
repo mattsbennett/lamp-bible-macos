@@ -28,6 +28,7 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
             minute: defaults.integer(forKey: "plans.reminder.minute")
         )
         Task { await ReadingReminderScheduler.reapplyIfMissing(configuration) }
+        NSApp.registerUserInterfaceItemSearchHandler(HelpSearch.shared)
     }
 
     func applicationShouldTerminate(
@@ -369,6 +370,8 @@ struct LampBibleMacApp: App {
         .restorationBehavior(.disabled)
         .defaultSize(width: 1_440, height: 900)
         .windowStyle(.hiddenTitleBar)
+        // On whichever window group is last.
+        .commands { CloseCommands() }
 
         Settings {
             ReaderSettingsView()

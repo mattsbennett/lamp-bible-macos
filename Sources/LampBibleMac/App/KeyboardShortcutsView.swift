@@ -65,6 +65,7 @@ struct KeyboardShortcutsView: View {
         switch item.id {
         // The menu has the current headword, or "No Pinned Item".
         case "study.pinned": return "Show Pinned Item"
+        case "file.closeTab": return "Close Tab or Window"
         case "view.sidebar", "view.studyTools", "view.readerChat":
             return "Show or Hide " + item.title.split(separator: " ").dropFirst().joined(separator: " ")
         case "go.previousStep", "go.nextStep":
@@ -82,8 +83,8 @@ struct KeyboardShortcutsView: View {
         context.place = .reader
         context.step = .chapter
         context.aiEnabled = aiEnabled
-        // Document tabs expose the built Close Tab command.
-        context.tabs = .init(kind: .document, count: 2)
+        // Several, for all the rows that close.
+        context.tabs = .init(kind: .reader, count: 2)
         context.formatTarget = .visual
 
         var groups = LampMenuBar.menus(context).compactMap { menu -> Group? in
