@@ -19,7 +19,7 @@ struct XcodeProjectSourcesTests {
             try String(contentsOf: app.appendingPathComponent(path), encoding: .utf8)
         }
         let commands = try source("App/LampBibleCommands.swift")
-        let file = try #require(commands.components(separatedBy: "CommandGroup(after: .newItem)").dropFirst().first)
+        let file = try #require(commands.components(separatedBy: "CommandGroup(replacing: .newItem)").dropFirst().first)
             .components(separatedBy: "Divider()")[0]
         let action = try #require(file.components(separatedBy: #"Button("Recovery Copies…")"#).dropFirst().first)
             .components(separatedBy: "Button(")[0]

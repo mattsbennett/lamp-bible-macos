@@ -1215,7 +1215,8 @@ extension LampMeasure {
     /// The menu bar as it stands on screen, held against `LampMenuBar`. It
     /// times nothing: it writes the whole bar in four states, how wide its
     /// titles are and the room beside the notch, and fails where the bar isn't
-    /// the model's built rows and what is owed (`menusOwed`).
+    /// the model's built rows and what is owed (`menusOwed`). Then it opens a
+    /// window from each row of File that stands in for one of the system's.
     static let menusMeasure = "menus"
 
     /// A row of the bar as AppKit holds it.
@@ -1315,21 +1316,10 @@ extension LampMeasure {
 
     static let menusOwed = MenusOwed(
         extras: [
-            "File › New": "planner",
-            "File › New Reader Window": "item 2",
             "File › Install Module…": "item 19",
-            "View › Show Tab Bar": "item 2",
-            "View › Show All Tabs": "item 2",
             "View › Go to Anything…": "item 3",
             "View › Go to Passage or Search…": "item 3",
             "View › Link Study Tool Scrolling": "item 11",
-            "View › Show Inspector": "item 2",
-            "Window › Import or Create Content": "planner",
-            "Window › Show Previous Tab": "item 2",
-            "Window › Show Next Tab": "item 2",
-            "Window › Move Tab to New Window": "item 2",
-            "Window › Merge All Windows": "item 2",
-            "Help › Lamp Bible Help": "item 2",
         ],
         moves: ["file.importStudyData": "item 19", "file.recoveryCopies": "item 20"],
         separators: ["file.newWriting": "item 19", "file.importOrCreate": "item 19"]
@@ -1627,6 +1617,41 @@ extension LampMeasure {
         ])
 
         if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }
+        try await openFromFileMenu(settled: settled)
+    }
+
+    /// Chooses the rows of File that stand in for the system's own: each
+    /// opens its window, a new one every time except Import or Create
+    /// Content's, which no other menu lists and which comes forward again.
+    private static func openFromFileMenu(settled: () async -> Void) async throws {
+        func windows(_ scene: String) -> [NSWindow] {
+            NSApp.orderedWindows.filter { $0.isVisible && $0.identifier?.rawValue.hasPrefix(scene) == true }
+        }
+        func choose(_ title: String) async throws {
+            guard let file = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu,
+                  let row = file.items.firstIndex(where: { $0.title == title }) else {
+                throw MeasureError("File has no \(title)")
+            }
+            file.performActionForItem(at: row)
+            for _ in 0..<3 { await settled() }
+        }
+        var opened: [String: Int] = [:]
+        for (title, scene, more) in [
+            ("New Window", "reader", 1), ("New Writing Window", "devotional-editor", 1),
+            ("Import or Create Content…", "add-to-library", 1), ("Import or Create Content…", "add-to-library", 0),
+        ] {
+            let before = windows(scene).count
+            // Behind another window, so that coming forward shows.
+            if more == 0 { windows("reader").first?.orderFront(nil) }
+            try await choose(title)
+            let now = windows(scene)
+            opened[title] = now.count
+            guard now.count == before + more, NSApp.orderedWindows.first == now.first else {
+                throw MeasureError("File › \(title): \(before) \(scene) windows, then \(now.count); in front, "
+                    + (NSApp.orderedWindows.first?.identifier?.rawValue ?? "none"))
+            }
+        }
+        recorder?.note(["windows after choosing": opened])
     }
 }
 

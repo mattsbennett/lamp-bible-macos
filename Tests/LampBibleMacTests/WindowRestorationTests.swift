@@ -75,3 +75,48 @@ struct AppWatchesNoObjectTests {
         #expect(!holder.contains("objectWillChange"))
     }
 }
+
+/// The menu bar holds none of the rows SwiftUI and AppKit add for what Lamp
+/// has another way to: an audit of the live bar (`LampMeasure`'s `menus`)
+/// shows they are gone, and this holds the source to what removes them.
+struct SystemMenuRowsTests {
+    private func source(_ file: String) throws -> String {
+        try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Sources/LampBibleMac/App/\(file)"),
+            encoding: .utf8
+        )
+    }
+
+    /// AppKit adds its tab rows as a menu is first brought up to date, so
+    /// the setting comes before anything else the app does.
+    @Test func windowTabbingIsOffBeforeAnythingElse() throws {
+        let app = try source("LampBibleMacApp.swift")
+        let start = try #require(app.range(of: "\n    init() {\n")).upperBound
+        let first = app[start...].split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.hasPrefix("//") }
+        #expect(first == "NSWindow.allowsAutomaticWindowTabbing = false")
+    }
+
+    /// A `Window` scene puts a row in the Window menu unless it opts out.
+    @Test func noWindowSceneListsItselfInTheMenus() throws {
+        let scenes = try source("LampBibleMacApp.swift").components(separatedBy: "\n        Window(").dropFirst()
+        #expect(!scenes.isEmpty)
+        for scene in scenes {
+            let own = scene.components(separatedBy: "\n        WindowGroup(")[0]
+            #expect(own.contains("\n        .commandsRemoved()"), "\(scene.prefix { $0 != "," })")
+        }
+    }
+
+    @Test func newAndHelpAreLampsRowsAlone() throws {
+        let commands = try source("LampBibleCommands.swift")
+        for placement in [".newItem", ".help"] {
+            #expect(commands.contains("CommandGroup(replacing: \(placement))"), "\(placement)")
+        }
+        // Lamp's study column isn't SwiftUI's inspector, which these rows show.
+        #expect(!commands.contains("InspectorCommands()"))
+    }
+}

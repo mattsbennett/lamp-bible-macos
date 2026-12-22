@@ -1196,8 +1196,8 @@ struct LampMeasureTests {
         let swapped = menuBar(libraryContext())
         try moved("New Deck", in: "File", to: { $0.indexOfItem(withTitle: "New Writing") }, swapped)
         #expect(audit(swapped).differences == [
-            "File: in the order New Tab, New Book Reader Window, New Deck, New Writing, Import Personal Study Data…, "
-                + "Import or Create Content…, Save, Recovery Copies…, Close",
+            "File: in the order New Window, New Tab, New Book Reader Window, New Writing Window, New Deck, New Writing, "
+                + "Import Personal Study Data…, Import or Create Content…, Save, Recovery Copies…, Close",
         ])
         let owed = LampMeasure.MenusOwed(moves: ["file.newDeck": "item 19"])
         #expect(audit(swapped, owed: owed).differences == [])

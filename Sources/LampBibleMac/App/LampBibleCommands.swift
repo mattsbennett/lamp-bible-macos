@@ -154,7 +154,14 @@ struct LampBibleCommands: Commands {
             CheckForUpdatesCommand(updater: softwareUpdater)
         }
 
-        CommandGroup(after: .newItem) {
+        // In place of the system's New menu, which lists every window group,
+        // those that open empty without a value included.
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") {
+                openWindow(id: "reader")
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
             Button("Install Module…") {
                 installModule?()
             }
@@ -173,13 +180,12 @@ struct LampBibleCommands: Commands {
             .keyboardShortcut("t", modifiers: .command)
             .disabled(newTab == nil)
 
-            Button("New Reader Window") {
-                openWindow(id: "reader")
-            }
-            .keyboardShortcut("n", modifiers: [.command, .option])
-
             Button("New Book Reader Window") {
                 openWindow(id: "book-reader", value: BookReaderRequest())
+            }
+
+            Button("New Writing Window") {
+                openWindow(id: "devotional-editor", value: DevotionalEditorRequest())
             }
 
             Button("New Writing") {
@@ -294,7 +300,8 @@ struct LampBibleCommands: Commands {
             .disabled(scrollLink == nil)
         }
 
-        CommandGroup(after: .help) {
+        // In place of the system's Lamp Bible Help: Lamp has no help book.
+        CommandGroup(replacing: .help) {
             Button("Third-Party Notices") {
                 if let readme = Bundle.main.url(
                     forResource: "README",
@@ -307,6 +314,5 @@ struct LampBibleCommands: Commands {
         }
 
         SidebarCommands()
-        InspectorCommands()
     }
 }

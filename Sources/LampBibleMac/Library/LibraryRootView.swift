@@ -2519,8 +2519,9 @@ extension LibraryRootView {
                 systemImage: "plus.square.on.square", perform: { _ in presentNewReaderTabChooser() }
             ),
             CommandPaletteItem(
-                id: "command:new-window", group: .commands, title: "New Reader Window",
-                systemImage: "macwindow.badge.plus", perform: { _ in openWindow(id: "reader") }
+                id: "command:new-window", group: .commands, title: "New Window",
+                systemImage: "macwindow.badge.plus", keywords: ["New Reader Window"],
+                perform: { _ in openWindow(id: "reader") }
             ),
             CommandPaletteItem(
                 id: "command:install", group: .commands, title: "Install Module…",

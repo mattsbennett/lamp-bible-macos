@@ -197,6 +197,9 @@ struct LampBibleMacApp: App {
     private var softwareUpdater: SoftwareUpdater { objects.softwareUpdater }
 
     init() {
+        // Lamp's tabs are its own. Set before a menu is first brought up to
+        // date, which is when AppKit adds its window tab rows to View and Window.
+        NSWindow.allowsAutomaticWindowTabbing = false
         Self.raiseTheOpenFileLimit()
         #if DEBUG || LAMP_MEASURE
         LampMeasure.prepare()
@@ -297,6 +300,8 @@ struct LampBibleMacApp: App {
                 .lampWritingToolsGate()
         }
         .defaultSize(width: 1_100, height: 700)
+        // File › Import or Create Content… opens it and brings it forward.
+        .commandsRemoved()
 
         // A window rather than a sheet so a devotional can be written with the
         // reader open beside it — the scripture being written about is usually the

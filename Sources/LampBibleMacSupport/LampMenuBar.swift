@@ -474,10 +474,11 @@ private extension LampMenuBar {
             || context.window == .skill || context.window == .slideStudio
         return [
             [
-                item("file.newWindow", "New Window", .init("n"), former: ["New Reader Window"]),
+                item("file.newWindow", "New Window", .init("n"), former: ["New Reader Window"], built: true),
                 item("file.newTab", "New Tab", .init("t"), enabled: reader || search, former: ["New Reader Tab"], built: true),
                 item("file.duplicateTab", "Duplicate Tab", enabled: reader),
                 item("file.newBookReaderWindow", "New Book Reader Window", built: true),
+                item("file.newWritingWindow", "New Writing Window", built: true),
             ],
             [
                 item("file.newWriting", "New Writing", .init("n", [.shift, .command]), built: true),
@@ -511,7 +512,6 @@ private extension LampMenuBar {
                 system("edit.cut", "Cut", .init("x")),
                 system("edit.copy", "Copy", .init("c")),
                 system("edit.paste", "Paste", .init("v")),
-                system("edit.pasteAndMatchStyle", "Paste and Match Style", .init("v", [.option, .shift, .command]), built: false),
                 system("edit.delete", "Delete"),
                 system("edit.selectAll", "Select All", .init("a")),
             ],
@@ -875,9 +875,9 @@ private extension LampMenuBar {
 
     static func system(
         _ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil,
-        kind: LampMenuItem.Kind = .command, built: Bool = true
+        kind: LampMenuItem.Kind = .command
     ) -> LampMenuItem {
-        item(id, title, shortcut, kind: kind, origin: .system, built: built)
+        item(id, title, shortcut, kind: kind, origin: .system, built: true)
     }
 }
 

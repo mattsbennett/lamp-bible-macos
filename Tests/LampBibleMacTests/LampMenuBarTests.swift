@@ -174,7 +174,7 @@ struct LampMenuBarTests {
         "file.openWriting": "⌘O", "file.importStudyData": "⌥⌘O", "file.importOrCreate": "⇧⌘M", "file.save": "⌘S",
         "file.closeTab": "⌘W", "file.closeWindow": "⇧⌘W", "file.close": "⌘W",
         "edit.undo": "⌘Z", "edit.redo": "⇧⌘Z", "edit.cut": "⌘X", "edit.copy": "⌘C", "edit.paste": "⌘V",
-        "edit.pasteAndMatchStyle": "⌥⇧⌘V", "edit.selectAll": "⌘A",
+        "edit.selectAll": "⌘A",
         "edit.find.find": "⌘F", "edit.find.replace": "⌥⌘F", "edit.find.next": "⌘G", "edit.find.previous": "⇧⌘G",
         "format.bold": "⌘B", "format.italic": "⌘I", "format.underline": "⌘U", "format.strikethrough": "⇧⌘X",
         "format.heading1": "⌥⌘1", "format.heading2": "⌥⌘2", "format.heading3": "⌥⌘3",

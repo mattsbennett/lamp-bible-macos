@@ -41,7 +41,8 @@ n, median, p90, min and max, in milliseconds.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
 - `menus` times nothing. It writes the menu bar in four states, and fails
-  where the bar isn't the built rows of the app's model and the extras it lists.
+  where the bar isn't the built rows of the app's model and the extras it lists,
+  or where a row of File that stands in for one of the system's opens no window.
 
 Adding a measure: an entry in `LampMeasure.measures` (or its writing, open or browse
 lists) and a line in MEASURES.
