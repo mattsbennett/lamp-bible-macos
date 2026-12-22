@@ -3056,6 +3056,8 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private func prepareWorkspace() async {
+        let activity = WritingActivity([devotionalID])
+        defer { withExtendedLifetime(activity) {} }
         do {
             let workspace = try await WritingChatTurns.prepare(
                 writingID: devotionalID,
@@ -3073,6 +3075,7 @@ struct DevotionalAgentWorkspaceView: View {
             // Before the chat pane is given a workspace to mount with, so it
             // is never built against a provider this writing is not on.
             loadChoices(in: workspace)
+            WritingActivity.identify(workspace, as: devotionalID)
             workspaceURL = workspace
 
             // The editor's text as it stands now, taken from the box:
@@ -3429,6 +3432,8 @@ struct DevotionalAgentWorkspaceView: View {
     /// is.
     @discardableResult
     private func restoreRevision(_ markdown: String) async -> Bool {
+        let activity = WritingActivity([devotionalID])
+        defer { withExtendedLifetime(activity) {} }
         guard let workspaceURL else { return false }
         return await work.afterEverything {
             do {
@@ -3676,6 +3681,8 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private func addContextFiles(_ urls: [URL]) async {
+        let activity = WritingActivity([devotionalID])
+        defer { withExtendedLifetime(activity) {} }
         guard !urls.isEmpty else { return }
         guard let workspaceURL else {
             errorMessage = "The agent workspace is still being prepared. Try again in a moment."

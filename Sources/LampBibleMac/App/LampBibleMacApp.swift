@@ -1463,6 +1463,10 @@ private struct ReaderSettingsView: View {
                         }
                     }
 
+                    if let report = syncController.writingFolders {
+                        DeletedWritingSection(report: report)
+                    }
+
                     if !syncController.conflicts.isEmpty {
                         Section("Needs Your Decision") {
                             Text(SyncConflictSummary.text(for: syncController.conflicts.map(\.preview)))

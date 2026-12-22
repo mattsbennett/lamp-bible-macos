@@ -3317,6 +3317,19 @@ enum KeptAgentChats {
     @MainActor
     static var kept: [NativeAgentChatModel] { Array(models.values) }
 
+    @MainActor
+    static var busyWritingFolders: Set<String> {
+        var paths = Set(turnsInHand.keys)
+        for model in models.values where model.isRunning || !model.queued.isEmpty || !model.pendingApprovals.isEmpty {
+            paths.insert(model.workspaceURL.standardizedFileURL.path)
+        }
+        paths.formUnion(AgentTerminalHolds.shared.launches.values.map(\.workspace))
+        return Set(paths.compactMap { path in
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            return LampWritingWorkspace.isWritingWorkspace(url) ? url.lastPathComponent : nil
+        })
+    }
+
     static func model(
         provider: AIProviderCLI,
         workspace: URL,

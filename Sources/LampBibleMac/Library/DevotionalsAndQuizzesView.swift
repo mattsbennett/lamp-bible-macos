@@ -529,6 +529,7 @@ struct DevotionalsView: View {
     /// window has it (`WritingPaneChoice.readOpenElsewhere`).
     @State private var openElsewhere: String?
     @State private var opening = WritingPaneOpening()
+    @State private var openingWriting: WritingActivity?
     @State private var openingRows = OpeningRows()
     @State private var editorStarted: ContinuousClock.Instant?
     @State private var pendingDraft: DevotionalEditorRequest?
@@ -931,6 +932,7 @@ struct DevotionalsView: View {
                 initialDevotionalID = id
             }
             quietTimer?.invalidate()
+            openingWriting = nil
             opening.leave()
             openingRows = OpeningRows()
             pendingDraft = nil
@@ -943,6 +945,7 @@ struct DevotionalsView: View {
             lastPaneWritingID = id ?? (editing == nil ? nil : lastPaneWritingID)
             if let id, let editing, LampExactID.same(selection, old),
                !LampExactID.same(id, editing.devotionalID) {
+                openingWriting = nil
                 selection = id
             }
         }
@@ -1888,6 +1891,7 @@ struct DevotionalsView: View {
     /// leaving a discarded callback with no replacement.
     private func choose(_ chosen: String?) {
         guard opening.frame.stage != .ground, !LampExactID.same(selection, chosen) else { return }
+        openingWriting = chosen.map { WritingActivity([$0]) }
         selection = chosen
         if opening.frame.stage == .editor, let chosen, LampExactID.same(chosen, paneWritingID),
            filteredDevotionals.first(where: { LampExactID.same($0.id, chosen) })?.isEditable == true { return }
@@ -1911,6 +1915,7 @@ struct DevotionalsView: View {
         editorFocus.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
+        openingWriting = nil
         selection = nil
         opening.request()
     }

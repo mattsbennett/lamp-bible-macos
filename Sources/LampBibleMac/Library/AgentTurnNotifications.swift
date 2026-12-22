@@ -320,6 +320,7 @@ extension View {
 @MainActor
 enum WritingPaneVisibility {
     private static var panes: [String: [AnyHashable: PaneVisibility]] = [:]
+    static var writingIDs: Set<String> { Set(panes.keys) }
 
     static func register(_ visibility: PaneVisibility, writingID: String, token: AnyHashable) {
         panes[writingID, default: [:]][token] = visibility

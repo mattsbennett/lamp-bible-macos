@@ -606,6 +606,14 @@ enum WritingChatTurns {
         }
     }
 
+    static var busyWritingIDs: Set<String> {
+        var ids = Set(watchers.keys)
+        ids.formUnion(holds.values.map(\.writingID))
+        ids.formUnion(barred.keys.map(\.string))
+        ids.formUnion(releaseWaiters.keys.map(\.string))
+        return ids
+    }
+
     static func isBarred(_ writingID: String) -> Bool {
         barred[LampExactID(writingID)] != nil
     }

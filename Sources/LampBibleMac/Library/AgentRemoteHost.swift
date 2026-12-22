@@ -338,6 +338,7 @@ final class AgentRemoteHost: ObservableObject {
     /// A chat a device has open: the model it follows, and what it was last
     /// told, to tell it only what changed.
     private final class OpenChat {
+        let activity: WritingActivity?
         let chat: LampAgentRemoteHosting.Chat
         let workspace: URL
         let model: NativeAgentChatModel
@@ -349,7 +350,13 @@ final class AgentRemoteHost: ObservableObject {
 
         var id: String { chat.id }
 
+        @MainActor
         init(chat: LampAgentRemoteHosting.Chat, workspace: URL, model: NativeAgentChatModel) {
+            if case .writing(let id) = chat {
+                activity = WritingActivity([id])
+            } else {
+                activity = nil
+            }
             self.chat = chat
             self.workspace = workspace
             self.model = model
@@ -830,7 +837,8 @@ final class AgentRemoteHost: ObservableObject {
             model = KeptAgentChats.model(
                 provider: continuingProvider(for: chat, in: workspace), workspace: workspace, mode: .reader(configuration)
             )
-        case .writing:
+        case .writing(let id):
+            WritingActivity.identify(workspace, as: id)
             // Pinned as the writing's pane pins it on opening, so the chat
             // goes on with the model and effort the pane would show.
             let choices = AgentChatOwnChoices.pinned(in: workspace, appProviderID: Self.writingAppProviderID)
@@ -1178,6 +1186,8 @@ final class AgentRemoteHost: ObservableObject {
             send(.failed(LampAgentRemoteFailure.notAllowed, "Only reader and writing chats can be started from a device.", requestID: message.requestID), to: peer)
             return
         }
+        let starting = newChat.writingID.map { WritingActivity([$0]) }
+        defer { withExtendedLifetime(starting) {} }
         let first = newChat.firstMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !first.isEmpty else {
             send(.failed(LampAgentRemoteFailure.notAllowed, "Write something to start the chat.", requestID: message.requestID), to: peer)
@@ -1225,6 +1235,7 @@ final class AgentRemoteHost: ObservableObject {
             return
         }
         let workspace = workspace(of: chat, root: root)
+        if case .writing(let id) = chat { WritingActivity.identify(workspace, as: id) }
         // Before anything is written in it: a writing a Claude Terminal
         // holds is left as it is.
         guard admitsTurn(in: workspace, running: false, chatID: chat.id, requestID: message.requestID, peer: peer)

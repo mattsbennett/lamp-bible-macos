@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import LocalAuthentication
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
@@ -361,6 +362,7 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
+            forgetFolderReport()
             defaults.set(newValue, forKey: WorkspaceFilesSync.key)
             objectWillChange.send()
         }
@@ -542,6 +544,7 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
+            forgetFolderReport()
             defaults.set(newValue.rawValue, forKey: "sync.provider")
             objectWillChange.send()
         }
@@ -558,6 +561,7 @@ final class LibrarySyncController: ObservableObject {
             guard newValue == endpoint
                 || mayPointSync(at: URL(string: newValue).map(LampSyncFileRecords.webDAVSource))
             else { objectWillChange.send(); return }
+            if !LampExactID.same(newValue, endpoint) { forgetFolderReport() }
             defaults.set(newValue, forKey: "sync.webdav.endpoint")
         }
     }
@@ -576,6 +580,7 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
+            if !LampExactID.same(newValue, username) { forgetFolderReport() }
             defaults.set(newValue, forKey: "sync.webdav.username")
         }
     }
@@ -635,6 +640,7 @@ final class LibrarySyncController: ObservableObject {
         }
         do {
             try passwords.set(password)
+            if username.isEmpty && password.isEmpty != current.isEmpty { forgetFolderReport() }
             errorMessage = nil
             statusMessage = "WebDAV password saved."
             return true
@@ -752,8 +758,31 @@ final class LibrarySyncController: ObservableObject {
     /// The last move's look for offloads waiting, and the pass it runs for
     /// them (`move`): a test waits on it, not on a clock.
     private(set) var passAfterMove: Task<Void, Never>?
-    /// The account the running pass's store was built with.
-    private var accountOfThisPass = ""
+
+    // Only this device needs the next probe. Never persist the names in the report.
+    var checkTime: () -> Date = { Date() }
+    var passLog: LampSyncLog = LibrarySyncController.coreLog
+    @Published private(set) var writingFolders: DeletedWritingFolders?
+    private var destinationGeneration = 0
+
+    private func forgetFolderReport() {
+        destinationGeneration &+= 1
+        writingFolders = nil
+    }
+
+    private func attemptKey(_ source: String, _ account: String) -> String {
+        let pair = Data("\(source.utf8.count):\(source)\(account)".utf8)
+        return "sync.local.writingCheck." + Data(SHA256.hash(data: pair)).base64EncodedString()
+    }
+
+    private var checkDay: Int64 { Int64(checkTime().timeIntervalSince1970) / 86_400 }
+
+    private func markAttempt(_ key: String, day: Int64) {
+        if (defaults.object(forKey: key) as? NSNumber)?.int64Value != day {
+            defaults.set(day, forKey: key)
+        }
+    }
+
     /// The workspace setting as the running pass started: switched part way
     /// through, a pass would gather one way and plan the other.
     private var syncsWorkspaceFilesThisPass = true
@@ -1513,7 +1542,7 @@ final class LibrarySyncController: ObservableObject {
     ///
     /// The companion to `syncLocalWorkIfAppeared`: that publishes what is made
     /// here, this collects what was made elsewhere. It costs one request with
-    /// no body, and a pass follows only when the bundle has moved.
+    /// no body. A change or a pending daily writing check can start a pass.
     ///
     /// Nothing is compared for a while after this Mac's own pass. A server can
     /// answer with the revision it held before the write for a short time,
@@ -1528,15 +1557,28 @@ final class LibrarySyncController: ObservableObject {
               provider != .off,
               Date().timeIntervalSince(lastPassFinishedAt) > remoteCheckQuiet
         else { return false }
-        let revision = try? await withRemoteStore { store in
-            try await store.revision(path: LampSyncFolderLayout.bundlePath)
+        let generation = destinationGeneration
+        let probe = try? await withConnection { connection in
+            let revision = try await connection.store.revision(path: LampSyncFolderLayout.bundlePath)
+            return (revision, attemptKey(connection.source, connection.account))
         }
-        guard let revision else {
+        guard let (possibleRevision, key) = probe, let revision = possibleRevision else {
             // The cheapest check there is, and it could not be made: say so,
             // rather than leaving a mark claiming a file is gone from a
             // library nothing can reach.
             reachedLibrary = false
             return false
+        }
+        guard !Task.isCancelled, generation == destinationGeneration,
+              !isPassRunning, !installingOutsidePass, provider != .off,
+              defaults.bool(forKey: "sync.automatic") else { return false }
+        if syncsWorkspaceFiles, moveOffer == nil,
+           let attempted = defaults.object(forKey: key) as? NSNumber, attempted.int64Value != checkDay {
+            // Reserve before sync suspends. Two windows can probe the same day.
+            markAttempt(key, day: checkDay)
+            let changes = libraryChanges
+            let ran = await sync(library: library)
+            return ran || libraryChanges != changes
         }
         guard let seen = lastSeenBundleRevision else {
             // First look since a pass. Take it as the mark to measure from
@@ -1576,8 +1618,6 @@ final class LibrarySyncController: ObservableObject {
     private func runSyncPass(library: LampLibrary) async -> Bool {
         guard !isSyncing else { return false }
         isSyncing = true
-        // A folder has no account; a WebDAV pass sets its own below.
-        accountOfThisPass = ""
         Self.log.notice("Sync pass started (\(self.provider.rawValue, privacy: .public))")
         errorMessage = nil
         statusMessage = "Preparing sync…"
@@ -1603,7 +1643,7 @@ final class LibrarySyncController: ObservableObject {
                     library: library,
                     store: LampSyncDirectoryStore(root: folder),
                     source: LampSyncFileRecords.folderSource(folder),
-                    preferenceSource: "folder:\(folder.standardizedFileURL.path)",
+                    account: "", preferenceSource: "folder:\(folder.standardizedFileURL.path)",
                     workspace: workspace
                 )
 
@@ -1617,14 +1657,13 @@ final class LibrarySyncController: ObservableObject {
                 // what the pass's look at the server is labelled with.
                 let account = SyncAccount.identity(username: username, password: storedPassword)
                 try admitPass(at: LampSyncFileRecords.webDAVSource(url), as: account)
-                accountOfThisPass = account
                 let credentials = account.isEmpty
                     ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
                 try await sync(
                     library: library,
                     store: makeWebDAVStore(url, credentials),
                     source: LampSyncFileRecords.webDAVSource(url),
-                    preferenceSource: "webdav:\(url.absoluteString)",
+                    account: account, preferenceSource: "webdav:\(url.absoluteString)",
                     workspace: workspace
                 )
             }
@@ -1833,6 +1872,7 @@ extension LibrarySyncController {
             let store: any LampSyncRemoteStore
             let source: String
             var account = ""
+            let generation = destinationGeneration
             let preferenceSource: String
             var folderScope: URL?
             // On WebDAV the first bundle is written where the archive is, so
@@ -1910,7 +1950,7 @@ extension LibrarySyncController {
             try await runBundlePass(
                 library: library,
                 store: store,
-                source: source,
+                source: source, account: account, generation: generation,
                 preferenceSource: preferenceSource,
                 workspace: workspace
             )
@@ -2007,16 +2047,18 @@ extension LibrarySyncController {
         library: LampLibrary,
         store: any LampSyncRemoteStore,
         source: String,
+        account: String,
         preferenceSource: String,
         workspace: URL
     ) async throws {
+        let generation = destinationGeneration
         if case .perFile = try await LampSyncLibraryLayout.of(store) {
             moveOffer = nil
             judgedArchiveRevision = nil
             try await runBundlePass(
                 library: library,
                 store: store,
-                source: source,
+                source: source, account: account, generation: generation,
                 preferenceSource: preferenceSource,
                 workspace: workspace
             )
@@ -2050,10 +2092,12 @@ extension LibrarySyncController {
     }
 
     /// One pass over a library that has moved to the per-file layout.
-    func runBundlePass(
+    private func runBundlePass(
         library: LampLibrary,
         store: any LampSyncRemoteStore,
         source: String,
+        account: String,
+        generation: Int,
         preferenceSource: String,
         workspace: URL
     ) async throws {
@@ -2063,7 +2107,10 @@ extension LibrarySyncController {
         syncsWorkspaceFilesThisPass = syncsWorkspaceFiles
         statusMessage = "Syncing…"
         tookInLastPass = []
-        let account = accountOfThisPass
+        let attemptDay = checkDay
+        let key = attemptKey(source, account)
+        let pending = defaults.object(forKey: key) != nil
+        if syncsWorkspaceFilesThisPass && pending { markAttempt(key, day: attemptDay) }
         let root = library.rootURL
         let fileManager = self.fileManager
         let deviceName = await Self.deviceNameForPass()
@@ -2079,9 +2126,10 @@ extension LibrarySyncController {
             adoptsEditableModules: true,
             openWritings: { OpenWritingEditors.writingIDs },
             openNotes: { LampSyncOpenNotes(verses: OpenNoteEditors.verses) },
+            workspaceAccount: account, workspaceHolds: WritingActivity.reader(),
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
-            log: Self.coreLog,
+            log: passLog,
             // A record of an upload lost to a quit reads, next pass, as
             // someone else's copy, so quitting waits for the records.
             holdWhileSavingRecords: .init(
@@ -2102,6 +2150,33 @@ extension LibrarySyncController {
             if await library.highlightSetFoldCount != foldsBefore { libraryChanges &+= 1 }
             await readRescueNotices(library: library)
             throw error
+        }
+        var reportedFailures = Set<String>()
+        if syncsWorkspaceFilesThisPass {
+            var names = before.names
+            names[LampExactID(LampSyncLibrarySide.remoteWritingModuleID)] = LampPersonalModule.writing.name
+            if result.workspaceGate?.gaps.isEmpty == false || result.workspaceInventory?.incomplete == true {
+                for file in (try? await library.installedModuleFiles()) ?? [] {
+                    names[LampExactID(file.module.id)] = file.module.name
+                    names[LampExactID(file.fileURL.deletingPathExtension().lastPathComponent)] = file.module.name
+                }
+                for module in (try? await library.editableModules(kind: .devotional)) ?? [] {
+                    names[LampExactID(module.id)] = module.name
+                }
+            }
+            let report = DeletedWritingFolders(
+                checked: checkTime(), inventory: result.workspaceInventory, gate: result.workspaceGate,
+                broughtDown: result.broughtDown, failures: result.outcome.failures, names: names
+            )
+            // A negative day requests one fresh look. The probe reserves the
+            // day before starting, even if that next pass fails outright.
+            if report.retryAfterDownload { markAttempt(key, day: -1) }
+            else if report.needsDailyCheck { markAttempt(key, day: attemptDay) }
+            else if pending { defaults.removeObject(forKey: key) }
+            if generation == destinationGeneration {
+                writingFolders = report.isVisible ? report : nil
+                reportedFailures = report.reportedFailures
+            }
         }
         if !result.rescued.isEmpty { await readRescueNotices(library: library) }
         if let merge = result.preferences {
@@ -2128,7 +2203,7 @@ extension LibrarySyncController {
         }
         missingFiles = result.outcome.missing
         reachedLibrary = true
-        report(result, before: before)
+        report(result, before: before, reportedFailures: reportedFailures)
     }
 
 
@@ -2137,7 +2212,7 @@ extension LibrarySyncController {
     /// A gap is not a failure: the pass carried everything else, and saying
     /// nothing would leave someone believing a file is on the server when it
     /// is not.
-    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot) {
+    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot, reportedFailures: Set<String>) {
         let outcome = result.outcome
         let gaps = result.gaps
         let skippedHighlightSets = result.skippedHighlightSets
@@ -2192,8 +2267,9 @@ extension LibrarySyncController {
                 "waiting on the server for: \(skippedHighlightSets.joined(separator: ", "))"
             )
         }
-        if !outcome.failures.isEmpty {
-            parts.append(outcome.failures.prefix(2).joined(separator: "; "))
+        let failures = outcome.failures.filter { !reportedFailures.contains($0) }
+        if !failures.isEmpty {
+            parts.append(failures.prefix(2).joined(separator: "; "))
         }
         statusMessage = parts.joined(separator: " — ")
         // Said in the log rather than the status line: it is a fault in the

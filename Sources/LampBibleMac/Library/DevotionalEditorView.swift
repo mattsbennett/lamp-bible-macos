@@ -119,6 +119,8 @@ struct WritingEditorLoad: Sendable {
         beforeApplying: (@MainActor () async -> Void)? = nil,
         apply: (Self?) -> Void
     ) async {
+        let opening = id.map { WritingActivity([$0]) }
+        defer { withExtendedLifetime(opening) {} }
         var prepared: Self?
         var revision = model.devotionalsRevision
         while !Task.isCancelled && active() {
@@ -6303,6 +6305,8 @@ struct DevotionalEditorView: View, Equatable {
         _ snapshot: EditsSnapshot, as copyID: String, over revision: Date?
     ) async throws -> CopyWrite {
         let originalID = identifier
+        let copying = WritingActivity([originalID, copyID])
+        defer { withExtendedLifetime(copying) {} }
         let root = model.library.rootURL
         // Every pass, so a picture added while the copy was being saved is
         // in its folder too. Files already there are left as they are.
@@ -6462,6 +6466,8 @@ struct DevotionalEditorView: View, Equatable {
     /// review and was wrong every time.
     @discardableResult
     private func saveNow(_ submittedText: String) async -> Bool {
+        let saving = WritingActivity([identifier])
+        defer { withExtendedLifetime(saving) {} }
         var ownsSave = true
         defer {
             if ownsSave, writes.finish() { save() }

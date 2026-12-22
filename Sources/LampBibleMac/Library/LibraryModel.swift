@@ -1038,8 +1038,10 @@ final class LibraryModel: ObservableObject {
 
     func applyWritingImport(_ pending: PendingWritingImport, selecting itemIDs: Set<String>) {
         guard !itemIDs.isEmpty else { return }
+        let importing = WritingActivity(pending.plan.items.filter { itemIDs.contains($0.id) }.map(\.writingID))
         isImportingStudyData = true
         Task {
+            defer { withExtendedLifetime(importing) {} }
             do {
                 let result = try await LampWritingImport.apply(
                     pending.plan, selecting: itemIDs, to: LampMacWritingImportStore(library: library),
@@ -1892,6 +1894,8 @@ final class LibraryModel: ObservableObject {
         providerID: String? = nil
     ) async throws -> LampDevotional {
         let workspace = LampWritingWorkspace.url(libraryRootURL: library.rootURL, writingID: id)
+        let starting = WritingActivity([id])
+        defer { withExtendedLifetime(starting) {} }
         let hadWorkspace = FileManager.default.fileExists(atPath: workspace.path)
         func takeBackCopy() {
             if chatID != nil, !hadWorkspace { try? FileManager.default.removeItem(at: workspace) }
@@ -2173,6 +2177,8 @@ final class LibraryModel: ObservableObject {
         onRecovery: (LampWritingRecovery) -> Void = { _ in },
         mayPutBack: @escaping () -> Bool
     ) async throws -> HeldWritingSave {
+        let saving = WritingActivity([devotional.id])
+        defer { withExtendedLifetime(saving) {} }
         // The way out can finish reading a draft's page after the module
         // has gone. That first save belongs to the discarded draft.
         if revision == nil, draftEditors?.closedHere == true { return .discarded }
@@ -2288,6 +2294,8 @@ final class LibraryModel: ObservableObject {
     private func savingPersonalDevotional(
         _ devotional: LampDevotional, reviewTexts: [String], write: () async throws -> LampHeldWritingSave
     ) async throws -> LampHeldWritingSave {
+        let saving = WritingActivity([devotional.id])
+        defer { withExtendedLifetime(saving) {} }
         // The carry's place in line, and its generation, taken before the
         // save waits on the database: a turn's draft taken in meanwhile is
         // then marked after this carry, which cannot take its marks back.

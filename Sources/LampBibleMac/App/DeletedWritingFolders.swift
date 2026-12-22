@@ -1,0 +1,235 @@
+import LampCore
+import LampModuleKit
+import SwiftUI
+
+/// A weak registration follows the work through suspension, cancellation and
+/// overlapping uses of the same writing. It never blocks an editor or a save.
+@MainActor
+final class WritingActivity {
+    private static let active = NSHashTable<WritingActivity>.weakObjects()
+    private let ids: [String]
+
+    init(_ ids: [String]) {
+        self.ids = ids
+        Self.active.add(self)
+    }
+
+    // Chat models and Terminal processes outlive their panes. Keep their
+    // original IDs, since the folder name contains a one-way hash.
+    private static var identified: [String: String] = [:]
+
+    static func identify(_ workspace: URL, as id: String) {
+        identified[workspace.lastPathComponent] = id
+    }
+
+    static func reader() -> @MainActor @Sendable () -> Set<String>? {
+        return {
+            var ids = OpenWritingEditors.writingIDs
+            ids.formUnion(WritingChatAsked.ids)
+            ids.formUnion(WritingPaneVisibility.writingIDs)
+            ids.formUnion(WritingChatTurns.busyWritingIDs)
+            for use in active.allObjects { ids.formUnion(use.ids) }
+            for folder in KeptAgentChats.busyWritingFolders {
+                guard let id = identified[folder] else { return nil }
+                ids.insert(id)
+            }
+            return ids
+        }
+    }
+}
+
+struct DeletedWritingFolders {
+    typealias Inventory = LampSyncWorkspaceInventory
+    typealias Gate = LampSyncWorkspaceGate
+
+    let checked: Date
+    let deleted: [Inventory.Folder]
+    let unrecorded: [Inventory.Folder]
+    let problems: [String]
+    let days: [String: Int64]
+
+    let retryAfterDownload: Bool
+    let reportedFailures: Set<String>
+    private let untitled: [String: String]
+
+    var isVisible: Bool { !deleted.isEmpty || !unrecorded.isEmpty || !problems.isEmpty }
+    var needsDailyCheck: Bool {
+        !problems.isEmpty || retryAfterDownload || deleted.contains { (days[$0.name] ?? 0) < 31 }
+    }
+
+    init(checked: Date, inventory: Inventory.Report?, gate: Gate.Result?,
+         broughtDown: [String] = [], failures: [String] = [], names: [LampExactID: String] = [:]) {
+        self.checked = checked
+        deleted = inventory?.folders.filter { $0.kind == .leftover } ?? []
+        unrecorded = inventory?.folders.filter { $0.kind == .unrecorded } ?? []
+        days = gate?.days ?? [:]
+        let keys = (deleted + unrecorded).filter { $0.title == nil }.map(\.name).sorted()
+        untitled = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($0.element, "Writing folder \($0.offset + 1)") })
+
+        var messages = inventory?.gaps.map { Self.problem($0, names: names) }
+            ?? ["Lamp couldn’t check the contents of the writing folders."]
+        let arrivals = Set(broughtDown.map(LampExactID.init))
+        var resolved = false
+        var reported = Set<String>()
+        var seenPaths = Set<LampExactID>()
+        // The inventory sees the end of the pass. The count saw its start.
+        // Without a leftover, keep only trouble that could conceal one.
+        for gap in gate?.gaps ?? [] {
+            if deleted.isEmpty {
+                switch gap {
+                case .workspaces, .userDatabase, .writings, .moves, .localLedger, .ambiguous, .folder: break
+                default: continue
+                }
+            }
+            switch gap {
+            case .revision(let path), .missingModule(let path):
+                let key = LampExactID(path)
+                guard seenPaths.insert(key).inserted else { continue }
+                if arrivals.contains(key) {
+                    resolved = true
+                    continue
+                }
+                let matches = failures.filter { $0.utf8.starts(with: (path + ": ").utf8) }
+                if !matches.isEmpty {
+                    reported.formUnion(matches)
+                    messages.append("Lamp couldn’t download “\(Self.module(path, names))”. Check your connection and try syncing again.")
+                    continue
+                }
+            default: break
+            }
+            if let message = Self.problem(gap, names: names) { messages.append(message) }
+        }
+        if gate == nil && !deleted.isEmpty { messages.append("Lamp couldn’t check the day counts.") }
+        var seen = Set<String>()
+        problems = messages.filter { seen.insert($0).inserted }
+        retryAfterDownload = resolved && problems.isEmpty
+        reportedFailures = reported
+    }
+
+    func title(_ folder: Inventory.Folder) -> String {
+        folder.title ?? untitled[folder.name] ?? "Writing folder"
+    }
+
+    private static func module(_ path: String, _ names: [LampExactID: String]) -> String {
+        let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return names[LampExactID(stem)] ?? stem
+    }
+
+    static func progress(_ count: Int64?, incomplete: Bool = false) -> String {
+        guard let count else {
+            return incomplete ? "The day count is unavailable." : "The count hasn’t started."
+        }
+        // The first midnight can follow the first check by less than a second.
+        let whole = max(1, min(31, count)) - 1
+        return "\(whole) of 30 days counted."
+    }
+
+    static func lines(_ folder: Inventory.Folder) -> [String] {
+        var lines: [String] = []
+        if let local = summary(folder.disk) { lines.append("On this Mac: \(local)") }
+        if let remote = summary(folder.manifest) { lines.append("On the server: \(remote)") }
+        return lines.isEmpty ? ["This folder is empty."] : lines
+    }
+
+    static func summary(_ contents: Inventory.Contents) -> String? {
+        let counts = [contents.sources, contents.chats, contents.versions, contents.topLevel, contents.other]
+        var bytes: Int64 = 0
+        var unknown = false
+        for count in counts {
+            if count.missingSizes > 0 || count.bytes > Int64.max - bytes { unknown = true }
+            else { bytes += count.bytes }
+        }
+        func number(_ n: Int, _ word: String) -> String { "\(n) \(word)" + (n == 1 ? "" : "s") }
+        let knownSize = bytes == 0 ? "0 bytes" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let size = unknown ? "Size unknown." : knownSize + "."
+        let items = [(contents.sources.files, "source"), (contents.chats.files, "chat"),
+                     (contents.versions.files, "saved version"),
+                     (contents.topLevel.files + contents.other.files, "other file")]
+            .filter { $0.0 > 0 }.map { number($0.0, $0.1) }
+        guard !items.isEmpty else { return nil }
+        return items.joined(separator: ", ") + ". " + size
+    }
+
+    static func problem(_ gap: Inventory.Report.Gap, names: [LampExactID: String] = [:]) -> String {
+        switch gap {
+        case .deletions: "Lamp couldn’t read the server’s record of deleted writings."
+        case .workspaces: "Lamp couldn’t list the writing folders on this Mac."
+        case .writings: "Lamp couldn’t read this Mac’s writings, deletions or pending moves."
+        case .moduleList: "Lamp couldn’t list the installed modules."
+        case .installs(let paths): "Lamp couldn’t read these installed files: \(paths.map { module($0, names) }.joined(separator: ", "))."
+        case .folders(let names): "Lamp couldn’t read or identify these folders: \(names.joined(separator: ", "))."
+        }
+    }
+
+    static func problem(_ gap: Gate.Gap, names: [LampExactID: String] = [:]) -> String? {
+        switch gap {
+        case .account: "Lamp couldn’t identify the sync account."
+        case .lock: "The library was busy. Lamp couldn’t check which writings are in use."
+        case .userDatabase: "Lamp couldn’t read this Mac’s library."
+        case .deletions: problem(Inventory.Report.Gap.deletions)
+        case .holds: "Lamp couldn’t tell which writings are in use on this Mac."
+        case .openWritings: "Lamp couldn’t tell which writings are open."
+        case .clock: "Check the date and time on this Mac."
+        case .records: "Lamp couldn’t read the list of synced files."
+        case .workspaces: problem(Inventory.Report.Gap.workspaces)
+        case .databases: "Lamp couldn’t list the installed databases."
+        case .archives: "Lamp couldn’t list the saved module files."
+        case .writings: "Lamp couldn’t read the writings on this Mac."
+        case .moves: "Lamp couldn’t read the list of writings being moved."
+        case .localLedger: "Lamp couldn’t read this Mac’s record of deleted writings."
+        case .database(let name): "Lamp couldn’t read the database “\(module(name, names))”."
+        case .archive(let name): "Lamp couldn’t verify the saved module “\(module(name, names))”."
+        case .revision(let name): "Lamp couldn’t confirm that “\(module(name, names))” matches the server’s copy."
+        case .missingModule(let name): "Lamp couldn’t find a local copy of “\(module(name, names))”."
+        case .ambiguous(let name): "More than one writing matches the folder “\(name)”."
+        case .folder(let name): "Lamp couldn’t read the folder “\(name)”."
+        case .unrecorded: nil
+        }
+    }
+}
+
+struct DeletedWritingSection: View {
+    let report: DeletedWritingFolders
+
+    var body: some View {
+        if report.isVisible {
+            Section("Writing folders") {
+                Text("Nothing is removed yet. Figures are from the last check on \(report.checked.formatted(date: .long, time: .shortened)).")
+                    .foregroundStyle(.secondary)
+                if !report.problems.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("The check couldn’t finish.").fontWeight(.medium)
+                        ForEach(report.problems, id: \.self) { Text(verbatim: $0) }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if !report.deleted.isEmpty {
+                    Text("Deleted writings").font(.headline)
+                    rows(report.deleted)
+                }
+                if !report.unrecorded.isEmpty {
+                    Text("Lamp has no record of a deletion for these folders. It leaves them alone.")
+                    rows(report.unrecorded)
+                }
+            }
+        }
+    }
+
+    private func rows(_ folders: [LampSyncWorkspaceInventory.Folder]) -> some View {
+        ForEach(folders, id: \.name) { folder in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: report.title(folder)).fontWeight(.medium)
+                ForEach(DeletedWritingFolders.lines(folder), id: \.self) { Text(verbatim: $0) }
+                if !folder.serverOnly.isEmpty {
+                    Text("Only on the server: \(folder.serverOnly.joined(separator: ", "))")
+                }
+                if folder.kind == .leftover {
+                    Text(DeletedWritingFolders.progress(report.days[folder.name], incomplete: !report.problems.isEmpty))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}

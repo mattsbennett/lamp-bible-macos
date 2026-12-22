@@ -103,6 +103,7 @@
 		A10000000000000000000014 /* ReadingReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* ReadingReminderScheduler.swift */; };
 		A10000000000000000000015 /* SyncSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* SyncSupport.swift */; };
 		A10000000000000000000016 /* LibrarySyncController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000015 /* LibrarySyncController.swift */; };
+		FDB8922C306547DE9501F312 /* DeletedWritingFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDB8922C306547DE9501F313 /* DeletedWritingFolders.swift */; };
 		A10000000000000000000017 /* DevotionalContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000016 /* DevotionalContentView.swift */; };
 		A10000000000000000000052 /* ReadingTimeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000052 /* ReadingTimeMenu.swift */; };
 		A1000000000000000000F820 /* AgentCLIUpdateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F820 /* AgentCLIUpdateService.swift */; };
@@ -308,6 +309,7 @@
 		B10000000000000000000013 /* ReadingReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/ReadingReminderScheduler.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000014 /* SyncSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/SyncSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000015 /* LibrarySyncController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LibrarySyncController.swift; sourceTree = SOURCE_ROOT; };
+		FDB8922C306547DE9501F313 /* DeletedWritingFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/DeletedWritingFolders.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000016 /* DevotionalContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DevotionalContentView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000052 /* ReadingTimeMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/ReadingTimeMenu.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000F820 /* AgentCLIUpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/AgentCLIUpdateService.swift; sourceTree = SOURCE_ROOT; };
@@ -563,6 +565,7 @@
 				B10000000000000000000013 /* ReadingReminderScheduler.swift */,
 				B10000000000000000000017 /* LampMenuBarView.swift */,
 				B10000000000000000000015 /* LibrarySyncController.swift */,
+				FDB8922C306547DE9501F313 /* DeletedWritingFolders.swift */,
 				B1000000000000000000003E /* SoftwareUpdater.swift */,
 				B10000000000000000000045 /* SyncConflictRow.swift */,
 				B10000000000000000000003 /* LibraryModel.swift */,
@@ -944,6 +947,7 @@
 				A10000000000000000000014 /* ReadingReminderScheduler.swift in Sources */,
 				A10000000000000000000018 /* LampMenuBarView.swift in Sources */,
 				A10000000000000000000016 /* LibrarySyncController.swift in Sources */,
+				FDB8922C306547DE9501F312 /* DeletedWritingFolders.swift in Sources */,
 				A10000000000000000000044 /* SoftwareUpdater.swift in Sources */,
 				A1000000000000000000004B /* SyncConflictRow.swift in Sources */,
 				A10000000000000000000002 /* LampBibleMacApp.swift in Sources */,
