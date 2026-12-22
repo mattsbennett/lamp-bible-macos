@@ -1682,8 +1682,13 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
       var style = document.createElement('style');
       style.id = 'lamp-writing-page';
       style.textContent = [
-        'html #tiptap-editor { font-size: calc(var(--font-size) * 1.13); max-width: 784px;',
+        'html #tiptap-editor { font-size: calc(var(--font-size) * 1.13); max-width: \(Int(writingPageWidth))px;',
         '  margin: 0 auto; padding: 48px 56px 160px; }',
+        // A warm page can take its writing in makeNSView, before SwiftUI
+        // gives it a frame. With no room between the two 56pt sides WebKit
+        // wraps every letter onto a line of its own on the first layout.
+        // Use the normal column until the viewport has room for text.
+        '@media (max-width: 112px) { html #tiptap-editor { width: \(Int(writingPageWidth))px; } }',
         'html.lamp-serif .tiptap { font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif; }',
         'body:not(.dark) { --text-color: #1f1f21 !important; }',
         'body.dark { --text-color: rgba(255, 255, 255, 0.88) !important; }',

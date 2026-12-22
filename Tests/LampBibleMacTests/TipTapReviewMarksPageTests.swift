@@ -61,6 +61,55 @@ struct TipTapReviewMarksPageTests {
         }
     }
 
+    /// A ready spare can take the whole writing before SwiftUI has sized it.
+    /// Count the line fragments WebKit builds for the same paragraphs at each
+    /// width. The first layout must cost no more lines than the full column.
+    @Test func aWritingBeforeItsFirstResizeWrapsAtColumnWidth() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = TipTapEditorPool().page(libraryRootURL: root, compact: false)
+        defer { page.tearDown() }
+        try await waitUntil("the spare can load a writing") { page.canLoad || page.isUnfitForReuse }
+        try #require(page.canLoad)
+        let view = page.webView
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        coordinator.setContent(LampMeasure.OpenFixture.large.content)
+        coordinator.attach(page)
+        try await waitUntil("the writing's read-back") { coordinator.hasLoadedContent }
+
+        func lines() async throws -> Int {
+            let count = await evaluate(view, """
+                (() => {
+                  const paragraphs = document.querySelectorAll('.ProseMirror p');
+                  if (paragraphs.length !== 500) return null;
+                  const range = document.createRange();
+                  let lines = 0;
+                  for (const p of paragraphs) {
+                    range.selectNodeContents(p);
+                    lines += range.getClientRects().length;
+                  }
+                  return lines;
+                })()
+                """) as? Int
+            return try #require(count)
+        }
+        func resize(to width: Int) async throws {
+            view.frame.size = NSSize(width: CGFloat(width), height: 700)
+            try await waitUntil("the page has resized to \(width)") {
+                await evaluate(view, "window.innerWidth") as? Int == width
+            }
+        }
+
+        let initial = try await lines()
+        try await resize(to: 1000)
+        let wide = try await lines()
+        try await resize(to: 420)
+        let narrow = try await lines()
+        #expect(initial == wide)
+        #expect(wide >= 500)
+        #expect(narrow > wide)
+    }
+
     @Test(arguments: [false, true])
     func theEditorMountsAroundItsPage(inPlace: Bool) async throws {
         try await exerciseMount(inPlace: inPlace, surface: .ready, closeEarly: false)
