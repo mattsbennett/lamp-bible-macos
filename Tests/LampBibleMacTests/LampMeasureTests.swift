@@ -1058,10 +1058,14 @@ struct LampMeasureTests {
         func menu(_ title: String, _ items: [LampMenuItem], isEnabled: Bool = true) -> NSMenu {
             let made = NSMenu(title: title)
             made.autoenablesItems = false
+            var heading: String?
             for item in items {
                 // A separator goes between two rows, as `sections` puts one.
                 if item.kind == .separator, made.items.last.map({ !$0.isSeparatorItem }) == true { made.addItem(.separator()) }
+                if item.kind == .heading { heading = item.title }
                 guard item.isBuilt else { continue }
+                if let title = heading { made.addItem(.sectionHeader(title: title)) }
+                heading = nil
                 let row = NSMenuItem(title: item.title, action: nil, keyEquivalent: item.shortcut.map { String($0.key) } ?? "")
                 row.keyEquivalentModifierMask = item.shortcut.map { shortcut in
                     var mask: NSEvent.ModifierFlags = []
@@ -1071,6 +1075,7 @@ struct LampMeasureTests {
                     if shortcut.modifiers.contains(.command) { mask.insert(.command) }
                     return mask
                 } ?? []
+                row.state = item.state == .on ? .on : .off
                 row.isEnabled = item.isEnabled && isEnabled
                 if !item.items.isEmpty {
                     row.submenu = menu(item.title, item.items, isEnabled: row.isEnabled)
@@ -1321,8 +1326,8 @@ struct LampMeasureTests {
             return row
         }
         let bar = menuBar(libraryContext())
-        bar.insertItem(title("Go"), at: bar.indexOfItem(withTitle: "Window"))
-        #expect(audit(bar).differences == ["Go: in the bar, and none of its rows marked built"])
+        bar.insertItem(title("Study"), at: bar.indexOfItem(withTitle: "Window"))
+        #expect(audit(bar).differences == ["Study: in the bar, and none of its rows marked built"])
 
         let more = menuBar(libraryContext())
         more.addItem(title("Help"))
@@ -1333,7 +1338,7 @@ struct LampMeasureTests {
         let view = try #require(swapped.item(withTitle: "View"))
         swapped.removeItem(view)
         swapped.addItem(view)
-        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Window, Help, View"])
+        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Go, Window, Help, View"])
     }
 
     @Test func aHiddenRowThatTakesAKeyIsReported() throws {

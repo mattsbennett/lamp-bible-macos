@@ -1,6 +1,7 @@
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
+import LampCore
 import SwiftUI
 
 private struct InstallModuleActionKey: FocusedValueKey {
@@ -55,18 +56,6 @@ struct NewTabActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
-/// Opens the reader's passage field, which takes a reference, a Strong's key
-/// or words to search for. A menu item because the toolbar button cannot say
-/// all that, and the menu is where someone looks for it.
-struct GoToPassageActionKey: FocusedValueKey {
-    typealias Value = () -> Void
-}
-
-/// ⌘K: the palette that goes anywhere in Lamp, in the window in front.
-struct CommandPaletteActionKey: FocusedValueKey {
-    typealias Value = () -> Void
-}
-
 /// ⇧⌘N in a library window: a new writing, edited in place in its Writing
 /// section. Where no library window is in front, the writing gets a window
 /// of its own.
@@ -77,17 +66,12 @@ struct NewWritingActionKey: FocusedValueKey {
 extension Notification.Name {
     static let lampShowRecoveryCopies = Notification.Name("lampShowRecoveryCopies")
 
-    /// ⌘K when no scene has published `commandPaletteAction`: the library
-    /// window it names (`object`) answers it.
-    static let lampToggleCommandPalette = Notification.Name("lampToggleCommandPalette")
+    /// A command for the library window it names (`object`), sent by
+    /// `CommandPaletteWindows.send`.
+    static let lampLibraryCommand = Notification.Name("lampLibraryCommand")
 }
 
 extension FocusedValues {
-    var commandPaletteAction: (() -> Void)? {
-        get { self[CommandPaletteActionKey.self] }
-        set { self[CommandPaletteActionKey.self] = newValue }
-    }
-
     var installModuleAction: (() -> Void)? {
         get { self[InstallModuleActionKey.self] }
         set { self[InstallModuleActionKey.self] = newValue }
@@ -113,11 +97,6 @@ extension FocusedValues {
         set { self[NewWritingActionKey.self] = newValue }
     }
 
-    var goToPassageAction: (() -> Void)? {
-        get { self[GoToPassageActionKey.self] }
-        set { self[GoToPassageActionKey.self] = newValue }
-    }
-
     var writingFind: WritingFindController? {
         get { self[WritingFindKey.self] }
         set { self[WritingFindKey.self] = newValue }
@@ -134,22 +113,15 @@ extension FocusedValues {
     }
 }
 
+/// The menu bar. It reads nothing that changes: built again, it costs the
+/// main thread about 40 ms, so each row or list that does is a view of its own.
 struct LampBibleCommands: Commands {
     @Environment(\.openWindow) private var openWindow
-    @FocusedValue(\.installModuleAction) private var installModule
-    @FocusedValue(\.commandPaletteAction) private var commandPalette
-    @FocusedValue(\.importStudyDataAction) private var importStudyData
-    @FocusedValue(\.newTabAction) private var newTab
-    @FocusedValue(\.goToPassageAction) private var goToPassage
-    @FocusedValue(\.newWritingAction) private var newWriting
-    @FocusedValue(\.writingFind) private var writingFind
-    @FocusedValue(\.writingSave) private var writingSave
-    @FocusedValue(\.writingCloseTab) private var writingCloseTab
-    @FocusedObject private var scrollLink: ReaderScrollLink?
 
     let softwareUpdater: SoftwareUpdater
 
     var body: some Commands {
+        let _ = menuDrawn("the bar")
         CommandGroup(after: .appInfo) {
             CheckForUpdatesCommand(updater: softwareUpdater)
         }
@@ -162,23 +134,9 @@ struct LampBibleCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: .command)
 
-            Button("Install Module…") {
-                installModule?()
-            }
-            .keyboardShortcut("o", modifiers: .command)
-            .disabled(installModule == nil)
-
-            Button("Import Personal Study Data…") {
-                importStudyData?()
-            }
-            .keyboardShortcut("o", modifiers: [.command, .option])
-            .disabled(importStudyData == nil)
-
-            Button("New Tab") {
-                newTab?()
-            }
-            .keyboardShortcut("t", modifiers: .command)
-            .disabled(newTab == nil)
+            InstallModuleRow()
+            ImportStudyDataRow()
+            NewTabRow()
 
             Button("New Book Reader Window") {
                 openWindow(id: "book-reader", value: BookReaderRequest())
@@ -188,14 +146,7 @@ struct LampBibleCommands: Commands {
                 openWindow(id: "devotional-editor", value: DevotionalEditorRequest())
             }
 
-            Button("New Writing") {
-                if let newWriting {
-                    newWriting()
-                } else {
-                    openWindow(id: "devotional-editor", value: DevotionalEditorRequest())
-                }
-            }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
+            NewWritingRow()
 
             Button("New Deck") {
                 openWindow(
@@ -224,80 +175,32 @@ struct LampBibleCommands: Commands {
 
             Divider()
 
-            // Writing saves itself — 1.5 seconds after a change, 900ms for a
-            // workspace file, and everything on the way out — so this is not
-            // how a writing is kept; the editor's status bar is what says so.
-            // It is here because ⌘S is a reflex, and a shortcut that beeps
-            // reads as work not saved.
-            //
-            // In this group rather than `CommandGroup(replacing: .saveItem)`:
-            // that placement rendered nothing at all in a running copy, since
-            // the app is not document-based and has no save item to replace.
-            //
-            // Enabled whenever a writing editor is in front, whether or not
-            // anything is waiting to be written, so that the shortcut is
-            // always claimed and never beeps; greyed out elsewhere in Lamp,
-            // where there is nothing for ⌘S to mean.
-            Button("Save") { writingSave?.save() }
-                .keyboardShortcut("s", modifiers: .command)
-                .disabled(writingSave == nil)
-
-            // Only while a writing editor shows more than one tab, and then
-            // ahead of the system's Close in this menu, so it takes ⌘W. Gone
-            // otherwise rather than disabled, which would leave ⌘W claimed
-            // by an item that does nothing.
-            if let writingCloseTab {
-                Button("Close Tab") { writingCloseTab.close() }
-                    .keyboardShortcut("w", modifiers: .command)
-            }
+            SaveRow()
+            CloseTabRow()
         }
 
-        // Only a writing window has a find bar, so elsewhere these stay off.
         CommandGroup(after: .textEditing) {
-            Menu("Find") {
-                Button("Find…") { writingFind?.show(replacing: false) }
-                    .keyboardShortcut("f", modifiers: .command)
-                Button("Find and Replace…") { writingFind?.show(replacing: true) }
-                    .keyboardShortcut("f", modifiers: [.command, .option])
-                Divider()
-                Button("Find Next") { writingFind?.findNext() }
-                    .keyboardShortcut("g", modifiers: .command)
-                Button("Find Previous") { writingFind?.findPrevious() }
-                    .keyboardShortcut("g", modifiers: [.command, .shift])
-            }
-            .disabled(writingFind == nil)
+            FindMenu()
         }
 
         CommandGroup(after: .sidebar) {
-            // Never disabled: the focused value can be missing while the
-            // window has nothing focused in it, which left ⌘K dead exactly
-            // when it is wanted. Then a library window is named and asked,
-            // and raised, since the palette lives in it: from Settings, ⌘K
-            // brings the library forward with the palette open. With no
-            // library window at all, it opens one, and the palette with it.
-            Button("Go to Anything…") {
-                if let commandPalette {
-                    commandPalette()
-                } else if let window = CommandPaletteWindows.target() {
-                    window.makeKeyAndOrderFront(nil)
-                    NotificationCenter.default.post(name: .lampToggleCommandPalette, object: window)
-                } else {
-                    CommandPaletteWindows.paletteRequestedForNextWindow = Date()
-                    openWindow(id: "reader")
-                }
+            LinkStudyScrollingRow()
+        }
+
+        CommandMenu("Go") {
+            Button("Go to Passage or Search…") {
+                CommandPaletteWindows.send(.route(.passageField)) { openWindow(id: "reader") }
             }
-                .keyboardShortcut("k", modifiers: .command)
-            Button("Go to Passage or Search…") { goToPassage?() }
-                .keyboardShortcut("l", modifiers: .command)
-                .disabled(goToPassage == nil)
+            .keyboardShortcut("l", modifiers: .command)
+
+            Button("Go to Anything…") {
+                CommandPaletteWindows.send(.palette) { openWindow(id: "reader") }
+            }
+            .keyboardShortcut("k", modifiers: .command)
+
             Divider()
 
-            Toggle("Link Study Tool Scrolling", isOn: Binding(
-                get: { scrollLink?.isLinked ?? false },
-                set: { newValue in scrollLink?.isLinked = newValue }
-            ))
-            .keyboardShortcut("l", modifiers: [.command, .shift])
-            .disabled(scrollLink == nil)
+            GoPlaces()
         }
 
         // In place of the system's Lamp Bible Help: Lamp has no help book.
@@ -314,5 +217,183 @@ struct LampBibleCommands: Commands {
         }
 
         SidebarCommands()
+    }
+}
+
+/// Counts a redraw of the bar, or of a view in it, for tests and measuring.
+@MainActor
+func menuDrawn(_ name: String) {
+    #if DEBUG || LAMP_MEASURE
+    LampMeasure.menuRedraws[name, default: 0] += 1
+    #endif
+}
+
+// MARK: - Go
+
+/// The sidebar's places, under its headings, with a check on the one the
+/// window in front shows. Choosing one brings a library window forward on it.
+struct GoPlaces: View {
+    var windows = CommandPaletteWindows.registry
+    @AppStorage(AIFeatures.key) private var aiEnabled = AIFeatures.defaultValue
+
+    // Apart from the list: a stored setting draws its view again at every
+    // write to the defaults, whatever the key.
+    var body: some View { GoPlaceRows(windows: windows, aiEnabled: aiEnabled) }
+}
+
+private struct GoPlaceRows: View {
+    let windows: CommandPaletteWindows.Registry
+    let aiEnabled: Bool
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = menuDrawn("Go’s places")
+        let shown = windows.front?.place
+        ForEach(LibrarySection.groups(aiEnabled: aiEnabled)) { group in
+            if let title = group.title {
+                MenuHeading(title: title)
+            } else if group.id != .top {
+                Divider()
+            }
+            rows(group.places, shown: shown)
+        }
+    }
+
+    private func rows(_ places: [LampLibraryPlace], shown: LampLibraryPlace?) -> some View {
+        ForEach(places) { place in
+            if let section = LibrarySection(place: place) {
+                // Set on or off, it goes there: it may be in another window.
+                Toggle(place.displayName, isOn: Binding(get: { place == shown }, set: { _ in
+                    CommandPaletteWindows.send(.route(.section(section))) { openWindow(id: "reader") }
+                }))
+                .keyboardShortcut(place == .search ? KeyboardShortcut("f", modifiers: [.command, .shift]) : nil)
+            }
+        }
+    }
+}
+
+/// A title over some of a menu's rows. A `Section` with the title draws a
+/// separator above it and another below its rows, and so two between one
+/// section and the next.
+struct MenuHeading: View {
+    let title: String
+
+    var body: some View { Text(title).font(.caption.bold()) }
+}
+
+// MARK: - Rows that follow the focus
+
+private struct InstallModuleRow: View {
+    @FocusedValue(\.installModuleAction) private var installModule
+
+    var body: some View {
+        Button("Install Module…") { installModule?() }
+            .keyboardShortcut("o", modifiers: .command)
+            .disabled(installModule == nil)
+    }
+}
+
+private struct ImportStudyDataRow: View {
+    @FocusedValue(\.importStudyDataAction) private var importStudyData
+
+    var body: some View {
+        Button("Import Personal Study Data…") { importStudyData?() }
+            .keyboardShortcut("o", modifiers: [.command, .option])
+            .disabled(importStudyData == nil)
+    }
+}
+
+private struct NewTabRow: View {
+    @FocusedValue(\.newTabAction) private var newTab
+
+    var body: some View {
+        Button("New Tab") { newTab?() }
+            .keyboardShortcut("t", modifiers: .command)
+            .disabled(newTab == nil)
+    }
+}
+
+private struct NewWritingRow: View {
+    @FocusedValue(\.newWritingAction) private var newWriting
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("New Writing") {
+            if let newWriting {
+                newWriting()
+            } else {
+                openWindow(id: "devotional-editor", value: DevotionalEditorRequest())
+            }
+        }
+        .keyboardShortcut("n", modifiers: [.command, .shift])
+    }
+}
+
+/// Writing saves itself — 1.5 seconds after a change, 900ms for a workspace
+/// file, and everything on the way out — so this is not how a writing is
+/// kept; the editor's status bar is what says so. It is here because ⌘S is a
+/// reflex, and a shortcut that beeps reads as work not saved.
+///
+/// Among File's own rows rather than in `CommandGroup(replacing: .saveItem)`:
+/// that placement rendered nothing at all in a running copy, since the app is
+/// not document-based and has no save item to replace.
+///
+/// Enabled whenever a writing editor is in front, whether or not anything is
+/// waiting to be written, so that the shortcut is always claimed and never
+/// beeps; greyed out elsewhere in Lamp, where there is nothing for ⌘S to mean.
+private struct SaveRow: View {
+    @FocusedValue(\.writingSave) private var writingSave
+
+    var body: some View {
+        Button("Save") { writingSave?.save() }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(writingSave == nil)
+    }
+}
+
+/// Only while a writing editor shows more than one tab, and then ahead of the
+/// system's Close in this menu, so it takes ⌘W. Gone otherwise rather than
+/// disabled, which would leave ⌘W claimed by an item that does nothing.
+private struct CloseTabRow: View {
+    @FocusedValue(\.writingCloseTab) private var writingCloseTab
+
+    var body: some View {
+        if let writingCloseTab {
+            Button("Close Tab") { writingCloseTab.close() }
+                .keyboardShortcut("w", modifiers: .command)
+        }
+    }
+}
+
+/// Only a writing window has a find bar, so elsewhere its rows stay off.
+private struct FindMenu: View {
+    @FocusedValue(\.writingFind) private var writingFind
+
+    var body: some View {
+        Menu("Find") {
+            Button("Find…") { writingFind?.show(replacing: false) }
+                .keyboardShortcut("f", modifiers: .command)
+            Button("Find and Replace…") { writingFind?.show(replacing: true) }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+            Divider()
+            Button("Find Next") { writingFind?.findNext() }
+                .keyboardShortcut("g", modifiers: .command)
+            Button("Find Previous") { writingFind?.findPrevious() }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+        }
+        .disabled(writingFind == nil)
+    }
+}
+
+private struct LinkStudyScrollingRow: View {
+    @FocusedObject private var scrollLink: ReaderScrollLink?
+
+    var body: some View {
+        Toggle("Link Study Tool Scrolling", isOn: Binding(
+            get: { scrollLink?.isLinked ?? false },
+            set: { newValue in scrollLink?.isLinked = newValue }
+        ))
+        .keyboardShortcut("l", modifiers: [.command, .shift])
+        .disabled(scrollLink == nil)
     }
 }

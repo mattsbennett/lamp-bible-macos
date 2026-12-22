@@ -63,6 +63,21 @@ struct CommandPaletteItem: Identifiable {
     var heading: String { sectionTitle ?? group.title }
 }
 
+extension CommandPaletteItem {
+    /// A command by the name its menu row has, which answers to the row's
+    /// former names too; nil where the menus have no such row.
+    init?(
+        id: String, row: LampMenuItem?, detail: String? = nil, systemImage: String, keywords: [String] = [],
+        perform: @escaping (CommandPalettePlacement) -> Void
+    ) {
+        guard let row else { return nil }
+        self.init(
+            id: id, group: .commands, title: row.title, detail: detail, systemImage: systemImage,
+            keywords: row.formerNames + keywords, perform: perform
+        )
+    }
+}
+
 /// One kind of the library's matches, on a page of its own, pushed over the
 /// palette as Raycast pushes a command's list: the search bar names it and
 /// has a way back, and Escape goes back.

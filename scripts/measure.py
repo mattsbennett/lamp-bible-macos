@@ -42,7 +42,9 @@ n, median, p90, min and max, in milliseconds.
   at every launch), and is kept between runs for its derived data.
 - `menus` times nothing. It writes the menu bar in four states, and fails
   where the bar isn't the built rows of the app's model and the extras it lists,
-  or where a row of File that stands in for one of the system's opens no window.
+  where a row of File that stands in for one of the system's opens no window,
+  where another reader tab draws any of the bar, or where a row of Go doesn't
+  get to its place.
 
 Adding a measure: an entry in `LampMeasure.measures` (or its writing, open or browse
 lists) and a line in MEASURES.
@@ -521,6 +523,11 @@ def menu_report(line):
     if "menus not reached" in line:
         return [f"{line['menus not reached']}: not reached without a key window",
                 "  unchecked: " + "; ".join(line["unchecked"])]
+    if "menu redraws" in line:
+        return [f"drawn again for a {change}: " + (", ".join(f"{name} {times}" for name, times in drawn.items()) or "nothing")
+                for change, drawn in line["menu redraws"].items()]
+    if "chosen from Go" in line:
+        return ["chosen from Go:"] + [f"  {outcome}" for outcome in line["chosen from Go"]]
     report = [f"{line['menus']}: {len(line['differences'])} differences"]
     report += [f"  {difference}" for difference in line["differences"]]
     for name in ("extras", "layout owed", "enabled unchecked, no key window", "enabled by another rule"):
@@ -624,7 +631,8 @@ def main():
                     failures.append(f"{measure} {number}: {problem}")
                     print(f"  failed: {problem}", flush=True)
                 for line in read_lines(output):
-                    if "menus" in line or "menu titles" in line or "menus not reached" in line:
+                    if any(name in line for name in (
+                            "menus", "menu titles", "menus not reached", "menu redraws", "chosen from Go")):
                         menu_notes += menu_report(line)
                     elif not problem and line.get("kind") == "sample":
                         samples.append(line)

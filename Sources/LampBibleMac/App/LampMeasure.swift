@@ -459,7 +459,7 @@ enum LampMeasure {
             }
             if launch.measure == menusMeasure {
                 try await pause(.seconds(3))
-                try await auditMenus(root: root, openWindow: openWindow, select: select, recorder: recorder)
+                try await auditMenus(model: model, openWindow: openWindow, select: select, recorder: recorder)
                 watchdog.cancel()
                 finish(failed: nil)
                 return
@@ -1219,6 +1219,10 @@ extension LampMeasure {
     /// window from each row of File that stands in for one of the system's.
     static let menusMeasure = "menus"
 
+    /// How often the bar, and each view in it that follows something, was
+    /// drawn, by name (`menuDrawn`).
+    static var menuRedraws: [String: Int] = [:]
+
     /// A row of the bar as AppKit holds it.
     struct MenuRow {
         let title: String
@@ -1259,7 +1263,8 @@ extension LampMeasure {
             isHidden = item.isHidden
             isAlternate = item.isAlternate
             isSeparator = item.isSeparatorItem
-            isHeading = item.isSectionHeader
+            // The system's kind, or `MenuHeading`'s: text of its own style.
+            isHeading = item.isSectionHeader || (item.action == nil && item.attributedTitle != nil)
             takesKey = !item.isHidden || item.allowsKeyEquivalentWhenHidden
             // Services lists other apps' commands, and only AppKit fills it.
             items = item.submenu === NSApp?.servicesMenu ? [] : item.submenu.map(Self.rows) ?? []
@@ -1268,7 +1273,9 @@ extension LampMeasure {
         /// A menu's rows, brought up to date first as opening it does: asked
         /// for as accessibility elements, AppKit adds the rows it otherwise
         /// adds as a menu opens (Enter Full Screen, window tabs, tiling).
+        /// SwiftUI puts its own changes in only as the menu asks for them.
         @MainActor static func rows(of menu: NSMenu) -> [MenuRow] {
+            menu.delegate?.menuNeedsUpdate?(menu)
             _ = menu.accessibilityChildren()
             menu.update()
             return menu.items.map(MenuRow.init)
@@ -1335,8 +1342,6 @@ extension LampMeasure {
     static let menusOwed = MenusOwed(
         extras: [
             "File › Install Module…": .init("item 19", .init("o"), isEnabled: false),
-            "View › Go to Anything…": .init("item 3", .init("k")),
-            "View › Go to Passage or Search…": .init("item 3", .init("l"), isEnabled: false),
             "View › Link Study Tool Scrolling": .init("item 11", .init("l", [.shift, .command]), isEnabled: false),
         ],
         enabling: ["file.importStudyData": "item 19", "file.save": "item 20"],
@@ -1629,9 +1634,11 @@ extension LampMeasure {
     }
 
     private static func auditMenus(
-        root: URL, openWindow: OpenWindowAction, select: @MainActor (LibrarySection) -> Void, recorder: Recorder
+        model: LibraryModel, openWindow: OpenWindowAction, select: @MainActor (LibrarySection) -> Void, recorder: Recorder
     ) async throws {
-        func settled() async {
+        // The bar is drawn some turns after what it reads has changed.
+        func settled() async throws {
+            try await pause(.milliseconds(300))
             await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
         }
         var differing = 0
@@ -1671,7 +1678,7 @@ extension LampMeasure {
         context.place = .reader
         context.step = .chapter
         select(.reader)
-        await settled()
+        try await settled()
         try audit("reader", context)
 
         context.place = .dictionaries
@@ -1680,7 +1687,7 @@ extension LampMeasure {
             articleWaiter = continuation
             select(.dictionaries)
         }
-        await settled()
+        try await settled()
         try audit("article", context)
 
         UserDefaults.standard.set(false, forKey: AIFeatures.key)
@@ -1688,13 +1695,15 @@ extension LampMeasure {
         context.place = .reader
         context.step = .chapter
         select(.reader)
-        await settled()
+        try await settled()
         try audit("reader with AI off", context)
         UserDefaults.standard.set(true, forKey: AIFeatures.key)
-        await settled()
+        try await settled()
 
-        _ = try await openWriting(root: root, openWindow: openWindow, surface: .prose)
-        await settled()
+        try await countMenuRedraws(model: model, select: select, settled: settled)
+
+        _ = try await openWriting(root: model.library.rootURL, openWindow: openWindow, surface: .prose)
+        try await settled()
         context.aiEnabled = true
         context.window = .writing
         context.place = nil
@@ -1714,12 +1723,99 @@ extension LampMeasure {
 
         if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }
         try await openFromFileMenu(settled: settled)
+        try await goFromMenu()
+    }
+
+    /// Counts what is drawn of the bar as the library window goes to another
+    /// place, and as its reader opens another tab: nothing in the bar reads
+    /// the tabs of a window without the focus. The rows that read a focused
+    /// value are given none here, so they show nothing of what one would do.
+    private static func countMenuRedraws(
+        model: LibraryModel, select: @MainActor (LibrarySection) -> Void, settled: () async throws -> Void
+    ) async throws {
+        func redraws(_ change: () -> Void) async throws -> [String: Int] {
+            try await settled()
+            let before = menuRedraws
+            change()
+            try await settled()
+            return menuRedraws.merging(before) { $0 - $1 }.filter { $0.value != 0 }
+        }
+        let place = try await redraws { select(.books) }
+        select(.reader)
+        let reader = model.activeReader
+        guard let translation = reader?.selectedTranslationID ?? model.translations.first?.id else {
+            throw MeasureError("the clone has no translation to read")
+        }
+        let john11 = ReaderLocation.typed(reference: 43_011_001, through: 43_011_001, in: translation)
+        let tab = try await redraws { CommandPaletteWindows.send(.route(.location(john11, placement: .newTab))) {} }
+        recorder?.note(["menu redraws": ["place": place, "reader tab": tab], "drawn since launch": menuRedraws])
+        guard model.activeReader !== reader else { throw MeasureError("the reader opened no tab") }
+        guard place == ["Go’s places": 1], tab.isEmpty else {
+            throw MeasureError("the menu bar drew \(place) for a place and \(tab) for a tab")
+        }
+    }
+
+    /// Chooses Go's rows from where they are hardest to answer: the passage
+    /// field from another place, a place from a writing's window, and each of
+    /// the two fields with no library window open.
+    private static func goFromMenu() async throws {
+        var libraries: [NSWindow] {
+            NSApp.orderedWindows.filter { $0.isVisible && $0.identifier?.rawValue.hasPrefix("reader") == true }
+        }
+        var place: LampLibraryPlace? { CommandPaletteWindows.registry.front?.place }
+        var hasPassageField: Bool {
+            NSApp.windows.contains { $0.isVisible && $0.parent != nil && $0.parent === libraries.first }
+        }
+        var hasPalette: Bool {
+            func holds(_ view: NSView?) -> Bool {
+                guard let view else { return false }
+                return (view as? NSTextField)?.accessibilityLabel() == "Go to anything"
+                    || view.subviews.contains(where: holds)
+            }
+            return holds(libraries.first?.contentView)
+        }
+        func choose(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
+            guard let go = NSApp.mainMenu?.items.first(where: { $0.title == "Go" })?.submenu,
+                  let row = go.items.firstIndex(where: { $0.title == title }) else {
+                throw MeasureError("Go has no \(title)")
+            }
+            go.performActionForItem(at: row)
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !isDone() {
+                guard ContinuousClock.now < deadline else {
+                    let front = CommandPaletteWindows.registry.front
+                    let order = NSApp.orderedWindows.filter(\.isVisible).map { $0.identifier?.rawValue ?? $0.className }
+                    throw MeasureError("Go › \(title): not \(outcome); in front \(front?.window?.identifier?.rawValue ?? "none") "
+                        + "on \(front?.place?.rawValue ?? "no place"), of \(order.joined(separator: ", "))")
+                }
+                try await pause(.milliseconds(100))
+            }
+            // Whatever would undo it comes after.
+            try await pause(.milliseconds(500))
+            guard isDone() else { throw MeasureError("Go › \(title): \(outcome), and then not") }
+            chosen.append("\(title): \(outcome)")
+        }
+        var chosen: [String] = []
+        try await choose("Books", "Books in front") { place == .books && NSApp.orderedWindows.first === libraries.first }
+        try await choose("Go to Passage or Search…", "the field open in the Reader") { place == .reader && hasPassageField }
+        try await choose("Books", "Books with no field") { place == .books && !hasPassageField }
+        try await choose("Reader", "the Reader with no field") { place == .reader && !hasPassageField }
+        for (title, outcome, isDone) in [
+            ("Go to Passage or Search…", "a window opened, its field open", { hasPassageField }),
+            ("Go to Anything…", "a window opened, its palette open", { hasPalette }),
+            ("Writing", "a window opened on Writing", { place == .writing }),
+        ] as [(String, String, () -> Bool)] {
+            libraries.forEach { $0.close() }
+            guard libraries.isEmpty, place == nil else { throw MeasureError("a library window closed is still in front") }
+            try await choose(title, outcome) { libraries.count == 1 && isDone() }
+        }
+        recorder?.note(["chosen from Go": chosen])
     }
 
     /// Chooses the rows of File that stand in for the system's own: each
     /// opens its window, a new one every time except Import or Create
     /// Content's, which no other menu lists and which comes forward again.
-    private static func openFromFileMenu(settled: () async -> Void) async throws {
+    private static func openFromFileMenu(settled: () async throws -> Void) async throws {
         func windows(_ scene: String) -> [NSWindow] {
             NSApp.orderedWindows.filter { $0.isVisible && $0.identifier?.rawValue.hasPrefix(scene) == true }
         }
@@ -1729,7 +1825,7 @@ extension LampMeasure {
                 throw MeasureError("File has no \(title)")
             }
             file.performActionForItem(at: row)
-            for _ in 0..<3 { await settled() }
+            try await settled()
         }
         var opened: [String: Int] = [:]
         for (title, scene, more) in [
@@ -1746,6 +1842,10 @@ extension LampMeasure {
             guard now.count == before + more, NSApp.orderedWindows.first == now.first else {
                 throw MeasureError("File › \(title): \(before) \(scene) windows, then \(now.count); in front, "
                     + (NSApp.orderedWindows.first?.identifier?.rawValue ?? "none"))
+            }
+            // The one window here that doesn't register is the add window.
+            guard scene == "add-to-library" || CommandPaletteWindows.registry.front?.window === now.first else {
+                throw MeasureError("File › \(title): the menu bar doesn't read the window it opened")
             }
         }
         recorder?.note(["windows after choosing": opened])

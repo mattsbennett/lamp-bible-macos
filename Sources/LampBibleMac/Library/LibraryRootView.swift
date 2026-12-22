@@ -172,7 +172,7 @@ struct LibraryRootView: View {
         .modifier(LibraryCommandReceiver(
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
             pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
-            isPalettePresented: $showingCommandPalette, showPresentations: { select(.presentations) }
+            isPalettePresented: $showingCommandPalette, place: place, go: go
         ))
         // Kept outside the branch above so the library still loads while the
         // splash is what's on screen.
@@ -297,9 +297,6 @@ struct LibraryRootView: View {
         // words. In any other section there is no rank of tabs to add to, so
         // the command is offered where it does something.
         .focusedValue(\.newTabAction, newTabAction)
-        // Window-wide rather than focus-bound: ⌘K must work whatever in the
-        // window has focus, the reader's text or nothing at all.
-        .focusedSceneValue(\.commandPaletteAction, { showingCommandPalette.toggle() })
         .focusedSceneValue(\.newWritingAction, { startNewWriting() })
         // A modifier of its own: this body is at the type-checker's limit.
         .modifier(AgentTurnRouteReceiver(showReaderChat: showReaderChat))
@@ -476,7 +473,15 @@ struct LibraryRootView: View {
         return "Refreshing Library…"
     }
 
+    /// The place this window shows.
+    private var place: LampLibraryPlace? {
+        guard case .section(let section) = selection else { return nil }
+        return section.place
+    }
+
     private func select(_ section: LibrarySection) {
+        // Its field hangs from the reader's toolbar, and would open again there.
+        if section != .reader, workspace.isChoosingPassage { workspace.isChoosingPassage = false }
         selection = LibrarySelection.section(section).gated(aiEnabled: aiFeaturesEnabled)
         // Re-selecting a section after folding its group doesn't trigger onChange.
         revealGroup(for: selection)
@@ -1771,10 +1776,6 @@ struct LibraryRootView: View {
         // The reader's own width, flipped only when the answer changes:
         // never this view's state, whose every write rebuilds the library.
         .toolbarLabelsFit(from: ToolbarLabelFit.reader)
-        // On the view, not on the toolbar button: a toolbar item is not in
-        // the focus chain, so a focused value published from one never
-        // reaches the menu and the command stays greyed out.
-        .focusedSceneValue(\.goToPassageAction, isShown ? { workspace.isChoosingPassage = true } : nil)
         .toolbar(removing: isShown ? .title : nil)
         .focusedObject(isShown ? scrollLink : nil)
     }
@@ -2100,7 +2101,7 @@ struct ExternalBibleRequest: Identifiable, Equatable {
 /// Somewhere in Lamp a window can go. One route for the ⌘K palette, the
 /// links Lamp is opened with and the Search pane, so each way in arrives at
 /// the same place by the same steps.
-enum LibraryRoute {
+enum LibraryRoute: Equatable {
     case passage(start: Int, end: Int?, translationID: String?, placement: CommandPalettePlacement)
     case location(ReaderLocation, placement: CommandPalettePlacement)
     case analysis(String)
@@ -2111,6 +2112,8 @@ enum LibraryRoute {
     case commentary(CommentaryLinkRoute.Target)
     case search(String)
     case section(LibrarySection)
+    /// The reader, its passage field open.
+    case passageField
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
     case writing(String)
     case plan(String)
@@ -2212,6 +2215,9 @@ extension LibraryRootView {
             workspace.requestedSearch = words
         case .section(let section):
             select(section)
+        case .passageField:
+            select(.reader)
+            workspace.isChoosingPassage = true
         case .book(let moduleID, let sectionID, let anchor):
             // Cleared, then asked for on the next turn: Books follows a
             // change in what is asked for, and asking for the book it was
@@ -2502,88 +2508,110 @@ extension LibraryRootView {
         return items
     }
 
+    /// What the menus would read of this window, for the names of the
+    /// palette's commands.
+    private var paletteMenuContext: LampMenuContext {
+        var context = LampMenuContext()
+        context.window = .library
+        context.place = place
+        context.aiEnabled = aiFeaturesEnabled
+        context.study = studyPane.study
+        context.isStudyColumnOpen = studyPane.isOpen
+        context.translations = LampMenuBar.translations(
+            model.translations.filter { !model.hiddenModuleIDs.contains($0.id) }.map {
+                .init(id: $0.id, name: $0.name, abbreviation: $0.abbreviation, language: $0.language ?? "")
+            },
+            current: nil, recent: [], limit: .max
+        )
+        return context
+    }
+
+    /// The menus' commands, each named as its row there is.
     private func paletteCommands() -> [CommandPaletteItem] {
-        var items: [CommandPaletteItem] = [
+        let menu = LampMenuBar.rows(paletteMenuContext)
+        let isReading = place == .reader
+        var items: [CommandPaletteItem?] = [
             CommandPaletteItem(
-                id: "command:new-writing", group: .commands, title: "New Writing",
+                id: "command:new-writing", row: menu["file.newWriting"],
                 systemImage: "square.and.pencil", keywords: ["Write", "Devotional", "Note"],
                 perform: { _ in startNewWriting() }
             ),
             CommandPaletteItem(
-                id: "command:new-deck", group: .commands, title: "New Deck",
+                id: "command:new-deck", row: menu["file.newDeck"],
                 systemImage: "rectangle.stack.badge.plus", keywords: ["Slides", "Slide Studio"],
                 perform: { _ in openWindow(id: "slide-studio", value: SlideStudioRequest(newDeckID: UUID().uuidString)) }
             ),
             CommandPaletteItem(
-                id: "command:new-tab", group: .commands, title: "New Reader Tab",
+                id: "command:new-tab", row: menu["file.newTab"], detail: "Reader",
                 systemImage: "plus.square.on.square", perform: { _ in presentNewReaderTabChooser() }
             ),
             CommandPaletteItem(
-                id: "command:new-window", group: .commands, title: "New Window",
-                systemImage: "macwindow.badge.plus", keywords: ["New Reader Window"],
-                perform: { _ in openWindow(id: "reader") }
+                id: "command:new-window", row: menu["file.newWindow"],
+                systemImage: "macwindow.badge.plus", perform: { _ in openWindow(id: "reader") }
             ),
             CommandPaletteItem(
-                id: "command:install", group: .commands, title: "Install Module…",
+                id: "command:install", row: menu["file.installModule"],
                 systemImage: "square.and.arrow.down", keywords: ["Add Translation", "Import Module"],
                 perform: { _ in showingImporter = true }
             ),
             CommandPaletteItem(
-                id: "command:import-study-data", group: .commands, title: "Import Personal Study Data…",
+                id: "command:import-study-data", row: menu["file.importStudyData"],
                 systemImage: "tray.and.arrow.down", perform: { _ in showingStudyDataImporter = true }
             ),
             CommandPaletteItem(
-                id: "command:back", group: .commands, title: "Go Back",
+                id: "command:back", row: menu["go.back"], detail: "Reading history",
                 systemImage: "chevron.backward", keywords: ["Previous place", "History"],
                 perform: { _ in workspace.goBackInHistory(); select(.reader) }
             ),
             CommandPaletteItem(
-                id: "command:forward", group: .commands, title: "Go Forward",
+                id: "command:forward", row: menu["go.forward"], detail: "Reading history",
                 systemImage: "chevron.forward", perform: { _ in workspace.goForwardInHistory(); select(.reader) }
             ),
             CommandPaletteItem(
-                id: "command:hide-study", group: .commands, title: "Hide Study Tools",
-                systemImage: "sidebar.trailing", perform: { _ in readerSidebar = nil }
+                id: "command:study-tools", row: menu["view.studyTools"],
+                systemImage: "sidebar.trailing",
+                perform: { _ in
+                    readerSidebar = isReading && readerSidebar == .study ? nil : .study
+                    select(.reader)
+                }
             ),
         ]
-        for (tool, title, image) in [
-            ("commentary", "Commentary", "text.book.closed"), ("verse", "Verse", "text.quote"),
-            ("notes", "Notes", "note.text"), ("dictionary", "Lexicon", "character.book.closed"),
+        for (tool, image) in [
+            (LampStudyPane.Tool.commentary, "text.book.closed"), (.verse, "text.quote"),
+            (.notes, "note.text"), (.lexicon, "character.book.closed"),
         ] {
             items.append(CommandPaletteItem(
-                id: "command:study-\(tool)", group: .commands, title: "Show \(title)",
+                id: "command:study-\(tool.rawValue)", row: menu["study.tool.\(tool.rawValue)"],
                 detail: "Study tools", systemImage: image, keywords: ["Study Tools"],
                 perform: { _ in
-                    studyPane.tool = tool
+                    studyPane.tool = tool.rawValue
                     readerSidebar = .study
                     select(.reader)
                 }
             ))
         }
-        // Only with AI features on: off, nothing in Lamp mentions a chat.
-        if aiFeaturesEnabled {
+        // The menus have no such row with AI features off: nothing in Lamp
+        // mentions a chat then.
+        items.append(CommandPaletteItem(
+            id: "command:reader-chat", row: menu["view.readerChat"],
+            systemImage: "bubble.left.and.bubble.right", keywords: ["AI", "Ask", "Chat"],
+            perform: { _ in
+                readerSidebar = isReading && readerSidebar == .chat ? .study : .chat
+                select(.reader)
+            }
+        ))
+        for translation in model.translations {
             items.append(CommandPaletteItem(
-                id: "command:reader-chat", group: .commands, title: "Reader Chat",
-                systemImage: "bubble.left.and.bubble.right", keywords: ["AI", "Ask", "Chat"],
-                perform: { _ in
-                    readerSidebar = .chat
-                    select(.reader)
-                }
-            ))
-        }
-        for translation in model.translations where !model.hiddenModuleIDs.contains(translation.id) {
-            let name = translation.abbreviation ?? translation.name
-            items.append(CommandPaletteItem(
-                id: "command:translation-\(translation.id)", group: .commands, title: "Read in \(name)",
-                detail: translation.abbreviation == nil ? nil : translation.name,
-                systemImage: "character.book.closed", keywords: [translation.name, "Translation", "Switch"],
+                id: "command:translation-\(translation.id)", row: menu["passage.translation.\(translation.id)"],
+                detail: ["Translation", translation.abbreviation].compactMap { $0 }.joined(separator: " · "),
+                systemImage: "character.book.closed", keywords: ["Translation", "Switch"],
                 perform: { _ in
                     workspace.selectTranslation(translation.id)
                     select(.reader)
                 }
             ))
         }
-        return items
+        return items.compactMap { $0 }
     }
 
     /// Before anything is typed: where you were, what you searched for, the
@@ -2658,42 +2686,122 @@ private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-/// The library windows open now, so ⌘K can name one when the menu has no
-/// focused value to call: the key window if it is a library, otherwise the
-/// frontmost library, brought forward; with none open, the next one to
-/// open (`paletteRequestedForNextWindow`). Never nobody — an enabled ⌘K that
-/// does nothing is worse than a greyed one.
+/// Lamp's open windows, each with its command object (`Host`): what the menu
+/// bar reads of the window in front, and where a command for the library goes.
 @MainActor
 enum CommandPaletteWindows {
-    private static let windows = NSMapTable<NSWindow, Host>.weakToWeakObjects()
-    /// When ⌘K, finding no library window, opened one: the first to
-    /// register within a few seconds opens its palette. Past that the
-    /// request is stale, so a window opened later for another reason
-    /// doesn't inherit it.
-    static var paletteRequestedForNextWindow: Date?
+    static let registry = Registry()
+    /// A command that, finding no library window, opened one: the first to
+    /// register within a few seconds takes it. Past that the request is
+    /// stale, so a window opened later for another reason doesn't inherit it.
+    static var requestedForNextWindow: (command: PendingLibraryCommands.Command, asked: Date)?
     /// The same for Slide Studio's Show All Decks.
     static var presentationsRequestedForNextWindow: Date?
     static var recoveryRequestedForNextWindow: Date?
     static var pinForNextWindow: LampPinnedItem?
 
-    static func target() -> NSWindow? {
-        if let key = NSApp.keyWindow, windows.object(forKey: key) != nil { return key }
-        return NSApp.orderedWindows.first { windows.object(forKey: $0) != nil && $0.isVisible }
+    static func frontmostLibrary() -> NSWindow? { registry.frontmostLibrary()?.window }
+
+    static func frontmostHost() -> Host? { registry.frontmostLibrary() }
+
+    /// Brings the frontmost library window forward to carry out `command`,
+    /// or has `openLibrary` open one, which takes it as it registers. Never
+    /// nobody, so a menu row that sends one is never disabled.
+    static func send(_ command: PendingLibraryCommands.Command, openLibrary: () -> Void) {
+        guard let library = frontmostLibrary() else {
+            requestedForNextWindow = (command, Date())
+            openLibrary()
+            return
+        }
+        if library.isMiniaturized { library.deminiaturize(nil) }
+        // Left alone where its own sheet or popover has the keys: a popover
+        // closes on losing them.
+        if registry.host(of: NSApp.keyWindow)?.window !== library {
+            library.makeKeyAndOrderFront(nil)
+            // Nothing says that a window came forward without becoming key.
+            registry.update()
+        }
+        NotificationCenter.default.post(name: .lampLibraryCommand, object: library, userInfo: ["command": command])
     }
 
-    /// The frontmost library window, a minimised one included.
-    static func frontmostLibrary() -> NSWindow? {
-        NSApp.orderedWindows.first { windows.object(forKey: $0) != nil }
-            ?? NSApp.windows.first { windows.object(forKey: $0) != nil && $0.isMiniaturized }
-    }
-
-    static func frontmostHost() -> Host? {
-        frontmostLibrary().flatMap { windows.object(forKey: $0) }
-    }
-
-    @Observable final class Host {
-        @ObservationIgnored weak var window: NSWindow?
+    /// One window's command object: what it tells the menu bar. Its window
+    /// writes to it and a menu row reads it, and only the rows that read a
+    /// property are drawn again when it changes. It holds no closures: a
+    /// command goes to the library by `send`.
+    @MainActor @Observable final class Host {
+        let kind: LampMenuContext.Window
+        @ObservationIgnored fileprivate(set) weak var window: NSWindow?
         weak var pane: StudyPaneState?
+        /// The place a library window shows.
+        var place: LampLibraryPlace?
+
+        init(kind: LampMenuContext.Window) { self.kind = kind }
+    }
+
+    @MainActor @Observable final class Registry {
+        /// The key window's object, else the frontmost registered window's:
+        /// a window with nothing focused in it is still in front, and so is
+        /// one behind Settings, which doesn't register.
+        private(set) weak var front: Host?
+        @ObservationIgnored private let hosts = NSMapTable<NSWindow, Host>.weakToWeakObjects()
+        @ObservationIgnored private let keyWindow: @MainActor () -> NSWindow?
+        /// Front to back, any minimised last.
+        @ObservationIgnored private let windows: @MainActor () -> [NSWindow]
+        @ObservationIgnored private var watches: Set<AnyCancellable> = []
+
+        init(
+            keyWindow: @escaping @MainActor () -> NSWindow? = { NSApp?.keyWindow },
+            windows: @escaping @MainActor () -> [NSWindow] = {
+                (NSApp?.orderedWindows ?? []) + (NSApp?.windows ?? []).filter(\.isMiniaturized)
+            },
+            notifications: NotificationCenter = .default
+        ) {
+            self.keyWindow = keyWindow
+            self.windows = windows
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didMiniaturizeNotification,
+                         NSWindow.didChangeOcclusionStateNotification] {
+                notifications.publisher(for: name).sink { [weak self] _ in self?.update() }.store(in: &watches)
+            }
+            // Said while the window is still open, and still key.
+            notifications.publisher(for: NSWindow.willCloseNotification)
+                .sink { [weak self] in self?.update(closing: $0.object as? NSWindow) }.store(in: &watches)
+        }
+
+        func register(_ host: Host, in window: NSWindow?) {
+            if let left = host.window, left !== window, hosts.object(forKey: left) === host {
+                hosts.removeObject(forKey: left)
+            }
+            host.window = window
+            if let window { hosts.setObject(host, forKey: window) }
+            update()
+        }
+
+        /// The frontmost library window's object, a minimised one included.
+        func frontmostLibrary() -> Host? {
+            if let key = host(of: keyWindow()), key.kind == .library { return key }
+            let libraries = windows().filter { hosts.object(forKey: $0)?.kind == .library }
+            return (libraries.first(where: \.isVisible) ?? libraries.first(where: \.isMiniaturized))
+                .flatMap { hosts.object(forKey: $0) }
+        }
+
+        /// The object of `window`, or of the window whose sheet or popover it is.
+        func host(of window: NSWindow?) -> Host? {
+            var window = window
+            while let next = window {
+                if let host = hosts.object(forKey: next) { return host }
+                window = next.sheetParent ?? next.parent
+            }
+            return nil
+        }
+
+        fileprivate func update(closing: NSWindow? = nil) {
+            let key = host(of: keyWindow())
+            let found = key?.window === closing ? nil : key
+            let host = found ?? windows().first {
+                $0 !== closing && $0.isVisible && hosts.object(forKey: $0) != nil
+            }.flatMap { hosts.object(forKey: $0) }
+            if host !== front { front = host }
+        }
     }
 
     struct Registrar: NSViewRepresentable {
@@ -2704,9 +2812,9 @@ enum CommandPaletteWindows {
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
-                host?.window = window
-                guard let window else { return }
-                CommandPaletteWindows.windows.setObject(host, forKey: window)
+                guard let host else { return }
+                CommandPaletteWindows.registry.register(host, in: window)
+                guard let window, host.kind == .library else { return }
                 if let requested = CommandPaletteWindows.recoveryRequestedForNextWindow {
                     CommandPaletteWindows.recoveryRequestedForNextWindow = nil
                     if Date().timeIntervalSince(requested) < 5 {
@@ -2723,12 +2831,14 @@ enum CommandPaletteWindows {
                         }
                     }
                 }
-                if let requested = CommandPaletteWindows.paletteRequestedForNextWindow {
-                    CommandPaletteWindows.paletteRequestedForNextWindow = nil
-                    guard Date().timeIntervalSince(requested) < 5 else { return }
+                if let requested = CommandPaletteWindows.requestedForNextWindow {
+                    CommandPaletteWindows.requestedForNextWindow = nil
+                    guard Date().timeIntervalSince(requested.asked) < 5 else { return }
                     // A turn later, once the receiver is listening.
                     DispatchQueue.main.async {
-                        NotificationCenter.default.post(name: .lampToggleCommandPalette, object: window)
+                        NotificationCenter.default.post(
+                            name: .lampLibraryCommand, object: window, userInfo: ["command": requested.command]
+                        )
                     }
                 }
             }
@@ -2744,11 +2854,38 @@ enum CommandPaletteWindows {
     }
 }
 
+/// Registers a window other than a library's, so that the menu bar reads it
+/// while it is in front. A library window's `LibraryCommandReceiver` does.
+struct RegistersWindow: ViewModifier {
+    @State private var host: CommandPaletteWindows.Host
 
-/// One window's requests. Repeated opens coalesce and two toggles cancel.
+    init(_ kind: LampMenuContext.Window) {
+        _host = State(initialValue: CommandPaletteWindows.Host(kind: kind))
+    }
+
+    func body(content: Content) -> some View {
+        content.background {
+            CommandPaletteWindows.Registrar(host: host)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// One window's requests, in order. Repeated opens coalesce, two toggles
+/// cancel and the last of several routes is the one followed.
 struct PendingLibraryCommands {
-    enum Command { case presentations, palette, recovery }
-    private var pending: Set<Command> = []
+    enum Command: Equatable {
+        case presentations, palette, recovery
+        case route(LibraryRoute)
+
+        var isRoute: Bool { if case .route = self { true } else { false } }
+        /// Whether it waits for a sheet to close: recovery is a sheet itself,
+        /// and leaving the place a sheet belongs to would take the sheet
+        /// away with whatever was typed in it.
+        var waitsForSheet: Bool { self == .recovery || isRoute }
+    }
+    private var pending: [Command] = []
     private(set) var pendingPin: LampPinnedItem?
 
     mutating func requestPin(_ item: LampPinnedItem, ready: Bool, pin: (LampPinnedItem) -> Void) {
@@ -2758,19 +2895,16 @@ struct PendingLibraryCommands {
     }
 
     mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
-        if command == .recovery && sheetAttached { beep() }
-        if command == .palette && pending.contains(command) {
-            pending.remove(command)
-        } else {
-            pending.insert(command)
-        }
+        if command.waitsForSheet && sheetAttached { beep() }
+        let isRepeated = pending.contains(command)
+        pending.removeAll { $0 == command || ($0.isRoute && command.isRoute) }
+        if !(command == .palette && isRepeated) { pending.append(command) }
     }
 
-    mutating func takeReady(interfaceMounted: Bool, sheetAttached: Bool) -> Set<Command> {
+    mutating func takeReady(interfaceMounted: Bool, sheetAttached: Bool) -> [Command] {
         guard interfaceMounted else { return [] }
-        var ready = pending
-        if sheetAttached { ready.remove(.recovery) }
-        pending.subtract(ready)
+        let ready = pending.filter { !(sheetAttached && $0.waitsForSheet) }
+        pending.removeAll(where: ready.contains)
         return ready
     }
 }
@@ -2783,8 +2917,9 @@ private struct LibraryCommandReceiver: ViewModifier {
     let tabsReady: Bool
     let pin: (LampPinnedItem) -> Void
     @Binding var isPalettePresented: Bool
-    let showPresentations: () -> Void
-    @State private var host = CommandPaletteWindows.Host()
+    let place: LampLibraryPlace?
+    let go: (LibraryRoute) -> Void
+    @State private var host = CommandPaletteWindows.Host(kind: .library)
     @State private var pending = PendingLibraryCommands()
 
     func body(content: Content) -> some View {
@@ -2796,6 +2931,7 @@ private struct LibraryCommandReceiver: ViewModifier {
             }
             .environment(\.studyPinHost, host)
             .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in host.pane = pane }
+            .onChange(of: place, initial: true) { _, place in host.place = place }
             .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in
                 guard let window = note.object as? NSWindow, window === host.window,
                       let item = note.userInfo?["item"] as? LampPinnedItem else { return }
@@ -2810,8 +2946,9 @@ private struct LibraryCommandReceiver: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: .lampShowPresentations)) { note in
                 receive(.presentations, from: note)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .lampToggleCommandPalette)) { note in
-                receive(.palette, from: note)
+            .onReceive(NotificationCenter.default.publisher(for: .lampLibraryCommand)) { note in
+                guard let command = note.userInfo?["command"] as? PendingLibraryCommands.Command else { return }
+                receive(command, from: note)
             }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowRecoveryCopies)) { note in
                 receive(.recovery, from: note)
@@ -2836,10 +2973,16 @@ private struct LibraryCommandReceiver: ViewModifier {
 
     private func presentReadyCommands() {
         guard let window = host.window else { return }
-        let ready = pending.takeReady(interfaceMounted: interfaceMounted, sheetAttached: window.attachedSheet != nil)
-        if ready.contains(.presentations) { showPresentations() }
-        if ready.contains(.palette) { isPalettePresented.toggle() }
-        if ready.contains(.recovery) { showingRecoveryCopies = true }
+        for command in pending.takeReady(interfaceMounted: interfaceMounted, sheetAttached: window.attachedSheet != nil) {
+            switch command {
+            case .presentations: go(.section(.presentations))
+            case .palette: isPalettePresented.toggle()
+            case .recovery: showingRecoveryCopies = true
+            case .route(let route):
+                isPalettePresented = false
+                go(route)
+            }
+        }
     }
 }
 

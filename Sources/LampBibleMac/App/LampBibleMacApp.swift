@@ -264,6 +264,7 @@ struct LampBibleMacApp: App {
         // wrong thing.
         WindowGroup("Book Reader", id: "book-reader", for: BookReaderRequest.self) { $request in
             StandaloneBookReaderView(request: request ?? BookReaderRequest())
+                .modifier(RegistersWindow(.bookReader))
                 .environmentObject(libraryModel)
                 .lampWritingToolsGate()
         }
@@ -308,6 +309,7 @@ struct LampBibleMacApp: App {
         // reason for writing.
         WindowGroup("Writing", id: "devotional-editor", for: DevotionalEditorRequest.self) { $request in
             WritingEditorWindow(request: $request)
+                .modifier(RegistersWindow(.writing))
                 .environmentObject(libraryModel)
                 .environmentObject(syncController)
                 .lampWritingToolsGate()
@@ -321,6 +323,7 @@ struct LampBibleMacApp: App {
         WindowGroup("Slide Studio", id: "slide-studio", for: SlideStudioRequest.self) { $request in
             if let request {
                 SlideStudioView(request: request)
+                    .modifier(RegistersWindow(.slideStudio))
                     .environmentObject(libraryModel)
                     .environmentObject(presentationRemoteHost)
                     .lampWritingToolsGate()

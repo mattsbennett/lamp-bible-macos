@@ -299,6 +299,11 @@ public enum LampMenuBar {
         ]
     }
 
+    /// Every row by its id, for what names a command as the menus do.
+    public static func rows(_ context: LampMenuContext) -> [String: LampMenuItem] {
+        Dictionary(menus(context).flatMap(\.items).flatMap(\.flattened).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     // MARK: - Chords
 
     /// Chords no row of Lamp's may take, with what has each: the text
@@ -627,7 +632,7 @@ private extension LampMenuBar {
             let rows = group.places.map { place in
                 item("go.place.\(place.rawValue)", place.displayName,
                      place == .search ? .init("f", [.shift, .command]) : nil,
-                     kind: .choice, on: context.window == .library && context.place == place)
+                     kind: .choice, on: context.window == .library && context.place == place, built: true)
             }
             // A titled group follows the one before it under its heading.
             if let title = group.title, !places.isEmpty {
@@ -648,8 +653,8 @@ private extension LampMenuBar {
                 ], in: "go.history")),
             ],
             [
-                item("go.passage", "Go to Passage or Search…", .init("l")),
-                item("go.anything", "Go to Anything…", .init("k")),
+                item("go.passage", "Go to Passage or Search…", .init("l"), built: true),
+                item("go.anything", "Go to Anything…", .init("k"), built: true),
             ],
             [
                 item("go.previousStep", "Previous \(step.rawValue)", previousStep,
