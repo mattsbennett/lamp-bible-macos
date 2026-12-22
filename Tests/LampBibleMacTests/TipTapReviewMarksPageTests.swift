@@ -129,13 +129,18 @@ struct TipTapReviewMarksPageTests {
         try await exerciseMount(inPlace: false, surface: .assistant, closeEarly: false)
     }
 
-    @Test func aFootnoteAskedForBeforeDetailsAppearsImmediately() async throws {
-        try await exerciseMount(inPlace: false, surface: .footnote, closeEarly: false)
+    @Test func aCollectionRenamedBeforeFieldsMountShowsItsNewName() async throws {
+        try await exerciseMount(inPlace: false, surface: .rename, closeEarly: false)
     }
 
-    private enum Surface { case ready, markdown, bundled, assistant, footnote }
+    @Test(arguments: [false, true])
+    func aFootnoteAskedForBeforeDetailsAppearsImmediately(moveFocus: Bool) async throws {
+        try await exerciseMount(inPlace: false, surface: .footnote, closeEarly: false, moveFocus: moveFocus)
+    }
 
-    private func exerciseMount(inPlace: Bool, surface: Surface, closeEarly: Bool) async throws {
+    private enum Surface { case ready, markdown, bundled, assistant, rename, footnote }
+
+    private func exerciseMount(inPlace: Bool, surface: Surface, closeEarly: Bool, moveFocus: Bool = false) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -147,16 +152,21 @@ struct TipTapReviewMarksPageTests {
         }
         let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
                                  agentApplicationSupportURL: nil)
+        let moduleID = surface == .rename ? "sunday-talks" : "personal-devotionals"
+        if surface == .rename {
+            try await model.createEditableModule(kind: .devotional, name: "Sunday Talks")
+        }
         let id = UUID().uuidString
         try await model.library.savePersonalDevotional(LampDevotional(
-            id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+            id: id, moduleID: moduleID,
+            moduleName: surface == .rename ? "Sunday Talks" : "My Writing",
             title: "Opening", subtitle: "A subtitle", author: "An author", date: "2026-02-01",
             tags: ["one", "two"], category: "Prayer", seriesName: "Winter", seriesOrder: 3,
             keyScriptures: [LampScriptureLink(startReference: 1_001_001)],
             summary: "A summary", content: text, footnotes: "[^1]: A note", isEditable: true
         ))
         await model.refreshNow()
-        let original = try #require(try await model.library.personalDevotionals().first)
+        let original = try #require(try await model.library.devotionals(moduleID: moduleID).first)
         func idle() async throws {
             try Task.checkCancellation()
             await withCheckedContinuation { c in onNextIdle { _ in c.resume() } }
@@ -165,7 +175,7 @@ struct TipTapReviewMarksPageTests {
         let pool = TipTapEditorPool.shared
         var page: TipTapEditorPage?
         switch surface {
-        case .ready, .assistant, .footnote:
+        case .ready, .assistant, .rename, .footnote:
             let view = ReadyView()
             view.markdown = text
             let spare = TipTapEditorPage(webView: view, key: .init(libraryRootURL: root, compact: false))
@@ -291,12 +301,29 @@ struct TipTapReviewMarksPageTests {
                 #expect(bodyText()?.string == expected)
             }
         }
+        if surface == .rename {
+            let module = try #require(model.editableModules.first { $0.id == original.moduleID })
+            try await model.renameEditableModule(module, name: "Readings")
+            #expect(title() == nil)
+        }
         if surface == .footnote {
             while page?.owner?.onFootnoteNotInPage == nil { try await idle() }
+            try #require(window.makeFirstResponder(target))
+            let other = NSTextView(frame: .zero)
+            host.view.addSubview(other)
             page?.owner?.onFootnoteNotInPage?("1")
+            if moveFocus { try #require(window.makeFirstResponder(other)) }
+            try await idle()
             try await idle()
             host.view.layoutSubtreeIfNeeded()
-            #expect(views(host.view).contains { ($0 as? MeasuredTextView)?.string == original.footnotes })
+            let note = try #require(views(host.view).compactMap { $0 as? MeasuredTextView }
+                .first { $0.string == original.footnotes })
+            if moveFocus {
+                #expect(window.firstResponder === other)
+            } else {
+                #expect(window.firstResponder === note)
+                #expect(note.selectedRange() == NSRange(location: 6, length: 0))
+            }
             #expect(commits == [.page])
         }
         let responder = window.firstResponder
@@ -313,13 +340,19 @@ struct TipTapReviewMarksPageTests {
                     #expect(recording.mounted == shown)
                     #expect((title() != nil) == shown.contains(.fields))
                 }
+                if surface == .assistant, step == .format || step == .status {
+                    #expect(recording.revisionsButtonAppeared == (step == .status))
+                }
+                if surface == .rename, step == .fields {
+                    #expect(recording.mountedModuleName == "Readings")
+                }
                 if surface == .markdown { #expect(bodyText()?.string == expected) }
                 #expect(window.firstResponder === responder)
                 #expect(target.window === window)
                 #expect(target.convert(target.bounds, to: nil) == frame)
             }
             try await idle()
-            if surface != .markdown && surface != .footnote { #expect(recording.tally.editorBodies <= 2) }
+            if surface != .markdown && surface != .footnote && surface != .rename { #expect(recording.tally.editorBodies <= 2) }
             if surface == .assistant { #expect(WritingChatTurns.isWatched(id)) }
             if let view = page?.webView as? ReadyView {
                 #expect(view.loads == 1)
@@ -331,8 +364,9 @@ struct TipTapReviewMarksPageTests {
         #expect(recording.deckMonitors == [id])
         window.contentViewController = nil
         while WritingChatTurns.isHeld(id) || WritingChatTurns.isWatched(id) { try await idle() }
-        let saved = try #require(try await model.library.personalDevotionals().first)
-        #expect(saved.id == id && saved.moduleID == original.moduleID && saved.moduleName == original.moduleName)
+        let saved = try #require(try await model.library.devotionals(moduleID: moduleID).first)
+        #expect(saved.id == id && saved.moduleID == original.moduleID)
+        #expect(saved.moduleName == (surface == .rename ? "Readings" : original.moduleName))
         #expect(saved.created == original.created && saved.isEditable == original.isEditable)
         #expect(saved.displayMarkdown == expected)
         #expect(saved.title == original.title && saved.subtitle == original.subtitle && saved.author == original.author)

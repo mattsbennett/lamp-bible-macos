@@ -2474,6 +2474,9 @@ struct DevotionalAgentWorkspaceView: View {
                     }
                     .disabled(revisions.isEmpty)
                     .help("Review or restore agent changes")
+                    #if DEBUG || LAMP_MEASURE
+                    .onAppear { libraryModel.writings.summaries.testRecording?.revisionsButtonAppeared = true }
+                    #endif
                 }
             }
             .controlSize(.small)

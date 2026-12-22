@@ -3540,6 +3540,9 @@ struct DevotionalEditorView: View, Equatable {
             VStack(alignment: .leading, spacing: 18) {
                 inspectorGroup("Details") {
                     WritingModuleLine(name: moduleName)
+                        #if DEBUG || LAMP_MEASURE
+                        .onAppear { model.writings.summaries.testRecording?.mountedModuleName = moduleName }
+                        #endif
                     inspectorField("Title") {
                         TextField("Title", text: $title, prompt: Text("Untitled"))
                             .modifier(InspectorFieldBox())
@@ -3596,9 +3599,6 @@ struct DevotionalEditorView: View, Equatable {
         // No ground of its own: it is inside the side pane, which carries the
         // one step for everything in it. Its old colour overshot that step
         // and read as a hole (0.1408 against the window's 0.1863).
-        // A footnote marker clicked in the writing whose note is kept here
-        // opens the section, so the caret has somewhere visible to go.
-        .onChange(of: footnotesRevealToken) { foldedOpen["Footnotes"] = true }
     }
 
     /// Appended below the fields. The scroll view and the fields keep
@@ -6721,11 +6721,33 @@ struct DevotionalEditorView: View, Equatable {
             showingAgentWorkspace = false
             showsDetails = true
         }
-        // Honour this focus request now. Replaying it on a later commit
-        // could take the keys back from a writer who has moved on.
+        func focus() {
+            footnotesSelection = NSRange(location: found.content.location, length: 0)
+            footnotesRevealToken += 1
+        }
+        if mount.details, foldedOpen["Footnotes"] != false {
+            focus()
+            return
+        }
+
+        // The field needs a window before it can act on the reveal token.
+        // Leave the keys alone if the writer moves elsewhere in the meantime.
+        let window = tipTapCoordinator?.webView?.window
+        let responder = window?.firstResponder
+        let writing = identifier
         mount.revealDetails()
-        footnotesSelection = NSRange(location: found.content.location, length: 0)
-        footnotesRevealToken += 1
+        foldedOpen["Footnotes"] = true
+        onNextIdle { _ in
+            // Let the new text view report its initial selection first.
+            Task { @MainActor in
+                guard let window, !editorIsGone, !isLeaving, !isTurnedAway,
+                      LampExactID.same(identifier, writing),
+                      tipTapCoordinator?.webView?.window === window,
+                      window.firstResponder === responder,
+                      showsDetails, !showingAgentWorkspace, foldedOpen["Footnotes"] == true else { return }
+                focus()
+            }
+        }
     }
 
     /// Writes the saved body to the workspace's history, after the devotional
