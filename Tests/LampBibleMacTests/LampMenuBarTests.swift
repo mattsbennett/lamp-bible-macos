@@ -200,8 +200,9 @@ struct LampMenuBarTests {
         #expect(chords == Self.decided.mapValues { [$0] })
     }
 
-    /// Lamp's rows in the menus as they were before this model, by hand from
-    /// `LampBibleCommands`, and each one's row here; nil where it is retired.
+    /// Lamp's own rows as the menus had them before any changed, written out
+    /// by hand, and the row that each one's command has in the model; nil
+    /// where the model has none by that title.
     private static let rowsBefore: [(menu: String, title: String, chord: String?, id: String?)] = [
         ("Lamp Bible", "Check for Updates…", nil, "app.checkForUpdates"),
         ("File", "Install Module…", "⌘O", "file.installModule"),
@@ -644,8 +645,9 @@ struct LampMenuBarTests {
 
     // MARK: - The source
 
-    /// Every key a view takes for itself, outside `LampBibleCommands` and a
-    /// sheet's default and cancel buttons, however it takes it.
+    /// The keys views take for themselves, outside `LampBibleCommands` and a
+    /// sheet's default and cancel buttons, by each way `keysTaken` knows.
+    /// It reads text, so a chord built elsewhere and passed in isn't seen.
     @Test func viewsTakeOnlyTheKeysListedHere() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -660,6 +662,8 @@ struct LampMenuBarTests {
         #expect(found.sorted() == [
             "BookModulesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
             "BookModulesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
+            "CommandPaletteView.swift func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)",
+            "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
             #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
             "DevotionalsAndQuizzesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
@@ -688,6 +692,8 @@ struct LampMenuBarTests {
             "ReaderTextViews.swift addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown])",
             #"SkillEditorWindow.swift .keyboardShortcut("s", modifiers: .command)"#,
             "SlidePresentationView.swift addLocalMonitorForEvents(matching: .keyDown)",
+            "SlideStudioView.swift .onDeleteCommand",
+            "SlideStudioView.swift .onMoveCommand",
             #"SlideStudioView.swift .keyboardShortcut("s", modifiers: .command)"#,
             "SlideStudioView.swift .keyboardShortcut(.delete, modifiers: [])",
             #"StudyInspectorView.swift .keyboardShortcut("s", modifiers: .command)"#,
@@ -696,6 +702,7 @@ struct LampMenuBarTests {
             #"TextSizeMenu.swift TextSizeShortcut(key: "-", enabled: usesKeyboardShortcuts)"#,
             "UnifiedSearchView.swift .onKeyPress(.downArrow)",
             "UnifiedSearchView.swift .onKeyPress(.upArrow)",
+            "WritingFindBar.swift .onExitCommand",
         ].sorted())
     }
 
@@ -713,24 +720,41 @@ struct LampMenuBarTests {
         override func performKeyEquivalent(with event: NSEvent) -> Bool { super.performKeyEquivalent(with: event) }
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { $0 }
         NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { $0 }
+        view.onExitCommand { close() }.onMoveCommand(perform: move).onDeleteCommand(perform: canDelete ? delete : nil)
+        let h: KeyboardShortcut? = .init("h", modifiers: .command); let i = KeyboardShortcut.init("i")
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool { false }
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool { false }
+        override func keyDown(with event: NSEvent) { super.keyDown(with: event) }
+        NSEvent.addLocalMonitorForEvents(matching: mask) { $0 }
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, extra]) { _ in }
         """) == [
             #".keyboardShortcut("a")"#, #".keyboardShortcut("b", modifiers: [.command, .shift])"#,
             #".keyboardShortcut(KeyEquivalent("e"), modifiers: .control)"#,
             #"KeyboardShortcut("f", modifiers: .command)"#, #"TextSizeShortcut(key: "g", enabled: true)"#,
             ".onKeyPress(.return)", ".onKeyPress, any key", "func performKeyEquivalent(with event: NSEvent)",
             "addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown])",
+            ".onExitCommand", ".onMoveCommand(perform: move)", ".onDeleteCommand(perform: canDelete ? delete : nil)",
+            #"KeyboardShortcut? = .init("h", modifiers: .command)"#, #"KeyboardShortcut.init("i")"#,
+            "func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)",
+            "func textView(_ textView: NSTextView, doCommandBy selector: Selector)",
+            "func keyDown(with event: NSEvent)",
+            "addLocalMonitorForEvents(matching: mask)", "addGlobalMonitorForEvents(matching: [.leftMouseDown, extra])",
         ])
     }
 
     /// Each call in Swift `source` that takes a key, with its arguments, in
-    /// the source's order; comments, sheets' default and cancel buttons and
-    /// monitors of the mouse alone left out.
+    /// the source's order; lines that are comments, sheets' default and cancel
+    /// buttons and monitors whose mask names the mouse alone left out.
     private static func keysTaken(in source: String) -> [String] {
         let code = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("//") }.joined(separator: " ")
-        let calls = #/\.keyboardShortcut\(|\bKeyboardShortcut\(|\bTextSizeShortcut\(key:|\.onKeyPress\s*[({]|func performKeyEquivalent\(|add(?:Local|Global)MonitorForEvents\(/#
+        let calls = #/\.keyboardShortcut\(|\bKeyboardShortcut\(|\bTextSizeShortcut\(key:|\.on(?:KeyPress|ExitCommand|MoveCommand|DeleteCommand)\s*[({]|\bKeyboardShortcut(?:\.init\(|\??\s*=\s*\.init\()|func (?:performKeyEquivalent|keyDown)\(|func \w+\([^()]*doCommandBy[^()]*\)|add(?:Local|Global)MonitorForEvents\(/#
         return code.matches(of: calls).compactMap { call in
-            if call.output.hasSuffix("{") { return ".onKeyPress, any key" }
+            if call.output.contains("doCommandBy") { return String(call.output) }
+            if call.output.hasSuffix("{") {
+                let name = call.output.dropLast().trimmingCharacters(in: .whitespaces)
+                return name == ".onKeyPress" ? "\(name), any key" : name
+            }
             var depth = 0
             let open = code[call.range].firstIndex(of: "(")!
             let close = code[open...].indices.first { index in
@@ -740,7 +764,9 @@ struct LampMenuBarTests {
             }
             let arguments = code[code.index(after: open)..<(close ?? code.endIndex)].trimmingCharacters(in: .whitespaces)
             if arguments == ".defaultAction" || arguments == ".cancelAction" { return nil }
-            if call.output.hasSuffix("MonitorForEvents("), !arguments.contains(#/key|flagsChanged|any/#.ignoresCase()) { return nil }
+            if call.output.hasSuffix("MonitorForEvents("),
+               arguments.wholeMatch(of: #/matching: (?:\[(?:\.\w+(?:, )?)+\]|\.\w+)/#) != nil,
+               !arguments.contains(#/key|flagsChanged|any/#.ignoresCase()) { return nil }
             return "\(code[call.range.lowerBound..<open])(\(arguments))"
         }
     }

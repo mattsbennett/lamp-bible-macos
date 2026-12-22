@@ -1279,9 +1279,10 @@ extension LampMeasure {
         var isWindow: Bool { action == "makeKeyAndOrderFront:" }
 
         var fields: [String: Any] {
-            if isSeparator { return ["separator": true] }
-            if isHeading { return ["heading": title] }
-            var fields: [String: Any] = ["title": title, "enabled": isEnabled]
+            var fields: [String: Any] = ["hidden": isHidden, "takes key": takesKey]
+            if isSeparator { return fields.merging(["separator": true]) { $1 } }
+            if isHeading { return fields.merging(["heading": title]) { $1 } }
+            fields.merge(["title": title, "enabled": isEnabled]) { $1 }
             if let shortcut {
                 fields["key"] = String(shortcut.key)
                 fields["modifiers"] = shortcut.description.filter { "⌃⌥⇧⌘".contains($0) }
@@ -1289,7 +1290,6 @@ extension LampMeasure {
             if state != .off { fields["state"] = state == .on ? "on" : "mixed" }
             if let globeKey { fields["globe key"] = globeKey }
             if let action { fields["action"] = action }
-            if isHidden { fields["hidden"] = true }
             if isAlternate { fields["alternate"] = true }
             if !items.isEmpty { fields["items"] = items.map(\.fields) }
             return fields
@@ -1306,23 +1306,41 @@ extension LampMeasure {
     /// it, each with what settles it: an item of the menus' build order, or
     /// its planner. An entry the bar doesn't bear out fails the audit.
     struct MenusOwed {
+        struct Extra {
+            var shortcut: LampMenuShortcut?
+            let settledBy: String
+
+            init(_ settledBy: String, _ shortcut: LampMenuShortcut? = nil) {
+                self.settledBy = settledBy
+                self.shortcut = shortcut
+            }
+        }
+
         /// Rows the model hasn't got, by place, with whatever is under them.
-        var extras: [String: String] = [:]
+        var extras: [String: Extra] = [:]
+        /// Rows a focused value enables by another rule than the model's, by
+        /// id. With no key window they read disabled.
+        var enabling: [String: String] = [:]
         /// Rows out of the model's order, by id.
         var moves: [String: String] = [:]
         /// Rows without the separator that the model has before them, by id.
         var separators: [String: String] = [:]
+        /// Rows with two separators after them, by place.
+        var doubled: [String: String] = [:]
     }
 
     static let menusOwed = MenusOwed(
         extras: [
-            "File › Install Module…": "item 19",
-            "View › Go to Anything…": "item 3",
-            "View › Go to Passage or Search…": "item 3",
-            "View › Link Study Tool Scrolling": "item 11",
+            "File › Install Module…": .init("item 19", .init("o")),
+            "View › Go to Anything…": .init("item 3", .init("k")),
+            "View › Go to Passage or Search…": .init("item 3", .init("l")),
+            "View › Link Study Tool Scrolling": .init("item 11", .init("l", [.shift, .command])),
         ],
+        enabling: ["file.importStudyData": "item 19", "file.save": "item 20"],
         moves: ["file.importStudyData": "item 19", "file.recoveryCopies": "item 20"],
-        separators: ["file.newWriting": "item 19", "file.importOrCreate": "item 19"]
+        separators: ["file.newWriting": "item 19", "file.importOrCreate": "item 19", "view.fullScreen": "item 11"],
+        // SwiftUI draws the two above Close in any app.
+        doubled: ["File › Save": "item 21"]
     )
 
     /// What holding the bar against the model found, each row by its place.
@@ -1330,17 +1348,18 @@ extension LampMeasure {
         var differences: [String] = []
         /// Rows found of `MenusOwed`'s extras.
         var extras: [String] = []
-        /// Rows it leaves out of the order, or lets go without a separator.
+        /// Rows it leaves out of the order, lets go without a separator or
+        /// has two after.
         var layout: [String] = []
         /// Rows whose enabled state the copy can't show, having no key window.
         var unfocused: [String] = []
-        /// Rows that another rule than the model's enables.
+        /// Rows found of `MenusOwed`'s `enabling`.
         var otherRule: [String] = []
     }
 
     /// Holds the bar against the model's built rows: each is there once, with
     /// its chord, state and place in the order, and nothing else is there
-    /// but what is `owed`.
+    /// but what is `owed`. The bar's app has no key window.
     static func compareMenus(
         _ live: [MenuRow], with menus: [LampMenu], owed: MenusOwed = MenusOwed(), unfocused: Set<String> = []
     ) -> MenuAudit {
@@ -1361,6 +1380,10 @@ extension LampMeasure {
         claimChords(live, under: "")
 
         var extras = owed.extras
+        var enabling = owed.enabling
+        var moves = owed.moves
+        var separators = owed.separators
+        var doubled = owed.doubled
         func compare(_ all: [MenuRow], with items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
             // An alternate shows in another row's place while Option is held.
             let rows = all.filter { !$0.isHidden && !$0.isAlternate && !$0.isWindow }
@@ -1382,8 +1405,9 @@ extension LampMeasure {
                 if row.state != item.state { audit.differences.append("\(place): \(row.state), not \(item.state)") }
                 let expected = item.isEnabled && isEnabled
                 if !isSystem, item.items.isEmpty {
-                    if item.isEnabledByAnotherRule {
-                        audit.otherRule.append(place)
+                    if let settledBy = enabling.removeValue(forKey: item.id) {
+                        audit.otherRule.append("\(place) (\(settledBy))")
+                        if row.isEnabled { audit.differences.append("\(place): enabled, with nothing in focus") }
                     } else if unfocused.contains(item.id) {
                         audit.unfocused.append(place)
                         if row.isEnabled { audit.differences.append("\(place): enabled, with nothing in focus") }
@@ -1402,8 +1426,12 @@ extension LampMeasure {
                     if !items.contains(where: { $0.kind == .heading && $0.title == row.title }) {
                         audit.differences.append("\(place): a heading not in the model")
                     }
-                } else if let settledBy = extras.removeValue(forKey: place) {
-                    audit.extras.append("\(place) (\(settledBy))")
+                } else if let extra = extras.removeValue(forKey: place) {
+                    audit.extras.append("\(place) (\(extra.settledBy))")
+                    if row.shortcut != extra.shortcut {
+                        audit.differences.append("\(place): \(row.shortcut?.description ?? "no key"), "
+                            + "not \(extra.shortcut?.description ?? "no key")")
+                    }
                 } else if matched.values.contains(where: { $0.title == row.title }) {
                     audit.differences.append("\(place): in the bar twice")
                 } else if items.contains(where: { $0.title == row.title && $0.shortcut == row.shortcut }) {
@@ -1413,12 +1441,42 @@ extension LampMeasure {
                 }
             }
 
+            for row in all where row.isHidden && row.takesKey {
+                // The system gives some rows a hidden copy, for another key.
+                let isCopy = items.contains { $0.origin == .system && $0.title == row.title }
+                if let key = row.shortcut?.description ?? row.globeKey.map({ "Globe-\($0)" }), !isCopy {
+                    audit.differences.append("\(path)\(row.title): hidden, and takes \(key)")
+                }
+            }
+
+            // Separators side by side, or with nothing on one side.
+            let visible = all.filter { !$0.isHidden && !$0.isAlternate }
+            for (index, row) in visible.enumerated() where row.isSeparator {
+                if index == 0 {
+                    audit.differences.append("\(path.dropLast(3)): a separator before its first row")
+                } else if visible[index - 1].isSeparator {
+                    let above = path + (visible[..<index].last { !$0.isSeparator }?.title ?? "nothing")
+                    if let settledBy = doubled.removeValue(forKey: above) {
+                        audit.layout.append("\(above): two separators after it (\(settledBy))")
+                    } else {
+                        audit.differences.append("\(above): two separators after it")
+                    }
+                }
+                if index == visible.count - 1 {
+                    audit.differences.append("\(path.dropLast(3)): a separator after its last row")
+                }
+            }
+
             // The order, and what stands between each two rows.
             let placed = rows.indices.compactMap { matched[$0]?.id }
             let modelled = items.map(\.id).filter(placed.contains)
             func inOrder(_ ids: Set<String>) -> Bool { placed.filter(ids.contains) == modelled.filter(ids.contains) }
             let held = Set(modelled).subtracting(owed.moves.keys)
             let titles = Dictionary(uniqueKeysWithValues: matched.values.map { ($0.id, $0.title) })
+            for id in placed {
+                moves[id] = nil
+                separators[id] = nil
+            }
             for id in placed where owed.moves[id] != nil {
                 let owed = "\(path)\(titles[id]!): out of the model's order (\(owed.moves[id]!))"
                 if inOrder(held.union([id])) {
@@ -1433,9 +1491,11 @@ extension LampMeasure {
                 return
             }
             let standing = breaks(rows.enumerated().map { index, row in
-                (matched[index]?.id, row.isSeparator, row.isHeading ? row.title : nil)
+                Standing(id: matched[index]?.id, isSeparator: row.isSeparator, heading: row.isHeading ? row.title : nil)
             }, between: held)
-            let expected = breaks(items.map { ($0.id, $0.kind == .separator, $0.kind == .heading ? $0.title : nil) }, between: held)
+            let expected = breaks(items.map {
+                Standing(id: $0.id, isSeparator: $0.kind == .separator, heading: $0.kind == .heading ? $0.title : nil)
+            }, between: held)
             for id in placed where held.contains(id) {
                 guard let live = standing[id], let model = expected[id] else { continue }
                 let place = path + (titles[id] ?? "")
@@ -1457,21 +1517,34 @@ extension LampMeasure {
         let order = rest.map(\.title).filter(titles.contains)
         for menu in menus {
             let row = rest.firstIndex { $0.title == menu.title }.map { rest.remove(at: $0) }
+            if row != nil, !menu.items.contains(where: \.isBuilt) {
+                audit.differences.append("\(menu.title): in the bar, and none of its rows marked built")
+            }
             compare(row?.items ?? [], with: menu.items, under: menu.title + " › ")
         }
         audit.differences += rest.map { "\($0.title): \(titles.contains($0.title) ? "in the bar twice" : "not in the model")" }
         if Set(order).count == order.count, order != titles.filter(order.contains) {
             audit.differences.append("The menus: in the order " + order.joined(separator: ", "))
         }
-        audit.differences += extras.sorted { $0.key < $1.key }.map { "\($0.key): not in the bar, and still owed to \($0.value)" }
+        let unused = [extras.mapValues(\.settledBy), enabling, moves, separators].flatMap { $0 }
+        audit.differences += unused.sorted { $0.key < $1.key }.map { "\($0.key): not in the bar, and still owed to \($0.value)" }
+        audit.differences += doubled.sorted { $0.key < $1.key }
+            .map { "\($0.key): two separators after it (\($0.value)), and there aren't" }
         return audit
     }
 
-    /// What stands between each of the rows `ids` and the one of them before
-    /// it: a separator, and the heading it comes under. The first has none.
-    private static func breaks(
-        _ rows: [(id: String?, isSeparator: Bool, heading: String?)], between ids: Set<String>
-    ) -> [String: String] {
+    /// A row as `breaks` reads it: `id` is nil for one the model hasn't got.
+    private struct Standing {
+        let id: String?
+        let isSeparator: Bool
+        let heading: String?
+    }
+
+    /// What stands between each of the rows `ids` and whatever row is before
+    /// it: a separator, and the heading it comes under. The first has only
+    /// its heading. A row of the model's that isn't of `ids` is out of its
+    /// place, and is passed over.
+    private static func breaks(_ rows: [Standing], between ids: Set<String>) -> [String: String] {
         var found: [String: String] = [:]
         var isFirst = true
         var separated = false
@@ -1482,12 +1555,14 @@ extension LampMeasure {
                 heading = nil
             } else if let title = row.heading {
                 heading = title
-            } else if let id = row.id, ids.contains(id) {
-                if !isFirst {
-                    let parts = [separated ? "a separator" : nil, heading.map { "“\($0)”" }].compactMap { $0 }
-                    found[id] = parts.isEmpty ? "no separator" : parts.joined(separator: " and ")
-                }
+            } else if let id = row.id {
+                guard ids.contains(id) else { continue }
+                let parts = [separated && !isFirst ? "a separator" : nil, heading.map { "“\($0)”" }].compactMap { $0 }
+                found[id] = parts.isEmpty ? (isFirst ? "no heading" : "no separator") : parts.joined(separator: " and ")
                 isFirst = false
+                separated = false
+                heading = nil
+            } else {
                 separated = false
                 heading = nil
             }
@@ -1613,7 +1688,8 @@ extension LampMeasure {
         context.tabs = .init(kind: .document, count: 2)
         recorder.note([
             "menus not reached": "writing window with several documents",
-            "unchecked": builtPlaces(LampMenuBar.menus(context)).filter { !reached.contains($0) },
+            "unchecked": builtPlaces(LampMenuBar.menus(context)).filter { !reached.contains($0) }
+                + ["File › Close, the system's, which stays beside Close Tab (item 21)"],
         ])
 
         if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }

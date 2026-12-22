@@ -91,8 +91,6 @@ public struct LampMenuItem: Identifiable, Equatable, Sendable {
     public var state = State.off
     /// Whether the menu bar on screen has this row.
     public var isBuilt = false
-    /// The row is on screen, and enabled there by another rule than `isEnabled`'s.
-    public var isEnabledByAnotherRule = false
     public var items: [LampMenuItem] = []
 
     /// This row and every row under it.
@@ -493,12 +491,11 @@ private extension LampMenuBar {
             ],
             [
                 item("file.installModule", "Install Module…"),
-                item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]),
-                     built: true, byAnotherRule: true),
+                item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]), built: true),
                 item("file.importOrCreate", "Import or Create Content…", .init("m", [.shift, .command]), built: true),
             ],
             [
-                item("file.save", "Save", .init("s"), enabled: canSave, built: true, byAnotherRule: true),
+                item("file.save", "Save", .init("s"), enabled: canSave, built: true),
                 item("file.recoveryCopies", "Recovery Copies…", built: true),
             ],
             closing,
@@ -863,13 +860,13 @@ private extension LampMenuBar {
     static func item(
         _ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil, kind: LampMenuItem.Kind = .command,
         enabled: Bool = true, on: Bool = false, origin: LampMenuItem.Origin = .lamp,
-        alternates: [LampMenuShortcut] = [], former: [String] = [], built: Bool = false, byAnotherRule: Bool = false,
+        alternates: [LampMenuShortcut] = [], former: [String] = [], built: Bool = false,
         items: [LampMenuItem] = []
     ) -> LampMenuItem {
         LampMenuItem(
             id: id, title: title, kind: kind, origin: origin, shortcut: shortcut, alternates: alternates,
             formerNames: former, isEnabled: enabled, state: on ? .on : .off, isBuilt: built,
-            isEnabledByAnotherRule: byAnotherRule, items: items
+            items: items
         )
     }
 

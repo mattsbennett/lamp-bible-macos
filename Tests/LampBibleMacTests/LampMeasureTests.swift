@@ -5,7 +5,7 @@ import LampCore
 import Testing
 import SwiftUI
 @testable import LampBibleMac
-import LampBibleMacSupport
+@testable import LampBibleMacSupport
 
 // The harness compiles only where it can run: Debug, or LAMP_MEASURE.
 #if DEBUG || LAMP_MEASURE
@@ -1082,7 +1082,8 @@ struct LampMeasureTests {
             return made
         }
         let bar = NSMenu()
-        for each in LampMenuBar.menus(context) {
+        // SwiftUI draws no menu with nothing in it.
+        for each in LampMenuBar.menus(context) where each.items.contains(where: \.isBuilt) {
             let row = NSMenuItem(title: each.title, action: nil, keyEquivalent: "")
             row.submenu = menu(each.title, each.items)
             bar.addItem(row)
@@ -1112,7 +1113,6 @@ struct LampMeasureTests {
     @Test func theMenuAuditNamesEveryRowThatDiffers() throws {
         let same = audit(menuBar(libraryContext()))
         #expect(same.differences == [])
-        #expect(same.otherRule == ["File › Import Personal Study Data…", "File › Save"])
 
         let bar = menuBar(libraryContext()) { item, row in
             switch item.id {
@@ -1127,11 +1127,10 @@ struct LampMeasureTests {
             case "window.moveAndResize":
                 row.submenu = NSMenu(title: row.title)
                 row.submenu?.addItem(withTitle: "Left", action: nil, keyEquivalent: "")
-            case "file.save": row.isEnabled = true // by another rule than the model's
             default: break
             }
         }
-        try submenu("Go", of: bar).addItem(withTitle: "Go to Anything…", action: nil, keyEquivalent: "k")
+        try submenu("View", of: bar).addItem(withTitle: "Cross-Reference Markers", action: nil, keyEquivalent: "")
         #expect(audit(bar).differences == [
             "File › New Tab: disabled",
             "File › New Deck: ⌥⇧⌘D, not ⌥⇧⌘N",
@@ -1139,7 +1138,7 @@ struct LampMeasureTests {
             "File › Add…: not in the model",
             "Edit › Find › Find Next: mixed, not off",
             "Edit › Find › Find Previous: enabled",
-            "Go › Go to Anything…: in the bar, and not marked built",
+            "View › Cross-Reference Markers: in the bar, and not marked built",
         ])
         // With no key window, a row fed by focus reads disabled or isn't one.
         let unfocused = audit(bar, unfocused: LampMeasure.focusedMenuRows)
@@ -1172,15 +1171,18 @@ struct LampMeasureTests {
             "Window › Show Previous Tab: not in the model",
         ])
 
-        // One of each is owed, and so is a row that isn't there.
+        // One of each is owed, each with its chord, and so is a row that isn't there.
         let owed = LampMeasure.MenusOwed(extras: [
-            "View › Show Inspector": "item 2", "Window › Show Previous Tab": "item 2", "Help › Lamp Bible Help": "item 2",
+            "View › Show Inspector": .init("item 2", .init("i", [.control, .command])),
+            "Window › Show Previous Tab": .init("item 2", .init("[", [.shift, .command])),
+            "Help › Lamp Bible Help": .init("item 2"),
         ])
         let result = audit(bar, owed: owed)
         #expect(result.extras == ["View › Show Inspector (item 2)", "Window › Show Previous Tab (item 2)"])
         #expect(result.differences == [
             twice,
             "File › Save: in the bar twice",
+            "Window › Show Previous Tab: ⌃⌘[, not ⇧⌘[",
             "Window › Show Previous Tab: not in the model",
             "Help › Lamp Bible Help: not in the bar, and still owed to item 2",
         ])
@@ -1223,6 +1225,135 @@ struct LampMeasureTests {
             "File › Save: without the model's separator (item 20), and it isn't",
             "File › Recovery Copies…: after “Keep”, not no separator",
         ])
+    }
+
+    /// A row the model hasn't got parts the rows either side of it.
+    @Test func aSeparatorBelongsToTheRowRightAfterIt() throws {
+        let bar = menuBar(libraryContext())
+        let file = try submenu("File", of: bar)
+        for title in ["New Writing", "Save"] {
+            file.insertItem(withTitle: "Before \(title)", action: nil, keyEquivalent: "", at: file.indexOfItem(withTitle: title))
+        }
+        let owed = LampMeasure.MenusOwed(
+            extras: ["File › Before New Writing": .init("item 19"), "File › Before Save": .init("item 20")],
+            separators: ["file.save": "item 20"]
+        )
+        let result = audit(bar, owed: owed)
+        #expect(result.differences == ["File › New Writing: after no separator, not a separator"])
+        #expect(result.layout == ["File › Save: without the model's separator (item 20)"])
+    }
+
+    @Test func theMenuAuditReportsSeparatorsThatPartNothing() throws {
+        let bar = menuBar(libraryContext())
+        let file = try submenu("File", of: bar)
+        file.insertItem(.separator(), at: 0)
+        file.insertItem(.separator(), at: file.indexOfItem(withTitle: "Save"))
+        file.addItem(.separator())
+        // One that is hidden is no fault.
+        let hidden = NSMenuItem.separator()
+        hidden.isHidden = true
+        try submenu("Edit", of: bar).insertItem(hidden, at: 0)
+        #expect(audit(bar).differences == [
+            "File: a separator before its first row",
+            "File › Import or Create Content…: two separators after it",
+            "File: a separator after its last row",
+        ])
+        let owed = LampMeasure.MenusOwed(doubled: ["File › Import or Create Content…": "item 21", "File › New Deck": "item 19"])
+        #expect(audit(bar, owed: owed).layout == ["File › Import or Create Content…: two separators after it (item 21)"])
+        #expect(audit(bar, owed: owed).differences == [
+            "File: a separator before its first row",
+            "File: a separator after its last row",
+            "File › New Deck: two separators after it (item 19), and there aren't",
+        ])
+    }
+
+    @Test func theMenuAuditReportsTheFirstRowsHeading() {
+        var row = LampMenuItem(id: "a", title: "Today")
+        row.isBuilt = true
+        let titled = [LampMenu(title: "Go", items: [.init(id: "h", title: "Study", kind: .heading), row])]
+        let plain = [LampMenu(title: "Go", items: [row])]
+        func live(_ rows: [NSMenuItem]) -> [LampMeasure.MenuRow] {
+            let bar = NSMenu()
+            let menu = NSMenu(title: "Go")
+            rows.forEach(menu.addItem)
+            let go = NSMenuItem(title: "Go", action: nil, keyEquivalent: "")
+            go.submenu = menu
+            bar.addItem(go)
+            menu.autoenablesItems = false
+            return LampMeasure.MenuRow.rows(of: bar)
+        }
+        func today() -> NSMenuItem { NSMenuItem(title: "Today", action: nil, keyEquivalent: "") }
+        let without = live([today()])
+        let with = live([.sectionHeader(title: "Study"), today()])
+        #expect(LampMeasure.compareMenus(without, with: titled).differences == ["Go › Today: after no heading, not “Study”"])
+        #expect(LampMeasure.compareMenus(with, with: titled).differences == [])
+        #expect(LampMeasure.compareMenus(without, with: plain).differences == [])
+    }
+
+    @Test func aRowEnabledByAnotherRuleIsOwedAndDisabledWithNothingInFocus() throws {
+        let owed = LampMeasure.MenusOwed(enabling: ["file.importStudyData": "item 19"])
+        let off = menuBar(libraryContext()) { item, row in
+            if item.id == "file.importStudyData" { row.isEnabled = false }
+        }
+        #expect(audit(off).differences == ["File › Import Personal Study Data…: disabled"])
+        #expect(audit(off, owed: owed).differences == [])
+        #expect(audit(off, owed: owed).otherRule == ["File › Import Personal Study Data… (item 19)"])
+        #expect(audit(menuBar(libraryContext()), owed: owed).differences == [
+            "File › Import Personal Study Data…: enabled, with nothing in focus",
+        ])
+    }
+
+    @Test func whatIsOwedAndNotInTheBarIsReported() {
+        let owed = LampMeasure.MenusOwed(
+            enabling: ["file.gone": "item 20"], moves: ["file.openWriting": "item 19"], separators: ["go.none": "item 3"]
+        )
+        #expect(audit(menuBar(libraryContext()), owed: owed).differences == [
+            "file.gone: not in the bar, and still owed to item 20",
+            "file.openWriting: not in the bar, and still owed to item 19",
+            "go.none: not in the bar, and still owed to item 3",
+        ])
+    }
+
+    @Test func theMenuAuditHoldsTheMenusThemselves() throws {
+        func title(_ title: String, _ menu: NSMenu? = nil) -> NSMenuItem {
+            let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            row.submenu = menu ?? NSMenu(title: title)
+            return row
+        }
+        let bar = menuBar(libraryContext())
+        bar.insertItem(title("Go"), at: bar.indexOfItem(withTitle: "Window"))
+        #expect(audit(bar).differences == ["Go: in the bar, and none of its rows marked built"])
+
+        let more = menuBar(libraryContext())
+        more.addItem(title("Help"))
+        more.addItem(title("Tools"))
+        #expect(audit(more).differences == ["Help: in the bar twice", "Tools: not in the model"])
+
+        let swapped = menuBar(libraryContext())
+        let view = try #require(swapped.item(withTitle: "View"))
+        swapped.removeItem(view)
+        swapped.addItem(view)
+        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Window, Help, View"])
+    }
+
+    @Test func aHiddenRowThatTakesAKeyIsReported() throws {
+        let bar = menuBar(libraryContext())
+        func hide(_ title: String, _ key: String, in menu: String, takesKey: Bool) throws {
+            let row = try submenu(menu, of: bar).addItem(withTitle: title, action: nil, keyEquivalent: key)
+            row.keyEquivalentModifierMask = [.option, .command]
+            row.isHidden = true
+            row.allowsKeyEquivalentWhenHidden = takesKey
+        }
+        try hide("Toggle Sidebar", "s", in: "Help", takesKey: true)
+        try hide("Toggle Inspector", "i", in: "Help", takesKey: false)
+        // The system's other key for a row of its own.
+        try hide("Emoji & Symbols", "e", in: "Edit", takesKey: true)
+        #expect(audit(bar).differences == ["Help › Toggle Sidebar: hidden, and takes ⌥⌘S"])
+
+        let rows = try submenu("Help", of: bar).items.map { LampMeasure.MenuRow($0).fields }
+        #expect(rows.map { $0["hidden"] as? Bool } == [false, true, true])
+        #expect(rows.map { $0["takes key"] as? Bool } == [true, true, false])
+        #expect(LampMeasure.MenuRow(.separator()).fields["hidden"] as? Bool == false)
     }
 
     @Test func theMenuBarsEndIsARangeWithNoGapAfterTheLastTitle() {
