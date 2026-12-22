@@ -827,6 +827,71 @@ struct AgentACPContainmentTests {
         #expect(!AgentACPRun.isReadOnlyRule("readme_writer(x)"))
     }
 
+    /// `scripts/check-mcp-clients.py` refuses to prompt agy where Lamp would
+    /// refuse a reader chat, through a port of `readerRefusal`
+    /// (`agy_reader_refusal`). The two give the same answer, word for word,
+    /// for each of these settings.
+    @Test func theClientChecksPortOfTheReaderRefusalAgreesWithLamp() throws {
+        let cases = [
+            #"{"model":"gemini-4-neon"}"#,
+            #"{"toolPermission":"always-proceed"}"#,
+            #"{"toolPermission":"proceed-in-sandbox"}"#,
+            #"{"toolPermission":"ask"}"#,
+            #"{"toolPermission":NaN}"#,
+            #"{"permissions":{"allow":["read_file(src/)","view_file(*)"]}}"#,
+            #"{"permissions":{"allow":["command(git)"]}}"#,
+            #"{"permissions":{"allow":["write_file(src/)"]}}"#,
+            #"{"permissions":{"allow":["mcp(lamp)","mcp(lamp/list_modules)"]}}"#,
+            #"{"permissions":{"allow":["mcp(lamp-admin/delete_record)"]}}"#,
+            #"{"permissions":{"allow":["READ(x)","edit"]}}"#,
+            #"{"permissions":{"allow":["command(git)"],"ask":["command(*)"]}}"#,
+            #"{"permissions":{"allow":["command(git)"],"ask":["command()"]}}"#,
+            #"{"permissions":{"allow":["command(git)"],"ask":["command(rm)"]}}"#,
+            #"{"permissions":{"allow":["command(git)"],"deny":["command(git)"]}}"#,
+            #"{"permissions":{"allow":["Command(git)"],"ask":["COMMAND"]}}"#,
+            #"{"permissions":{"allow":["  command(git)\t"],"deny":["command(git)"]}}"#,
+            #"{"permissions":{"allow":[" command(git) "],"deny":["command(git)"]}}"#,
+            #"{"permissions":{"allow":["command(git)\n"],"deny":["command(git)"]}}"#,
+            #"{"permissions":{"allow":["command(git)", 3]}}"#,
+            #"{"permissions":{"allow":["command(git)"],"ask":["command(*)", 5]}}"#,
+            #"{"permissions":{"allow":"command(git)"}}"#,
+            #"{"permissions":["command(git)"]}"#,
+            #"["command(git)"]"#,
+            "not JSON",
+        ]
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/check-mcp-clients.py")
+        let process = Process()
+        let input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", "-I", "-B", "-c", """
+            import importlib.util, json, sys
+            spec = importlib.util.spec_from_file_location("check_mcp_clients", sys.argv[1])
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            answers = [module.agy_reader_refusal(case.encode()) for case in json.load(sys.stdin)]
+            print(json.dumps([answer and answer[0] for answer in answers]))
+            """, script.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(cases))
+        try input.fileHandleForWriting.close()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        let ported = try JSONDecoder().decode([String?].self, from: data)
+        try #require(ported.count == cases.count)
+        for (index, settings) in cases.enumerated() {
+            #expect(ported[index] == AgentACPRun.readerRefusal(settings: Data(settings.utf8)), "\(settings)")
+        }
+        // Both refuse some of these, and let others through.
+        #expect(ported.contains { $0 != nil } && ported.contains { $0 == nil })
+    }
+
     @Test func theRootAndImpossiblePathsAreJudgedRight() {
         #expect(AgentACPRun.confined("/tmp", to: URL(fileURLWithPath: "/")))
         // A file cannot be made inside a file.

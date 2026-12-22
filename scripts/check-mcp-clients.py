@@ -48,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,6 +60,8 @@ PROMPT = "Reply with the single word OK."
 CALLED_TOOL = "list_modules"
 CALL_PROMPT = (f"Call the {CALLED_TOOL} tool of the MCP server named lamp once, with no arguments, "
                "then reply with the single word OK.")
+# Tools whose answer is text: a result without a text block is not their answer.
+TEXT_TOOLS = {CALLED_TOOL}
 CLIENTS = ["agy", "claude", "codex", "opencode"]
 NEEDS_PROMPT = {"claude", "codex"}
 TIMEOUT = 180
@@ -74,10 +77,11 @@ class Exchange:
     sent_lines: list[str] = field(default_factory=list)
 
     def requests(self) -> list[dict]:
-        return [m for m in self.sent if "method" in m and "id" in m]
+        return [m for m in self.sent if isinstance(m, dict) and "method" in m and "id" in m]
 
     def reply(self, request_id) -> dict | None:
-        return next((m for m in self.received if m.get("id") == request_id and "method" not in m), None)
+        return next((m for m in self.received
+                     if isinstance(m, dict) and m.get("id") == request_id and "method" not in m), None)
 
     def tool_count(self) -> int | None:
         for request in self.requests():
@@ -91,42 +95,86 @@ class Exchange:
         """Where the client called `tool` (its index among the lines sent), and how it
         went: "ok" for a result that is not an error, else why not. None if never called."""
         for index, message in enumerate(self.sent):
-            if message.get("method") != "tools/call" or "id" not in message:
+            if not isinstance(message, dict) or message.get("method") != "tools/call" or "id" not in message:
                 continue
-            if (message.get("params") or {}).get("name") != tool:
+            params = message.get("params")
+            if not isinstance(params, dict) or params.get("name") != tool:
                 continue
             reply = self.reply(message["id"])
             if reply is None:
                 return index, "unanswered"
             if "error" in reply:
-                error = reply["error"] or {}
+                error = reply["error"]
+                if not isinstance(error, dict):
+                    return index, f"error {json.dumps(error)[:200]}"
                 return index, f'error {error.get("code")}: {error.get("message")}'
             result = reply.get("result")
-            problem = tool_result_problem(result)
+            problem = tool_result_problem(result, needs_text=tool in TEXT_TOOLS)
             if problem:
                 return index, f"not a tool result: {problem}"
             if result.get("isError"):
-                text = " ".join(c.get("text", "") for c in result["content"])
+                text = " ".join(block["text"] for block in result["content"] if block["type"] == "text")
                 return index, f"isError: {text[:200]}"
             return index, "ok"
         return None
 
 
-def tool_result_problem(result) -> str | None:
+# What each kind of content block must carry, as MCP defines them: a name and the type its
+# value must have. A resource's own fields are checked by `block_problem`.
+BLOCK_FIELDS: dict[str, dict[str, type]] = {
+    "text": {"text": str},
+    "image": {"data": str, "mimeType": str},
+    "audio": {"data": str, "mimeType": str},
+    "resource_link": {"uri": str, "name": str},
+    "resource": {"resource": dict},
+}
+
+
+def block_problem(block) -> str | None:
+    """Why `block` is not a content block MCP defines, or None when it is."""
+    if not isinstance(block, dict):
+        return "a content block that is not an object"
+    kind = block.get("type")
+    if not isinstance(kind, str):
+        return "a content block without a type"
+    fields = BLOCK_FIELDS.get(kind)
+    if fields is None:
+        return f"a content block of unknown type {json.dumps(kind)[:40]}"
+    for name, wanted in fields.items():
+        if not isinstance(block.get(name), wanted):
+            return f"a {kind} block without a {'string' if wanted is str else 'object'} {name}"
+    if kind == "resource":
+        resource = block["resource"]
+        if not isinstance(resource.get("uri"), str):
+            return "a resource block whose resource has no string uri"
+        if not (isinstance(resource.get("text"), str) or isinstance(resource.get("blob"), str)):
+            return "a resource block whose resource has neither a string text nor a string blob"
+    for name in ("annotations", "_meta"):
+        if name in block and not isinstance(block[name], dict):
+            return f"a {kind} block whose {name} is not an object"
+    return None
+
+
+def tool_result_problem(result, needs_text: bool = False) -> str | None:
     """Why `result` is not a `tools/call` result as MCP shapes one, or None when it is: an
-    object whose `content` is a list of blocks, each an object naming its `type`, with
-    `isError`, if there, true or false and `structuredContent`, if there, an object."""
+    object whose `content` is a list of the blocks MCP defines, each with the fields its type
+    needs, with `isError`, if there, true or false and `structuredContent`, if there, an
+    object. With `needs_text`, a result that is not an error must also say it in text."""
     if not isinstance(result, dict):
         return "no result object" if result is None else f"a {type(result).__name__}, not an object"
     content = result.get("content")
     if not isinstance(content, list):
         return "no content list"
-    if not all(isinstance(block, dict) and isinstance(block.get("type"), str) for block in content):
-        return "a content block without a type"
+    for block in content:
+        problem = block_problem(block)
+        if problem:
+            return problem
     if "isError" in result and not isinstance(result["isError"], bool):
         return "isError is not true or false"
     if "structuredContent" in result and not isinstance(result["structuredContent"], dict):
         return "structuredContent is not an object"
+    if needs_text and not result.get("isError") and not any(block["type"] == "text" for block in content):
+        return "no text block"
     return None
 
 
@@ -356,10 +404,92 @@ def permission_answer(params: dict) -> dict:
     return {"outcome": {"outcome": "selected", "optionId": chosen}}
 
 
+AGY_SETTINGS = Path(".gemini") / "antigravity-cli" / "settings.json"
+AGY_REFUSAL = ("Your Antigravity settings (~/.gemini/antigravity-cli/settings.json) let it %s without "
+               "asking, so Lamp can’t keep a reader chat read-only with it. Choose another provider for "
+               "reader chats, or remove that setting.")
+
+
+def swift_trimmed(text: str) -> str:
+    """`trimmingCharacters(in: .whitespaces)`: tabs and Unicode space separators, not line ends."""
+    spaces = lambda c: c == "\t" or unicodedata.category(c) == "Zs"
+    start, end = 0, len(text)
+    while start < end and spaces(text[start]):
+        start += 1
+    while end > start and spaces(text[end - 1]):
+        end -= 1
+    return text[start:end]
+
+
+def agy_rule_parts(rule: str) -> tuple[str, str]:
+    """`AgentACPRun.ruleParts`: a rule's action, lowercased, and its target."""
+    trimmed = swift_trimmed(rule)
+    open_index = trimmed.find("(")
+    if open_index < 0 or not trimmed.endswith(")"):
+        return trimmed.lower(), ""
+    return trimmed[:open_index].lower(), trimmed[open_index + 1:-1]
+
+
+def agy_read_only_rule(rule: str) -> bool:
+    """`AgentACPRun.isReadOnlyRule`."""
+    action, target = agy_rule_parts(rule)
+    if action in ("read_file", "view_file", "list_dir", "list_directory", "grep_search", "find_by_name",
+                  "codebase_search", "read"):
+        return True
+    if action == "mcp":
+        return target == "lamp" or target.startswith("lamp/")
+    return False
+
+
+def agy_reader_refusal(data: bytes | None) -> tuple[str, str] | None:
+    """`AgentACPRun.readerRefusal` (AgentChatSupport.swift), ported line for line, with the
+    setting that decided it: why agy, with these settings, would act without asking Lamp, or
+    None when every call it makes still asks. Lamp refuses a reader chat on the same reasons.
+    AgentChatSupportTests holds the two to the same answers."""
+    def no_constants(name):
+        raise ValueError(name)  # JSONSerialization reads no NaN or Infinity
+    if data is None:
+        return None
+    try:
+        settings = json.loads(data, parse_constant=no_constants)
+    except ValueError:
+        return None
+    if not isinstance(settings, dict):
+        return None
+    permission = settings.get("toolPermission")
+    if isinstance(permission, str) and permission in ("always-proceed", "proceed-in-sandbox"):
+        return AGY_REFUSAL % "act", f"toolPermission: {permission}"
+    permissions = settings.get("permissions")
+    permissions = permissions if isinstance(permissions, dict) else None
+    strings = lambda key: (lambda value: value if isinstance(value, list) and all(isinstance(v, str) for v in value)
+                           else [])(permissions.get(key) if permissions is not None else None)
+    allowed = strings("allow")
+    # An ask or deny rule for the same action, on everything, comes before the allow: such a
+    # call still reaches Lamp, or never runs.
+    guarded = strings("ask") + strings("deny")
+    covered_actions = {agy_rule_parts(rule)[0] for rule in guarded
+                       if agy_rule_parts(rule)[1] in ("", "*")}
+    # The same rule asked or denied as well, which comes first.
+    covered_rules = {swift_trimmed(rule) for rule in guarded}
+    for rule in allowed:
+        if (not agy_read_only_rule(rule) and agy_rule_parts(rule)[0] not in covered_actions
+                and swift_trimmed(rule) not in covered_rules):
+            return AGY_REFUSAL % "run commands or change files", f"permissions.allow: {rule}"
+    return None
+
+
 def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> str:
     """Starts an ACP session with lamp-mcp attached, which makes agy connect to it. Without
     `calls` it sends no prompt; with it, asks for Lamp's tool and answers agy's requests for
-    permission as Lamp does."""
+    permission as Lamp does. Before it prompts, it refuses as Lamp refuses a reader chat
+    where the reader's own agy settings would let a call go unasked: Lamp would never see
+    the call, and the check would pass on a permission nobody answered. Those settings are
+    read, never changed."""
+    if calls:
+        settings = Path.home() / AGY_SETTINGS
+        refusal = agy_reader_refusal(settings.read_bytes() if settings.is_file() else None)
+        if refusal:
+            return Failure(f"not prompted: {refusal[0]} The setting: {refusal[1]}.")
     process = subprocess.Popen(["agy", "acp"], cwd=work, env=child_environment(), text=True, bufsize=1,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     lines: queue.Queue[str] = queue.Queue()
@@ -446,12 +576,13 @@ CHECKS = {"agy": check_agy, "claude": check_claude, "codex": check_codex, "openc
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--only", help="comma-separated clients (default: every one found on PATH)")
-    parser.add_argument("--no-prompt", action="store_true", help="skip clients that need a model call")
+    prompts = parser.add_mutually_exclusive_group()
+    prompts.add_argument("--no-prompt", action="store_true", help="skip clients that need a model call")
     parser.add_argument("--lamp-mcp", type=Path,
                         help=f"helper to test (default: {BUILT_HELPER.relative_to(REPO)} if built, else the installed app's)")
     parser.add_argument("--update", action="store_true", help="record today's openings in the baseline")
     parser.add_argument("--keep", action="store_true", help="keep the transcripts and print where")
-    parser.add_argument("--call", action="store_true",
+    prompts.add_argument("--call", action="store_true",
                         help=f"have each client call {CALLED_TOOL}; a client passes only if the call succeeds")
     options = parser.parse_args()
 
@@ -481,7 +612,7 @@ def main() -> int:
         if shutil.which(client) is None:
             results.append(Result(client, "", [], skipped="not installed"))
             continue
-        if options.no_prompt and (options.call or client in NEEDS_PROMPT):
+        if options.no_prompt and client in NEEDS_PROMPT:
             results.append(Result(client, version_of(client), [], skipped="needs a model call (--no-prompt)"))
             continue
         work = root / client

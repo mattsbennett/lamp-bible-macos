@@ -149,9 +149,26 @@ public enum LampMCPServerFactory {
             readerChatID: readerChatID,
             readerChatProviderID: readerChatProviderID
         )
-        try await server.start(transport: StdioTransport(
+        try await serve(server, on: StdioTransport(
             input: input, output: output, maximumMessageLength: longestRequest
         ))
-        try await server.waitUntilFinished()
+    }
+
+    /// Serves until the client's input ends or the transport fails, then
+    /// stops the server, either way. The loop ending on its own leaves the
+    /// transport connected, still watching its descriptors and perhaps
+    /// mid-send; `stop()` disconnects it, and `StdioTransport` returns from
+    /// that only once nothing watches them, so whoever owns the descriptors
+    /// may close them once this returns. A stop after the loop has ended
+    /// keeps the outcome the loop ended with.
+    static func serve(_ server: Server, on transport: some Transport) async throws {
+        do {
+            try await server.start(transport: transport)
+            try await server.waitUntilFinished()
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
     }
 }

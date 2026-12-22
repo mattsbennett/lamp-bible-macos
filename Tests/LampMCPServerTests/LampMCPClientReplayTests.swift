@@ -1,6 +1,7 @@
 import Foundation
 import LampBibleMacSupport
 import LampCore
+import Logging
 import MCP
 @testable import LampMCPServer
 import System
@@ -285,6 +286,30 @@ struct LampMCPClientReplayTests {
         #expect(LampMCPServerFactory.longestRequest == 16 << 20)
     }
 
+    /// Serving stops the server when the input ends and when the transport
+    /// fails, so the transport has let go of its descriptors by the time
+    /// `runStdio` returns, and its caller may close them.
+    @Test(arguments: [false, true])
+    func servingDisconnectsTheTransportHoweverItEnds(failing: Bool) async throws {
+        let fixture = try Self.fixture()
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        struct Broken: Error {}
+        let server = await LampMCPServerFactory.makeServer(
+            library: LampAgentLibrary(libraryRootURL: fixture),
+            applicationSupportURL: nil
+        )
+        let transport = RecordingTransport()
+        await transport.end(throwing: failing ? Broken() : nil)
+        var threw = false
+        do {
+            try await LampMCPServerFactory.serve(server, on: transport)
+        } catch {
+            threw = true
+        }
+        #expect(threw == failing)
+        #expect(await transport.disconnects == 1)
+    }
+
     @Test func atoolsOwnFailureIsAResultMarkedAsAnError() async throws {
         let result = try await LampMCPServerFactory.toolResult {
             throw LampMCPToolError.unknownTool("missing")
@@ -387,6 +412,29 @@ struct LampMCPClientReplayTests {
             }
             if open { try input.fileHandleForWriting.close() }
         }
+    }
+
+    /// A transport whose input the test ends, counting its disconnects.
+    actor RecordingTransport: Transport {
+        nonisolated let logger = Logger(label: "lamp.test.transport")
+        private let incoming: AsyncThrowingStream<Data, Error>
+        private let feed: AsyncThrowingStream<Data, Error>.Continuation
+        private(set) var disconnects = 0
+
+        init() {
+            let pair = AsyncThrowingStream<Data, Error>.makeStream()
+            incoming = pair.stream
+            feed = pair.continuation
+        }
+
+        func end(throwing error: Error?) { feed.finish(throwing: error) }
+        func connect() async throws {}
+        func disconnect() async {
+            disconnects += 1
+            feed.finish()
+        }
+        func send(_ data: Data, options: TransportSendOptions) async throws {}
+        func receive() async -> AsyncThrowingStream<Data, Error> { incoming }
     }
 
     final class Wire {
