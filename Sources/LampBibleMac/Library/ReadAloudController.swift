@@ -19,26 +19,22 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     private let synthesizer = AVSpeechSynthesizer()
     private var references: [ObjectIdentifier: Int] = [:]
-    private var pendingUtterances: Set<ObjectIdentifier> = []
+    private var onFinish: (() -> Void)?
+    private let speaker: ((AVSpeechUtterance) -> Void)?
 
-    override init() {
+    init(speaker: ((AVSpeechUtterance) -> Void)? = nil) {
+        self.speaker = speaker
         super.init()
         synthesizer.delegate = self
     }
 
-    func toggle(
-        items: [ReadAloudItem],
-        startingAt reference: Int?,
-        language: String,
-        rate: Double
-    ) {
-        switch state {
-        case .playing:
-            pause()
-        case .paused:
-            resume()
-        case .stopped:
-            play(items: items, startingAt: reference, language: language, rate: rate)
+    private func installedSpeaker(for language: String) -> ((AVSpeechUtterance) -> Void)? {
+        guard SpeechVoices.hasVoice(for: language),
+              let voice = SpeechVoices.voice(language: language, stored: SpeechVoices.storedVoice(for: language))
+        else { return nil }
+        return { [synthesizer] utterance in
+            utterance.voice = voice
+            synthesizer.speak(utterance)
         }
     }
 
@@ -49,12 +45,11 @@ final class ReadAloudController: NSObject, ObservableObject {
         items: [ReadAloudItem],
         startingAt reference: Int?,
         language: String,
-        rate: Double
+        rate: Double,
+        onFinish: @escaping () -> Void
     ) {
         stop()
-        guard SpeechVoices.hasVoice(for: language),
-              let voice = SpeechVoices.voice(language: language, stored: SpeechVoices.storedVoice(for: language))
-        else { return }
+        guard let speak = speaker ?? installedSpeaker(for: language) else { return }
         let queue = ReadAloudQueue(items: items, startingAt: reference)
         // "Verse" is English; another language's voice says the number alone.
         let announces = SpeechVoices.baseLanguage(language) == "en"
@@ -63,15 +58,15 @@ final class ReadAloudController: NSObject, ObservableObject {
             let utterance = AVSpeechUtterance(string: announces
                 ? "Verse \(item.verseNumber). \(item.text)"
                 : "\(item.verseNumber). \(item.text)")
-            utterance.voice = voice
             utterance.rate = Float(min(max(rate, 0.3), 0.65))
             utterance.preUtteranceDelay = 0.04
-            let id = ObjectIdentifier(utterance)
-            references[id] = item.reference
-            pendingUtterances.insert(id)
-            synthesizer.speak(utterance)
+            references[ObjectIdentifier(utterance)] = item.reference
+            speak(utterance)
         }
-        if !pendingUtterances.isEmpty { state = .playing }
+        if !references.isEmpty {
+            self.onFinish = onFinish
+            state = .playing
+        }
     }
 
     func pause() {
@@ -86,7 +81,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     func stop() {
         references.removeAll()
-        pendingUtterances.removeAll()
+        onFinish = nil
         // Only a change is published: a reader stopped when nothing was
         // playing must not lay itself out again.
         if currentReference != nil { currentReference = nil }
@@ -98,14 +93,22 @@ final class ReadAloudController: NSObject, ObservableObject {
 }
 
 extension ReadAloudController: AVSpeechSynthesizerDelegate {
+    /// Only the identity crosses queues. Hold the utterance until the
+    /// callback runs so a later queue cannot reuse its address.
+    private struct Identity: @unchecked Sendable {
+        private let utterance: AVSpeechUtterance
+        init(_ utterance: AVSpeechUtterance) { self.utterance = utterance }
+        var id: ObjectIdentifier { ObjectIdentifier(utterance) }
+    }
+
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didStart utterance: AVSpeechUtterance
     ) {
-        let id = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            currentReference = references[id]
+        let identity = Identity(utterance)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let reference = references[identity.id] else { return }
+            currentReference = reference
             state = .playing
         }
     }
@@ -114,26 +117,27 @@ extension ReadAloudController: AVSpeechSynthesizerDelegate {
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance
     ) {
-        finish(utterance)
+        finish(utterance, cancelled: false)
     }
 
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didCancel utterance: AVSpeechUtterance
     ) {
-        finish(utterance)
+        finish(utterance, cancelled: true)
     }
 
-    nonisolated private func finish(_ utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            references.removeValue(forKey: id)
-            pendingUtterances.remove(id)
-            if pendingUtterances.isEmpty {
-                currentReference = nil
-                state = .stopped
-            }
+    nonisolated private func finish(_ utterance: AVSpeechUtterance, cancelled: Bool) {
+        let identity = Identity(utterance)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, references.removeValue(forKey: identity.id) != nil else { return }
+            if cancelled { onFinish = nil }
+            guard references.isEmpty else { return }
+            let finished = onFinish
+            onFinish = nil
+            currentReference = nil
+            state = .stopped
+            finished?()
         }
     }
 }

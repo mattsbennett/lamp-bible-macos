@@ -446,6 +446,25 @@ final class ReaderWorkspace: ObservableObject {
         loadBooksAndChapter()
     }
 
+    /// A blank tab has no translation of its own. A route can arrive
+    /// before the tab has started, so the window supplies its library.
+    func referenceTranslation(in model: LibraryModel?) -> String? {
+        selectedTranslationID ?? model?.selectedTranslationID ?? model?.translations.first?.id
+    }
+
+    func readerLocation(for reference: Int, in model: LibraryModel) -> ReaderLocation? {
+        guard let translationID = referenceTranslation(in: model) else {
+            return nil
+        }
+        let components = LampBibleReferenceFormatter.components(of: reference)
+        return ReaderLocation(
+            translationID: translationID,
+            bookNumber: components.book,
+            chapterNumber: components.chapter,
+            verseReference: reference
+        )
+    }
+
     /// Any passage chosen outside the page, including a link sent to the
     /// library's active reader.
     func openReference(_ reference: Int, translationID: String? = nil) {
@@ -485,8 +504,7 @@ final class ReaderWorkspace: ObservableObject {
         switchingTranslation: Bool = false
     ) {
         let parts = LampBibleReferenceFormatter.components(of: encodedReference)
-        let translation = translationID ?? selectedTranslationID
-            ?? model?.selectedTranslationID ?? model?.translations.first?.id
+        let translation = translationID ?? referenceTranslation(in: model)
         open(
             translationID: translation,
             book: parts.book,
@@ -652,6 +670,7 @@ final class ReaderWorkspace: ObservableObject {
         if let location = currentLocation, let verse = planVerse(for: location.startReference, in: windowPlan),
            selectedVerseReference != verse {
             selectedVerseReference = verse
+            resolveChapterStop(at: verse)
         }
         loadBooksAndChapter()
     }

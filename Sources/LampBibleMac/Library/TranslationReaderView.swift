@@ -28,54 +28,12 @@ struct ReaderNoteMenu {
     }
 }
 
-/// The reader opens a passage by scrolling to its header or a verse. That
-/// animation alone cannot finish a reading. Keep this off the view's update
-/// path, since every scroll reports its phases here.
-@MainActor
-final class ReaderPassageScroll {
-    private var openingRequest: UUID?
-    private var isAnimating = false
-    private var spokenVerse: Int?
-
-    func followReadAloud(_ reference: Int, in workspace: ReaderWorkspace) {
-        guard reference != workspace.selectedVerseReference else { return }
-        spokenVerse = reference
-        workspace.focusVerse(reference)
-    }
-
-    func isOpening(_ reference: Int?) -> Bool {
-        defer { spokenVerse = nil }
-        return reference != spokenVerse
-    }
-
-    func animate(openingPassage: Bool, _ move: () -> Void) {
-        let finished = prepare(openingPassage: openingPassage)
-        withAnimation(.easeInOut(duration: 0.2), completionCriteria: .removed, move, completion: finished)
-    }
-
-    /// A request already at its destination produces no phase change.
-    /// Retire it with its transaction, without clearing a newer request.
-    func prepare(openingPassage: Bool) -> () -> Void {
-        let request = UUID()
-        openingRequest = openingPassage ? request : nil
-        return {
-            // A moving scroll can report idle after the animation is removed.
-            if self.openingRequest == request, !self.isAnimating { self.openingRequest = nil }
-        }
-    }
-
-    func cancel() {
-        openingRequest = nil
-        isAnimating = false
-        spokenVerse = nil
-    }
-
-    func finishesReading(from old: ScrollPhase, to new: ScrollPhase, at geometry: ScrollGeometry) -> Bool {
-        let openedPassage = old == .animating && openingRequest != nil
-        isAnimating = new == .animating
-        // A hand taking over the scroll ends the opening animation too.
-        if !isAnimating { openingRequest = nil }
-        guard old.isScrolling, !new.isScrolling, !openedPassage else { return false }
+extension PlanReadingMode {
+    /// The reader moves the page with scrollTo. Its animations can begin
+    /// after the transaction's completion and can run into one another.
+    /// Only a scroll by the person reading can finish the page.
+    static func scrollFinishesReading(from old: ScrollPhase, to new: ScrollPhase, at geometry: ScrollGeometry) -> Bool {
+        guard old.isUserDriven, new == .idle else { return false }
         let scrollableHeight = geometry.contentSize.height
             + geometry.contentInsets.top
             + geometry.contentInsets.bottom
@@ -85,6 +43,17 @@ final class ReaderPassageScroll {
             visibleMaxY: geometry.visibleRect.maxY,
             totalContentHeight: geometry.contentSize.height,
             viewportHeight: geometry.containerSize.height
+        )
+    }
+
+    @MainActor func completeActiveReading(in model: LibraryModel) {
+        guard let reading = activeReading else { return }
+        model.setReadingCompleted(
+            planID: planID,
+            day: day,
+            readingIndex: reading.id,
+            year: year,
+            completed: true
         )
     }
 }
@@ -186,7 +155,6 @@ struct TranslationReaderView: View, Equatable {
     /// Set by the reader's own click handlers, so the selection they make does not
     /// come back as an instruction to scroll to it.
     @State private var isSelectingVerseFromReader = false
-    @State private var passageScroll = ReaderPassageScroll()
     /// A verse a note was opened on as the study pane opened: brought back
     /// into sight if the re-wrapped page left it low or off screen.
     @State private var verseToKeepInView: Int?
@@ -772,9 +740,10 @@ struct TranslationReaderView: View, Equatable {
                     // Where the open tab is, each time a scroll settles, so
                     // quitting keeps it.
                     if newPhase == .idle { workspace.scrollMemory.saveCurrent() }
-                    let finished = passageScroll.finishesReading(from: oldPhase, to: newPhase, at: context.geometry)
-                    guard isActiveReader, isShown, finished else { return }
-                    completeActivePlanReading()
+                    guard isActiveReader, isShown,
+                          PlanReadingMode.scrollFinishesReading(from: oldPhase, to: newPhase, at: context.geometry)
+                    else { return }
+                    planReadingMode?.completeActiveReading(in: model)
                 }
                 .onReceive(scrollLink.toolAnchors) { reference in
                     // A study pane appearing or disappearing lays out, reports its
@@ -785,8 +754,7 @@ struct TranslationReaderView: View, Equatable {
                     guard isShown, isActiveReader, !isPanelTransitioning else { return }
                     proxy.scrollTo(scrollTarget(for: reference, in: chapters), anchor: .top)
                 }
-                .onAppear { scrollToReaderLocation(proxy, chapters: chapters, openingPassage: true) }
-                .onDisappear { passageScroll.cancel() }
+                .onAppear { scrollToReaderLocation(proxy, chapters: chapters) }
                 // And when the app quits, for a place no settled scroll noted.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     workspace.scrollMemory.saveCurrent()
@@ -819,7 +787,6 @@ struct TranslationReaderView: View, Equatable {
                     }
                 }
                 .onChange(of: workspace.selectedVerseReference) { _, reference in
-                    let opening = passageScroll.isOpening(reference)
                     // Another verse chosen before the pane settled: that one
                     // no longer needs keeping in sight.
                     if let kept = verseToKeepInView, kept != reference { verseToKeepInView = nil }
@@ -834,10 +801,12 @@ struct TranslationReaderView: View, Equatable {
                     // Choosing this reading's first verse outside the page
                     // brings its header into view too.
                     if let reference, planReadingMode?.activeReading?.startReference == reference {
-                        passageScroll.animate(openingPassage: opening) { proxy.scrollTo("passage-top", anchor: .top) }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo("passage-top", anchor: .top)
+                        }
                         return
                     }
-                    scrollToReaderLocation(proxy, chapters: chapters, openingPassage: opening)
+                    scrollToReaderLocation(proxy, chapters: chapters)
                 }
                 .onChange(of: passageIdentity, initial: true) { _, _ in
                     verseToKeepInView = nil
@@ -861,13 +830,13 @@ struct TranslationReaderView: View, Equatable {
                 }
                 .onChange(of: readerLayoutMode) { _, _ in
                     if isActiveReader { scrollLink.reset() }
-                    scrollToReaderLocation(proxy, chapters: chapters, openingPassage: false)
+                    scrollToReaderLocation(proxy, chapters: chapters)
                 }
                 // Side by side, the rows arrive with the companion's text,
                 // after the scroll that looked for the verse being read.
                 .onChange(of: companionText.asked.sorted()) { _, _ in
                     guard readerLayoutMode == .sideBySide else { return }
-                    scrollToReaderLocation(proxy, chapters: chapters, openingPassage: false)
+                    scrollToReaderLocation(proxy, chapters: chapters)
                 }
                 // A column added, taken away or changed re-wraps every row
                 // twice: once for the new number of columns, and again when
@@ -1843,17 +1812,6 @@ struct TranslationReaderView: View, Equatable {
         ReaderTextInset.paragraphTop(for: verse)
     }
 
-    private func completeActivePlanReading() {
-        guard let mode = planReadingMode, let reading = mode.activeReading else { return }
-        model.setReadingCompleted(
-            planID: mode.planID,
-            day: mode.day,
-            readingIndex: reading.id,
-            year: mode.year,
-            completed: true
-        )
-    }
-
     @ViewBuilder
     private func verseRow(_ verse: LampVerse, followsHeading: Bool = false, showsInstantDetails: Bool) -> some View {
         renderedVerseText(for: verse)
@@ -2147,7 +2105,7 @@ struct TranslationReaderView: View, Equatable {
         return AnyHashable(paragraph?.id ?? reference)
     }
 
-    private func scrollToReaderLocation(_ proxy: ScrollViewProxy, chapters: [LampChapter], openingPassage: Bool) {
+    private func scrollToReaderLocation(_ proxy: ScrollViewProxy, chapters: [LampChapter]) {
         // A tab chosen again goes back to where it was left, not to its
         // selected verse: every switch used to scroll the page.
         let passage = chapters.map { ReaderPassageChapter(chapter: $0).id }.joined(separator: ",")
@@ -2162,7 +2120,7 @@ struct TranslationReaderView: View, Equatable {
         let target = scrollTarget(for: reference, in: chapters)
         DispatchQueue.main.async {
             guard workspace.selectedVerseReference == reference else { return }
-            passageScroll.animate(openingPassage: openingPassage) {
+            withAnimation(.easeInOut(duration: 0.2)) {
                 proxy.scrollTo(target, anchor: .center)
             }
         }

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import LampCore
 import SwiftUI
@@ -1286,6 +1287,10 @@ struct LampWindowRegistryTests {
     }
 
     @Test func aBlankTabOpensAnUntranslatedPassage() async throws {
+        let root = try source("Library/LibraryRootView.swift")
+        let route = try #require(root.range(of: "case .passage(let start, let end, let translationID, let placement):")).upperBound
+        #expect(root[route...].components(separatedBy: "case .location")[0]
+            .contains("translationID ?? workspace.referenceTranslation(in: model)"))
         try await withReader(at: 1) { initial, model in
             await isRead(initial)
             _ = try await model.library.install(from: ModuleMediaFixture.translation(
@@ -1320,6 +1325,58 @@ struct LampWindowRegistryTests {
                     #expect(!tab.isBlank && !tab.canGoBackInHistory)
                 }
             }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func newTabsFromABlankTabKeepTheLibraryTranslation(openAll: Bool) async throws {
+        let root = try source("Library/LibraryRootView.swift")
+        // Check the two window actions that choose the location before a tab exists.
+        if openAll {
+            let start = try #require(root.range(of: "private func openAllPlanReadings(")).upperBound
+            let action = root[start...].components(separatedBy: "\n    }")[0]
+            #expect(action.contains("workspace.readerLocation(for: reading.startReference, in: model)"))
+            #expect(action.contains("readerTabs.add(location: location)"))
+        } else {
+            let start = try #require(root.range(of: "private func openReferenceInNewTab(")).upperBound
+            let action = root[start...].components(separatedBy: "\n    }")[0]
+            #expect(action.contains("workspace.readerLocation(for: reference, in: model)"))
+            #expect(action.contains("openReaderTab(at: location)"))
+        }
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            _ = try await model.library.install(from: ModuleMediaFixture.translation(
+                id: "ALT", in: model.library.rootURL.deletingLastPathComponent()))
+            await model.refreshNow()
+            let preferred = try #require(model.translations.last?.id)
+            try #require(preferred != model.translations.first?.id)
+            model.adoptActiveReader(translationID: preferred, book: nil, chapter: 1,
+                                    verse: nil, books: [], contents: .empty)
+            let pool = ReaderTabPool()
+            var tabs = ReaderTabCollection()
+            let readings = [43_001_001, 43_001_002].enumerated().map {
+                LampPlanReading(id: $0, startReference: $1, endReference: $1)
+            }
+            var mode: PlanReadingMode?
+            pool.claimFirst(for: tabs.addBlank(), plan: Binding(get: { mode }, set: { mode = $0 }))
+            let blank = pool.current
+            blank.startBlank(model: model)
+            blank.becomeActive(in: model)
+            for reading in readings.prefix(openAll ? 2 : 1) {
+                let location = try #require(blank.readerLocation(for: reading.startReference, in: model))
+                #expect(location.translationID == preferred)
+                tabs.add(location: location)
+            }
+            if openAll {
+                mode = PlanReadingMode(planID: "john", planName: "John", day: 1, year: 2026,
+                                       readings: readings, activeReadingID: 1)
+            }
+            let shown = pool.show(tabs.selectedID).workspace
+            shown.becomeActive(in: model)
+            shown.start(model: model, at: tabs.selectedTab?.location)
+            await isRead(shown)
+            #expect(shown.chapter?.translationID == preferred)
+            #expect(model.selectedTranslationID == preferred)
         }
     }
 
@@ -1395,6 +1452,10 @@ struct LampWindowRegistryTests {
             #expect(tab.currentLocation?.startReference == place.startReference)
             #expect(tab.selectedVerseReference == (inside ? place.startReference : nil))
             #expect(!tab.canGoBackInHistory)
+            if inside {
+                tab.openReference(place.startReference)
+                #expect(!tab.canGoBackInHistory)
+            }
             tab.selectPassage(translationID: place.translationID, bookNumber: place.bookNumber, chapterNumber: 1)
             #expect(!tab.canGoBackInHistory)
         }
@@ -1434,89 +1495,199 @@ struct LampWindowRegistryTests {
         }
     }
 
-    @Test func onlyTheOpeningScrollIsExcludedFromCompletion() {
-        // The whole text fits above the scroll tail even at the natural top.
-        let top = ScrollGeometry(contentOffset: .zero, contentSize: CGSize(width: 500, height: 700),
-                                 contentInsets: .init(), containerSize: CGSize(width: 500, height: 600))
-        let scroll = ReaderPassageScroll()
-        @discardableResult
-        func change(_ old: ScrollPhase, _ new: ScrollPhase) -> Bool {
-            scroll.finishesReading(from: old, to: new, at: top)
+    @Test func onlyTheReadersOwnScrollToTheEndFinishesAReading() {
+        // The passage fits at the top, followed by one viewport of scroll tail.
+        let short = ScrollGeometry(contentOffset: .zero, contentSize: CGSize(width: 500, height: 700),
+                                   contentInsets: .init(), containerSize: CGSize(width: 500, height: 600))
+        func finishes(_ phases: [ScrollPhase]) -> Bool {
+            zip(phases, phases.dropFirst()).contains {
+                PlanReadingMode.scrollFinishesReading(from: $0, to: $1, at: short)
+            }
         }
 
-        let removed = scroll.prepare(openingPassage: true)
-        #expect(!change(.idle, .animating))
-        removed()
-        #expect(!change(.animating, .idle))
+        // A live scroll can go straight to interacting. Neither a gesture
+        // phase nor momentum is required to complete the reading.
+        #expect(finishes([.idle, .interacting, .idle]))
+        #expect(finishes([.idle, .tracking, .interacting, .idle]))
+        #expect(finishes([.idle, .tracking, .interacting, .decelerating, .idle]))
+        #expect(finishes([.animating, .interacting, .idle]))
+        #expect(!finishes([.idle, .interacting, .decelerating]))
+        #expect(!finishes([.idle, .idle]))
+        #expect(!finishes([.idle, .animating, .idle]))
+        #expect(!finishes([.interacting, .animating, .idle]))
+        #expect(!finishes([.decelerating, .animating, .idle]))
 
-        // Read Aloud, keys and other animated scrolling can finish a reading.
-        let reader = ReaderWorkspace()
-        scroll.followReadAloud(43_002_005, in: reader)
-        #expect(reader.selectedVerseReference == 43_002_005)
-        let spoken = scroll.prepare(openingPassage: scroll.isOpening(reader.selectedVerseReference))
-        #expect(scroll.isOpening(43_002_005))
-        change(.idle, .animating)
-        #expect(change(.animating, .idle))
-        spoken()
-        for phase in [ScrollPhase.tracking, .interacting, .decelerating, .animating] {
-            change(.idle, phase)
-            #expect(change(phase, .idle))
-        }
-        #expect(!change(.interacting, .decelerating))
-        var long = top
+        var long = short
         long.contentSize.height = 2000
-        #expect(!scroll.finishesReading(from: .decelerating, to: .idle, at: long))
+        #expect(!PlanReadingMode.scrollFinishesReading(from: .interacting, to: .idle, at: long))
         long.contentOffset.y = 1000
-        #expect(scroll.finishesReading(from: .animating, to: .idle, at: long))
-
-        // A jump that didn't move anything mustn't take the next animation.
-        let stayed = scroll.prepare(openingPassage: true)
-        stayed()
-        change(.idle, .animating)
-        #expect(change(.animating, .idle))
-
-        // Two animations can run together without another phase change.
-        change(.idle, .animating)
-        let redirected = scroll.prepare(openingPassage: true)
-        redirected()
-        #expect(!change(.animating, .idle))
-        let opening = scroll.prepare(openingPassage: true)
-        change(.idle, .animating)
-        let follow = scroll.prepare(openingPassage: false)
-        opening()
-        #expect(change(.animating, .idle))
-        follow()
-
-        // A second jump supersedes the first, then the reader takes over.
-        let first = scroll.prepare(openingPassage: true)
-        let second = scroll.prepare(openingPassage: true)
-        first()
-        change(.idle, .animating)
-        #expect(!change(.animating, .idle))
-        second()
-        let interrupted = scroll.prepare(openingPassage: true)
-        change(.idle, .animating)
-        change(.animating, .interacting)
-        #expect(change(.interacting, .idle))
-        interrupted()
-        change(.idle, .animating)
-        #expect(change(.animating, .idle))
+        #expect(PlanReadingMode.scrollFinishesReading(from: .decelerating, to: .idle, at: long))
+        #expect(!PlanReadingMode.scrollFinishesReading(from: .animating, to: .idle, at: long))
     }
 
-    /// The phase callback is owned by SwiftUI. Check the wiring on the reader
-    /// itself as well as the sequences of phases above.
+    /// Headless AppKit has no display clock. Drive live scrolling with
+    /// AppKit's notifications and put the animation at its final offset
+    /// explicitly. SwiftUI supplies the phases and the geometry in both cases.
+    @Test func aHostedShortReadingDistinguishesLiveScrollingFromScrollTo() async throws {
+        _ = NSApplication.shared
+        let panel = NSPanel(contentRect: NSRect(x: -12_000, y: -12_000, width: 400, height: 600),
+                            styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        defer { panel.close() }
+        var proxy: ScrollViewProxy?
+        var phases: [ScrollPhase] = []
+        var completions = 0
+        let host = NSHostingView(rootView: ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Text("First verse").frame(height: 50)
+                    Text("Last verse").frame(height: 50).id(1)
+                    Color.clear.frame(height: ReaderScrollTail.height(for: 600))
+                }
+            }
+            .onAppear { proxy = scroll }
+            .onScrollPhaseChange { old, new, context in
+                phases.append(new)
+                if PlanReadingMode.scrollFinishesReading(from: old, to: new, at: context.geometry) {
+                    completions += 1
+                }
+            }
+        })
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.orderBack(nil)
+        func settle(until ready: () -> Bool) async {
+            for _ in 0..<500 {
+                if ready() { break }
+                host.layoutSubtreeIfNeeded()
+                await Task.yield()
+            }
+        }
+        func findScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { findScroll($0) }.first
+        }
+        await settle { proxy != nil }
+        let target = try #require(proxy)
+        let scroll = try #require(findScroll(host))
+        withAnimation(.easeInOut(duration: 0.2)) { target.scrollTo(1, anchor: .top) }
+        await settle { phases.contains(.animating) }
+        try #require(phases.contains(.animating))
+        target.scrollTo(1, anchor: .top)
+        await settle { phases.last == .idle }
+        try #require(phases.last == .idle)
+        try #require(scroll.contentView.bounds.minY > 0)
+        #expect(completions == 0)
+
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        await settle { phases.last == .interacting }
+        try #require(phases.last == .interacting)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 90))
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        await settle { phases.last == .idle }
+        #expect(phases.last == .idle)
+        #expect(completions == 1)
+    }
+
     @Test func theVisibleReaderChecksCompletionWhenItsScrollSettles() throws {
         let view = try source("Library/TranslationReaderView.swift")
         let start = try #require(view.range(of: ".onScrollPhaseChange {")).upperBound
         let handler = view[start...].components(separatedBy: "\n                }")[0]
-        #expect(handler.contains("let finished = passageScroll.finishesReading(from: oldPhase, to: newPhase, at: context.geometry)"))
-        #expect(handler.contains("guard isActiveReader, isShown, finished else { return }"))
-        #expect(handler.contains("completeActivePlanReading()"))
-        #expect(view.contains("passageScroll.followReadAloud(reference, in: workspace)"))
-        #expect(view.contains("let opening = passageScroll.isOpening(reference)"))
-        #expect(view.contains(#"passageScroll.animate(openingPassage: opening) { proxy.scrollTo("passage-top""#))
-        #expect(view.contains("scrollToReaderLocation(proxy, chapters: chapters, openingPassage: opening)"))
-        #expect(view.contains("passageScroll.animate(openingPassage: openingPassage)"))
+        #expect(handler.contains("guard isActiveReader, isShown,"))
+        #expect(handler.contains("PlanReadingMode.scrollFinishesReading(from: oldPhase, to: newPhase, at: context.geometry)"))
+        #expect(handler.contains("planReadingMode?.completeActiveReading(in: model)"))
+        // No other way through the reader can tick the reading. In particular
+        // neither the animation nor the selection that initiates it can do so.
+        #expect(view.components(separatedBy: ".completeActiveReading(").count == 2)
+        #expect(view.components(separatedBy: ".setReadingCompleted(").count == 2)
+        let mark = try #require(view.range(of: "model.setReadingCompleted(")).upperBound
+        #expect(view[mark...].prefix(while: { $0 != ")" }).contains("completed: true"))
+        #expect(view.contains(".onAppear { scrollToReaderLocation(proxy, chapters: chapters) }"))
+        let passage = view[start...]
+        for change in ["workspace.selectedVerseReference", "readerLayoutMode", "companionText.asked.sorted()"] {
+            let body = try #require(passage.range(of: ".onChange(of: \(change))")).upperBound
+            #expect(passage[body...].components(separatedBy: "\n                }")[0]
+                .contains("scrollToReaderLocation(proxy, chapters: chapters)"), "\(change)")
+        }
+        #expect(view.contains(#"proxy.scrollTo("passage-top", anchor: .top)"#))
+        #expect(view.contains("proxy.scrollTo(target, anchor: .center)"))
+        #expect(view.contains("proxy.scrollTo(scrollTarget(for: reference, in: chapters), anchor: UnitPoint("))
+        let follow = try #require(view.range(of: ".onChange(of: readAloud.currentReference)")).upperBound
+        #expect(view[follow...].components(separatedBy: "\n        }")[0].contains("workspace.focusVerse(reference)"))
+    }
+
+    @Test func theToolbarCompletesOnlyTheReadingItQueued() throws {
+        let root = try source("Library/LibraryRootView.swift")
+        #expect(root.contains("case .stopped: startReadAloud(at: workspace.selectedVerseReference)"))
+        let start = try #require(root.range(of: "private func startReadAloud(")).upperBound
+        let play = root[start...].components(separatedBy: "\n    }")[0]
+        #expect(play.contains("workspace.readAloud.play("))
+        #expect(play.contains("[weak model, mode = planReadingMode]"))
+        #expect(play.contains("mode?.completeActiveReading(in: model)"))
+        let chapters = try #require(root.range(of: "private var readAloudChapters:")).upperBound
+        #expect(root[chapters...].components(separatedBy: "\n    }")[0]
+            .contains("guard planReadingMode == nil else { return [] }"))
+    }
+
+    @Test func onlyNaturallyFinishingReadAloudCompletesItsReading() async throws {
+        var voice: [AVSpeechUtterance] = []
+        let reader = ReadAloudController { voice.append($0) }
+        let sender = AVSpeechSynthesizer()
+        let items = (1...3).map { ReadAloudItem(reference: 43_001_000 + $0, verseNumber: $0, text: "Verse") }
+        var completed: [String] = []
+        func play(_ name: String, at reference: Int? = nil) {
+            voice.removeAll()
+            reader.play(items: items, startingAt: reference, language: "en", rate: 0.5) {
+                completed.append(name)
+            }
+        }
+        // The delegate serializes its callbacks on the main queue.
+        func drain() async {
+            await withCheckedContinuation { done in
+                DispatchQueue.main.async { done.resume() }
+            }
+        }
+
+        play("stopped")
+        try #require(voice.count == 3)
+        reader.speechSynthesizer(sender, didFinish: voice[0])
+        reader.speechSynthesizer(sender, didStart: voice[1])
+        await drain()
+        #expect(reader.currentReference == items[1].reference)
+        #expect(completed.isEmpty)
+        let stopped = voice[2]
+        reader.stop()
+        reader.speechSynthesizer(sender, didStart: stopped)
+        reader.speechSynthesizer(sender, didFinish: stopped)
+        await drain()
+        #expect(reader.state == .stopped && reader.currentReference == nil)
+        #expect(completed.isEmpty)
+        completed.removeAll()
+
+        play("cancelled", at: items[2].reference)
+        try #require(voice.count == 1)
+        reader.speechSynthesizer(sender, didCancel: voice[0])
+        await drain()
+        #expect(reader.state == .stopped)
+        #expect(completed.isEmpty)
+        completed.removeAll()
+
+        play("heard")
+        try #require(voice.count == 3)
+        reader.speechSynthesizer(sender, didCancel: stopped)
+        reader.speechSynthesizer(sender, didFinish: voice[0])
+        reader.speechSynthesizer(sender, didFinish: voice[1])
+        reader.speechSynthesizer(sender, didStart: voice[2])
+        await drain()
+        #expect(completed.isEmpty)
+        #expect(reader.state == .playing)
+        reader.speechSynthesizer(sender, didFinish: voice[2])
+        reader.speechSynthesizer(sender, didFinish: voice[2])
+        await drain()
+        #expect(reader.state == .stopped && reader.currentReference == nil)
+        #expect(completed == ["heard"])
     }
 
     @Test func aPlanStartingAtTheOpenChapterIsOneStop() async throws {

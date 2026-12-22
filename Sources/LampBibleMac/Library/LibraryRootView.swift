@@ -976,7 +976,7 @@ struct LibraryRootView: View {
     }
 
     private func openReferenceInNewTab(_ reference: Int) {
-        guard let location = readerLocation(for: reference) else { return }
+        guard let location = workspace.readerLocation(for: reference, in: model) else { return }
         openReaderTab(at: location)
     }
 
@@ -993,7 +993,7 @@ struct LibraryRootView: View {
         var lastLocation: ReaderLocation?
         var lastReadingID = mode.activeReadingID
         for reading in mode.readings {
-            guard let location = readerLocation(for: reading.startReference) else { continue }
+            guard let location = workspace.readerLocation(for: reading.startReference, in: model) else { continue }
             readerTabs.add(location: location)
             lastLocation = location
             lastReadingID = reading.id
@@ -1011,19 +1011,6 @@ struct LibraryRootView: View {
         guard let reading = mode.reading(containing: reference), reading.id != mode.activeReadingID else { return }
         mode.activeReadingID = reading.id
         planReadingMode = mode
-    }
-
-    private func readerLocation(for reference: Int) -> ReaderLocation? {
-        guard let translationID = workspace.selectedTranslationID ?? model.translations.first?.id else {
-            return nil
-        }
-        let components = LampBibleReferenceFormatter.components(of: reference)
-        return ReaderLocation(
-            translationID: translationID,
-            bookNumber: components.book,
-            chapterNumber: components.chapter,
-            verseReference: reference
-        )
     }
 
     /// The reader is built once and kept, out of sight, while another section
@@ -1177,16 +1164,11 @@ struct LibraryRootView: View {
     }
 
     private func toggleReadAloud() {
-        let verses = readAloudVerses
-        guard !verses.isEmpty else { return }
-        workspace.readAloud.toggle(
-            items: verses.map {
-                ReadAloudItem(reference: $0.id, verseNumber: $0.number, text: $0.text)
-            },
-            startingAt: workspace.selectedVerseReference,
-            language: readAloudLanguage,
-            rate: readAloudRate
-        )
+        switch workspace.readAloud.state {
+        case .playing: workspace.readAloud.pause()
+        case .paused: workspace.readAloud.resume()
+        case .stopped: startReadAloud(at: workspace.selectedVerseReference)
+        }
     }
 
     private func startReadAloud(at reference: Int?) {
@@ -1199,7 +1181,10 @@ struct LibraryRootView: View {
             startingAt: reference,
             language: readAloudLanguage,
             rate: readAloudRate
-        )
+        ) { [weak model, mode = planReadingMode] in
+            guard let model else { return }
+            mode?.completeActiveReading(in: model)
+        }
     }
 
     /// Bumped when the speech voices change: read again in the background
@@ -1273,6 +1258,8 @@ struct LibraryRootView: View {
            !workspace.planReadingChapters.isEmpty {
             return workspace.planReadingChapters
         }
+        // While a plan loads, its chapter could be longer or shorter than the reading.
+        guard planReadingMode == nil else { return [] }
         return workspace.chapter.map { [$0] } ?? []
     }
 
@@ -2122,9 +2109,7 @@ extension LibraryRootView {
         cancelArticleNavigation()
         switch route {
         case .passage(let start, let end, let translationID, let placement):
-            let translation = translationID ?? workspace.selectedTranslationID
-                ?? model.selectedTranslationID ?? model.translations.first?.id
-            guard let translation else { return }
+            guard let translation = translationID ?? workspace.referenceTranslation(in: model) else { return }
             go(to: .location(
                 ReaderLocation.typed(reference: start, through: end ?? start, in: translation),
                 placement: placement
