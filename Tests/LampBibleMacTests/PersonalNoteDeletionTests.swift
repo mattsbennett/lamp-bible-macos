@@ -132,6 +132,29 @@ struct PersonalNoteDeletionTests {
         }
     }
 
+    @Test func deletingSaysWhenAnotherTabsDraftLosesItsPictures() async throws {
+        try await withModel { model, pane in
+            try await saveNote(in: model, at: reference)
+            let other = StudyPaneState()
+            let draft = other.openNoteDraft(on: reference, in: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
+            let menu = ReaderNoteMenu(studyPane: pane, model: model) { _ in }
+            @MainActor func warns(_ menu: ReaderNoteMenu) throws -> Bool {
+                try #require(menu.deletion(for: reference)).explanation.contains("another tab or window will lose their pictures")
+            }
+            draft.current.content = "Typed"
+            #expect(try !warns(menu))
+            draft.current.mediaJSON = #"[{"id":"dawn"}]"#
+            #expect(try warns(menu))
+            // Its own pane says it takes the unsaved words, which is the whole of what is lost.
+            #expect(try !warns(ReaderNoteMenu(studyPane: other, model: model) { _ in }))
+            draft.revert()
+            #expect(try !warns(menu))
+            draft.isAttaching = true
+            #expect(try warns(menu))
+        }
+    }
+
     @Test func readerReportsFailureAboveChatAndKeepsTheDraft() async throws {
         try await withModel { model, pane in
             try await model.createEditableModule(kind: .notes, name: "Study")

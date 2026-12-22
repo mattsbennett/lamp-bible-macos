@@ -539,14 +539,16 @@ struct NotesInspectorTests {
 
     @Test(.timeLimit(.minutes(1))) func aClosedEditorsPageDoesNotKeepThePane() async throws {
         weak var closed: StudyPaneState?
+        weak var editor: TipTapEditorCoordinator?
         try await withPane { shown in
             closed = shown.pane
             let draft = try await open(six, shown)
             try await wait(shown.host) { page(in: shown.host)?.onFocusChanged != nil }
+            editor = page(in: shown.host)
             draft.current.content = "Typed"
             #expect(held() == [six])
         }
-        while closed != nil {
+        while closed != nil || editor != nil {
             try Task.checkCancellation()
             await turn()
         }
@@ -710,6 +712,233 @@ struct NotesInspectorTests {
         }
     }
 
+    /// The last button of this name, or the last that comes before some words.
+    private func button(_ name: String, before words: String? = nil, in view: NSView) -> NSObject? {
+        var all = elements(under: view)
+        if let words { all = Array(all.prefix { !text(of: $0).contains(words) }) }
+        return all.last { ask($0, "accessibilityRole") as? String == "AXButton" && text(of: $0) == name }
+    }
+
+    private func press(_ element: NSObject?) throws {
+        _ = try #require(element).perform(NSSelectorFromString("accessibilityPerformPress"))
+    }
+
+    private func isEnabled(_ element: NSObject?) -> Bool {
+        element?.value(forKey: "accessibilityEnabled") as? Bool == true
+    }
+
+    /// The card's page stays up while the lazy stack hides its row, so everything that works on the page must too.
+    @Test(arguments: ["Save", "a reload"])
+    func anEditorScrolledAwayAndBackKeepsItsPage(then: String) async throws {
+        try await withAssistiveReading { try await withPane { shown in
+            // Enough cards below to scroll the open one well out of sight.
+            for verse in 62_004_008...62_004_021 {
+                try await shown.model.savePersonalNote(
+                    reference: verse, title: nil, content: String(repeating: "Love is from God. ", count: 20),
+                    verseReferences: [verse], footnotes: [])
+            }
+            let (draft, web, typed) = try await typeUnreported(on: six, shown)
+            let editor = try #require(page(in: shown.host))
+            editor.onFocusChanged?(true)
+            try await wait(shown.host) { shown.link.isSuspended && isEnabled(button("Bold", in: shown.host)) }
+            let scroll = try #require(views(in: shown.host).lazy.compactMap { $0 as? NSScrollView }.first {
+                ($0.documentView?.frame.height ?? 0) > 1_500
+            })
+            let top = scroll.contentView.bounds.origin
+            @MainActor func scrollTo(_ point: NSPoint) {
+                scroll.contentView.scroll(to: point)
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            scrollTo(NSPoint(x: 0, y: (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height))
+            // The row's disappearance lets the panes scroll together again.
+            try await wait(shown.host) { !shown.link.isSuspended }
+            try #require(editor.page != nil && titles(in: shown.host).isEmpty)
+            if then == "a reload" {
+                try await shown.model.library.setPersonalVerseNote(
+                    reference: six, title: "Note 6", content: "From elsewhere")
+            } else {
+                draft.current.title = "Note 6, again"
+            }
+            scrollTo(top)
+            try await wait(shown.host) { !titles(in: shown.host).isEmpty && !draft.isLoading }
+            #expect(page(in: shown.host) === editor)
+            #expect(isEnabled(button("Bold", in: shown.host)))
+            #expect(shown.link.isSuspended)
+            if then == "a reload" {
+                // The row's return reads the note again.
+                try await wait(shown.host) { draft.saved.content == "From elsewhere" }
+                #expect(draft.current.content == typed && draft.changedElsewhere)
+            } else {
+                try press(button("Save", in: shown.host))
+                try await wait(shown.host) { !draft.isSaving && draft.saved.title == "Note 6, again" }
+                #expect(try await shown.model.personalNote(for: six)?.content == typed)
+            }
+            await pages.runHeldTimers(web)
+        } }
+    }
+
+    @Test func editInReadOpensThatModulesNoteWhileAnotherIsUnsaved() async throws {
+        try await withAssistiveReading { try await withPane { shown in
+            let study = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
+            await shown.model.refreshNow()
+            try await shown.model.savePersonalNote(reference: seven, moduleID: study.id, title: "Note 7 in Study",
+                                                   content: "For the study", verseReferences: [seven], footnotes: [])
+            let unsaved = shown.pane.typeNote("Typed", at: eight, in: shown.model)
+            shown.pane.closeNoteDraft(unsaved)
+            shown.defaults.set(true, forKey: "notes.readingMode")
+            try await wait(shown.host) { words(in: shown.host).contains("Note 7 in Study") }
+            // A module being deleted can't be written in: Read stays, and says why.
+            shown.model.editors(in: study.id).closedHere = true
+            try press(button("Edit", before: "Note 7 in Study", in: shown.host))
+            #expect(shown.reader.selectedVerseReference == nil && shown.defaults.bool(forKey: "notes.readingMode"))
+            try await wait(shown.host) { words(in: shown.host).contains("“Study” is being deleted.") }
+            shown.model.editors(in: study.id).closedHere = false
+            try press(button("Edit", before: "Note 7 in Study", in: shown.host))
+            #expect(shown.pane.target(in: shown.model).id == study.id)
+            #expect(shown.reader.selectedVerseReference == seven)
+            #expect(!shown.defaults.bool(forKey: "notes.readingMode"))
+            try #require(shown.pane.target(in: shown.model).id == study.id)
+            try await wait(shown.host) { titles(in: shown.host) == ["Note 7 in Study"] }
+            #expect(shown.pane.unsavedNotes == [NoteDraftKey(eight, mine)] && unsaved.current.content == "Typed")
+            #expect(words(in: shown.host).contains("(My Notes)"))
+        } }
+    }
+
+    @Test func editOnAnotherModulesNoteKeepsTheWordsJustTyped() async throws {
+        try await withAssistiveReading { try await withPane { shown in
+            let study = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
+            await shown.model.refreshNow()
+            try await shown.model.savePersonalNote(reference: six, moduleID: study.id, title: "Note 6 in Study",
+                                                   content: "For the study", verseReferences: [six], footnotes: [])
+            let (draft, web, typed) = try await typeUnreported(on: six, shown)
+            draft.current.title = "Note 6, again"
+            try await wait(shown.host) { words(in: shown.host).contains("Note 6 in Study") }
+            try #require(isEnabled(button("Edit", before: "Note 6 in Study", in: shown.host)))
+            try press(button("Edit", before: "Note 6 in Study", in: shown.host))
+            // The page is read before the pane turns away from it.
+            try await wait(shown.host) { draft.current.content == typed }
+            await turn()
+            try #require(shown.pane.target(in: shown.model).id == study.id)
+            try await wait(shown.host) { titles(in: shown.host) == ["Note 6 in Study"] }
+            try await pagesAnswer(shown, [draft])
+            #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)])
+            #expect(shown.pane.noteDraft(on: six, in: mine) === draft && draft.current.content == typed)
+            await pages.runHeldTimers(web)
+        } }
+    }
+
+    @Test func clearingANewNoteComeBackToKeepsItsEditor() async throws {
+        try await withPane { shown in
+            shown.pane.composingReference = eight
+            let draft = try await open(eight, shown)
+            draft.current.content = "Typed"
+            shown.reader.focusVerse(six)
+            shown.pane.composingReference = six
+            try await wait(shown.host) { titles(in: shown.host) == ["Note 6"] }
+            try await pagesAnswer(shown, [draft])
+            shown.reader.focusVerse(eight)
+            try await wait(shown.host) { titles(in: shown.host).isEmpty && draft.isOnAPage }
+            draft.current.content = ""
+            try await wait(shown.host) { shown.pane.unsavedNotes.isEmpty }
+            for _ in 0..<3 {
+                await turn()
+                shown.host.layoutSubtreeIfNeeded()
+            }
+            #expect(titleField(in: shown.host) != nil && draft.isOnAPage)
+            #expect(shown.pane.noteDraft(on: eight, in: mine) === draft)
+        }
+    }
+
+    @Test func aPictureCopiedAfterItsVerseWasLeftGoesInItsNote() async throws {
+        try await withPane { shown in
+            let picture = shown.model.library.rootURL.appendingPathComponent("Dawn [1].png")
+            try Data([1, 2, 3]).write(to: picture)
+            let draft = try await open(six, shown), library = shown.model.library
+            try await wait(shown.host) { draft.isOnAPage && !draft.isLoading }
+            let copying = DispatchSemaphore(value: 0)
+            defer { copying.signal() }
+            holdNow(library, until: copying)
+            let attached = draft.attachPicture(picture, in: library)
+            shown.reader.focusVerse(seven)
+            try await pagesAnswer(shown, [draft])
+            #expect(draft.isAttaching && !draft.hasUnsavedEdits)
+            try #require(shown.pane.noteDraft(on: six, in: mine) === draft && held().contains(six))
+            copying.signal()
+            await attached.value
+            let media = try #require(draft.mediaReferences.first)
+            #expect(draft.current.content == "Body 6\n\n![Dawn 1](media/\(media.id))")
+            #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)] && held().contains(six))
+            await draft.submit(verses: [six], studyPane: shown.pane, model: shown.model).value
+            #expect(try await shown.model.personalNote(for: six)?.content.contains(media.id) == true)
+            #expect(shown.pane.noteDraft(on: six, in: mine) == nil)
+        }
+    }
+
+    @Test func aPictureThatFailsAfterItsVerseWasLeftSaysSoThere() async throws {
+        try await withAssistiveReading { try await withPane { shown in
+            shown.pane.composingReference = eight
+            let draft = try await open(eight, shown), library = shown.model.library
+            try await wait(shown.host) { draft.isOnAPage && !draft.isLoading }
+            let copying = DispatchSemaphore(value: 0)
+            defer { copying.signal() }
+            holdNow(library, until: copying)
+            let attached = draft.attachPicture(library.rootURL.appendingPathComponent("gone.png"), in: library)
+            shown.reader.focusVerse(six)
+            shown.pane.composingReference = nil
+            try await pagesAnswer(shown, [draft])
+            copying.signal()
+            await attached.value
+            let message = try #require(draft.errorMessage)
+            #expect(!draft.hasUnsavedEdits && held().contains(eight) && shown.pane.holdsUnsavedNotes)
+            try #require(shown.pane.noteDraft(on: eight, in: mine) === draft)
+            shown.reader.focusVerse(eight)
+            try await wait(shown.host) { draft.isOnAPage || words(in: shown.host).contains("Add a Note") }
+            // Coming back reads the note again, which clears an older message.
+            _ = try await shown.model.personalNote(for: eight)
+            try await wait(shown.host) { !draft.isLoading }
+            #expect(draft.errorMessage == message)
+            #expect(words(in: shown.host).contains(message))
+            // Shown now, it goes with the editor.
+            shown.reader.focusVerse(six)
+            try await pagesAnswer(shown, [draft])
+            try await wait(shown.host) { titles(in: shown.host) == ["Note 6"] }
+            #expect(shown.pane.noteDraft(on: eight, in: mine) == nil && !held().contains(eight))
+        } }
+    }
+
+    @Test(arguments: ["typed", "nothing typed", "never answers"])
+    func aTabLeftIsKeptWhileItsPageIsRead(page answer: String) async throws {
+        try await withPane { shown in
+            let pool = ReaderTabPool(), tab = pool.currentID, web = SlowPage()
+            let draft = pool.currentStudyPane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
+            draft.load(LampVerseNote(reference: eight, content: "As loaded"))
+            let page = TipTapEditorCoordinator(mediaScopeID: "note")
+            let text = draft.editorContent(for: draft.editorID)
+            page.webView = web
+            page.currentText = { text.wrappedValue }
+            page.onContentChanged = { text.wrappedValue = $0 }
+            page.setContent("As loaded")
+            page.becomeReady()
+            draft.pageOpened(page)
+            try #require(page.hasLoadedContent && !draft.hasUnsavedEdits)
+            // On screen for days, so it is past the limit as soon as it is left.
+            let later = Date() + 3 * ReaderTabPool.unseenLimit
+            let giveUps = pages.holdingGiveUps { _ = pool.show(UUID(), now: later) }
+            try #require(pool.keptIDs.contains(tab))
+            pool.releaseHidden()
+            try #require(pool.keptIDs.contains(tab))
+            if answer == "never answers" {
+                for giveUp in giveUps { giveUp() }
+            } else {
+                for reply in web.answers { reply(answer == "typed" ? "Typed to the end" : "As loaded") }
+            }
+            pool.releaseHidden()
+            #expect(pool.keptIDs.contains(tab) == (answer == "typed"))
+            #expect(draft.current.content == (answer == "typed" ? "Typed to the end" : "As loaded"))
+            web.answers = []
+        }
+    }
+
     @Test func aSaveKeepsThePageUntilItAnswers() async throws {
         try await withPane { shown in
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
@@ -794,19 +1023,42 @@ struct NotesInspectorTests {
                 await pages.pageHasAnswered(try #require(page(in: shown.host)?.webView))
                 try draw(shown.host, to: out, "changed-elsewhere", dark)
 
-                let window = try #require(shown.host.window)
-                let deletion = NoteDeletion(reference: six, target: open.target, draft: open, fromReader: true)
-                window.contentView = NSHostingView(rootView: DeletionAsked(deletion: deletion, model: shown.model)
-                    .frame(width: 440, height: 760))
+                // The verse's note in another module, open beside the unsaved one in My Notes.
+                let study = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
+                await shown.model.refreshNow()
+                try await shown.model.savePersonalNote(
+                    reference: six, moduleID: study.id, title: "Note 6 in Study",
+                    content: "What does it mean to listen?", verseReferences: [six], footnotes: [])
+                shown.pane.chooseNoteModule(study.id, in: shown.model)
                 try await wait(shown.host) {
-                    window.contentView?.layoutSubtreeIfNeeded()
-                    return window.attachedSheet?.contentView != nil
+                    titles(in: shown.host) == ["Note 6 in Study"] && page(in: shown.host)?.webView?.isHidden == false
+                        && page(in: shown.host)?.lastKnownMarkdown == "What does it mean to listen?"
                 }
-                let sheet = try #require(window.attachedSheet)
-                sheet.appearance = window.appearance
-                sheet.contentView?.layoutSubtreeIfNeeded()
-                try draw(try #require(sheet.contentView), to: out, "delete-question", dark)
-                window.endSheet(sheet)
+                await pages.pageHasAnswered(try #require(page(in: shown.host)?.webView))
+                try draw(shown.host, to: out, "another-module", dark)
+
+                let window = try #require(shown.host.window)
+                let other = StudyPaneState(defaults: shown.defaults, scrollDefaults: shown.defaults)
+                for name in ["delete-question", "delete-question-pictures"] {
+                    if name == "delete-question-pictures" {
+                        let draft = other.openNoteDraft(on: six, in: open.target)
+                        draft.load(nil)
+                        draft.current.mediaJSON = "[]"
+                    }
+                    let deletion = NoteDeletion(reference: six, target: open.target,
+                                                draft: name == "delete-question" ? open : nil, fromReader: true)
+                    window.contentView = NSHostingView(rootView: DeletionAsked(deletion: deletion, model: shown.model)
+                        .frame(width: 440, height: 760))
+                    try await wait(shown.host) {
+                        window.contentView?.layoutSubtreeIfNeeded()
+                        return window.attachedSheet?.contentView != nil
+                    }
+                    let sheet = try #require(window.attachedSheet)
+                    sheet.appearance = window.appearance
+                    sheet.contentView?.layoutSubtreeIfNeeded()
+                    try draw(try #require(sheet.contentView), to: out, name, dark)
+                    window.endSheet(sheet)
+                }
             }
         }
     }

@@ -264,8 +264,8 @@ final class StudyPaneState {
     /// isn't redrawn at each keystroke.
     private(set) var unsavedNotes: Set<NoteDraftKey> = []
 
-    /// Whether letting this pane go would lose words, or a save or picture
-    /// still on its way.
+    /// Whether letting this pane go would lose words, a save or picture still
+    /// on its way, or word of one that failed.
     var holdsUnsavedNotes: Bool { noteDrafts.values.contains { $0.draft.wouldLoseWork } }
 
     /// The draft for a verse's note in one module: one an editor shows, or
@@ -288,12 +288,14 @@ final class StudyPaneState {
             // A module made again under the same ID starts with none of the old one's drafts.
             if kept.draft.target.editors === target.editors {
                 noteDrafts[key]?.editors += 1
+                kept.draft.isShown = true
                 return kept.draft
             }
             forgetNoteDraft(key)
         }
         let draft = PersonalNoteDraft(reference: reference, target: target)
         draft.pane = self
+        draft.isShown = true
         target.editors.notes.add(self)
         noteDrafts[key] = KeptNoteDraft(draft: draft, hold: OpenNoteEditors.Hold(reference), editors: 1)
         return draft
@@ -303,6 +305,7 @@ final class StudyPaneState {
         guard noteDrafts[draft.key]?.draft === draft else { return }
         noteDrafts[draft.key]?.editors -= 1
         if noteDrafts[draft.key]?.editors == 0 {
+            draft.isShown = false
             draft.stopWaitingForLoad()
             // Looked at again once its page has answered, or is given up on.
             PageReleaseReads.shared.whenSettled(draft.pageKey) { [weak draft] in
@@ -329,6 +332,18 @@ final class StudyPaneState {
     private func forgetNoteDraft(_ key: NoteDraftKey) {
         noteDrafts[key] = nil
         if unsavedNotes.contains(key) { unsavedNotes.remove(key) }
+    }
+
+    private func hasUnsavedNotes(in moduleID: String) -> Bool {
+        unsavedNotes.contains { $0.module == LampExactID(moduleID) }
+    }
+
+    func targetHasUnsavedNotes(in model: LibraryModel) -> Bool { hasUnsavedNotes(in: target(in: model).id) }
+
+    /// Has every open page hand over what it hasn't reported yet, for a tab
+    /// about to go out of sight.
+    func readNotePages() {
+        for kept in noteDrafts.values { kept.draft.readPage() }
     }
 
     /// Turns the pane to an unsaved note's own module, so choosing its verse
@@ -369,8 +384,11 @@ final class StudyPaneState {
         noteTarget ?? NoteTarget(model.preferredNoteModuleID, in: model)
     }
 
+    /// Settles the pane on a module that can be written in. Nobody asked for
+    /// this change, so it waits while the module has unsaved notes: one of
+    /// them may be the editor being typed in.
     func resolveNoteTarget(in model: LibraryModel, firstRead: Bool = false) {
-        guard unsavedNotes.isEmpty else { return }
+        guard !targetHasUnsavedNotes(in: model) else { return }
         if noteTarget == nil || firstRead {
             let preferred = model.preferredNoteModuleID
             noteTarget = NoteTarget(model.editors(in: preferred).closedHere ? LampPersonalModule.notes.id : preferred, in: model)
@@ -379,8 +397,8 @@ final class StudyPaneState {
         }
     }
 
-    // A verse link opens the whole note group. While any note is unsaved the
-    // pane stays on its module, and the verse's other notes show alongside.
+    // A verse link opens the whole note group, and turns the pane to the
+    // module of the note asked for. Unsaved notes keep their own module.
     func showVerseNotes(moduleID: String? = nil, in model: LibraryModel) {
         if let moduleID { _ = showNoteModule(moduleID, in: model) }
         apply(.showTool(.notes))
@@ -388,16 +406,22 @@ final class StudyPaneState {
     }
 
     private func showNoteModule(_ id: String, in model: LibraryModel) -> Bool {
-        guard unsavedNotes.isEmpty, !model.editors(in: id).closedHere else { return false }
+        guard !model.editors(in: id).closedHere else {
+            noteNotice = "“\(model.noteModuleName(id))” is being deleted."
+            return false
+        }
         noteTarget = NoteTarget(id, in: model)
         noteNotice = nil
         return true
     }
 
-    func chooseNoteModule(_ id: String, in model: LibraryModel, seed: NoteQuote? = nil) {
-        guard showNoteModule(id, in: model) else { return }
+    /// False, with a notice saying why, for a module being deleted.
+    @discardableResult
+    func chooseNoteModule(_ id: String, in model: LibraryModel, seed: NoteQuote? = nil) -> Bool {
+        guard showNoteModule(id, in: model) else { return false }
         model.preferredNoteModuleID = id
         if let seed { noteQuote = seed }
+        return true
     }
 
     func hasNoteInTarget(_ reference: Int, in model: LibraryModel) -> Bool {
@@ -434,9 +458,10 @@ final class StudyPaneState {
                 moduleID: id, reference: reference, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON))
             noteDraft(on: reference, in: destination.id)?.movedToMyNotes()
-            // Another unsaved note keeps the pane on the missing module until it is saved too.
+            // Another unsaved note keeps the pane on the missing module until it is saved too,
+            // since it may be the one being typed in.
             // Announce recovery even if the pane has since made another choice.
-            if LampExactID.same(target(in: model).id, destination.id) {
+            if LampExactID.same(target(in: model).id, destination.id), !hasUnsavedNotes(in: destination.id) {
                 chooseNoteModule(LampPersonalModule.notes.id, in: model)
             }
             let message = recovery.saved
@@ -1021,6 +1046,13 @@ struct NotesInspectorView: View {
         return NoteDraftKey(reference, target.id)
     }
     private var shownNoteIsUnsaved: Bool { shownNote.map(studyPane.unsavedNotes.contains) ?? false }
+    private var shownDraft: PersonalNoteDraft? {
+        shownNote.flatMap { studyPane.noteDraft(on: $0.reference, in: $0.module.string) }
+    }
+    /// The verse whose new note is open with unsaved words.
+    private var newNoteReference: Int? {
+        shownNoteIsUnsaved && shownDraft?.isSavedNote == false ? shownNote?.reference : nil
+    }
 
     private func isInChapter(_ reference: Int) -> Bool {
         guard let chapter = reader.chapter else { return false }
@@ -1123,8 +1155,12 @@ struct NotesInspectorView: View {
             studyPane.resolveNoteTarget(in: model, firstRead: loaded)
         }
         .onChange(of: model.editableNoteModules) { _, _ in studyPane.resolveNoteTarget(in: model) }
-        .onChange(of: hasUnsavedNotes) { _, unsaved in
+        .onChange(of: studyPane.targetHasUnsavedNotes(in: model)) { _, unsaved in
             if !unsaved { studyPane.resolveNoteTarget(in: model) }
+        }
+        // A new note come back to stays open if its words are then cleared.
+        .onChange(of: newNoteReference, initial: true) { _, reference in
+            if let reference { studyPane.composingReference = reference }
         }
     }
 
@@ -1177,14 +1213,14 @@ struct NotesInspectorView: View {
         let unsaved = studyPane.unsavedDraft(on: group.id, preferring: target.id)
         if isReadingNotes {
             NoteReadingCard(group: group, reloadToken: reloadToken) { id in
-                if let id { studyPane.chooseNoteModule(id, in: model) }
+                if let id, !studyPane.chooseNoteModule(id, in: model) { return }
                 reader.focusVerse(group.id)
                 studyPane.returnToReader(because: .verseChosen(group.id), installedCommentaryIDs: model.commentaries.map(\.id))
                 isReadingNotes = false
             }
         } else if group.id == reader.selectedVerseReference,
                   !group.needsEditor(composing: studyPane.composingReference, requested: studyPane.noteToCompose,
-                                     isUnsaved: shownNoteIsUnsaved) {
+                                     isUnsaved: shownNoteIsUnsaved || shownDraft?.hasUnseenError == true) {
             // A verse with no note yet: a line offering one, not an empty
             // editor, which stood over the chapter's highlights and pushed
             // them out of sight.
@@ -1653,7 +1689,6 @@ private struct NotePreviewText: View {
 struct NoteModuleHeading: View {
     let modules: [LampEditableModule]
     @Binding var selection: LampExactID
-    let isDirty: Bool
     var showFallback = false
 
     var body: some View {
@@ -1669,7 +1704,6 @@ struct NoteModuleHeading: View {
                         + modules.map { .init(id: LampExactID($0.id), title: $0.name) }
                 )
                 .controlSize(.small)
-                .disabled(isDirty)
             }
         }
     }
@@ -1935,7 +1969,20 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var takes = 0
     var seed: StudyPaneState.NoteQuote?
     var seededContent = ""
-    var errorMessage: String?
+    var errorMessage: String? {
+        didSet {
+            hasUnseenError = errorMessage != nil && !isShown
+            changed()
+        }
+    }
+    /// Something failed after the verse was left. True until an editor that shows the message closes.
+    private(set) var hasUnseenError = false
+    /// Whether an editor has this draft.
+    @ObservationIgnored fileprivate var isShown = false {
+        didSet { if oldValue, !isShown, hasUnseenError { hasUnseenError = false } }
+    }
+    /// The times a page going out of sight with its tab has been asked for its words and hasn't answered.
+    @ObservationIgnored private var pageReads = 0
     /// The stored note has changed since these words were begun, and Save would replace that change.
     private(set) var changedElsewhere = false
     /// False until the stored note is first read. Nothing may be typed before then.
@@ -1966,7 +2013,10 @@ final class PersonalNoteDraft {
 
     var isBusy: Bool { isLoading || isSaving || isAttaching }
     // The stored note's read isn't counted: one cancelled as its editor closed never ends.
-    var wouldLoseWork: Bool { hasUnsavedEdits || isSaving || isAttaching || PageReleaseReads.shared.isOwed(pageKey) }
+    var wouldLoseWork: Bool {
+        hasUnsavedEdits || isSaving || isAttaching || hasUnseenError || pageReads > 0
+            || PageReleaseReads.shared.isOwed(pageKey)
+    }
     /// Whether a page may still hold words it hasn't reported. SwiftUI can
     /// close the editor before it takes the page down, so that alone doesn't tell.
     var isOnAPage: Bool { !openPages.isEmpty }
@@ -1979,16 +2029,29 @@ final class PersonalNoteDraft {
     /// verse's, as it is let go (`TipTapEditorView.documentKey`).
     var pageKey: String { "note/\(editorID)" }
 
-    func pageOpened(_ page: TipTapEditorCoordinator) {
+    /// `letGo` runs once the page is taken down, which isn't when its row
+    /// scrolls out of sight: a lazy stack keeps the page of a row it hides.
+    func pageOpened(_ page: TipTapEditorCoordinator, letGo: @escaping () -> Void = {}) {
         self.page = page
         let id = ObjectIdentifier(page), key = page.documentKey ?? pageKey
         openPages.insert(id)
         page.onDetached = { [weak self] in
+            letGo()
             // It was asked for its last words as it was let go. One that never answers is given up on.
             PageReleaseReads.shared.whenSettled(key) { [weak self] in
                 self?.openPages.remove(id)
                 self?.changed()
             }
+        }
+    }
+
+    /// Brings the words the page hasn't reported here, for as long as it takes or until it is given up on.
+    fileprivate func readPage() {
+        guard let page, isOnAPage else { return }
+        pageReads += 1
+        page.flush { [weak self] in
+            self?.pageReads -= 1
+            self?.changed()
         }
     }
 
@@ -2025,7 +2088,8 @@ final class PersonalNoteDraft {
         seededContent = ""
         hasLoaded = true
         isLoading = false
-        revert()
+        if !hasUnseenError { errorMessage = nil }
+        takeSaved()
     }
 
     /// Takes the stored note as read again, without losing what was typed.
@@ -2086,6 +2150,10 @@ final class PersonalNoteDraft {
 
     func revert() {
         errorMessage = nil
+        takeSaved()
+    }
+
+    private func takeSaved() {
         changedElsewhere = false
         current = saved
     }
@@ -2104,6 +2172,72 @@ final class PersonalNoteDraft {
         [reference] + (chapter?.verses
             .filter { $0.id > reference && $0.id / 1_000 == reference / 1_000 && $0.number <= current.rangeEndVerse }
             .map(\.id) ?? [])
+    }
+
+    /// The note's media, decoded for the editor. A reference it cannot read
+    /// is left out rather than failing the lot: one bad entry should cost
+    /// its own picture, not the note.
+    var mediaReferences: [LampMediaReference] {
+        guard let mediaJSON = current.mediaJSON, let data = mediaJSON.data(using: .utf8) else { return [] }
+        // Entry by entry, which is what the comment always claimed and the
+        // code did not: decoding the array in one go made a single
+        // unreadable entry — a media type this Lamp has no name for — return
+        // nothing at all. Every other picture then lost its id mapping, and
+        // the next save rewrote those links as filenames.
+        guard let entries = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else {
+            return []
+        }
+        return entries.compactMap { entry in
+            guard let body = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
+            return try? JSONDecoder().decode(LampMediaReference.self, from: body)
+        }
+    }
+
+    /// Copies a picture into the note's folder, then lists it and links it
+    /// where the caret is.
+    @discardableResult
+    func attachPicture(_ sourceURL: URL, in library: LampLibrary) -> Task<Void, Never> {
+        isAttaching = true
+        return OpenNoteEditors.Hold(reference).run { [self] in
+            defer { isAttaching = false }
+            do {
+                let stored = try await destination.store(sourceURL, in: library)
+                let label = sourceURL.deletingPathExtension().lastPathComponent
+                let dimensions: (width: Int, height: Int)?
+                if let image = NSImage(contentsOf: stored),
+                   let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    dimensions = (bitmap.width, bitmap.height)
+                } else {
+                    dimensions = nil
+                }
+                let media = LampMediaReference(
+                    type: .image,
+                    filename: stored.lastPathComponent,
+                    mimeType: UTType(filenameExtension: stored.pathExtension)?.preferredMIMEType
+                        ?? "application/octet-stream",
+                    size: try? stored.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                    width: dimensions?.width,
+                    height: dimensions?.height,
+                    alt: label
+                )
+                current.mediaJSON = try LampPortableDevotionalMedia.appending(media, to: current.mediaJSON)
+                // Its link would otherwise go in ahead of the last words of a page just let go, which are then refused.
+                await lastPageSettled()
+                if let page, page.page != nil {
+                    page.updateRichMediaIDs(Set(mediaReferences.map(\.id)))
+                    page.insertImage(mediaID: media.id, caption: label, localURL: stored)
+                } else {
+                    // The verse was left while the picture was copied, so there is no caret to put it at.
+                    let caption = label.filter { !"[]\\".contains($0) }
+                    let text = current.content
+                    current.content = text + (text.isEmpty ? "" : "\n\n") + "![\(caption)](media/\(media.id))"
+                }
+            } catch LampLibraryError.moduleNotFound {
+                errorMessage = "\(target.name) was deleted. Its pictures could not be kept. Save the note in My Notes before attaching a picture."
+            } catch {
+                errorMessage = target.message(for: error)
+            }
+        }
     }
 
     typealias PageRead = (_ then: @escaping () -> Void) -> Void
@@ -2145,6 +2279,9 @@ final class PersonalNoteDraft {
                     footnotes: footnotes,
                     mediaJSON: submitted.mediaJSON
                 )
+                if case .discarded = save {
+                    errorMessage = "“\(target.name)” is being deleted, so this note was not saved."
+                }
                 guard case .stored(let note) = save else { return }
                 base = note
                 changedElsewhere = false
@@ -2181,6 +2318,7 @@ final class PersonalNoteDraft {
     func clearAfterDeletion() {
         // A new web editor drops undo history and rejects late typing from the deleted note.
         editorID = UUID()
+        errorMessage = nil
         load(nil)
     }
 }
@@ -2203,7 +2341,17 @@ struct NoteDeletion {
         let kept = target.id == LampPersonalModule.notes.id
             ? "The note, its pictures and its footnotes will be deleted."
             : "The note, its pictures and its footnotes will be removed from “\(target.name)”."
-        return takesUnsavedWords ? kept + " So will the words you haven’t saved." : kept
+        return kept + (takesUnsavedWords ? " So will the words you haven’t saved." : "")
+            + (takesPicturesElsewhere ? " Unsaved changes to this note in another tab or window will lose their pictures." : "")
+    }
+
+    /// Whether another pane has an unsaved draft of this note with pictures.
+    /// Only My Notes loses them: a notes module keeps its pictures until it is deleted.
+    @MainActor private var takesPicturesElsewhere: Bool {
+        target.id == LampPersonalModule.notes.id && target.editors.notes.allObjects.contains { pane in
+            guard let other = pane.noteDraft(on: reference, in: target.id), other !== draft else { return false }
+            return other.isAttaching || (other.hasUnsavedEdits && other.current.mediaJSON != nil)
+        }
     }
 
     @MainActor @discardableResult
@@ -2303,7 +2451,6 @@ private struct NoteDraftEditor: View {
                 NoteModuleHeading(
                     modules: model.editableNoteModules,
                     selection: Binding(get: { target.pickerID(in: model) }, set: { switchModule($0.string) }),
-                    isDirty: !studyPane.unsavedNotes.isEmpty,
                     showFallback: moduleID != LampPersonalModule.notes.id || studyPane.noteNotice != nil
                 )
                 .disabled(draft.isBusy)
@@ -2377,7 +2524,7 @@ private struct NoteDraftEditor: View {
             OtherNotes(
                 rows: NamedNote.rows(
                     personal: otherPersonalNote, editable: editableNotes, excluding: moduleID, model: model),
-                canEdit: studyPane.unsavedNotes.isEmpty && !draft.isBusy,
+                canEdit: !draft.isBusy,
                 edit: switchModule
             )
 
@@ -2477,6 +2624,10 @@ private struct NoteDraftEditor: View {
         .onChange(of: editorIsFocused) { _, focused in
             scrollLink.isSuspended = focused || focusedField != nil
         }
+        // Scrolled back into sight, the editor may still have the keyboard.
+        .onAppear {
+            if editorIsFocused || focusedField != nil { scrollLink.isSuspended = true }
+        }
         .onDisappear {
             scrollLink.isSuspended = false
         }
@@ -2498,7 +2649,8 @@ private struct NoteDraftEditor: View {
         // draft goes on waiting for that one.
         defer { if !Task.isCancelled { draft.isLoading = false } }
         // A failed save's error stays with the words it left unsaved.
-        if !hasUnsavedEdits { draft.errorMessage = nil }
+        // So does word of something that failed while the verse was away.
+        if !hasUnsavedEdits, !draft.hasUnseenError { draft.errorMessage = nil }
         let writes = draft.finishedWrites
         do {
             let note = try await model.personalNote(for: reference, moduleID: moduleID)
@@ -2600,7 +2752,7 @@ private struct NoteDraftEditor: View {
                 mediaScope: .note,
                 libraryRootURL: model.library.rootURL,
                 isVisible: true,
-                mediaReferences: noteMediaReferences,
+                mediaReferences: draft.mediaReferences,
                 compactLayout: true,
                 // The page takes typing whatever SwiftUI disables around it.
                 viewMode: draft.hasLoaded ? .edit : .read,
@@ -2613,7 +2765,19 @@ private struct NoteDraftEditor: View {
                                        selection = $editorSelection, height = $editorHeight,
                                        isFocused = $editorIsFocused] coordinator in
                     page.wrappedValue = coordinator
-                    draft?.pageOpened(coordinator)
+                    draft?.pageOpened(coordinator) { [weak coordinator] in
+                        // The callbacks keep this state, which keeps the page they belong to.
+                        coordinator?.onReady = nil
+                        coordinator?.onDetached = nil
+                        coordinator?.onSelectionChanged = nil
+                        coordinator?.onContentHeightChanged = nil
+                        coordinator?.onFocusChanged = nil
+                        guard page.wrappedValue === coordinator else { return }
+                        page.wrappedValue = nil
+                        isReady.wrappedValue = false
+                        isFocused.wrappedValue = false
+                        selection.wrappedValue = TipTapSelectionState()
+                    }
                     isReady.wrappedValue = true
                     coordinator.onSelectionChanged = { latest in
                         DispatchQueue.main.async { selection.wrappedValue = latest }
@@ -2641,32 +2805,6 @@ private struct NoteDraftEditor: View {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(Color.noteFieldStroke)
         }
-        .onDisappear {
-            // The page's callbacks keep this state, so the state lets go of the page.
-            editorCoordinator = nil
-            editorIsReady = false
-            editorIsFocused = false
-            editorSelection = TipTapSelectionState()
-        }
-    }
-
-    /// The note's media, decoded for the editor. A reference it cannot read
-    /// is left out rather than failing the lot: one bad entry should cost
-    /// its own picture, not the note.
-    private var noteMediaReferences: [LampMediaReference] {
-        guard let mediaJSON = draft.current.mediaJSON, let data = mediaJSON.data(using: .utf8) else { return [] }
-        // Entry by entry, which is what the comment always claimed and the
-        // code did not: decoding the array in one go made a single
-        // unreadable entry — a media type this Lamp has no name for — return
-        // nothing at all. Every other picture then lost its id mapping, and
-        // the next save rewrote those links as filenames.
-        guard let entries = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else {
-            return []
-        }
-        return entries.compactMap { entry in
-            guard let body = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
-            return try? JSONDecoder().decode(LampMediaReference.self, from: body)
-        }
     }
 
     /// Puts a picture in the note: copied into the note's own media folder,
@@ -2682,47 +2820,7 @@ private struct NoteDraftEditor: View {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.image]
         guard panel.runModal() == .OK, let sourceURL = panel.url else { return }
-        draft.isAttaching = true
-        OpenNoteEditors.Hold(reference).run {
-            defer { draft.isAttaching = false }
-            do {
-                let stored = try await draft.destination.store(sourceURL, in: model.library)
-                let label = sourceURL.deletingPathExtension().lastPathComponent
-                let dimensions: (width: Int, height: Int)?
-                if let image = NSImage(contentsOf: stored),
-                   let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    dimensions = (bitmap.width, bitmap.height)
-                } else {
-                    dimensions = nil
-                }
-                let media = LampMediaReference(
-                    type: .image,
-                    filename: stored.lastPathComponent,
-                    mimeType: UTType(filenameExtension: stored.pathExtension)?.preferredMIMEType
-                        ?? "application/octet-stream",
-                    size: try? stored.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                    width: dimensions?.width,
-                    height: dimensions?.height,
-                    alt: label
-                )
-                draft.current.mediaJSON = try LampPortableDevotionalMedia.appending(media, to: draft.current.mediaJSON)
-                // Its link would otherwise go in ahead of the last words of a page just let go, which are then refused.
-                await draft.lastPageSettled()
-                if let page = draft.page, page.page != nil {
-                    page.updateRichMediaIDs(Set(noteMediaReferences.map(\.id)))
-                    page.insertImage(mediaID: media.id, caption: label, localURL: stored)
-                } else {
-                    // The verse was left while the picture was copied, so there is no caret to put it at.
-                    let caption = label.filter { !"[]\\".contains($0) }
-                    let text = draft.current.content
-                    draft.current.content = text + (text.isEmpty ? "" : "\n\n") + "![\(caption)](media/\(media.id))"
-                }
-            } catch LampLibraryError.moduleNotFound {
-                draft.errorMessage = "\(target.name) was deleted. Its pictures could not be kept. Save the note in My Notes before attaching a picture."
-            } catch {
-                draft.errorMessage = target.message(for: error)
-            }
-        }
+        draft.attachPicture(sourceURL, in: model.library)
     }
 
     private func noteFormatButton(
@@ -2744,14 +2842,15 @@ private struct NoteDraftEditor: View {
     }
 
     private func switchModule(_ id: String) {
-        guard studyPane.unsavedNotes.isEmpty, !draft.isBusy else { return }
+        guard !draft.isBusy else { return }
+        // Words typed here stay in this module, unsaved. A quote nothing was added to moves on.
         // TipTap may still have a keystroke waiting for its debounce.
         func choose() {
-            studyPane.chooseNoteModule(id, in: model, seed: draft.isSeededOnly ? draft.seed : nil)
+            studyPane.chooseNoteModule(id, in: model, seed: draft.isSeededOnly && !hasUnsavedEdits ? draft.seed : nil)
         }
         guard let editorCoordinator else { return choose() }
         editorCoordinator.flush {
-            guard reader.selectedVerseReference == reference, !hasUnsavedEdits else { return }
+            guard reader.selectedVerseReference == reference else { return }
             choose()
         }
     }

@@ -1075,6 +1075,9 @@ final class ReaderTabPool: ObservableObject {
         if studyPanes[tab] == nil { studyPanes[tab] = newStudyPane() }
         if tab != currentID {
             studyPanes[currentID]?.isOnScreen = false
+            // Its note's page may hold typing it hasn't reported. The tab is
+            // kept until the page has answered.
+            studyPanes[currentID]?.readNotePages()
             workspaces[currentID]?.isOnScreen = false
         }
         studyPanes[tab]?.isOnScreen = true

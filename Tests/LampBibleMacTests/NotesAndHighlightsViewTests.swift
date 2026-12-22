@@ -44,7 +44,7 @@ struct NotesAndHighlightsViewTests {
         editing.chooseNoteModule(LampPersonalModule.notes.id, in: model)
         let typed = editing.typeNote("Typed", at: john + 1, in: model)
         note.open(in: reader, pane: editing, model: model) { selection = $0 }
-        #expect(editing.noteTarget?.id == LampPersonalModule.notes.id)
+        #expect(editing.noteTarget?.id == "study")
         #expect(editing.noteDraft(on: john + 1, in: LampPersonalModule.notes.id) === typed && typed.hasUnsavedEdits)
         #expect(editing.column == .study && editing.tool == "notes")
     }

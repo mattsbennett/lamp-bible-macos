@@ -2670,9 +2670,10 @@ final class LibraryModel: ObservableObject {
         guard try await library.checkDeletion(deletion) else { return }
         try Task.checkCancellation()
 
+        // Closed to saves from here, so none lands in a module on its way out.
+        // Its open notes stay until it has gone: a deletion that fails must not take their words.
         let group = editors(in: module.id)
         group.closedHere = true
-        for pane in group.notes.allObjects { pane.closeNotes(in: group, model: self) }
         let saved = Set(deletion.writingIDs.map { LampExactID($0) })
         let ids = deletion.writingIDs + group.drafts.subtracting(saved).map(\.string)
         WritingChatTurns.bar(ids)
@@ -2690,6 +2691,7 @@ final class LibraryModel: ObservableObject {
             group.closedHere = false
             throw error
         }
+        for pane in group.notes.allObjects { pane.closeNotes(in: group, model: self) }
         defer { moduleEditors[key] = nil }
         var sweepFailed = false
         if module.kind == .devotional {

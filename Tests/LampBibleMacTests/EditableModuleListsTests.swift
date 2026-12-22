@@ -418,9 +418,8 @@ extension EditableModuleListsTests {
             let rows = NamedNote.rows(personal: personal, editable: [module], excluding: nil, model: model)
             let selection = Binding.constant(LampExactID(notes.id))
             let view = VStack(alignment: .leading, spacing: 16) {
-                NoteModuleHeading(modules: [], selection: selection, isDirty: false)
-                NoteModuleHeading(modules: [notes], selection: selection, isDirty: false)
-                NoteModuleHeading(modules: [notes], selection: selection, isDirty: true)
+                NoteModuleHeading(modules: [], selection: selection)
+                NoteModuleHeading(modules: [notes], selection: selection)
                 Text(LampBibleReferenceFormatter.describeRange(from: reference, to: reference)).font(.headline)
                 OtherNotes(rows: rows) { _ in }
             }
@@ -452,22 +451,26 @@ private struct NotePreviewProgress: ProgressViewStyle {
 }
 
 extension EditableModuleListsTests {
-    @Test func pickerAndEditKeepTheDirtyDraftInItsChosenModule() async throws {
+    @Test func aChangeOfModuleLeavesTheUnsavedDraftInItsOwn() async throws {
         try await withLibrary { model, _, notes, _ in
             await model.refreshNow()
             let pane = StudyPaneState()
             pane.chooseNoteModule(notes.id, in: model)
             let personal = LampPersonalModule.notes.id
             // The pane knows of a keystroke as soon as the page reports it.
-            pane.typeNote("Edited", at: reference, in: model)
-            pane.chooseNoteModule(personal, in: model)
+            let draft = pane.typeNote("Edited", at: reference, in: model)
+            #expect(pane.chooseNoteModule(personal, in: model))
+            #expect(pane.target(in: model).id == personal && model.preferredNoteModuleID == personal)
+            #expect(pane.unsavedNotes == [NoteDraftKey(reference, notes.id)])
+            pane.showUnsavedNote(draft)
             #expect(pane.target(in: model).id == notes.id)
-            #expect(model.preferredNoteModuleID == notes.id)
-            // A different window changes the default before this one saves.
-            model.preferredNoteModuleID = personal
-            try await pane.saveNote(in: model, to: pane.target(in: model), reference: reference,
-                                    title: nil, content: "Edited", verseReferences: [reference], footnotes: [])
-            #expect(try await model.personalNote(for: reference, moduleID: notes.id)?.content == "Edited")
+            #expect(pane.openNoteDraft(on: reference, in: pane.target(in: model)) === draft)
+            // Back in My Notes, the draft still saves to its own module.
+            pane.chooseNoteModule(personal, in: model)
+            await draft.submit(verses: [reference], studyPane: pane, model: model).value
+            #expect(!draft.hasUnsavedEdits && pane.target(in: model).id == personal)
+            let saved = try await model.personalNote(for: reference, moduleID: notes.id)
+            #expect(saved?.content == "Edited")
             #expect(try await model.personalNote(for: reference) == nil)
         }
     }
@@ -481,6 +484,19 @@ extension EditableModuleListsTests {
             await model.refreshNow()
             #expect(model.preferredNoteModuleID == notes.id)
             pane.resolveNoteTarget(in: model, firstRead: true)
+            #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
+        }
+    }
+
+    @Test func anUnsavedNoteElsewhereDoesNotKeepThePaneOnAMissingModule() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.typeNote("Typed", at: reference, in: model)
+            pane.chooseNoteModule(notes.id, in: model)
+            try await model.library.deleteEditableModule(id: notes.id)
+            await model.refreshNow()
+            pane.resolveNoteTarget(in: model)
             #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
         }
     }
@@ -1383,6 +1399,58 @@ extension EditableModuleListsTests {
             #expect(!OpenNoteEditors.verses.contains(left))
             #expect(pane.noteDraft(on: mine, in: LampPersonalModule.notes.id) === kept)
             #expect(pane.unsavedNotes == [NoteDraftKey(mine, LampPersonalModule.notes.id)])
+        }
+    }
+
+    @Test(arguments: ["changed", "gone"])
+    func aModuleDeletionThatStopsKeepsItsDrafts(because: String) async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            let draft = pane.typeNote("Typed", at: reference, in: model)
+            pane.closeNoteDraft(draft)
+            let group = model.editors(in: notes.id)
+            // An open editor in the group holds the deletion where saves are already shut out.
+            let writing = UUID().uuidString, token = UUID()
+            group.drafts.insert(LampExactID(writing))
+            OpenWritingEditors.register(PaneVisibility(), writingID: writing, token: token)
+            defer { OpenWritingEditors.unregister(writingID: writing, token: token) }
+            model.deleteWaitsForEditors = .seconds(3_600)
+            var meanwhile: Task<Void, Error>?
+            let closing = model.writingsToClose.sink { _ in
+                meanwhile = Task {
+                    #expect(group.closedHere)
+                    await draft.submit(verses: [reference], studyPane: pane, model: model).value
+                    #expect(draft.errorMessage == "“Gospel Study” is being deleted, so this note was not saved.")
+                    // The way Read's Edit asks. Refused, it stays where it is.
+                    #expect(!pane.chooseNoteModule(notes.id, in: model))
+                    #expect(pane.noteNotice == "“Gospel Study” is being deleted.")
+                    if because == "changed" {
+                        try await model.library.renameEditableModule(id: notes.id, name: "Gospels")
+                    } else {
+                        try await model.library.deleteEditableModule(id: notes.id)
+                    }
+                    OpenWritingEditors.unregister(writingID: writing, token: token)
+                }
+            }
+            defer { closing.cancel() }
+            let deletion = try #require(try await model.deletionOfModule(notes))
+            do {
+                try await model.deleteEditableModule(deletion)
+                #expect(because == "gone")
+            } catch {
+                #expect(because == "changed")
+            }
+            let work = try #require(meanwhile)
+            try await work.value
+            #expect(!group.closedHere)
+            #expect(pane.target(in: model).id == notes.id)
+            #expect(pane.noteDraft(on: reference, in: notes.id) === draft && OpenNoteEditors.verses.contains(reference))
+            #expect(draft.current.content == "Typed" && draft.hasUnsavedEdits)
+            await draft.submit(verses: [reference], studyPane: pane, model: model).value
+            let home = because == "changed" ? notes.id : LampPersonalModule.notes.id
+            #expect(try await model.personalNote(for: reference, moduleID: home)?.content == "Typed")
         }
     }
 
