@@ -373,9 +373,7 @@ public enum LampMenuBar {
 
     // MARK: - Chords
 
-    /// Chords no row of Lamp's may take, with what has each: the text
-    /// editors' own, which an editor beside the reader would swallow, and the system's.
-    public static let reserved: [LampMenuShortcut: String] = [
+    public static let editorShortcuts: [LampMenuShortcut: String] = [
         .init("b"): "Bold", .init("i"): "Italic", .init("u"): "Underline", .init("e"): "Inline Code",
         .init("y"): "Redo in the visual editor", .init("\r"): "Leave a code block or close a footnote",
         .init("s", [.shift, .command]): "Strikethrough in the visual editor",
@@ -386,6 +384,14 @@ public enum LampMenuBar {
         .init("2", [.option, .command]): "Heading 2", .init("3", [.option, .command]): "Heading 3",
         .init("4", [.option, .command]): "Heading 4", .init("5", [.option, .command]): "Heading 5",
         .init("6", [.option, .command]): "Heading 6", .init("c", [.option, .command]): "Code Block",
+        .init(LampMenuShortcut.delete): "Delete to the start of the line",
+        .init(LampMenuShortcut.deleteForward): "Delete to the end of the line",
+        .init(LampMenuShortcut.leftArrow): "Start of the line", .init(LampMenuShortcut.rightArrow): "End of the line",
+    ]
+
+    /// Chords no row of Lamp's may take, with what has each: the text
+    /// editors' own, which an editor beside the reader would swallow, and the system's.
+    public static let reserved: [LampMenuShortcut: String] = editorShortcuts.merging([
         .init("3", [.shift, .command]): "Screenshot", .init("4", [.shift, .command]): "Screenshot of a selection",
         .init("5", [.shift, .command]): "Screenshot options", .init("`"): "Next window",
         .init("?"): "Help", .init("f", [.control, .command]): "Full screen",
@@ -394,10 +400,7 @@ public enum LampMenuBar {
         .init("q", [.shift, .command]): "Log Out", .init("q", [.option, .command]): "Quit and Keep Windows",
         .init("h", [.option, .command]): "Hide Others", .init("m", [.option, .command]): "Minimize All",
         .init("w", [.option, .command]): "Close All",
-        .init(LampMenuShortcut.delete): "Delete to the start of the line",
-        .init(LampMenuShortcut.deleteForward): "Delete to the end of the line",
-        .init(LampMenuShortcut.leftArrow): "Start of the line", .init(LampMenuShortcut.rightArrow): "End of the line",
-    ]
+    ]) { editor, _ in editor }
 
     /// Every command that the model gives a new key, or takes one from, once.
     public static let keyboardChanges: [LampKeyboardChange] = [
@@ -884,7 +887,7 @@ private extension LampMenuBar {
 
     static let help: [[LampMenuItem]] = [
         [
-            item("help.keyboardShortcuts", "Keyboard Shortcuts"),
+            item("help.keyboardShortcuts", "Keyboard Shortcuts", built: true),
             item("help.notices", "Third-Party Notices", built: true),
         ],
     ]

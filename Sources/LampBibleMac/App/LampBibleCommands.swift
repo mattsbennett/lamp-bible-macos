@@ -226,6 +226,9 @@ struct LampBibleCommands: Commands {
 
         // In place of the system's Lamp Bible Help: Lamp has no help book.
         CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") {
+                openWindow(id: "keyboard-shortcuts")
+            }
             Button("Third-Party Notices") {
                 if let readme = Bundle.main.url(
                     forResource: "README",

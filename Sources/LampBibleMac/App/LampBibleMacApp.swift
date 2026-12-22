@@ -221,6 +221,7 @@ struct LampBibleMacApp: App {
     var body: some Scene {
         WindowGroup("Lamp Bible", id: "reader") {
             LibraryRootView()
+                .modifier(KeyboardChangesOnLaunch(launch: objects.keyboardChanges))
                 .modifier(WritingImportReviewOpener())
                 // Chats from a paired phone, once there is a library to
                 // serve them from.
@@ -294,6 +295,12 @@ struct LampBibleMacApp: App {
         }
         .restorationBehavior(.disabled)
         .defaultSize(width: 820, height: 600)
+
+        Window("Keyboard Shortcuts", id: "keyboard-shortcuts") {
+            KeyboardShortcutsView()
+        }
+        .defaultSize(width: 520, height: 640)
+        .commandsRemoved()
 
         Window("Import or Create Content", id: "add-to-library") {
             AddToLibraryView()
@@ -383,6 +390,7 @@ struct LampBibleMacApp: App {
 /// told to build its scenes again by a change inside one of them.
 @MainActor
 final class LampAppObjects: ObservableObject {
+    let keyboardChanges = KeyboardChangesLaunch(defaults: ReaderTabSessionStore.store)
     let libraryModel = LibraryModel()
     let syncController = LibrarySyncController(passwords: .keychain)
 

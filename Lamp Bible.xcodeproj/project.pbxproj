@@ -110,6 +110,8 @@
 		A1000000000000000000F81C /* WordCountMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F81C /* WordCountMenu.swift */; };
 		A1000000000000000000A0A1 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000A0A1 /* TodayView.swift */; };
 		A10000000000000000000018 /* LampMenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000017 /* LampMenuBarView.swift */; };
+		C9AA00000000000000000001 /* KeyboardShortcutsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9BB00000000000000000001 /* KeyboardShortcutsView.swift */; };
+		C9AA00000000000000000000 /* KeyboardChangesSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9BB00000000000000000000 /* KeyboardChangesSheet.swift */; };
 		A10000000000000000000019 /* DevotionalAudioRecorderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000018 /* DevotionalAudioRecorderView.swift */; };
 		A1000000000000000000001A /* ReaderScrollLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000019 /* ReaderScrollLink.swift */; };
 		A1000000000000000000C701 /* CommentaryTextPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000C701 /* CommentaryTextPane.swift */; };
@@ -316,6 +318,8 @@
 		B1000000000000000000F81C /* WordCountMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WordCountMenu.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000A0A1 /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/TodayView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000017 /* LampMenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LampMenuBarView.swift; sourceTree = SOURCE_ROOT; };
+		C9BB00000000000000000001 /* KeyboardShortcutsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/KeyboardShortcutsView.swift; sourceTree = SOURCE_ROOT; };
+		C9BB00000000000000000000 /* KeyboardChangesSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/KeyboardChangesSheet.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000018 /* DevotionalAudioRecorderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DevotionalAudioRecorderView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000019 /* ReaderScrollLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/ReaderScrollLink.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000C701 /* CommentaryTextPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/CommentaryTextPane.swift; sourceTree = SOURCE_ROOT; };
@@ -564,6 +568,8 @@
 				B10000000000000000005E01 /* LampMeasure.swift */,
 				B10000000000000000000013 /* ReadingReminderScheduler.swift */,
 				B10000000000000000000017 /* LampMenuBarView.swift */,
+				C9BB00000000000000000001 /* KeyboardShortcutsView.swift */,
+				C9BB00000000000000000000 /* KeyboardChangesSheet.swift */,
 				B10000000000000000000015 /* LibrarySyncController.swift */,
 				FDB8922C306547DE9501F313 /* DeletedWritingFolders.swift */,
 				B1000000000000000000003E /* SoftwareUpdater.swift */,
@@ -946,6 +952,8 @@
 				A10000000000000000005E01 /* LampMeasure.swift in Sources */,
 				A10000000000000000000014 /* ReadingReminderScheduler.swift in Sources */,
 				A10000000000000000000018 /* LampMenuBarView.swift in Sources */,
+				C9AA00000000000000000001 /* KeyboardShortcutsView.swift in Sources */,
+				C9AA00000000000000000000 /* KeyboardChangesSheet.swift in Sources */,
 				A10000000000000000000016 /* LibrarySyncController.swift in Sources */,
 				FDB8922C306547DE9501F312 /* DeletedWritingFolders.swift in Sources */,
 				A10000000000000000000044 /* SoftwareUpdater.swift in Sources */,
