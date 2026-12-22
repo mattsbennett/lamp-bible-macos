@@ -2693,9 +2693,6 @@ private extension String {
 @MainActor
 enum CommandPaletteWindows {
     static let registry = Registry()
-    /// Recovery Copies, asked for with no library window open: the first to
-    /// register within a few seconds shows them.
-    static var recoveryRequestedForNextWindow: Date?
     static var pinForNextWindow: LampPinnedItem?
 
     static func frontmostLibrary() -> NSWindow? { registry.frontmostLibrary()?.window }
@@ -2764,10 +2761,10 @@ enum CommandPaletteWindows {
         @ObservationIgnored private let now: @MainActor () -> Date
         @ObservationIgnored private let nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
         @ObservationIgnored private var watches: Set<AnyCancellable> = []
-        /// A command that, finding no library window, had one opened, which
-        /// takes it as it registers. Past a few seconds the request is stale,
-        /// so a window opened later for another reason doesn't inherit it.
-        @ObservationIgnored private var requested: (command: PendingLibraryCommands.Command, asked: Date)?
+        /// Commands that, finding no library window, had one opened, which
+        /// takes them as it registers. Past a few seconds the request is
+        /// stale, so a window opened later for another reason doesn't inherit it.
+        @ObservationIgnored private var requested: (commands: [PendingLibraryCommands.Command], asked: Date)?
         #if DEBUG || LAMP_MEASURE
         /// How often the bar, and each view in it that follows something,
         /// was drawn, by name.
@@ -2813,7 +2810,7 @@ enum CommandPaletteWindows {
             // A turn later, once the receiver is listening.
             nextTurn { [weak self, weak window] in
                 guard let self, let window else { return }
-                self.post(taken.command, to: window)
+                for command in taken.commands { self.post(command, to: window) }
             }
         }
 
@@ -2824,14 +2821,17 @@ enum CommandPaletteWindows {
 
         /// Brings the frontmost library window forward to carry out
         /// `command`, or has `openLibrary` open one, which takes it as it
-        /// registers: the last command sent before then, one window for all.
+        /// registers. One window for all: it takes the last palette or place
+        /// asked for before then, and Recovery Copies besides, whose copies
+        /// may be all there is of what was typed.
         /// Never nobody, so a menu row that sends one is never disabled.
         func send(_ command: PendingLibraryCommands.Command, openLibrary: () -> Void) {
             guard let library = frontmostLibrary()?.window else {
                 if isWindowComing {
-                    requested?.command = command
+                    requested?.commands.removeAll { $0 == command || ($0 != .recovery && command != .recovery) }
+                    requested?.commands.append(command)
                 } else {
-                    requested = (command, now())
+                    requested = ([command], now())
                     openLibrary()
                 }
                 return
@@ -2911,15 +2911,6 @@ enum CommandPaletteWindows {
                 super.viewDidMoveToWindow()
                 guard let host else { return }
                 CommandPaletteWindows.registry.register(host, in: window)
-                guard let window, host.kind == .library else { return }
-                if let requested = CommandPaletteWindows.recoveryRequestedForNextWindow {
-                    CommandPaletteWindows.recoveryRequestedForNextWindow = nil
-                    if Date().timeIntervalSince(requested) < 5 {
-                        DispatchQueue.main.async {
-                            NotificationCenter.default.post(name: .lampShowRecoveryCopies, object: window)
-                        }
-                    }
-                }
             }
         }
 
@@ -2985,10 +2976,11 @@ struct TakesSteps: ViewModifier {
 /// opens coalesce, two toggles cancel and the last of several routes is the
 /// one followed.
 ///
-/// Behind a sheet, recovery, a sheet itself, waits for it to close. A route
-/// is dropped: followed now it would take the sheet away with whatever was
-/// typed in it, and followed once the sheet closes, it could move the reader
-/// long after it was asked for. Both beep.
+/// Behind a sheet, recovery, a sheet itself, waits for it to close. The rest
+/// are dropped. A route followed now would take the sheet away with whatever
+/// was typed in it, and followed once the sheet closes, it could move the
+/// reader long after it was asked for. The palette would open under the
+/// sheet, which would take what is typed for it. All beep.
 struct PendingLibraryCommands {
     enum Command: Equatable {
         case palette, recovery
@@ -3006,8 +2998,8 @@ struct PendingLibraryCommands {
     }
 
     mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
-        if sheetAttached && command != .palette { beep() }
-        if sheetAttached && command.isRoute { return }
+        if sheetAttached { beep() }
+        if sheetAttached && command != .recovery { return }
         let isRepeated = pending.contains(command)
         pending.removeAll { $0 == command || ($0.isRoute && command.isRoute) }
         if !(command == .palette && isRepeated) { pending.append(command) }
@@ -3015,12 +3007,16 @@ struct PendingLibraryCommands {
 
     mutating func takeReady(interfaceMounted: Bool, sheetAttached: Bool, beep: () -> Void = {}) -> [Command] {
         guard interfaceMounted else { return [] }
-        if sheetAttached && pending.contains(where: \.isRoute) {
-            pending.removeAll(where: \.isRoute)
-            beep()
+        var ready: [Command] = []
+        var isBehindSheet = sheetAttached
+        var isDropped = false
+        for command in pending {
+            if !isBehindSheet { ready.append(command) } else if command != .recovery { isDropped = true }
+            // What was asked for after it is behind its sheet.
+            if command == .recovery { isBehindSheet = true }
         }
-        let ready = pending.filter { !(sheetAttached && $0 == .recovery) }
-        pending.removeAll(where: ready.contains)
+        pending = sheetAttached ? pending.filter { $0 == .recovery } : []
+        if isDropped { beep() }
         return ready
     }
 }
@@ -3065,9 +3061,6 @@ struct LibraryCommandReceiver: ViewModifier {
                 guard let command = note.userInfo?["command"] as? PendingLibraryCommands.Command else { return }
                 receive(command, from: note)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .lampShowRecoveryCopies)) { note in
-                receive(.recovery, from: note)
-            }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
                 guard let window = note.object as? NSWindow, window === host.window else { return }
                 // Let AppKit detach the old sheet before checking for another.
@@ -3082,14 +3075,18 @@ struct LibraryCommandReceiver: ViewModifier {
     private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {
         guard let target = note.object as? NSWindow, target === host.window else { return }
         if command == .recovery && showingRecoveryCopies { return }
-        pending.request(command, sheetAttached: target.attachedSheet != nil) { NSSound.beep() }
+        pending.request(command, sheetAttached: hasSheet(target)) { NSSound.beep() }
         presentReadyCommands()
     }
+
+    /// Whether `window` has a sheet, or is about to: Recovery Copies' is
+    /// attached some turns after it is asked for.
+    private func hasSheet(_ window: NSWindow) -> Bool { showingRecoveryCopies || window.attachedSheet != nil }
 
     private func presentReadyCommands() {
         guard let window = host.window else { return }
         for command in pending.takeReady(
-            interfaceMounted: interfaceMounted, sheetAttached: window.attachedSheet != nil, beep: { NSSound.beep() }
+            interfaceMounted: interfaceMounted, sheetAttached: hasSheet(window), beep: { NSSound.beep() }
         ) {
             switch command {
             case .palette:

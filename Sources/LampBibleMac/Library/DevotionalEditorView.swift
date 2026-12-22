@@ -1113,15 +1113,51 @@ private struct WritingPutBackNotice: View {
     }
 }
 
+/// Which writings the writing window's search finds, each asked once until
+/// the search or the writing changes: Go's step pair asks at every save, and
+/// a search reads all a writing's words.
+final class WritingEditorMatches {
+    private struct Searched: Equatable {
+        let title: String
+        let moduleName: String?
+        let content: String
+    }
+
+    private var query = ""
+    private var found: [LampExactID: (words: Searched, matches: Bool)] = [:]
+    private let search: (LampDevotional, String) -> Bool
+
+    init(search: @escaping (LampDevotional, String) -> Bool = { $0.matchesWritingSidebar($1) }) { self.search = search }
+
+    func matches(_ writing: LampDevotional, _ query: String) -> Bool {
+        if query != self.query {
+            self.query = query
+            found = [:]
+        }
+        guard !query.isEmpty else { return true }
+        let id = LampExactID(writing.id)
+        let words = Searched(title: writing.title, moduleName: writing.editableWritingModuleName, content: writing.content)
+        if let known = found[id], known.words == words { return known.matches }
+        let matches = search(writing, query)
+        found[id] = (words, matches)
+        return matches
+    }
+}
+
 /// What the writing window lists: the writer's own writings by title, of the
 /// kind chosen, that match its search.
 struct WritingEditorList {
     let all: [LampDevotional]
     let query: String
     let category: String?
+    private let matches: WritingEditorMatches
 
-    init(_ all: [LampDevotional], query: String = "", category: String? = nil) {
+    init(
+        _ all: [LampDevotional], query: String = "", category: String? = nil,
+        matches: WritingEditorMatches = WritingEditorMatches()
+    ) {
         self.all = all
+        self.matches = matches
         self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         self.category = category
     }
@@ -1129,7 +1165,7 @@ struct WritingEditorList {
     private func lists(_ writing: LampDevotional) -> Bool {
         writing.isEditable
             && (category == nil || LampWritingCategory.foldedKey(writing.category) == LampWritingCategory.foldedKey(category))
-            && writing.matchesWritingSidebar(query)
+            && matches.matches(writing, query)
     }
 
     private static func isBefore(_ one: LampDevotional, _ other: LampDevotional) -> Bool {
@@ -1171,6 +1207,27 @@ struct WritingEditorList {
     }
 }
 
+/// Where a step from the writing in a window goes: to a writing it opens
+/// there, or to another window that has the nearest open already.
+enum WritingEditorStep: Equatable {
+    case open(String)
+    case bringForward(String)
+
+    /// The step to take, of the writings `ahead`, nearest first. One open in
+    /// another window, or that no editor may open now, would close this one
+    /// (`OpenWritingEditors.claim`), and is passed over; with no other, the
+    /// nearest's window comes forward. A held key steps again only once the
+    /// writing it asked for is open (`isHeld`).
+    static func next(
+        ahead: [String], isHeld: Bool, isRepeating: Bool,
+        isOpenElsewhere: (String) -> Bool, isBarred: (String) -> Bool, hasWindow: (String) -> Bool
+    ) -> Self? {
+        if isRepeating, !isHeld { return nil }
+        if let id = ahead.first(where: { !isOpenElsewhere($0) && !isBarred($0) }) { return .open(id) }
+        return ahead.first(where: hasWindow).map(Self.bringForward)
+    }
+}
+
 /// The writing window's list of writing: the Writing section's list as it is
 /// there. Its own view, as the only part of the window that watches the
 /// writings: the window around it, and the editor beside it, are not drawn
@@ -1188,6 +1245,8 @@ private struct WritingEditorLibrary: View {
     @EnvironmentObject private var model: LibraryModel
     @State private var query = ""
     @State private var category: String?
+    @State private var matches = WritingEditorMatches()
+    @Environment(\.commandHost) private var commandHost
     @AppStorage(LampReadingMode.defaultsKey) private var readingModeRawValue = LampReadingMode.silent.rawValue
     @AppStorage(LampReadingMode.silent.wordsPerMinuteKey)
     private var silentWordsPerMinute = LampReadingMode.silent.defaultWordsPerMinute
@@ -1195,7 +1254,7 @@ private struct WritingEditorLibrary: View {
     private var aloudWordsPerMinute = LampReadingMode.aloud.defaultWordsPerMinute
 
     private func list(of all: [LampDevotional]) -> WritingEditorList {
-        WritingEditorList(all, query: query, category: category)
+        WritingEditorList(all, query: query, category: category, matches: matches)
     }
 
     /// The writings are read here, outside the gate, and handed in. Read in
@@ -1209,18 +1268,19 @@ private struct WritingEditorLibrary: View {
             .modifier(TakesSteps(steps: .init(.writing, list(of: all).ends(around: selectedID)), step: step))
     }
 
-    /// Opens the next writing here. One open in another window, or that no
-    /// editor may open now, would close this one (`OpenWritingEditors.claim`):
-    /// it is passed over, and with no other, the nearest's window comes forward.
     private func step(forward: Bool) {
-        // A held key steps again once the writing it asked for is open.
-        if !chrome.isHeld, let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        let event = NSApp.currentEvent
         let ahead = list(of: model.devotionals)
-            .beside(request.flatMap { chrome.writingID(for: $0) }, forward: forward)
-        if let next = ahead.first(where: { !OpenWritingEditors.isOpen($0.id) && !WritingChatTurns.isBarred($0.id) }) {
-            request = DevotionalEditorRequest(opening: next.id, replacing: request)
-        } else {
-            ahead.lazy.compactMap { OpenWritingEditors.window(showing: $0.id) }.first?.makeKeyAndOrderFront(nil)
+            .beside(request.flatMap { chrome.writingID(for: $0) }, forward: forward).map(\.id)
+        let step = WritingEditorStep.next(
+            ahead: ahead, isHeld: chrome.isHeld, isRepeating: event?.type == .keyDown && event?.isARepeat == true,
+            isOpenElsewhere: { OpenWritingEditors.isOpen($0, otherThanIn: commandHost?.window) },
+            isBarred: WritingChatTurns.isBarred, hasWindow: { OpenWritingEditors.window(showing: $0) != nil }
+        )
+        switch step {
+        case .open(let id): request = DevotionalEditorRequest(opening: id, replacing: request)
+        case .bringForward(let id): OpenWritingEditors.window(showing: id)?.makeKeyAndOrderFront(nil)
+        case nil: break
         }
     }
 

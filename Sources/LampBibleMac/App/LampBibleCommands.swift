@@ -82,8 +82,6 @@ struct NewWritingActionKey: FocusedValueKey {
 }
 
 extension Notification.Name {
-    static let lampShowRecoveryCopies = Notification.Name("lampShowRecoveryCopies")
-
     /// A command for the library window it names (`object`), sent by
     /// `CommandPaletteWindows.send`.
     static let lampLibraryCommand = Notification.Name("lampLibraryCommand")
@@ -183,14 +181,7 @@ struct LampBibleCommands: Commands {
             .keyboardShortcut("m", modifiers: [.command, .shift])
 
             Button("Recovery Copies…") {
-                if let library = CommandPaletteWindows.frontmostLibrary() {
-                    if library.isMiniaturized { library.deminiaturize(nil) }
-                    library.makeKeyAndOrderFront(nil)
-                    NotificationCenter.default.post(name: .lampShowRecoveryCopies, object: library)
-                } else {
-                    CommandPaletteWindows.recoveryRequestedForNextWindow = Date()
-                    openWindow(id: "reader")
-                }
+                CommandPaletteWindows.send(.recovery) { openWindow(id: "reader") }
             }
             .help("Recover unsaved text or copies of writings no longer in the library")
 

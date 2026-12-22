@@ -1042,6 +1042,88 @@ extension DictionaryArticleSupportTests {
         #expect(entries.steps(in: pane) == both)
     }
 
+    /// A library window's study column: each kept tab's pin in a hosting view
+    /// of its own, hidden with its tab.
+    private struct PinnedTabs: View {
+        @ObservedObject var tabs: ReaderTabPool
+
+        var body: some View {
+            ReaderTabHosts(keptIDs: tabs.keptIDs, currentID: tabs.currentID) { tab in
+                guard let pane = tabs.studyPane(for: tab) else { return AnyView(EmptyView()) }
+                return AnyView(Group {
+                    if let pin = pane.study.pinned { StudyPinnedItemView(item: pin) } else { Text("John 11") }
+                }.environment(pane))
+            }
+            .modifier(LibraryCommandReceiver(
+                interfaceMounted: true, showingRecoveryCopies: .constant(false), pane: tabs.currentStudyPane,
+                tabsReady: true, pin: { _ in }, isPalettePresented: .constant(false), place: .reader,
+                go: { _ in }, closePassageField: {}
+            ))
+        }
+    }
+
+    @MainActor @Test func theStepPairIsThePinsOfTheTabOnScreen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installChipExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.pin.tabs.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        func pin(_ moduleID: String, _ key: String) async throws -> LampPinnedItem {
+            try #require(try await DictionaryArticlePage.read(Place(moduleID: moduleID, key: key), library: library)).dictionaryPin
+        }
+        // Three entries under one headword: Smith's first is the second.
+        let first = try await pin("example-articles", "synagogue")
+        let middle = try await pin("smith", "one"), last = try await pin("smith", "two")
+        typealias Steps = CommandPaletteWindows.Host.Steps
+        let onward = Steps(.entry, .init(next: true)), back = Steps(.entry, .init(previous: true))
+
+        for other in [nil, last] {
+            let tabs = ReaderTabPool()
+            let a = tabs.currentID, b = UUID()
+            let paneA = tabs.currentStudyPane
+            paneA.pinBesideReader(first)
+            let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 300, height: 600),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.contentView = nil; window.close() }
+            let view = NSHostingView(rootView: PinnedTabs(tabs: tabs)
+                .environmentObject(model).defaultAppStorage(temporary.defaults))
+            window.contentView = view
+            window.orderBack(nil)
+            view.layoutSubtreeIfNeeded()
+            let host = try #require(CommandPaletteWindows.registry.host(of: window))
+            func turn() async {
+                view.layoutSubtreeIfNeeded()
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+            }
+            /// Long enough for the tab's view to be handed over and drawn.
+            func settle(until isDone: () -> Bool = { true }) async {
+                for _ in 0..<500 where !isDone() { await turn() }
+                for _ in 0..<10 { await turn() }
+            }
+            await settle { host.steps == onward }
+            #expect(host.steps == onward)
+
+            tabs.show(b)
+            if let other { tabs.currentStudyPane.pinBesideReader(other) }
+            let theirs = other.map { _ in back }
+            await settle { host.steps == theirs }
+            #expect(host.steps == theirs, "the other tab")
+
+            tabs.show(a)
+            await settle { host.steps == onward }
+            #expect(host.steps == onward, "the first tab again")
+            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["forward": true])
+            await paneA.articleTask?.value
+            await settle()
+            #expect(paneA.study.showing == .pinned(middle))
+            #expect(host.steps == Steps(.entry, .init(previous: true, next: true)))
+            #expect(other == nil || tabs.studyPane(for: b)?.study.showing == .pinned(last))
+        }
+    }
+
     @Test func aHeadwordStepsThroughItsEntriesAndStopsAtEachEnd() async throws {
         let groups = try await arkGroups()
         var row = try #require(groups.first?.rows.first)

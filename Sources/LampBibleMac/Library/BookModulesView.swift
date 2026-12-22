@@ -101,31 +101,15 @@ struct BookModulesView: View {
     /// book's, and the reader saved it as where the new book was left —
     /// which named no section of it, so Continue Reading could not say where.
     private var selectedSection: LampBookSection? {
-        sections.first { $0.id == selectedSectionID && $0.moduleID == selectedBookID }
+        BookSectionNeighbours.section(selectedSectionID, in: sections, openBookID: selectedBookID)
     }
 
     private var orderedSections: [LampBookSection] {
         sectionTree.flatMap(\.flattenedSections)
     }
 
-    private var orderedSectionIDs: [String] { orderedSections.map(\.id) }
-
-    private var previousSection: LampBookSection? {
-        guard let selectedSectionID,
-              let id = BookReaderNavigation.previousID(
-                in: orderedSectionIDs,
-                currentID: selectedSectionID
-              ) else { return nil }
-        return sections.first { $0.id == id }
-    }
-
-    private var nextSection: LampBookSection? {
-        guard let selectedSectionID,
-              let id = BookReaderNavigation.nextID(
-                in: orderedSectionIDs,
-                currentID: selectedSectionID
-              ) else { return nil }
-        return sections.first { $0.id == id }
+    private var neighbours: BookSectionNeighbours? {
+        BookSectionNeighbours(of: selectedSectionID, in: sections, openBookID: selectedBookID)
     }
 
     /// Sections whose number, titles or words hold the search. The words are
@@ -187,6 +171,8 @@ struct BookModulesView: View {
     }
 
     var body: some View {
+        // Once for the whole body: it puts the book's sections in order.
+        let neighbours = neighbours
         Group {
             if let errorMessage {
                 ContentUnavailableView(
@@ -231,8 +217,8 @@ struct BookModulesView: View {
                         BookSectionReaderView(
                             book: book,
                             section: section,
-                            previousSection: previousSection,
-                            nextSection: nextSection,
+                            previousSection: neighbours?.previous,
+                            nextSection: neighbours?.next,
                             isBookmarked: bookmarkIDs.contains(section.id),
                             libraryRootURL: model.library.rootURL,
                             openReference: openReference,
@@ -393,17 +379,16 @@ struct BookModulesView: View {
             }
         }
         .modifier(bookManagement)
-        .modifier(sectionSteps)
+        .modifier(sectionSteps(neighbours))
     }
 
-    /// Go's step pair, by section while a book is open. Here rather than in
-    /// the section's reader, which is another view for each section.
-    private var sectionSteps: TakesSteps {
+    /// Go's step pair, by section while one is open. Here rather than in the
+    /// section's reader, which is another view for each section.
+    private func sectionSteps(_ shown: BookSectionNeighbours?) -> TakesSteps {
         let isReading = errorMessage == nil && hasLoadedBooks && !books.isEmpty && !showsShelf
-        return TakesSteps(steps: isReading ? .init(.section, .init(
-            previous: previousSection != nil, next: nextSection != nil
-        )) : nil) { forward in
-            guard let section = forward ? nextSection : previousSection else { return }
+        return TakesSteps(steps: isReading ? shown?.steps : nil) { forward in
+            // As the book stands now, which may be past what was drawn.
+            guard let section = forward ? neighbours?.next : neighbours?.previous else { return }
             open(section)
         }
     }
@@ -1190,6 +1175,31 @@ private struct BookContinueReadingEntry: Identifiable {
     let sectionTitle: String?
 
     var id: String { book.id }
+}
+
+/// The sections either side of the open one, in the contents list's order.
+/// None without an open section: another book's sections stay until the
+/// chosen one's are read.
+struct BookSectionNeighbours {
+    let previous: LampBookSection?
+    let next: LampBookSection?
+
+    init?(of id: String?, in sections: [LampBookSection], openBookID: String?) {
+        guard let open = Self.section(id, in: sections, openBookID: openBookID) else { return nil }
+        let ordered = BookSectionNode.tree(from: sections).flatMap(\.flattenedSections)
+        let ids = ordered.map(\.id)
+        func section(_ id: String?) -> LampBookSection? { id.flatMap { id in ordered.first { $0.id == id } } }
+        previous = section(BookReaderNavigation.previousID(in: ids, currentID: open.id))
+        next = section(BookReaderNavigation.nextID(in: ids, currentID: open.id))
+    }
+
+    static func section(_ id: String?, in sections: [LampBookSection], openBookID: String?) -> LampBookSection? {
+        sections.first { $0.id == id && $0.moduleID == openBookID }
+    }
+
+    @MainActor var steps: CommandPaletteWindows.Host.Steps {
+        .init(.section, .init(previous: previous != nil, next: next != nil))
+    }
 }
 
 private struct BookSectionNode: Identifiable {

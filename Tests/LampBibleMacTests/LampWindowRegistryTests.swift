@@ -214,7 +214,10 @@ struct LampWindowRegistryTests {
             gone = window
             window.close()
         }
-        for _ in 0..<3 { await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } } }
+        // AppKit lets go of a closed window some turns later.
+        for _ in 0..<500 where gone != nil {
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
         #expect(gone == nil)
     }
 
@@ -292,6 +295,25 @@ struct LampWindowRegistryTests {
         #expect(desk.posted.count == 1)
     }
 
+    /// Its copies may be all there is of what was typed, so a palette or a
+    /// place asked for as well takes neither its turn nor its window.
+    @Test func recoveryCopiesAskedForWithNoLibraryAreShownBesideTheLastCommand() {
+        let recovery = PendingLibraryCommands.Command.recovery, books = PendingLibraryCommands.Command.route(.section(.books))
+        for (sent, taken) in [
+            ([recovery, .palette], [recovery, .palette]), ([.palette, books, recovery], [books, recovery]),
+            ([recovery, .palette, recovery, books], [recovery, books]),
+        ] {
+            let desk = Desk()
+            var opened = 0
+            for command in sent { desk.registry.send(command) { opened += 1 } }
+            #expect(opened == 1)
+            let (library, _) = desk.open(.library)
+            desk.turn()
+            #expect(desk.posted.map(\.command) == taken)
+            #expect(desk.posted.allSatisfy { $0.window === library })
+        }
+    }
+
     @Test func aCommandNoWindowCameForGoesStale() {
         let desk = Desk()
         var opened = 0
@@ -309,6 +331,7 @@ struct LampWindowRegistryTests {
     @Observable fileprivate final class Library {
         var isMounted = false
         var isPalettePresented = false
+        var showsRecovery = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
     }
@@ -320,7 +343,7 @@ struct LampWindowRegistryTests {
         var body: some View {
             @Bindable var library = library
             Text("John 11").modifier(LibraryCommandReceiver(
-                interfaceMounted: library.isMounted, showingRecoveryCopies: .constant(false), pane: pane,
+                interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
                 tabsReady: false, pin: { _ in }, isPalettePresented: $library.isPalettePresented, place: .reader,
                 go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 }
             ))
@@ -363,6 +386,11 @@ struct LampWindowRegistryTests {
         #expect(!library.isPalettePresented && library.fieldsClosed == 1)
         #expect(library.went == [.section(.books), .passageField])
         #expect(another.went == [] && !another.isPalettePresented)
+        // Asked for in one turn, before Recovery Copies' sheet is attached.
+        post(.recovery)
+        post(.palette)
+        #expect(library.showsRecovery && !library.isPalettePresented)
+        #expect(!another.showsRecovery)
     }
 
     // MARK: - What the library is asked for
@@ -378,22 +406,34 @@ struct LampWindowRegistryTests {
     }
 
     /// Going elsewhere would take the sheet away with what is typed in it,
-    /// and going once it has closed could be minutes later.
-    @Test func aRouteBehindASheetBeepsAndIsDropped() {
+    /// and going once it has closed could be minutes later. The palette would
+    /// show under the sheet, which would take its words.
+    @Test(arguments: [PendingLibraryCommands.Command.route(.section(.search)), .palette])
+    func behindASheetAllButRecoveryBeepAndAreDropped(_ command: PendingLibraryCommands.Command) {
         var commands = PendingLibraryCommands()
         var beeps = 0
-        commands.request(.route(.section(.search)), sheetAttached: true) { beeps += 1 }
+        commands.request(command, sheetAttached: true) { beeps += 1 }
         #expect(beeps == 1)
         #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) { beeps += 1 }.isEmpty)
         #expect(beeps == 1)
 
         // Asked for before the interface was there, and a sheet came with it.
-        commands.request(.route(.section(.search))) { beeps += 1 }
+        commands.request(command) { beeps += 1 }
         #expect(commands.takeReady(interfaceMounted: false, sheetAttached: true) { beeps += 1 }.isEmpty)
         #expect(beeps == 1)
         #expect(commands.takeReady(interfaceMounted: true, sheetAttached: true) { beeps += 1 }.isEmpty)
         #expect(beeps == 2)
         #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
+
+        // After recovery, it would be under the sheet that brings; before it, not.
+        commands.request(.recovery)
+        commands.request(command)
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) { beeps += 1 } == [.recovery])
+        #expect(beeps == 3)
+        commands.request(command)
+        commands.request(.recovery)
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) { beeps += 1 } == [command, .recovery])
+        #expect(beeps == 3)
     }
 
     // MARK: - Go's places
@@ -648,6 +688,97 @@ struct LampWindowRegistryTests {
         // A new writing, not saved yet, is nowhere in the list.
         #expect(WritingEditorList(all).ends(around: nil) == .init())
         #expect(WritingEditorList(all).beside("unsaved", forward: true).isEmpty)
+    }
+
+    /// A step is asked about at every save, with the list hidden or not.
+    @Test func aSaveSearchesOnlyTheWritingItChanged() {
+        func writing(_ id: String, _ content: String) -> LampDevotional {
+            LampDevotional(id: id, moduleID: "mine", moduleName: "My Writing", title: id, content: content, isEditable: true)
+        }
+        var searched: [String] = []
+        let matches = WritingEditorMatches { writing, query in
+            searched.append(writing.id)
+            return writing.matchesWritingSidebar(query)
+        }
+        var all = [writing("a", "Bethany"), writing("b", "Lazarus"), writing("c", "Lazarus"), writing("d", "Bethany")]
+        func ends(_ query: String) -> LampMenuContext.Ends {
+            searched = []
+            return WritingEditorList(all, query: query, matches: matches).ends(around: "b")
+        }
+        #expect(ends("lazarus") == .init(next: true))
+        #expect(searched == ["a", "c"])
+        #expect(ends("lazarus") == .init(next: true))
+        #expect(searched == [])
+        all[0] = writing("a", "Lazarus of Bethany")
+        #expect(ends("lazarus") == .init(previous: true, next: true))
+        #expect(searched == ["a"])
+        #expect(ends("bethany") == .init(previous: true, next: true))
+        #expect(searched == ["a", "c", "d"])
+        #expect(ends("") == .init(previous: true, next: true))
+        #expect(searched == [])
+    }
+
+    @Test func aStepInAWritingWindowPassesOverWhatItCannotOpen() {
+        func next(
+            _ ahead: [String], held: Bool = true, repeating: Bool = false,
+            elsewhere: Set<String> = [], barred: Set<String> = [], windows: Set<String> = []
+        ) -> WritingEditorStep? {
+            .next(ahead: ahead, isHeld: held, isRepeating: repeating, isOpenElsewhere: elsewhere.contains,
+                  isBarred: barred.contains, hasWindow: windows.contains)
+        }
+        #expect(next(["a", "b", "c"]) == .open("a"))
+        #expect(next(["a", "b", "c"], elsewhere: ["a"], barred: ["b"], windows: ["a"]) == .open("c"))
+        #expect(next(["a", "b"], elsewhere: ["a", "b"], windows: ["b"]) == .bringForward("b"))
+        #expect(next(["a", "b"], elsewhere: ["b"], barred: ["a"], windows: ["b"]) == .bringForward("b"))
+        #expect(next(["a"], barred: ["a"]) == nil)
+        #expect(next([]) == nil)
+        // A held key waits for the writing it asked for; a press doesn't.
+        #expect(next(["a"], held: false, repeating: true) == nil)
+        #expect(next(["a"], held: false) == .open("a"))
+        #expect(next(["a"], repeating: true) == .open("a"))
+    }
+
+    /// Stepped away from and back in one turn, a writing's editor is still
+    /// open in the window it is stepped back in.
+    @Test func aWritingLeftInThisWindowIsNotOpenElsewhere() {
+        let id = "left-\(UUID().uuidString)", token = UUID(), visibility = PaneVisibility()
+        func window() -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+        let here = window(), other = window()
+        defer { for window in [here, other] { window.contentView = nil; window.close() } }
+        #expect(!OpenWritingEditors.isOpen(id, otherThanIn: here))
+        here.contentView = NSHostingView(rootView: Color.clear.reportsVisibility(to: visibility))
+        here.contentView?.layoutSubtreeIfNeeded()
+        OpenWritingEditors.register(visibility, writingID: id, token: token)
+        defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+        #expect(OpenWritingEditors.window(showing: id) === here)
+        #expect(!OpenWritingEditors.isOpen(id, otherThanIn: here))
+        #expect(OpenWritingEditors.isOpen(id, otherThanIn: other))
+        #expect(OpenWritingEditors.isOpen(id, otherThanIn: nil))
+    }
+
+    @Test func aBookStepsOnlyFromASectionOfItsOwn() {
+        func section(_ id: String, _ order: Int, under parent: String? = nil) -> LampBookSection {
+            LampBookSection(id: "atlas/\(id)", moduleID: "atlas", sectionID: id, parentID: parent.map { "atlas/\($0)" },
+                            type: "chapter", title: id, depth: 0, orderIndex: order, contentJSON: "[]", content: "")
+        }
+        // In the contents' order, a part's chapters under it.
+        let sections = [section("two", 2), section("one", 1), section("ending", 3), section("inside", 1, under: "two")]
+        func beside(_ id: String?, in book: String = "atlas") -> BookSectionNeighbours? {
+            BookSectionNeighbours(of: id.map { "atlas/\($0)" }, in: sections, openBookID: book)
+        }
+        #expect(beside("one")?.steps == .init(.section, .init(next: true)))
+        #expect(beside("inside")?.previous?.sectionID == "two")
+        #expect(beside("inside")?.next?.sectionID == "ending")
+        #expect(beside("ending")?.steps == .init(.section, .init(previous: true)))
+        // Another book is chosen, and its sections aren't read yet.
+        #expect(beside("inside", in: "nave") == nil)
+        #expect(beside(nil) == nil)
+        #expect(beside("gone") == nil)
     }
 
     // MARK: - Rows that follow the focus

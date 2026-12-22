@@ -391,6 +391,12 @@ enum OpenWritingEditors {
         editors[LampExactID(writingID)] != nil
     }
 
+    /// The same, but not counting an editor in `window`: one stepped away
+    /// from stays open until the window has drawn the next.
+    static func isOpen(_ writingID: String, otherThanIn window: NSWindow?) -> Bool {
+        isOpen(writingID) && (window == nil || self.window(showing: writingID) !== window)
+    }
+
     /// Whether the window being clicked in shows the writing already: a
     /// new writing's own row, chosen once it is saved and listed, is the
     /// editor in front, not another to open.
