@@ -18,6 +18,26 @@ enum CommandPalettePlacement {
     }
 }
 
+enum CommandPaletteScope {
+    case everything, writings, translations
+
+    var placeholder: String {
+        switch self {
+        case .everything: "Passage, word, writing, command or setting"
+        case .writings: "Search writings"
+        case .translations: "Search translations"
+        }
+    }
+
+    func matches(_ items: [CommandPaletteItem], words: String) -> [CommandPaletteItem] {
+        let candidates = self == .everything ? items : items.filter { $0.scope == self }
+        guard !words.isEmpty else { return candidates }
+        return candidates.compactMap { item in
+            CommandPaletteMatch.score(words, title: item.title, keywords: item.keywords).map { (item, $0) }
+        }.sorted { $0.1 > $1.1 }.map(\.0)
+    }
+}
+
 /// One row of the palette.
 struct CommandPaletteItem: Identifiable {
     enum Group: Int, CaseIterable {
@@ -58,6 +78,7 @@ struct CommandPaletteItem: Identifiable {
     var sectionTitle: String? = nil
     /// A library match's kind, whose own page Tab opens.
     var libraryLevel: CommandPaletteLibraryLevel? = nil
+    var scope: CommandPaletteScope = .everything
     var perform: (CommandPalettePlacement) -> Void = { _ in }
 
     var heading: String { sectionTitle ?? group.title }
@@ -75,6 +96,23 @@ extension CommandPaletteItem {
             id: id, group: .commands, title: row.title, detail: detail, systemImage: systemImage,
             keywords: row.formerNames + keywords, perform: perform
         )
+    }
+
+    @MainActor static func translation(
+        id: String, abbreviation: String?, row: LampMenuItem?, workspace: ReaderWorkspace,
+        showReader: @escaping () -> Void
+    ) -> Self? {
+        guard var item = Self(
+            id: "command:translation-\(id)", row: row,
+            detail: ["Translation", abbreviation].compactMap { $0 }.joined(separator: " · "),
+            systemImage: "character.book.closed", keywords: ["Translation", "Switch"] + [abbreviation].compactMap { $0 },
+            perform: { _ in
+                workspace.switchTranslation(to: id)
+                showReader()
+            }
+        ) else { return nil }
+        item.scope = .translations
+        return item
     }
 
     /// Back and Forward through the Reader's passages, each only where it can
@@ -121,6 +159,7 @@ struct CommandPaletteLibraryGroup {
 /// Drawn over the window rather than as a sheet, so the page stays in view,
 /// and with the app's own row mark for the chosen row.
 struct CommandPaletteView: View {
+    var scope: CommandPaletteScope = .everything
     /// Rows for what is typed: a passage, a key, a search.
     let typedItems: (String) -> [CommandPaletteItem]
     /// Things to open, commands, sections and settings, filtered as you type.
@@ -161,16 +200,14 @@ struct CommandPaletteView: View {
     /// The rows in the order shown, which arrow keys move through, and the
     /// library kinds whose headings offer "Show All".
     private var layout: (rows: [CommandPaletteItem], showsAll: Set<String>) {
+        if scope != .everything {
+            return (scope.matches(namedItems, words: trimmed), [])
+        }
         if let level { return (levelRows(level), []) }
         guard !trimmed.isEmpty else {
             return (recentItems + namedItems.filter { $0.group == .sections }, [])
         }
-        let named = namedItems
-            .compactMap { item in
-                CommandPaletteMatch.score(trimmed, title: item.title, keywords: item.keywords)
-                    .map { (item, $0) }
-            }
-            .sorted { $0.1 > $1.1 }
+        let named = scope.matches(namedItems, words: trimmed)
         let typed = typedItems(trimmed)
         // A passage or a key first; then what is named so, so that "line
         // spacing" goes to its setting and "new" to New Writing; then the
@@ -178,7 +215,7 @@ struct CommandPaletteView: View {
         // them last.
         var shown = typed.filter { $0.group != .search }
         for group in [CommandPaletteItem.Group.open, .commands, .sections, .settings] {
-            shown += named.filter { $0.0.group == group }.prefix(Self.perGroup).map(\.0)
+            shown += named.filter { $0.group == group }.prefix(Self.perGroup)
         }
         let searchRows = typed.filter { $0.group == .search }
         guard libraryGroupsKey == LibraryKey(words: trimmed, level: nil) else { return (shown + searchRows, []) }
@@ -271,6 +308,7 @@ struct CommandPaletteView: View {
         }
         .onAppear { restingPointer = NSEvent.mouseLocation }
         .task(id: LibraryKey(words: trimmed, level: level)) {
+            guard scope == .everything else { return }
             let key = LibraryKey(words: trimmed, level: level)
             // A passage or a Strong's key is a place, and a full-text match
             // for "john 3:16" or "g26" is only noise under it; on a kind's
@@ -293,10 +331,15 @@ struct CommandPaletteView: View {
         .onChange(of: trimmed) { _, _ in highlightedID = nil }
         .onChange(of: level) { _, _ in highlightedID = nil }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Go to anything")
+        .accessibilityLabel(scope == .everything ? "Go to anything" : scope.placeholder)
     }
 
     private var emptyMessage: String {
+        switch scope {
+        case .writings: return trimmed.isEmpty ? "No writings." : "No writings match “\(trimmed)”."
+        case .translations: return trimmed.isEmpty ? "No translations." : "No translations match “\(trimmed)”."
+        case .everything: break
+        }
         if let level {
             if trimmed.count < 2 { return "Type to search \(level.title)." }
             // Not "no matches" before the page's own search has answered:
@@ -338,7 +381,7 @@ struct CommandPaletteView: View {
             }
             CommandPaletteField(
                 text: $query,
-                placeholder: level.map { "Search \($0.title)" } ?? "Passage, word, writing, command or setting",
+                placeholder: level.map { "Search \($0.title)" } ?? scope.placeholder,
                 onMove: { move(by: $0, in: rows) },
                 onSubmit: { perform(rows, at: highlightedIndex(in: rows)) },
                 onCancel: cancel,
@@ -362,7 +405,7 @@ struct CommandPaletteView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
-                        if !item.heading.isEmpty, index == 0 || rows[index - 1].heading != item.heading {
+                        if scope == .everything, !item.heading.isEmpty, index == 0 || rows[index - 1].heading != item.heading {
                             sectionHeading(item, showsAll: item.libraryLevel.map { showsAll.contains($0.id) } ?? false)
                                 .padding(.horizontal, 18)
                                 .padding(.top, index == 0 ? 10 : 14)
@@ -383,11 +426,11 @@ struct CommandPaletteView: View {
             // As tall as its rows, up to a point: a short list should not
             // sit in a tall empty box. A longer one fades at the foot, so
             // the cut row reads as more below rather than a clipped edge.
-            .frame(height: min(Self.estimatedHeight(of: rows), Self.maxListHeight))
+            .frame(height: min(Self.estimatedHeight(of: rows, scope: scope), Self.maxListHeight))
             .mask {
                 VStack(spacing: 0) {
                     Color.black
-                    if Self.estimatedHeight(of: rows) > Self.maxListHeight {
+                    if Self.estimatedHeight(of: rows, scope: scope) > Self.maxListHeight {
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                             .frame(height: 28)
                     }
@@ -507,10 +550,10 @@ struct CommandPaletteView: View {
 
     /// The rows' height as drawn: a row with a second line is taller, and a
     /// heading opens each group.
-    private static func estimatedHeight(of rows: [CommandPaletteItem]) -> CGFloat {
+    private static func estimatedHeight(of rows: [CommandPaletteItem], scope: CommandPaletteScope = .everything) -> CGFloat {
         var height: CGFloat = 8
         for (index, item) in rows.enumerated() {
-            if !item.heading.isEmpty, index == 0 || rows[index - 1].heading != item.heading {
+            if scope == .everything, !item.heading.isEmpty, index == 0 || rows[index - 1].heading != item.heading {
                 height += index == 0 ? 28 : 32
             }
             height += (item.subtitle?.isEmpty == false) ? 52 : 36
@@ -723,7 +766,7 @@ private struct CommandPaletteField: NSViewRepresentable {
         field.cell?.wraps = false
         // The system's placeholder grey is too faint at this size.
         field.placeholderAttributedString = Self.placeholder(placeholder)
-        field.setAccessibilityLabel("Go to anything")
+        field.setAccessibilityLabel(placeholder)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.stringValue = text
@@ -736,6 +779,7 @@ private struct CommandPaletteField: NSViewRepresentable {
         // caret and loop through controlTextDidChange.
         if field.stringValue != text { field.stringValue = text }
         if field.placeholderAttributedString?.string != placeholder {
+            field.setAccessibilityLabel(placeholder)
             field.placeholderAttributedString = Self.placeholder(placeholder)
         }
     }

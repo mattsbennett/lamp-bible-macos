@@ -346,7 +346,7 @@ struct LampWindowRegistryTests {
     /// The window a library's contents are in, its interface mounted or not.
     @Observable fileprivate final class Library {
         var isMounted = false
-        var isPalettePresented = false
+        var paletteScope: CommandPaletteScope?
         var showsRecovery = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
@@ -362,7 +362,7 @@ struct LampWindowRegistryTests {
             @Bindable var library = library
             Text("John 11").modifier(LibraryCommandReceiver(
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
-                tabsReady: false, pin: { _ in }, isPalettePresented: $library.isPalettePresented, place: .reader,
+                tabsReady: false, pin: { _ in }, paletteScope: $library.paletteScope, place: .reader,
                 go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 },
                 clearHistory: { library.historiesCleared += 1 },
                 beep: { library.beeps += 1 }
@@ -401,18 +401,29 @@ struct LampWindowRegistryTests {
         #expect(library.went == [.section(.books)])
         // The passage field is a popover, and would keep the palette's keys.
         post(.palette)
-        #expect(library.isPalettePresented && library.fieldsClosed == 1)
+        #expect(library.paletteScope == .everything && library.fieldsClosed == 1)
+        var startup = PendingLibraryCommands()
+        startup.request(.palette)
+        startup.request(.showPalette(.writings))
+        startup.request(.palette)
+        #expect(startup.takeReady(interfaceMounted: true, sheetAttached: false) == [.palette])
+        post(.showPalette(.translations))
+        #expect(library.paletteScope == .translations)
+        post(.showPalette(.writings))
+        #expect(library.paletteScope == .writings)
+        post(.palette)
+        #expect(library.paletteScope == .everything)
         post(.route(.passageField))
-        #expect(!library.isPalettePresented && library.fieldsClosed == 1)
+        #expect(library.paletteScope == nil && library.fieldsClosed == 4)
         #expect(library.went == [.section(.books), .passageField])
-        #expect(another.went == [] && !another.isPalettePresented)
+        #expect(another.went == [] && another.paletteScope == nil)
         post(.clearHistory)
         #expect(library.went.count == 2 && (library.historiesCleared, another.historiesCleared) == (1, 0))
         #expect(library.beeps == 0)
         // Asked for in one turn, before Recovery Copies' sheet is attached.
         post(.recovery)
         post(.palette)
-        #expect(library.showsRecovery && !library.isPalettePresented)
+        #expect(library.showsRecovery && library.paletteScope == nil)
         #expect(!another.showsRecovery)
         #expect((library.beeps, another.beeps) == (1, 0))
     }
@@ -432,7 +443,7 @@ struct LampWindowRegistryTests {
     /// Going elsewhere would take the sheet away with what is typed in it,
     /// and going once it has closed could be minutes later. The palette would
     /// show under the sheet, which would take its words.
-    @Test(arguments: [PendingLibraryCommands.Command.route(.section(.search)), .palette, .clearHistory])
+    @Test(arguments: [PendingLibraryCommands.Command.route(.section(.search)), .palette, .showPalette(.writings), .showPalette(.translations), .clearHistory])
     func behindASheetAllButRecoveryBeepAndAreDropped(_ command: PendingLibraryCommands.Command) {
         var commands = PendingLibraryCommands()
         var beeps = 0

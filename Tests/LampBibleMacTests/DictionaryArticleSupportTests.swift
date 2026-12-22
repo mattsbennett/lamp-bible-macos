@@ -1036,7 +1036,7 @@ extension DictionaryArticleSupportTests {
             .modifier(TakesSteps(steps: tabs.current.steps(in: nil)) { tabs.current.step(forward: $0, in: .constant(nil)) })
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: true, showingRecoveryCopies: .constant(false), pane: tabs.currentStudyPane,
-                tabsReady: true, pin: { _ in }, isPalettePresented: .constant(false), place: .reader,
+                tabsReady: true, pin: { _ in }, paletteScope: .constant(nil), place: .reader,
                 go: { _ in }, closePassageField: {}, clearHistory: {}, beep: { Issue.record("A sound") }
             ))
         }

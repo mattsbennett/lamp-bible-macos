@@ -12,7 +12,7 @@ struct LibraryRootView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     /// ⌘K: the palette that goes anywhere in Lamp, over this window.
-    @State private var showingCommandPalette = false
+    @State private var paletteScope: CommandPaletteScope?
     /// The decks the palette can open by name, read as it opens.
     @State private var paletteDecks: [LampPresentationDeck] = []
     /// Whether this window is the one being used, which is how the library
@@ -172,7 +172,7 @@ struct LibraryRootView: View {
         .modifier(LibraryCommandReceiver(
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
             pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
-            isPalettePresented: $showingCommandPalette, place: place, go: go,
+            paletteScope: $paletteScope, place: place, go: go,
             closePassageField: { if workspace.isChoosingPassage { workspace.isChoosingPassage = false } },
             clearHistory: { workspace.clearHistory() }
         ))
@@ -309,30 +309,31 @@ struct LibraryRootView: View {
             readerTabs.forgetChats([id])
         }
         .overlay(alignment: .top) {
-            if showingCommandPalette {
+            if let scope = paletteScope {
                 ZStack(alignment: .top) {
                     // A click outside closes it, as with a menu.
                     Color.lampPanelScrim
                         .ignoresSafeArea()
-                        .onTapGesture { showingCommandPalette = false }
+                        .onTapGesture { paletteScope = nil }
                     // It names writings, read in a view of its own, so a save
                     // draws this and not the root (`LibraryWritings`).
                     OwnObservationScope {
                         CommandPaletteView(
-                            typedItems: paletteTypedItems,
+                            scope: scope, typedItems: paletteTypedItems,
                             namedItems: paletteNamedItems(decks: paletteDecks),
-                            recentItems: paletteRecentItems(),
+                            recentItems: scope == .everything ? paletteRecentItems() : [],
                             searchLibrary: { await paletteLibraryResults($0, level: $1) },
-                            close: { showingCommandPalette = false }
+                            close: { paletteScope = nil }
                         )
                     }
+                    .id(scope)
                     .padding(.top, 72)
                 }
                 .transition(.opacity)
             }
         }
-        .task(id: showingCommandPalette) {
-            guard showingCommandPalette else { return }
+        .task(id: paletteScope) {
+            guard paletteScope == .everything else { return }
             let root = model.library.rootURL
             paletteDecks = await Task.detached(priority: .userInitiated) {
                 ((try? LampPresentationDeckStore(rootURL: root).decks()) ?? [])
@@ -2398,7 +2399,7 @@ extension LibraryRootView {
             items.append(CommandPaletteItem(
                 id: "writing:\(writing.id)", group: .open, title: writing.title,
                 detail: writing.isEditable ? "Writing" : "Writing · \(writing.moduleName)",
-                systemImage: LampLibraryPlace.writing.systemImage, perform: { _ in go(to: .writing(writing.id)) }
+                systemImage: LampLibraryPlace.writing.systemImage, scope: .writings, perform: { _ in go(to: .writing(writing.id)) }
             ))
         }
         for deck in decks {
@@ -2527,14 +2528,10 @@ extension LibraryRootView {
             }
         ))
         for translation in model.translations {
-            items.append(CommandPaletteItem(
-                id: "command:translation-\(translation.id)", row: menu["passage.translation.\(translation.id)"],
-                detail: ["Translation", translation.abbreviation].compactMap { $0 }.joined(separator: " · "),
-                systemImage: "character.book.closed", keywords: ["Translation", "Switch"],
-                perform: { _ in
-                    workspace.selectTranslation(translation.id)
-                    select(.reader)
-                }
+            items.append(CommandPaletteItem.translation(
+                id: translation.id, abbreviation: translation.abbreviation,
+                row: menu["passage.translation.\(translation.id)"], workspace: workspace,
+                showReader: { select(.reader) }
             ))
         }
         return items.compactMap { $0 }
@@ -3024,9 +3021,12 @@ struct SaysReadingHistory: ViewModifier {
 /// sheet, which would take what is typed for it. All beep.
 struct PendingLibraryCommands {
     enum Command: Equatable {
-        case palette, recovery, clearHistory
+        case showPalette(CommandPaletteScope)
+        static let palette = Self.showPalette(.everything)
+        case recovery, clearHistory
         case route(LibraryRoute)
 
+        var isPalette: Bool { if case .showPalette = self { true } else { false } }
         var isRoute: Bool { if case .route = self { true } else { false } }
     }
     private var pending: [Command] = []
@@ -3041,9 +3041,11 @@ struct PendingLibraryCommands {
     mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
         if sheetAttached { beep() }
         if sheetAttached && command != .recovery { return }
-        let isRepeated = pending.contains(command)
-        pending.removeAll { $0 == command || ($0.isRoute && command.isRoute) }
-        if !(command == .palette && isRepeated) { pending.append(command) }
+        let togglesOff = command == .palette && pending.last(where: { $0 != .clearHistory }) == .palette
+        pending.removeAll {
+            $0 == command || ($0.isRoute && command.isRoute) || ($0.isPalette && command.isPalette)
+        }
+        if !togglesOff { pending.append(command) }
     }
 
     mutating func takeReady(interfaceMounted: Bool, sheetAttached: Bool, beep: () -> Void = {}) -> [Command] {
@@ -3069,7 +3071,7 @@ struct LibraryCommandReceiver: ViewModifier {
     let pane: StudyPaneState
     let tabsReady: Bool
     let pin: (LampPinnedItem) -> Void
-    @Binding var isPalettePresented: Bool
+    @Binding var paletteScope: CommandPaletteScope?
     let place: LampLibraryPlace?
     let go: (LibraryRoute) -> Void
     let closePassageField: () -> Void
@@ -3132,14 +3134,14 @@ struct LibraryCommandReceiver: ViewModifier {
             interfaceMounted: interfaceMounted, sheetAttached: hasSheet(window), beep: beep
         ) {
             switch command {
-            case .palette:
+            case .showPalette(let scope):
                 // A popover, which would keep the keys from the palette.
                 closePassageField()
-                isPalettePresented.toggle()
+                paletteScope = scope == .everything && paletteScope == scope ? nil : scope
             case .recovery: showingRecoveryCopies = true
             case .clearHistory: clearHistory()
             case .route(let route):
-                isPalettePresented = false
+                paletteScope = nil
                 go(route)
             }
         }
