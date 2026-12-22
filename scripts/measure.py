@@ -40,6 +40,8 @@ n, median, p90, min and max, in milliseconds.
   step, so it isn't this figure.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
+- `menus` times nothing. It writes the menu bar in four states, and fails
+  where a row the app's model of the bar calls built is missing or differs.
 
 Adding a measure: an entry in `LampMeasure.measures` (or its writing, open or browse
 lists) and a line in MEASURES.
@@ -70,6 +72,9 @@ MEASURES = [
     # the library has them.
     ("writing-browse", 1),
     ("writing-browse-held", 1),
+    # The menu bar against the app's model of it (`LampMeasure.menusMeasure`).
+    # It writes nothing either, and turns AI features on.
+    ("menus", 1),
     ("writing-typing", 1),
     ("writing-typing-varied", 1),
     ("writing-typing-unmarked", 1),
@@ -88,6 +93,9 @@ MEASURES = [
     ("writing-open-pictures", 6),
     ("writing-open-large-pictures", 6),
 ]
+
+# Measures that time nothing, and so don't wait for a quiet Mac.
+UNTIMED = {"menus"}
 
 # Measures whose copy syncs, to an empty folder the app makes in the scratch
 # home (`LampMeasure.syncToScratchFolder`); every other launch has sync off.
@@ -110,6 +118,8 @@ PREFERENCES["writing-typing-unmarked"] = [
     (key, kind, "false" if key == "writing.reviewMarks" else value)
     for key, kind, value in WRITING_PREFERENCES
 ]
+
+PREFERENCES["menus"] = [("ai.enabled", "-bool", "true")]
 
 OPENING = {name for name, _ in MEASURES if name.startswith("writing-open-") or name == "writing-place-open"}
 for name in OPENING:
@@ -495,6 +505,24 @@ def table(samples):
     )
 
 
+def menu_report(line):
+    """What the menus measure found, in a few lines."""
+    if "menu titles" in line:
+        report = [f"{title}: {line['menu titles'][title]:.1f}" for title in line["order"]]
+        report = ["titles, in points: " + ", ".join(report),
+                  f"{len(line['order'])} titles, {line['text width']:.1f} of text, ending at {line['ends at']:.1f}"]
+        for screen in line["screens"]:
+            left = screen["left of the notch"]
+            room = f"{left:.1f} left of the notch" if left is not None else "no notch"
+            report.append(f"{screen['name']}: {screen['width']:.0f} wide, {room}")
+        return report
+    report = [f"{line['menus']}: {len(line['differences'])} differences"]
+    report += [f"  {difference}" for difference in line["differences"]]
+    if line["not in the model"]:
+        report.append("  not in the model: " + "; ".join(line["not in the model"]))
+    return report
+
+
 def descriptor_stamp():
     descriptor = REAL_SUPPORT / "agent-descriptor.json"
     try:
@@ -555,6 +583,7 @@ def main():
 
     samples = []
     opening_notes = []
+    menu_notes = []
     loads = []
     failures = []
     guard = None
@@ -570,8 +599,11 @@ def main():
             if stopped:
                 break
             for number in range(1, known[measure] + 1):
-                load = wait_until_quiet(arguments.max_load, arguments.quiet_wait)
-                loads.append(load)
+                if measure in UNTIMED:
+                    load = os.getloadavg()[0]
+                else:
+                    load = wait_until_quiet(arguments.max_load, arguments.quiet_wait)
+                    loads.append(load)
                 output = results / f"{measure}-{number}.jsonl"
                 print(f"{measure} {number}/{known[measure]} (load {load:.2f})", flush=True)
                 try:
@@ -586,7 +618,9 @@ def main():
                     failures.append(f"{measure} {number}: {problem}")
                     print(f"  failed: {problem}", flush=True)
                 for line in read_lines(output):
-                    if not problem and line.get("kind") == "sample":
+                    if "menus" in line or "menu titles" in line:
+                        menu_notes += menu_report(line)
+                    elif not problem and line.get("kind") == "sample":
                         samples.append(line)
                     elif "changed fixture" in line or "missing fixture" in line or (
                             not problem and ("open" in line or "seed" in line)):
@@ -609,12 +643,16 @@ def main():
 
     if descriptor_stamp() != descriptor:
         failures.append(f"{REAL_SUPPORT / 'agent-descriptor.json'} changed while measuring: check it")
-    header = (f"Lamp measures, {time.strftime('%Y-%m-%d %H:%M')}, {commits}, Release arm64, "
-              f"load {min(loads, default=0):.2f}–{max(loads, default=0):.2f}, ms")
+    header = f"Lamp measures, {time.strftime('%Y-%m-%d %H:%M')}, {commits}, Release arm64"
+    if loads:
+        header += f", load {min(loads):.2f}–{max(loads):.2f}, ms"
     report = header + "\n\n" + (table(samples) if samples else "no samples")
     if opening_notes:
         report += "\n\nWriting opens (full turns and row bodies by stage, totals through text, page replay after typing)\n" + "\n".join(opening_notes)
-    report += "\n\n" + FOOTNOTE
+    if menu_notes:
+        report += "\n\nMenu bar (every row is in the lines)\n" + "\n".join(menu_notes)
+    if samples:
+        report += "\n\n" + FOOTNOTE
     if failures:
         report += "\n\nfailed:\n" + "\n".join(f"- {failure}" for failure in failures)
     (results / "table.txt").write_text(report + "\n")

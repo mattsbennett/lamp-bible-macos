@@ -693,6 +693,9 @@ struct DictionaryEntryDetail: View {
                 proxy.scrollTo(page.landing.blockIndex, anchor: .top)
                 if let child = page.landing.child { proxy.scrollTo(child, anchor: .top) }
             }
+            #if DEBUG || LAMP_MEASURE
+            .onAppear { LampMeasure.dictionaryArticleAppeared() }
+            #endif
         }
     }
 }

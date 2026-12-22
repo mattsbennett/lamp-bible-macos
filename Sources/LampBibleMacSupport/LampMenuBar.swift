@@ -1,0 +1,872 @@
+import Foundation
+import LampCore
+import LampModuleKit
+
+/// A chord as a menu row prints it: a key and its modifiers.
+public struct LampMenuShortcut: Hashable, Sendable, CustomStringConvertible {
+    public struct Modifiers: OptionSet, Hashable, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+
+        public static let control = Modifiers(rawValue: 1)
+        public static let option = Modifiers(rawValue: 2)
+        public static let shift = Modifiers(rawValue: 4)
+        public static let command = Modifiers(rawValue: 8)
+    }
+
+    /// The character AppKit and SwiftUI both name the key by. A letter is lowercase.
+    public let key: Character
+    public let modifiers: Modifiers
+
+    public init(_ key: Character, _ modifiers: Modifiers = .command) {
+        self.key = key
+        self.modifiers = modifiers
+    }
+
+    public static let leftArrow: Character = "\u{F702}"
+    public static let rightArrow: Character = "\u{F703}"
+    public static let tab: Character = "\t"
+    /// What ⇧⇥ types. SwiftUI matches a Tab shortcut whatever the Shift key.
+    public static let backTab: Character = "\u{19}"
+
+    /// As a Mac menu prints it, modifiers in the order ⌃⌥⇧⌘.
+    public var description: String {
+        let marks: [(Modifiers, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
+        let name = switch key {
+        case Self.leftArrow: "←"
+        case Self.rightArrow: "→"
+        case Self.tab, Self.backTab: "⇥"
+        case "\r": "↩"
+        case " ": "Space"
+        case "-": "−"
+        default: key.uppercased()
+        }
+        return marks.filter { modifiers.contains($0.0) }.map(\.1).joined() + name
+    }
+}
+
+/// A row of the menu bar, resolved for one moment's context.
+public struct LampMenuItem: Identifiable, Equatable, Sendable {
+    public enum Kind: Sendable {
+        case command
+        /// On or off by itself.
+        case toggle
+        /// One of a set, of which the one that holds is marked.
+        case choice
+        case submenu
+        /// A submenu whose rows are the reader's own: passages, writings, files.
+        case list
+        case heading
+        case separator
+    }
+
+    public enum Origin: Sendable {
+        case lamp
+        /// Drawn by SwiftUI or AppKit, which decide when it is enabled. One
+        /// with no shortcut may print a key that differs between keyboards.
+        case system
+        /// Lamp's row for a command whose key the focused editor takes first.
+        case editor
+    }
+
+    public enum State: Sendable {
+        case off, on, mixed
+    }
+
+    public let id: String
+    public let title: String
+    public var kind = Kind.command
+    public var origin = Origin.lamp
+    public var shortcut: LampMenuShortcut?
+    /// Other chords for the same command, which the row doesn't print.
+    public var alternates: [LampMenuShortcut] = []
+    /// What the command has been called, or is called in another place.
+    public var formerNames: [String] = []
+    /// A submenu always opens. Where it is off, every row in it is.
+    public var isEnabled = true
+    public var state = State.off
+    /// Whether the menu bar on screen has this row.
+    public var isBuilt = false
+    public var items: [LampMenuItem] = []
+
+    /// This row and every row under it.
+    public var flattened: [LampMenuItem] { [self] + items.flatMap(\.flattened) }
+}
+
+public struct LampMenu: Identifiable, Equatable, Sendable {
+    public let title: String
+    public let items: [LampMenuItem]
+    public var id: String { title }
+}
+
+/// What the menu bar reads of the window in front, and of the library.
+public struct LampMenuContext: Equatable, Sendable {
+    public enum Window: Sendable {
+        case library, writing, bookReader, skill, slideStudio, other, none
+    }
+
+    /// Whether a pair of commands can go each way.
+    public struct Ends: Equatable, Sendable {
+        public var previous: Bool
+        public var next: Bool
+
+        public init(previous: Bool = false, next: Bool = false) {
+            self.previous = previous
+            self.next = next
+        }
+    }
+
+    /// What Go's step pair moves by in the place in front.
+    public enum Step: String, CaseIterable, Sendable {
+        case chapter = "Chapter"
+        case planReading = "Plan Reading"
+        case section = "Section"
+        case writing = "Writing"
+        case entry = "Entry"
+        case none
+    }
+
+    /// A row of a list the context brings with it.
+    public struct Row: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public var isOn: Bool
+
+        public init(id: String, title: String, isOn: Bool = false) {
+            self.id = id
+            self.title = title
+            self.isOn = isOn
+        }
+    }
+
+    public struct Group: Equatable, Sendable {
+        public let title: String
+        public let rows: [Row]
+
+        public init(title: String, rows: [Row]) {
+            self.title = title
+            self.rows = rows
+        }
+    }
+
+    public struct Tabs: Equatable, Sendable {
+        public enum Kind: Sendable { case reader, search, document }
+        public let kind: Kind
+        public let count: Int
+
+        public init(kind: Kind, count: Int) {
+            self.kind = kind
+            self.count = count
+        }
+    }
+
+    public enum SelectedVerse: Sendable { case none, withoutNote, withNote }
+
+    /// Raw values are the reader's saved layouts.
+    public enum Layout: String, CaseIterable, Sendable {
+        case continuousParagraphs, versePerLine, sideBySide
+
+        public var title: String {
+            switch self {
+            case .continuousParagraphs: "Continuous Paragraph Flow"
+            case .versePerLine: "Verse per Line"
+            case .sideBySide: "Side by Side"
+            }
+        }
+    }
+
+    /// The editor with the caret, in a writing or in a note.
+    public enum FormatTarget: Sendable { case none, markdown, visual }
+
+    /// The writing in front, being read or edited.
+    public struct Writing: Equatable, Sendable {
+        public struct File: Identifiable, Equatable, Sendable {
+            public enum Tab: Sendable { case active, open, closed }
+            public let id: String
+            public let title: String
+            public let tab: Tab
+
+            public init(id: String, title: String, tab: Tab) {
+                self.id = id
+                self.title = title
+                self.tab = tab
+            }
+        }
+
+        public let id: String
+        public var isEditing = true
+        /// Read here because another window is editing it.
+        public var isEditedElsewhere = false
+        public var isVisual = true
+        public var showsDetails = false
+        public var showsAssistant = false
+        public var canBuildDeck = false
+        public var decks: [Row] = []
+        public var files: [File] = []
+        /// The document in front, where it can go to the Trash.
+        public var trashableFile: String?
+
+        public init(id: String) { self.id = id }
+    }
+
+    public var window = Window.none
+    /// The library window's place.
+    public var place: LampLibraryPlace?
+    public var aiEnabled = false
+    public var isSidebarShown = true
+
+    public var step = Step.none
+    public var steps = Ends()
+    public var bibleBooks = Ends()
+    public var history = Ends()
+    public var readingHistory: [Row] = []
+    /// Each plan's readings for today.
+    public var todaysReadings: [Group] = []
+
+    /// By language (`LampMenuBar.translations`).
+    public var translations: [Group] = []
+    public var canAddCompanion = false
+    public var canSwapCompanion = false
+    public var canReadAloud = false
+    public var isReadingAloud = false
+    public var selectedVerse = SelectedVerse.none
+    public var layout = Layout.continuousParagraphs
+    public var showsCrossReferenceMarkers = true
+    public var typeface = LampProseTypeface.serif
+
+    public var study = LampStudyPane()
+    /// Whether the column holding the study tools and Chat is open.
+    public var isStudyColumnOpen = false
+    public var recentPins: [Row] = []
+    public var linksStudyScrolling = true
+    /// The article, book section or writing in front, by title, where it can be pinned.
+    public var pinnable: String?
+    public var isEditingNote = false
+
+    public var tabs: Tabs?
+    public var writing: Writing?
+    /// The writing last changed.
+    public var lastWriting: Row?
+    /// `LampMenuBar.openRecent`.
+    public var openRecent: [Row] = []
+    public var formatTarget = FormatTarget.none
+
+    public init() {}
+
+    var isReaderInFront: Bool { window == .library && place == .reader }
+    /// The tab bar is hidden while a reading plan is open in the Reader.
+    var hasSeveralTabs: Bool {
+        guard let tabs, tabs.count > 1 else { return false }
+        return !(tabs.kind == .reader && step == .planReading)
+    }
+}
+
+/// A command whose key moved, for whoever learned the old one.
+public struct LampKeyboardChange: Identifiable, Equatable, Sendable {
+    /// The rows it moved on, in the order of the chords.
+    public let itemIDs: [String]
+    public let title: String
+    public let former: [LampMenuShortcut]
+    /// Empty where the command has no key now.
+    public let current: [LampMenuShortcut]
+    /// What the former chord does now, or that it still works.
+    public let note: String?
+    public var id: String { title }
+}
+
+/// Lamp's menu bar as data: what each menu holds, and how each row reads,
+/// for what is in front. The bar on screen, the keyboard shortcuts page and
+/// `LampMeasure`'s `menus` audit read it, so they can't name a command or
+/// print a chord differently.
+public enum LampMenuBar {
+    public static func menus(_ context: LampMenuContext) -> [LampMenu] {
+        [
+            menu("Lamp Bible", application),
+            menu("File", file(context)),
+            menu("Edit", edit(context)),
+            menu("Format", format(context)),
+            menu("View", view(context)),
+            menu("Go", go(context)),
+            menu("Passage", passage(context)),
+            menu("Study", study(context)),
+            menu("Writing", writing(context)),
+            menu("Window", window(context)),
+            menu("Help", help),
+        ]
+    }
+
+    // MARK: - Chords
+
+    /// Chords no row of Lamp's may take, with what has each: the text
+    /// editors' own, which an editor beside the reader would swallow, and the system's.
+    public static let reserved: [LampMenuShortcut: String] = [
+        .init("b"): "Bold", .init("i"): "Italic", .init("u"): "Underline", .init("e"): "Inline Code",
+        .init("y"): "Redo in the visual editor", .init("\r"): "Leave a code block or close a footnote",
+        .init("s", [.shift, .command]): "Strikethrough in the visual editor",
+        .init("x", [.shift, .command]): "Strikethrough", .init("b", [.shift, .command]): "Quote",
+        .init("7", [.shift, .command]): "Numbered List", .init("8", [.shift, .command]): "Bulleted List",
+        .init("9", [.shift, .command]): "Task List",
+        .init("0", [.option, .command]): "Paragraph", .init("1", [.option, .command]): "Heading 1",
+        .init("2", [.option, .command]): "Heading 2", .init("3", [.option, .command]): "Heading 3",
+        .init("4", [.option, .command]): "Heading 4", .init("5", [.option, .command]): "Heading 5",
+        .init("6", [.option, .command]): "Heading 6", .init("c", [.option, .command]): "Code Block",
+        .init("3", [.shift, .command]): "Screenshot", .init("4", [.shift, .command]): "Screenshot of a selection",
+        .init("5", [.shift, .command]): "Screenshot options", .init("`"): "Next window",
+        .init("?"): "Help", .init("f", [.control, .command]): "Full screen",
+        .init(" ", [.control, .command]): "Emoji & Symbols", .init("d", [.option, .command]): "Show or hide the Dock",
+        .init("h", [.option, .command]): "Hide Others", .init("m", [.option, .command]): "Minimize All",
+        .init("w", [.option, .command]): "Close All",
+    ]
+
+    /// Every command whose key moved, once.
+    public static let keyboardChanges: [LampKeyboardChange] = [
+        .init(
+            itemIDs: ["go.previousStep", "go.nextStep"], title: "Previous and Next Chapter",
+            former: [.init("["), .init("]")], current: [previousStep, nextStep], note: nil
+        ),
+        .init(
+            itemIDs: ["go.previousBibleBook", "go.nextBibleBook"], title: "Previous and Next Bible Book",
+            former: [.init("[", [.shift, .command]), .init("]", [.shift, .command])],
+            current: [previousBibleBook, nextBibleBook], note: nil
+        ),
+        .init(
+            itemIDs: ["go.back", "go.forward"], title: "Back and Forward in Reading History",
+            former: [.init("[", [.option, .command]), .init("]", [.option, .command])],
+            current: [back, forward], note: nil
+        ),
+        .init(
+            itemIDs: ["window.previousTab", "window.nextTab"], title: "Previous and Next Tab",
+            former: [controlShiftTab, controlTab], current: [previousTab, nextTab],
+            note: "\(controlShiftTab) and \(controlTab) still work."
+        ),
+        .init(
+            itemIDs: ["file.closeWindow"], title: "Close Window",
+            former: [close], current: [closeWindow],
+            note: "With more than one tab open, \(close) closes the tab in front."
+        ),
+        .init(
+            itemIDs: ["file.installModule"], title: "Install Module…",
+            former: [openWriting], current: [], note: "\(openWriting) opens a writing."
+        ),
+    ]
+
+    private static let previousStep = LampMenuShortcut(LampMenuShortcut.leftArrow, [.option, .command])
+    private static let nextStep = LampMenuShortcut(LampMenuShortcut.rightArrow, [.option, .command])
+    private static let previousBibleBook = LampMenuShortcut(LampMenuShortcut.leftArrow, [.option, .shift, .command])
+    private static let nextBibleBook = LampMenuShortcut(LampMenuShortcut.rightArrow, [.option, .shift, .command])
+    private static let back = LampMenuShortcut("[")
+    private static let forward = LampMenuShortcut("]")
+    private static let previousTab = LampMenuShortcut("[", [.shift, .command])
+    private static let nextTab = LampMenuShortcut("]", [.shift, .command])
+    private static let controlTab = LampMenuShortcut(LampMenuShortcut.tab, .control)
+    private static let controlShiftTab = LampMenuShortcut(LampMenuShortcut.backTab, [.control, .shift])
+    private static let close = LampMenuShortcut("w")
+    private static let closeWindow = LampMenuShortcut("w", [.shift, .command])
+    private static let openWriting = LampMenuShortcut("o")
+
+    // MARK: - Lists
+
+    public struct Translation: Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let language: String
+
+        public init(id: String, name: String, language: String) {
+            self.id = id
+            self.name = name
+            self.language = language
+        }
+    }
+
+    /// The translations Passage lists: the current one, then those read most
+    /// recently in the window, then the library's order, up to `limit`. Shown
+    /// by language in the library's order, so choosing one doesn't move it.
+    public static func translations(
+        _ library: [Translation], current: String?, recent: [String], limit: Int = 6
+    ) -> [LampMenuContext.Group] {
+        let known = Set(library.map(\.id))
+        var chosen = Set<String>()
+        for id in [current].compactMap({ $0 }) + recent + library.map(\.id)
+        where chosen.count < limit && known.contains(id) {
+            chosen.insert(id)
+        }
+        let shown = library.filter { chosen.contains($0.id) }
+        var languages: [String] = []
+        for translation in shown where !languages.contains(translation.language) {
+            languages.append(translation.language)
+        }
+        return languages.map { language in
+            LampMenuContext.Group(title: language, rows: shown.filter { $0.language == language }.map {
+                LampMenuContext.Row(id: $0.id, title: $0.name, isOn: $0.id == current)
+            })
+        }
+    }
+
+    public struct RecentWriting: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let changed: Date
+
+        public init(id: String, title: String, changed: Date) {
+            self.id = id
+            self.title = title
+            self.changed = changed
+        }
+    }
+
+    /// File › Open Recent: the writings changed since the menu was last
+    /// cleared, newest first, up to `limit`.
+    public static func openRecent(
+        _ writings: [RecentWriting], clearedAt: Date?, limit: Int = 10
+    ) -> [LampMenuContext.Row] {
+        writings
+            .filter { writing in clearedAt.map { writing.changed > $0 } ?? true }
+            .sorted { $0.changed > $1.changed }
+            .prefix(limit)
+            .map { LampMenuContext.Row(id: $0.id, title: $0.title) }
+    }
+}
+
+// MARK: - The menus
+
+private extension LampMenuBar {
+    static let application: [[LampMenuItem]] = [
+        [
+            system("app.about", "About Lamp Bible"),
+            item("app.checkForUpdates", "Check for Updates…", built: true),
+        ],
+        [system("app.settings", "Settings…", .init(","))],
+        [system("app.services", "Services", kind: .submenu)],
+        [
+            system("app.hide", "Hide Lamp Bible", .init("h")),
+            system("app.hideOthers", "Hide Others", .init("h", [.option, .command])),
+            system("app.showAll", "Show All"),
+        ],
+        [system("app.quit", "Quit Lamp Bible", .init("q"))],
+    ]
+
+    static func file(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let reader = context.isReaderInFront
+        let search = context.window == .library && context.place == .search
+        let closing: [LampMenuItem] = context.hasSeveralTabs
+            ? [
+                item("file.closeTab", "Close Tab", close, built: context.tabs?.kind == .document),
+                item("file.closeWindow", "Close Window", closeWindow),
+            ]
+            : [system("file.close", "Close", close)]
+        let recent = context.openRecent.map { item("file.openRecent.\($0.id)", $0.title) }
+        let canSave = context.writing?.isEditing == true || context.isEditingNote
+            || context.window == .skill || context.window == .slideStudio
+        return [
+            [
+                item("file.newWindow", "New Window", .init("n"), former: ["New Reader Window"]),
+                item("file.newTab", "New Tab", .init("t"), enabled: reader || search, former: ["New Reader Tab"], built: true),
+                item("file.duplicateTab", "Duplicate Tab", enabled: reader),
+                item("file.newBookReaderWindow", "New Book Reader Window", built: true),
+            ],
+            [
+                item("file.newWriting", "New Writing", .init("n", [.shift, .command]), built: true),
+                item("file.newDeck", "New Deck", .init("n", [.option, .shift, .command]), built: true),
+                item("file.newReadingPlan", "New Reading Plan…"),
+            ],
+            [
+                item("file.openWriting", "Open Writing…", openWriting),
+                item("file.openRecent", "Open Recent", kind: .list, items: sections([
+                    recent, [item("file.clearMenu", "Clear Menu", enabled: !recent.isEmpty)],
+                ], in: "file.openRecent")),
+            ],
+            [
+                item("file.installModule", "Install Module…"),
+                item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]), built: true),
+                item("file.importOrCreate", "Import or Create Content…", .init("m", [.shift, .command]), built: true),
+            ],
+            [
+                item("file.save", "Save", .init("s"), enabled: canSave, built: true),
+                item("file.recoveryCopies", "Recovery Copies…", built: true),
+            ],
+            closing,
+        ]
+    }
+
+    static func edit(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        [
+            [system("edit.undo", "Undo", .init("z")), system("edit.redo", "Redo", .init("z", [.shift, .command]))],
+            [
+                system("edit.cut", "Cut", .init("x")),
+                system("edit.copy", "Copy", .init("c")),
+                system("edit.paste", "Paste", .init("v")),
+                system("edit.pasteAndMatchStyle", "Paste and Match Style", .init("v", [.option, .shift, .command]), built: false),
+                system("edit.delete", "Delete"),
+                system("edit.selectAll", "Select All", .init("a")),
+            ],
+            [item("edit.find", "Find", kind: .submenu, enabled: context.writing != nil, built: true, items: sections([
+                [
+                    item("edit.find.find", "Find…", .init("f"), built: true),
+                    item("edit.find.replace", "Find and Replace…", .init("f", [.option, .command]), built: true),
+                ],
+                [
+                    item("edit.find.next", "Find Next", .init("g"), built: true),
+                    item("edit.find.previous", "Find Previous", .init("g", [.shift, .command]), built: true),
+                ],
+            ], in: "edit.find"))],
+            [
+                system("edit.autoFill", "AutoFill", kind: .submenu),
+                system("edit.startDictation", "Start Dictation…"),
+                system("edit.emoji", "Emoji & Symbols"),
+            ],
+        ]
+    }
+
+    /// The first four work in either editor. The rest are the visual
+    /// editor's, and the only ones whose chords depend on it.
+    static func format(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let visual = context.formatTarget == .visual
+        func inline(_ id: String, _ title: String, _ shortcut: LampMenuShortcut) -> LampMenuItem {
+            item(id, title, shortcut, enabled: context.formatTarget != .none, origin: .editor)
+        }
+        func block(_ id: String, _ title: String, _ shortcut: LampMenuShortcut) -> LampMenuItem {
+            item(id, title, visual ? shortcut : nil, enabled: visual, origin: .editor)
+        }
+        return [
+            [
+                inline("format.bold", "Bold", .init("b")),
+                inline("format.italic", "Italic", .init("i")),
+                inline("format.underline", "Underline", .init("u")),
+                inline("format.strikethrough", "Strikethrough", .init("x", [.shift, .command])),
+            ],
+            [
+                block("format.heading1", "Heading 1", .init("1", [.option, .command])),
+                block("format.heading2", "Heading 2", .init("2", [.option, .command])),
+                block("format.heading3", "Heading 3", .init("3", [.option, .command])),
+                block("format.quote", "Quote", .init("b", [.shift, .command])),
+                block("format.bulletedList", "Bulleted List", .init("8", [.shift, .command])),
+                block("format.numberedList", "Numbered List", .init("7", [.shift, .command])),
+            ],
+        ]
+    }
+
+    static func view(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let reader = context.isReaderInFront
+        let editing = context.writing?.isEditing == true
+        let studyShown = reader && context.isStudyColumnOpen && !context.study.isChatOpen
+        let chatShown = reader && context.isStudyColumnOpen && context.study.isChatOpen
+        // Each place that shows prose keeps a text size of its own.
+        let hasText = reader || context.writing != nil || context.window == .bookReader
+            || (context.window == .library && context.place == .books)
+        var panes = [
+            system("view.sidebar", context.window == .library && context.isSidebarShown ? "Hide Sidebar" : "Show Sidebar",
+                   .init("s", [.control, .command])),
+            item("view.studyTools", studyShown ? "Hide Study Tools" : "Show Study Tools",
+                 .init("i", [.shift, .command]), enabled: reader),
+        ]
+        if context.aiEnabled {
+            panes.append(item("view.readerChat", chatShown ? "Hide Reader Chat" : "Show Reader Chat",
+                              .init("j", [.shift, .command]), enabled: reader, former: ["Reader Chat"]))
+        }
+        panes.append(item(
+            "view.writingDetails", context.writing?.showsDetails == true ? "Hide Writing Details" : "Show Writing Details",
+            enabled: editing
+        ))
+        if context.aiEnabled {
+            panes.append(item(
+                "view.writingAssistant",
+                context.writing?.showsAssistant == true ? "Hide Writing Assistant" : "Show Writing Assistant",
+                enabled: editing
+            ))
+        }
+        return [
+            panes,
+            [
+                item("view.layout", "Layout", kind: .submenu, enabled: reader, items: LampMenuContext.Layout.allCases.map {
+                    item("view.layout.\($0.rawValue)", $0.title, kind: .choice, on: $0 == context.layout)
+                }),
+                item("view.crossReferenceMarkers", "Cross-Reference Markers", kind: .toggle,
+                     enabled: reader, on: context.showsCrossReferenceMarkers),
+            ],
+            [
+                item("view.larger", "Larger", .init("+"), enabled: hasText),
+                item("view.smaller", "Smaller", .init("-"), enabled: hasText),
+                item("view.lineSpacing", "Line Spacing", kind: .submenu, enabled: hasText, items: [
+                    item("view.looser", "Looser"), item("view.tighter", "Tighter"),
+                ]),
+                item("view.typeface", "Typeface", kind: .submenu, enabled: hasText, items: [
+                    item("view.typeface.serif", "Serif", kind: .choice, on: context.typeface == .serif),
+                    item("view.typeface.sansSerif", "Sans Serif", kind: .choice, on: context.typeface == .sansSerif),
+                ]),
+                item("view.resetText", "Reset Text Appearance", enabled: hasText),
+            ],
+            [system("view.fullScreen", "Enter Full Screen")],
+        ]
+    }
+
+    static func go(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let step = context.step == .none ? LampMenuContext.Step.section : context.step
+        // Help's search finds the pair by any place's name for it.
+        let others = LampMenuContext.Step.allCases.filter { $0 != step && $0 != .none }.map(\.rawValue)
+        let history = context.readingHistory.map { item("go.history.\($0.id)", $0.title) }
+        let readings = context.todaysReadings.enumerated().flatMap { index, plan in
+            [item("go.todaysReadings.plan\(index)", plan.title, kind: .heading)]
+                + plan.rows.map { item("go.todaysReadings.\($0.id)", $0.title, kind: .toggle, on: $0.isOn) }
+        }
+        var places: [[LampMenuItem]] = []
+        for group in LampLibraryPlaces.groups(available: Set(LampLibraryPlace.allCases), aiEnabled: context.aiEnabled) {
+            let rows = group.places.map { place in
+                item("go.place.\(place.rawValue)", place.displayName,
+                     place == .search ? .init("f", [.shift, .command]) : nil,
+                     kind: .choice, on: context.window == .library && context.place == place)
+            }
+            // A titled group follows the one before it under its heading.
+            if let title = group.title, !places.isEmpty {
+                places[places.count - 1] += [item("go.heading.\(title)", title, kind: .heading)] + rows
+            } else {
+                places.append(rows)
+            }
+        }
+        return [
+            [
+                item("go.back", "Back", back, enabled: context.history.previous,
+                     former: ["Back in Reading History", "Go Back"]),
+                item("go.forward", "Forward", forward, enabled: context.history.next,
+                     former: ["Forward in Reading History", "Go Forward"]),
+                item("go.history", "Reading History", kind: .list, former: ["History"], items: sections([
+                    history.isEmpty ? [item("go.history.none", "No Reading History", enabled: false)] : history,
+                    history.isEmpty ? [] : [item("go.clearHistory", "Clear History")],
+                ], in: "go.history")),
+            ],
+            [
+                item("go.passage", "Go to Passage or Search…", .init("l")),
+                item("go.anything", "Go to Anything…", .init("k")),
+            ],
+            [
+                item("go.previousStep", "Previous \(step.rawValue)", previousStep,
+                     enabled: context.step != .none && context.steps.previous, former: others.map { "Previous \($0)" }),
+                item("go.nextStep", "Next \(step.rawValue)", nextStep,
+                     enabled: context.step != .none && context.steps.next, former: others.map { "Next \($0)" }),
+            ],
+            [
+                item("go.previousBibleBook", "Previous Bible Book", previousBibleBook,
+                     enabled: context.isReaderInFront && context.bibleBooks.previous, former: ["Previous Book"]),
+                item("go.nextBibleBook", "Next Bible Book", nextBibleBook,
+                     enabled: context.isReaderInFront && context.bibleBooks.next, former: ["Next Book"]),
+                item("go.exitPlanMode", "Exit Plan Mode", enabled: context.step == .planReading),
+            ],
+            [item("go.todaysReadings", "Today’s Readings", kind: .list, enabled: !readings.isEmpty, items: readings)],
+        ] + places
+    }
+
+    static func passage(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let reader = context.isReaderInFront
+        let speaks = reader && context.canReadAloud
+        let translations = context.translations.enumerated().flatMap { index, language in
+            [item("passage.language\(index)", language.title, kind: .heading)]
+                + language.rows.map { item("passage.translation.\($0.id)", $0.title, kind: .choice, on: $0.isOn) }
+        }
+        return [
+            [
+                item("passage.translation", "Translation", kind: .list, enabled: reader, items: sections([
+                    translations, [item("passage.allTranslations", "All Translations…")],
+                ], in: "passage.translation")),
+                item("passage.addCompanion", "Add a Companion Translation", enabled: reader && context.canAddCompanion),
+                item("passage.swapTranslations", "Swap Translations", enabled: reader && context.canSwapCompanion),
+            ],
+            [
+                item("passage.readAloud", context.isReadingAloud ? "Stop Read Aloud" : "Read Aloud",
+                     .init("r", [.control, .command]), enabled: speaks),
+                item("passage.readFromBeginning",
+                     context.step == .planReading ? "Read Reading from Beginning" : "Read Chapter from Beginning",
+                     enabled: speaks),
+                item("passage.readFromVerse", "Read from Selected Verse",
+                     enabled: speaks && context.selectedVerse != .none),
+            ],
+        ]
+    }
+
+    static func study(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let reader = context.isReaderInFront
+        let showing = reader && context.isStudyColumnOpen && !context.study.isChatOpen ? context.study.showing : nil
+        let pinned = context.study.pinned
+        let previous = context.study.backSteps.first
+        let home = pinned.flatMap(place(of:))
+        let recent = context.recentPins.map { item("study.recentPins.\($0.id)", $0.title) }
+        let isPinShowing = if case .pinned = showing { true } else { false }
+        var tools = LampStudyPane.Tool.allCases.enumerated().map { index, tool in
+            item("study.tool.\(tool.rawValue)", tool.title, .init(Character("\(index + 1)")), kind: .choice,
+                 on: showing == .tool(tool), former: ["Show \(tool.title)"])
+        }
+        tools.append(item("study.pinned", pinned?.title ?? "No Pinned Item", .init("5"), kind: .choice,
+                          enabled: pinned != nil, on: isPinShowing))
+        return [
+            tools,
+            [
+                item("study.pin", context.pinnable.map { "Pin \($0) Beside Reader" } ?? "Pin Beside Reader",
+                     .init("p", [.control, .command]), enabled: context.pinnable != nil),
+                item("study.pinBack", "Back to \(previous?.title ?? "Previous Pin")", enabled: previous != nil),
+                item("study.recentPins", "Recent Pins", kind: .list, enabled: !recent.isEmpty, items: recent),
+                item("study.choosePin", "Choose Pin…"),
+                item("study.openPin", "Open in \(home.map(shortName) ?? "Its Place")",
+                     enabled: home != nil && !(context.window == .library && context.place == home)),
+                item("study.unpin", pinned.map { "Unpin \($0.title)" } ?? "Unpin", enabled: pinned != nil),
+            ],
+            [
+                item("study.note", context.selectedVerse == .withNote ? "Edit Note" : "Add Note",
+                     .init("n", [.control, .command]), enabled: reader && context.selectedVerse != .none),
+                item("study.linkScrolling", "Link Study Tool Scrolling", .init("l", [.shift, .command]), kind: .toggle,
+                     enabled: reader, on: context.linksStudyScrolling),
+            ],
+        ]
+    }
+
+    static func place(of pin: LampPinnedItem) -> LampLibraryPlace? {
+        switch pin.kind {
+        case .bibleDictionaryEntry, .lexiconEntry: .dictionaries
+        case .bookSection: .books
+        case .writing: .writing
+        case .unknown: nil
+        }
+    }
+
+    static func shortName(_ place: LampLibraryPlace) -> String {
+        place == .dictionaries ? "Dictionaries" : place.displayName
+    }
+
+    static func writing(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        let writing = context.writing
+        let editing = writing?.isEditing == true
+        let decks = writing?.decks ?? []
+        let deck: LampMenuItem = if decks.count > 1 {
+            item("writing.deck", "Decks", kind: .list, items: decks.map { item("writing.deck.\($0.id)", $0.title) })
+        } else if decks.isEmpty {
+            item("writing.deck", "Build Deck", enabled: writing?.canBuildDeck == true)
+        } else {
+            item("writing.deck", "Open Deck")
+        }
+        let files = (writing?.files ?? []).map { file in
+            var row = item("writing.file.\(file.id)", file.title, kind: .choice)
+            row.state = switch file.tab {
+            case .active: .on
+            case .open: .mixed
+            case .closed: .off
+            }
+            return row
+        }
+        var editor = [
+            item("writing.surface", "Write in", kind: .submenu, enabled: editing, items: [
+                item("writing.surface.visual", "Visual", kind: .choice, on: editing && writing?.isVisual == true),
+                item("writing.surface.markdown", "Markdown", kind: .choice, on: editing && writing?.isVisual == false),
+            ]),
+            item("writing.history", "Revision History…", enabled: editing),
+            item("writing.files", "Files", kind: .list, enabled: editing, former: ["Workspace"], items: sections([
+                [item("writing.files.heading", "This Writing’s Files", kind: .heading)] + files,
+                [
+                    item("writing.newFile", "New Markdown File…"),
+                    item("writing.trashFile", writing?.trashableFile.map { "Move “\($0)” to Trash…" } ?? "Move to Trash…",
+                         enabled: writing?.trashableFile != nil),
+                ],
+                [
+                    item("writing.openOtherFile", "Open Other File…"),
+                    item("writing.revealWorkspace", "Reveal Workspace in Finder"),
+                ],
+            ], in: "writing.files")),
+        ]
+        if context.aiEnabled {
+            editor.append(item("writing.review", "Review", kind: .submenu, enabled: editing, items: sections([
+                [item("writing.nextChange", "Next Change"), item("writing.previousChange", "Previous Change")],
+                [
+                    item("writing.markSelection", "Mark Selection as Reviewed"),
+                    item("writing.markAll", "Mark All as Reviewed"),
+                    item("writing.restoreWording", "Restore Original Wording…"),
+                ],
+            ], in: "writing.review")))
+        }
+        return [
+            [item("writing.resume", "Resume \(context.lastWriting?.title ?? "Last Writing")",
+                  enabled: context.lastWriting != nil && context.lastWriting?.id != writing?.id)],
+            [
+                item("writing.done", "Done Editing", .init("e", [.shift, .command]),
+                     enabled: context.window == .writing, former: ["Done"]),
+                item("writing.showEditor", "Show Editor Window", enabled: writing?.isEditedElsewhere == true),
+            ],
+            [
+                item("writing.present", "Present", enabled: writing != nil),
+                deck,
+                item("writing.share", "Share as Markdown…", enabled: writing != nil),
+                item("writing.export", "Export…", enabled: writing != nil),
+            ],
+            editor,
+        ]
+    }
+
+    static func window(_ context: LampMenuContext) -> [[LampMenuItem]] {
+        [
+            [
+                system("window.minimize", "Minimize", .init("m")),
+                system("window.zoom", "Zoom"),
+                system("window.fill", "Fill"),
+                system("window.center", "Center"),
+                system("window.moveAndResize", "Move & Resize", kind: .submenu),
+                system("window.fullScreenTile", "Full Screen Tile", kind: .submenu),
+            ],
+            [
+                item("window.previousTab", "Show Previous Tab", previousTab, enabled: context.hasSeveralTabs,
+                     alternates: [controlShiftTab]),
+                item("window.nextTab", "Show Next Tab", nextTab, enabled: context.hasSeveralTabs,
+                     alternates: [controlTab]),
+                item("window.library", "Lamp Bible", .init("0")),
+            ],
+            [
+                system("window.bringAllToFront", "Bring All to Front"),
+                system("window.removeFromSet", "Remove Window from Set"),
+            ],
+        ]
+    }
+
+    static let help: [[LampMenuItem]] = [
+        [
+            item("help.keyboardShortcuts", "Keyboard Shortcuts"),
+            item("help.notices", "Third-Party Notices", built: true),
+        ],
+    ]
+
+    // MARK: - Making rows
+
+    static func menu(_ title: String, _ groups: [[LampMenuItem]]) -> LampMenu {
+        LampMenu(title: title, items: sections(groups, in: title))
+    }
+
+    /// The groups in order with a separator between each two, an empty one left out.
+    static func sections(_ groups: [[LampMenuItem]], in menu: String) -> [LampMenuItem] {
+        groups.filter { !$0.isEmpty }.enumerated().flatMap { index, group in
+            index == 0 ? group : [item("\(menu).separator\(index)", "", kind: .separator)] + group
+        }
+    }
+
+    static func item(
+        _ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil, kind: LampMenuItem.Kind = .command,
+        enabled: Bool = true, on: Bool = false, origin: LampMenuItem.Origin = .lamp,
+        alternates: [LampMenuShortcut] = [], former: [String] = [], built: Bool = false, items: [LampMenuItem] = []
+    ) -> LampMenuItem {
+        LampMenuItem(
+            id: id, title: title, kind: kind, origin: origin, shortcut: shortcut, alternates: alternates,
+            formerNames: former, isEnabled: enabled, state: on ? .on : .off, isBuilt: built, items: items
+        )
+    }
+
+    static func system(
+        _ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil,
+        kind: LampMenuItem.Kind = .command, built: Bool = true
+    ) -> LampMenuItem {
+        item(id, title, shortcut, kind: kind, origin: .system, built: built)
+    }
+}
+
+public extension LampStudyPane.Tool {
+    /// The tool's name, on the pane's strip and in the Study menu.
+    var title: String {
+        switch self {
+        case .commentary: "Commentary"
+        case .verse: "Verse"
+        case .notes: "Notes"
+        case .lexicon: "Lexicon"
+        }
+    }
+}

@@ -1053,6 +1053,92 @@ struct LampMeasureTests {
         #expect(errors.isEmpty, "\(errors)")
     }
 
+    /// The bar the model describes, as far as it is built, as AppKit holds one.
+    private func menuBar(_ context: LampMenuContext, _ change: (LampMenuItem, NSMenuItem) -> Void = { _, _ in }) -> NSMenu {
+        func menu(_ title: String, _ items: [LampMenuItem], isEnabled: Bool = true) -> NSMenu {
+            let made = NSMenu(title: title)
+            made.autoenablesItems = false
+            for item in items where item.isBuilt {
+                let row = NSMenuItem(title: item.title, action: nil, keyEquivalent: item.shortcut.map { String($0.key) } ?? "")
+                row.keyEquivalentModifierMask = item.shortcut.map { shortcut in
+                    var mask: NSEvent.ModifierFlags = []
+                    if shortcut.modifiers.contains(.control) { mask.insert(.control) }
+                    if shortcut.modifiers.contains(.option) { mask.insert(.option) }
+                    if shortcut.modifiers.contains(.shift) { mask.insert(.shift) }
+                    if shortcut.modifiers.contains(.command) { mask.insert(.command) }
+                    return mask
+                } ?? []
+                row.isEnabled = item.isEnabled && isEnabled
+                if !item.items.isEmpty {
+                    row.submenu = menu(item.title, item.items, isEnabled: row.isEnabled)
+                    row.isEnabled = true // A submenu's own row always opens.
+                }
+                change(item, row)
+                made.addItem(row)
+            }
+            return made
+        }
+        let bar = NSMenu()
+        for each in LampMenuBar.menus(context) {
+            let row = NSMenuItem(title: each.title, action: nil, keyEquivalent: "")
+            row.submenu = menu(each.title, each.items)
+            bar.addItem(row)
+        }
+        return bar
+    }
+
+    @Test func theMenuAuditNamesEveryRowThatDiffers() throws {
+        var context = LampMenuContext()
+        context.window = .library
+        context.place = .reader
+        func audit(_ bar: NSMenu) -> (differences: [String], unmodelled: [String]) {
+            LampMeasure.compareMenus(LampMeasure.MenuRow.rows(of: bar), with: LampMenuBar.menus(context))
+        }
+        let same = audit(menuBar(context))
+        #expect(same.differences == [])
+        #expect(same.unmodelled == [])
+
+        let bar = menuBar(context) { item, row in
+            switch item.id {
+            case "file.newTab": row.isEnabled = false
+            case "file.newWriting": row.keyEquivalent = "N" // ⇧⌘N, as AppKit may hold it
+            case "file.newDeck": row.keyEquivalent = "d"
+            case "file.importOrCreate": row.title = "Add…"
+            case "edit.find.next": row.state = .mixed
+            case "edit.find.previous": row.isEnabled = true
+            case "edit.copy": row.isEnabled = false // the system's to say
+            case "edit.emoji": row.keyEquivalent = "e"
+            case "window.moveAndResize":
+                row.submenu = NSMenu(title: row.title)
+                row.submenu?.addItem(withTitle: "Left", action: nil, keyEquivalent: "")
+            case "file.save": row.isEnabled = true
+            default: break
+            }
+        }
+        let go = try #require(bar.items.first { $0.title == "Go" }?.submenu)
+        go.addItem(withTitle: "Go to Anything…", action: nil, keyEquivalent: "k")
+        let result = audit(bar)
+        #expect(result.differences == [
+            "File › New Tab: disabled",
+            "File › New Deck: ⌥⇧⌘D, not ⌥⇧⌘N",
+            "File › Import or Create Content…: not in the bar",
+            "File › Save: enabled",
+            "Edit › Find › Find Next: mixed, not off",
+            "Edit › Find › Find Previous: enabled",
+            "Go › Go to Anything…: in the bar, and not marked built",
+        ])
+        #expect(result.unmodelled == ["File › Add…"])
+        // What the copy can't see is left out, by row.
+        #expect(LampMeasure.compareMenus(
+            LampMeasure.MenuRow.rows(of: bar), with: LampMenuBar.menus(context), unfocused: LampMeasure.focusedMenuRows
+        ).differences == [
+            "File › New Deck: ⌥⇧⌘D, not ⌥⇧⌘N",
+            "File › Import or Create Content…: not in the bar",
+            "Edit › Find › Find Next: mixed, not off",
+            "Go › Go to Anything…: in the bar, and not marked built",
+        ])
+    }
+
     @Test func theScriptLaunchesEveryMeasureTheAppHasAndNoOther() throws {
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -1065,7 +1151,7 @@ struct LampMeasureTests {
             return parts.count >= 2 ? String(parts[1]) : nil
         }
         let names = LampMeasure.measures.map(\.name) + LampMeasure.writingMeasures.map(\.name)
-            + LampMeasure.browseMeasures.map(\.name) + LampMeasure.openMeasures
+            + LampMeasure.browseMeasures.map(\.name) + LampMeasure.openMeasures + [LampMeasure.menusMeasure]
         #expect(Set(names).count == names.count)
         // In the script's own order, which runs those that write into the
         // clone after those that must find it as it was.

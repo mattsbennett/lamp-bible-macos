@@ -6440,15 +6440,6 @@ private struct DictionaryPopoverEntryView: View {
 }
 
 extension LampStudyPane.Tool {
-    var title: String {
-        switch self {
-        case .commentary: "Commentary"
-        case .verse: "Verse"
-        case .notes: "Notes"
-        case .lexicon: "Lexicon"
-        }
-    }
-
     var followIcon: String { self == .lexicon ? "hand.tap" : "book" }
 
     var followLine: String {

@@ -457,6 +457,13 @@ enum LampMeasure {
                 finish(failed: nil)
                 return
             }
+            if launch.measure == menusMeasure {
+                try await pause(.seconds(3))
+                try await auditMenus(root: root, openWindow: openWindow, select: select, recorder: recorder)
+                watchdog.cancel()
+                finish(failed: nil)
+                return
+            }
             if let measure = browseMeasures.first(where: { $0.name == launch.measure }) {
                 try await pause(.seconds(3))
                 try await browse(measure, root: root, showWriting: { select(.devotionals) }, recorder: recorder)
@@ -1199,6 +1206,245 @@ extension LampMeasure {
             "open": visit + fixture.rawValue, "tally": tally, "stages": stages,
             "page ms": ["load": phases[0], "getContent": phases[1], "two frames": phases[2]],
         ])
+    }
+}
+
+// MARK: - The menu bar
+
+extension LampMeasure {
+    /// The menu bar as it stands on screen, held against `LampMenuBar`. It
+    /// times nothing: it writes the whole bar in four states, how wide its
+    /// titles are and the room beside the notch, and fails where a row the
+    /// model says is built is missing or differs.
+    static let menusMeasure = "menus"
+
+    /// A row of the bar as AppKit holds it.
+    struct MenuRow {
+        let title: String
+        let shortcut: LampMenuShortcut?
+        /// The key of a chord held with the Globe key, which Lamp gives no row.
+        let globeKey: String?
+        let isEnabled: Bool
+        let state: LampMenuItem.State
+        let action: String?
+        let isHidden: Bool
+        let isAlternate: Bool
+        let isSeparator: Bool
+        let items: [MenuRow]
+
+        @MainActor init(_ item: NSMenuItem) {
+            title = item.title
+            let mask = item.keyEquivalentModifierMask
+            globeKey = mask.contains(.function) ? item.keyEquivalent : nil
+            shortcut = mask.contains(.function) ? nil : item.keyEquivalent.first.map { key in
+                var modifiers: LampMenuShortcut.Modifiers = []
+                if mask.contains(.control) { modifiers.insert(.control) }
+                if mask.contains(.option) { modifiers.insert(.option) }
+                // AppKit takes a capital letter for the letter with Shift.
+                if mask.contains(.shift) || key.isUppercase { modifiers.insert(.shift) }
+                if mask.contains(.command) { modifiers.insert(.command) }
+                return LampMenuShortcut(Character(key.lowercased()), modifiers)
+            }
+            isEnabled = item.isEnabled
+            state = switch item.state {
+            case .on: .on
+            case .mixed: .mixed
+            default: .off
+            }
+            action = item.action.map(NSStringFromSelector)
+            isHidden = item.isHidden
+            isAlternate = item.isAlternate
+            isSeparator = item.isSeparatorItem
+            // Services lists other apps' commands, and only AppKit fills it.
+            items = item.submenu === NSApp?.servicesMenu ? [] : item.submenu.map(Self.rows) ?? []
+        }
+
+        /// A menu's rows, brought up to date first as opening it does: asked
+        /// for as accessibility elements, AppKit adds the rows it otherwise
+        /// adds as a menu opens (Enter Full Screen, window tabs, tiling).
+        @MainActor static func rows(of menu: NSMenu) -> [MenuRow] {
+            _ = menu.accessibilityChildren()
+            menu.update()
+            return menu.items.map(MenuRow.init)
+        }
+
+        var fields: [String: Any] {
+            if isSeparator { return ["separator": true] }
+            var fields: [String: Any] = ["title": title, "enabled": isEnabled]
+            if let shortcut {
+                fields["key"] = String(shortcut.key)
+                fields["modifiers"] = shortcut.description.filter { "⌃⌥⇧⌘".contains($0) }
+            }
+            if state != .off { fields["state"] = state == .on ? "on" : "mixed" }
+            if let globeKey { fields["globe key"] = globeKey }
+            if let action { fields["action"] = action }
+            if isHidden { fields["hidden"] = true }
+            if isAlternate { fields["alternate"] = true }
+            if !items.isEmpty { fields["items"] = items.map(\.fields) }
+            return fields
+        }
+    }
+
+    /// Rows the bar enables by a focused value. The copy has no key window,
+    /// so it has none, and these read disabled whatever is in front.
+    static let focusedMenuRows: Set<String> = [
+        "file.newTab", "file.importStudyData", "file.save",
+        "edit.find.find", "edit.find.replace", "edit.find.next", "edit.find.previous",
+    ]
+
+    /// Where the live bar differs from the model, and the live rows the
+    /// model doesn't have, each named by its place in the bar. Neither
+    /// compares the order.
+    static func compareMenus(
+        _ live: [MenuRow], with menus: [LampMenu], unfocused: Set<String> = []
+    ) -> (differences: [String], unmodelled: [String]) {
+        var rows: [String: [MenuRow]] = [:]
+        var order: [String] = []
+        func index(_ items: [MenuRow], under path: String) {
+            // An alternate shows in another row's place while Option is held.
+            for row in items where !row.isSeparator && !row.isHidden && !row.isAlternate {
+                let place = path + row.title
+                if rows[place] == nil { order.append(place) }
+                rows[place, default: []].append(row)
+                index(row.items, under: place + " › ")
+            }
+        }
+        index(live, under: "")
+
+        var differences: [String] = []
+        var modelled = Set(menus.map(\.title))
+        var systemMenus: [String] = []
+        func compare(_ items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
+            for item in items where item.kind != .separator && item.kind != .heading {
+                let place = path + " › " + item.title
+                let found = rows[place] ?? []
+                let row = found.first { $0.shortcut == item.shortcut } ?? found.first
+                if let row, item.isBuilt || row.shortcut == item.shortcut { modelled.insert(place) }
+                let isSystem = item.origin == .system
+                if isSystem && item.kind == .submenu { systemMenus.append(place + " › ") }
+                if item.isBuilt {
+                    if let row {
+                        if row.shortcut != item.shortcut, !(isSystem && item.shortcut == nil) {
+                            differences.append("\(place): \(row.shortcut?.description ?? "no key"), "
+                                + "not \(item.shortcut?.description ?? "no key")")
+                        }
+                        if !isSystem, item.items.isEmpty, !unfocused.contains(item.id),
+                           row.isEnabled != (item.isEnabled && isEnabled) {
+                            differences.append("\(place): \(row.isEnabled ? "enabled" : "disabled")")
+                        }
+                        if row.state != item.state { differences.append("\(place): \(row.state), not \(item.state)") }
+                    } else {
+                        differences.append("\(place): not in the bar")
+                    }
+                } else if let row, row.shortcut == item.shortcut {
+                    differences.append("\(place): in the bar, and not marked built")
+                }
+                compare(item.items, under: place, isEnabled: item.isEnabled && isEnabled)
+            }
+        }
+        for menu in menus { compare(menu.items, under: menu.title) }
+        return (differences, order.filter { place in
+            !modelled.contains(place) && !systemMenus.contains { place.hasPrefix($0) }
+        })
+    }
+
+    /// Each title's width in the menu bar's font, the app's own in bold.
+    static func menuTitleWidths(_ titles: [String]) -> [Double] {
+        let font = NSFont.menuBarFont(ofSize: 0)
+        return titles.enumerated().map { index, title in
+            let drawn = index == 0 ? NSFont.boldSystemFont(ofSize: font.pointSize) : font
+            return Double(NSAttributedString(string: title, attributes: [.font: drawn]).size().width)
+        }
+    }
+
+    /// Where the last title ends: the Apple menu's 43 points, then each
+    /// title and the 20 points between it and the next, as Finder's stand
+    /// on macOS 27.3.
+    static func menuBarEnd(_ widths: [Double]) -> Double {
+        widths.reduce(43) { $0 + $1 + 20 }
+    }
+
+    private static var articleWaiter: CheckedContinuation<Void, Never>?
+
+    /// Called by Dictionaries & Lexicons as it shows an entry.
+    static func dictionaryArticleAppeared() {
+        articleWaiter?.resume()
+        articleWaiter = nil
+    }
+
+    private static func auditMenus(
+        root: URL, openWindow: OpenWindowAction, select: @MainActor (LibrarySection) -> Void, recorder: Recorder
+    ) async throws {
+        func settled() async {
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
+        var differing = 0
+        func audit(_ name: String, _ context: LampMenuContext) throws {
+            guard let bar = NSApp.mainMenu else { throw MeasureError("the app has no menu bar") }
+            let live = MenuRow.rows(of: bar)
+            let menus = LampMenuBar.menus(context)
+            let result = compareMenus(live, with: menus, unfocused: focusedMenuRows)
+            recorder.note([
+                "menus": name, "bar": live.map(\.fields),
+                "differences": result.differences, "not in the model": result.unmodelled,
+            ])
+            differing += result.differences.count
+        }
+
+        let titles = LampMenuBar.menus(LampMenuContext()).map(\.title)
+        let widths = menuTitleWidths(titles)
+        recorder.note([
+            "menu titles": Dictionary(uniqueKeysWithValues: zip(titles, widths)),
+            "order": titles, "text width": widths.reduce(0, +), "ends at": menuBarEnd(widths),
+            "screens": NSScreen.screens.map { screen in
+                [
+                    "name": screen.localizedName, "width": Double(screen.frame.width),
+                    "left of the notch": screen.auxiliaryTopLeftArea.map { Double($0.width) } ?? NSNull(),
+                    "right of the notch": screen.auxiliaryTopRightArea.map { Double($0.width) } ?? NSNull(),
+                ] as [String: Any]
+            },
+        ])
+
+        var context = LampMenuContext()
+        context.window = .library
+        context.aiEnabled = true
+        // As the system reads with no key window.
+        context.isSidebarShown = false
+        context.place = .reader
+        context.step = .chapter
+        select(.reader)
+        await settled()
+        try audit("reader", context)
+
+        context.place = .dictionaries
+        context.step = .entry
+        await withCheckedContinuation { continuation in
+            articleWaiter = continuation
+            select(.dictionaries)
+        }
+        await settled()
+        try audit("article", context)
+
+        UserDefaults.standard.set(false, forKey: AIFeatures.key)
+        context.aiEnabled = false
+        context.place = .reader
+        context.step = .chapter
+        select(.reader)
+        await settled()
+        try audit("reader with AI off", context)
+        UserDefaults.standard.set(true, forKey: AIFeatures.key)
+        await settled()
+
+        _ = try await openWriting(root: root, openWindow: openWindow, surface: .prose)
+        await settled()
+        context.aiEnabled = true
+        context.window = .writing
+        context.place = nil
+        context.step = .writing
+        context.writing = .init(id: "measured")
+        try audit("writing window", context)
+
+        if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }
     }
 }
 
