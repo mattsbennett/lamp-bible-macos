@@ -1079,6 +1079,7 @@ struct LibraryRootView: View {
         // it cut that column in half, and the sidebar reads as one continuous
         // column from the toolbar to Import or Create.
         .overlay(alignment: .top) { Divider() }
+        .asksItsWindowForTheSameHeight()
     }
 
 
@@ -3425,15 +3426,9 @@ struct RescueNoticeBanner: View {
         if let notice = syncController.rescueNotice {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Image(systemName: "tray.and.arrow.down")
-                let text = Text(verbatim: Self.message(notice))
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: Self.message(notice))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ViewThatFits(in: .vertical) {
-                    text
-                    ScrollView { text }
-                }
-                .frame(maxHeight: 120)
-                .fixedSize(horizontal: false, vertical: true)
+                    .wrapsAsANotice()
                 showButton(notice)
                 Button("Dismiss") {
                     Task { await syncController.dismissRescueNotice(id: notice.id, library: model.library) }

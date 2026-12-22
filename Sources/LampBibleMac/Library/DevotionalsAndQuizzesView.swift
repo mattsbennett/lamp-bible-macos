@@ -1606,16 +1606,14 @@ struct DevotionalsView: View {
 
                 // Wrapped and never cut, as tall as it needs at the width it
                 // is given, but asking nothing of a window measuring how
-                // small it may go (`NoHeightWhenUnreadable`).
-                NoHeightWhenUnreadable {
-                    Text(devotional.title)
-                        .font(.system(
-                            size: max(devotionalFontSize * 1.8, 30),
-                            weight: .bold,
-                            design: devotionalTypeface.design
-                        ))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                // small it may go (`wrapsAtFullHeight`).
+                Text(devotional.title)
+                    .font(.system(
+                        size: max(devotionalFontSize * 1.8, 30),
+                        weight: .bold,
+                        design: devotionalTypeface.design
+                    ))
+                    .wrapsAtFullHeight()
                 if let subtitle = devotional.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(
@@ -1656,32 +1654,6 @@ struct DevotionalsView: View {
         }
         .task(id: devotional.id) { await monitorOtherFiles(of: devotional.id) }
         .onChange(of: devotional.id) { _, _ in shownFileName = nil }
-    }
-
-    /// Text that wraps to its full height at any width it is laid out at,
-    /// and reports no height at a width too narrow to hold a word.
-    ///
-    /// The window takes its least size from its content measured at its
-    /// least width, where a title free to wrap breaks after nearly every
-    /// letter: "Why are there so many Bible versions?" asked 1385 points of
-    /// a 923-point screen, and the window grew past the screen each time
-    /// the writing was shown (owner, 2026-11-25). A line limit would have
-    /// stopped that and cut a long title at a large text size instead.
-    struct NoHeightWhenUnreadable: Layout {
-        /// Narrower than any word of a title at its smallest size.
-        static let unreadableWidth: CGFloat = 40
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            guard let subview = subviews.first else { return .zero }
-            if let width = proposal.width, width < Self.unreadableWidth {
-                return CGSize(width: width, height: 0)
-            }
-            return subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
-        }
     }
 
     /// What else is kept beside a writing, as a menu: the writing itself
@@ -3022,14 +2994,14 @@ enum QuizCardSurface {
 /// What another app asked Lamp to start, said where the writing turns up: as
 /// with a plan, the asking happened elsewhere, and this is the only place the
 /// reader learns their library has a writing in it they did not start here.
-private struct StartedWritingNotice: View {
+struct StartedWritingNotice: View {
     @EnvironmentObject private var model: LibraryModel
 
     var body: some View {
         if let message = model.startedWritingMessage {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(message, systemImage: "square.and.pencil")
-                    .fixedSize(horizontal: false, vertical: true)
+                    .wrapsAsANotice()
                 Spacer(minLength: 0)
                 Button("Dismiss", systemImage: "xmark") { model.startedWritingMessage = nil }
                     .labelStyle(.iconOnly)

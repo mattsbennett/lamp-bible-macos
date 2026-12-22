@@ -1070,7 +1070,7 @@ struct WritingGoneElsewhereNotice: View {
                 Self.message(moduleGone: !model.writingModuleIDs.contains(LampExactID(moduleID))),
                 systemImage: "trash"
             )
-                .fixedSize(horizontal: false, vertical: true)
+                .wrapsAtFullHeight()
             Spacer(minLength: 0)
             Button("Close", action: close)
         }
@@ -1087,7 +1087,7 @@ struct WritingGoneElsewhereNotice: View {
 /// (`saveHeldWriting`), said above it: Writing, which says it too, may not
 /// be open. Only of that writing; dismissed, it is gone from the windows,
 /// and Writing's own notice stays.
-private struct WritingPutBackNotice: View {
+struct WritingPutBackNotice: View {
     let writingID: String
     @EnvironmentObject private var model: LibraryModel
 
@@ -1095,7 +1095,7 @@ private struct WritingPutBackNotice: View {
         if let notice = model.writingsPutBack[LampExactID(writingID)] {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(notice.message, systemImage: "arrow.uturn.backward")
-                    .fixedSize(horizontal: false, vertical: true)
+                    .wrapsAsANotice()
                 Spacer(minLength: 0)
                 Button("Dismiss", systemImage: "xmark") {
                     // This put-back's only: one made since stays.
@@ -2248,7 +2248,8 @@ struct DevotionalEditorView: View, Equatable {
                 }
             }
         }
-        .frame(minWidth: minimumWidth, minHeight: 540)
+        // In place it asks for neither: the library window's size is its own.
+        .frame(minWidth: minimumWidth, minHeight: minimumWidth == nil ? nil : 540)
         // The writing deleted on another device, said above the editor,
         // which stays open on it; and a writing this editor's save put back,
         // said above it in a window of its own: in place, Writing says it.

@@ -236,7 +236,7 @@ struct AddedPlanNotice: View {
         if let message = model.addedPlanMessage {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(message, systemImage: "calendar.badge.plus")
-                    .fixedSize(horizontal: false, vertical: true)
+                    .wrapsAsANotice()
                 Spacer(minLength: 0)
                 Button("Dismiss", systemImage: "xmark") { model.addedPlanMessage = nil }
                     .labelStyle(.iconOnly)
