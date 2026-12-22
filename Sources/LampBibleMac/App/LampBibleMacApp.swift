@@ -17,6 +17,7 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
     /// The library, for collecting what a stopped writing turn wrote when no
     /// window is watching the writing. Set by the app as it starts.
     weak var libraryModel: LibraryModel?
+    private var isSavingNotes = false
 
     /// Puts the daily reminder back if the switch is on and the system is not
     /// holding one.
@@ -34,6 +35,35 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
+        saveNotes(libraryModel.map { NotesAtQuit(model: $0) }) {
+            self.quit(sender)
+        } reply: { quits in
+            if quits { self.reply(to: sender) } else { sender.reply(toApplicationShouldTerminate: false) }
+        }
+    }
+
+    /// Saves the unsaved notes, then has `quit` go on. It comes first because
+    /// the reader can still stay in Lamp when asked about a note, and nothing
+    /// `quit` does can be undone. With no note open or unsaved, `quit` runs at once.
+    @MainActor
+    func saveNotes(
+        _ notes: NotesAtQuit?, quit: @escaping () -> NSApplication.TerminateReply, reply: @escaping (Bool) -> Void
+    ) -> NSApplication.TerminateReply {
+        // Asked to quit again while a note is being saved or asked about.
+        guard !isSavingNotes else { return .terminateLater }
+        guard let notes, notes.areNeeded else { return quit() }
+        isSavingNotes = true
+        Task { @MainActor in
+            let quits = await notes.save()
+            isSavingNotes = false
+            guard quits else { return reply(false) }
+            if quit() == .terminateNow { reply(true) }
+        }
+        return .terminateLater
+    }
+
+    @MainActor
+    private func quit(_ sender: NSApplication) -> NSApplication.TerminateReply {
         hasReplied = false
         // From here no chat starts a reply, whether or not one is running:
         // a phone's message or a click during the flush below would

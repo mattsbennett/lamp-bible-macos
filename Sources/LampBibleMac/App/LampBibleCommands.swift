@@ -82,9 +82,14 @@ extension Notification.Name {
     /// passage field, where one is open. Sent by `Registry.closeTab` first.
     static let lampCloseField = Notification.Name("lampCloseField")
 
-    /// Asks the library window it names (`object`), about to close, to stay
-    /// where a note in it would be lost. Sent by `Registry.closeTab` last.
+    /// Asks the library window it names (`object`), about to close, to save
+    /// its notes, and to stay until they are saved. Sent by its delegate
+    /// (`CommandPaletteWindows.LibraryWindowDelegate`).
     static let lampKeepWindow = Notification.Name("lampKeepWindow")
+
+    /// Has the library window it names (`object`) show an unsaved note in one
+    /// of its tabs. Sent by `Registry.show`.
+    static let lampShowNote = Notification.Name("lampShowNote")
 }
 
 extension FocusedValues {

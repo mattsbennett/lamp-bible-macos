@@ -405,7 +405,7 @@ struct LampWindowRegistryTests {
             }
             .newReadingPlanSheet(isPresented: $library.makingPlan)
             .modifier(LibraryCommandReceiver(
-                interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
+                interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane, readers: nil,
                 tabsReady: true, pin: { _ in library.place = .reader },
                 paletteScope: $library.paletteScope, place: library.place,
                 go: library.go, closePassageField: {
@@ -417,6 +417,7 @@ struct LampWindowRegistryTests {
                     library.asksToKeep += 1
                     return library.hasUnsavedNote
                 },
+                showNote: { _, _ in },
                 clearHistory: { library.historiesCleared += 1 },
                 isMakingPlan: $library.makingPlan, showingImporter: $library.importer,
                 showingStudyDataImporter: $library.studyImporter, beep: { library.beeps += 1 }
@@ -1315,12 +1316,51 @@ struct LampWindowRegistryTests {
         await turns(view)
         desk.registry.register(try #require(CommandPaletteWindows.registry.host(of: window)), in: window)
         desk.bringForward(window)
+        // As AppKit asks before it closes a window by any route.
+        let delegate = try #require(window.delegate)
         library.hasUnsavedNote = true
-        desk.registry.closeTab()
-        #expect(desk.closes == 0 && library.asksToKeep == 1)
+        #expect(delegate.windowShouldClose?(window) == false && library.asksToKeep == 1)
         library.hasUnsavedNote = false
+        #expect(delegate.windowShouldClose?(window) == true && library.asksToKeep == 2)
+        // ⌘W with one tab closes the window, which asks no more than that.
         desk.registry.closeTab()
         #expect(desk.closes == 1 && library.asksToKeep == 2 && desk.beeps == 0)
+    }
+
+    /// Closed once its notes are saved, a window isn't asked again. The
+    /// delegate it came with is asked first, and still answers the rest.
+    @Test func aWindowsOwnDelegateGoesOnAnswering() throws {
+        @MainActor final class Own: NSObject, NSWindowDelegate {
+            var closes = true, asked = 0
+            func windowShouldClose(_ sender: NSWindow) -> Bool { asked += 1; return closes }
+            func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { undo }
+            let undo = UndoManager()
+        }
+        final class ClosingWindow: NSWindow {
+            var answers: [Bool?] = []
+            override func performClose(_ sender: Any?) { answers.append(delegate?.windowShouldClose?(self)) }
+        }
+        let own = Own(), window = ClosingWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.delegate = own
+        var asked = 0
+        for _ in 0..<2 {
+            CommandPaletteWindows.LibraryWindowDelegate.attach(to: window) { _ in asked += 1; return false }
+        }
+        window.performClose(nil)
+        #expect(window.answers == [false] && asked == 1 && own.asked == 1)
+        CommandPaletteWindows.LibraryWindowDelegate.close(window)
+        #expect(window.answers == [false, true] && asked == 1)
+        window.performClose(nil)
+        #expect(window.answers == [false, true, false] && asked == 2)
+        own.closes = false
+        CommandPaletteWindows.LibraryWindowDelegate.close(window)
+        window.performClose(nil)
+        #expect(window.answers.suffix(2) == [false, false] && asked == 2)
+        #expect(window.delegate?.windowWillReturnUndoManager?(window) === own.undo)
+        #expect(window.delegate?.responds(to: #selector(NSWindowDelegate.windowWillMiniaturize(_:))) == false)
     }
 
     /// The system's own Close, which asks a window whether it should: never

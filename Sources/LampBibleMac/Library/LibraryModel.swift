@@ -1748,6 +1748,19 @@ final class LibraryModel: ObservableObject {
         return note
     }
 
+    /// Saves an edit only over the note it was begun from, for a save nobody
+    /// asked for (`LampLibrary.savePersonalVerseNote(_:reference:moduleID:over:)`).
+    func savePersonalNote(
+        _ edit: LampLibrary.VerseNoteEdit, reference: Int, moduleID: String, over held: LampVerseNote?
+    ) async throws -> LampHeldNoteSave {
+        let save = try await library.savePersonalVerseNote(edit, reference: reference, moduleID: moduleID, over: held)
+        guard case .saved(let note) = save else { return save }
+        recordNote(note, reference: reference, moduleID: moduleID)
+        await publishNotesAndHighlightsIfChanged()
+        await refreshHeldItemCaptions()
+        return save
+    }
+
     func recoverNote(_ draft: LampVerseNote) async throws -> (saved: Bool, appended: Bool, droppedPictures: Bool) {
         let recovery = try await library.recoverNote(draft)
         await publishNotesAndHighlightsIfChanged()

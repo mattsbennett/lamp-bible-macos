@@ -173,15 +173,16 @@ struct LibraryRootView: View {
         // here until the split view can present them.
         .modifier(LibraryCommandReceiver(
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
-            pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
+            pane: studyPane, readers: readerPool, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
             paletteScope: $paletteScope, place: place, go: go,
             closePassageField: {
                 guard workspace.isChoosingPassage else { return false }
                 workspace.isChoosingPassage = false
                 return true
             },
-            keepWindow: { window in
-                !readerPool.canCloseWindow(closeLater: { window.performClose(nil) }, keep: { keepOpen($0, showing: $2, in: $1) })
+            keepWindow: keepWindow,
+            showNote: { tab, note in
+                if let pane = readerPool.studyPane(for: tab) { keepOpen(tab, showing: note, in: pane) }
             },
             clearHistory: { workspace.clearHistory() },
             isMakingPlan: $isMakingPlan, showingImporter: $showingImporter, showingStudyDataImporter: $showingStudyDataImporter
@@ -815,6 +816,15 @@ struct LibraryRootView: View {
         select(.reader)
     }
 
+    /// Closes a tab once its notes are saved. One with a note that can't be
+    /// stays, and shows the note.
+    private func closeReaderTabSavingNotes(_ id: UUID) {
+        readerPool.closeKeepingNotes(id, model: model) { closeReaderTab(id) } keep: { pane, note in
+            keepOpen(id, showing: note, in: pane)
+            CommandPaletteWindows.registry.beep()
+        }
+    }
+
     private func closeReaderTab(_ id: UUID) {
         guard readerTabs.tabs.count > 1 else { return }
         let wasSelected = readerTabs.selectedID == id
@@ -831,12 +841,23 @@ struct LibraryRootView: View {
     }
 
     /// Closes the tab just `chosen`, or the open one, where there are others.
-    /// One with a note that would be lost stays, and shows the note.
     private func closeReaderTabInFront(_ chosen: UUID?) -> Bool {
         guard planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
-        let id = chosen ?? readerTabs.selectedID
-        readerPool.closeKeepingNotes(id) { closeReaderTab(id) } keep: { keepOpen(id, showing: $1, in: $0) }
+        closeReaderTabSavingNotes(chosen ?? readerTabs.selectedID)
         return true
+    }
+
+    /// Whether `window` stays open for now. It closes by itself once its notes
+    /// are saved, unless one can't be.
+    private func keepWindow(_ window: NSWindow) -> Bool {
+        !readerPool.canCloseWindow(model: model) {
+            CommandPaletteWindows.LibraryWindowDelegate.close(window)
+        } keep: { tab, pane, note in
+            // Close All closes minimised windows too.
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            keepOpen(tab, showing: note, in: pane)
+            CommandPaletteWindows.registry.beep()
+        }
     }
 
     private func keepOpen(_ tab: UUID, showing note: NoteDraftKey, in pane: StudyPaneState) {
@@ -846,7 +867,6 @@ struct LibraryRootView: View {
         }
         select(.reader)
         pane.bringIntoView(note)
-        CommandPaletteWindows.registry.beep()
     }
 
     /// Frees a closed tab's conversation, and takes the workspace with it
@@ -1500,7 +1520,7 @@ struct LibraryRootView: View {
                     tabs: readerTabs.tabs,
                     selectedID: readerTabs.selectedID,
                     select: selectReaderTab,
-                    close: closeReaderTab,
+                    close: closeReaderTabSavingNotes,
                     closeInFront: closeReaderTabInFront,
                     duplicate: duplicateReaderTab,
                     rename: renameReaderTab,
@@ -2704,6 +2724,8 @@ enum CommandPaletteWindows {
         let kind: LampMenuContext.Window
         @ObservationIgnored fileprivate(set) weak var window: NSWindow?
         weak var pane: StudyPaneState?
+        /// The Reader's tabs in a library window, whose notes quitting saves.
+        @ObservationIgnored weak var readers: ReaderTabPool?
         /// The place a library window shows.
         var place: LampLibraryPlace?
 
@@ -2859,7 +2881,14 @@ enum CommandPaletteWindows {
                 hosts.removeObject(forKey: left)
             }
             host.window = window
-            if let window { hosts.setObject(host, forKey: window) }
+            if let window {
+                hosts.setObject(host, forKey: window)
+                if host.kind == .library {
+                    LibraryWindowDelegate.attach(to: window) { [weak self] window in
+                        self?.closes(.lampKeepWindow, in: window) != true
+                    }
+                }
+            }
             update()
             guard let window, host.kind == .library, let taken = requested else { return }
             let isFresh = isWindowComing
@@ -2875,6 +2904,22 @@ enum CommandPaletteWindows {
         /// Whether a window was opened for a command and hasn't taken it yet.
         private var isWindowComing: Bool {
             requested.map { now().timeIntervalSince($0.asked) < 5 } ?? false
+        }
+
+        /// The Reader's tabs in each library window, the frontmost window first.
+        var readers: [(window: NSWindow, tabs: ReaderTabPool)] {
+            // A window can be out of the list, as when Lamp is hidden, and has its notes still.
+            let listed = windows(), all = (hosts.keyEnumerator().allObjects as? [NSWindow]) ?? []
+            return (listed + all.filter { !listed.contains($0) }).compactMap { window in
+                hosts.object(forKey: window)?.readers.map { (window, $0) }
+            }
+        }
+
+        /// Brings a library window forward with a note of one of its tabs in it.
+        func show(_ note: NoteDraftKey, in tab: UUID, of window: NSWindow) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            notifications.post(name: .lampShowNote, object: window, userInfo: ["tab": tab, "note": note])
         }
 
         /// Brings the frontmost library window forward to carry out
@@ -2993,7 +3038,7 @@ enum CommandPaletteWindows {
             guard let key = keyWindow() else { return beep() }
             // The passage field is a popover, with the keys or about to have them.
             if let owner = owner(of: key), !owner.bySheet, closes(.lampCloseField, in: owner.host.window) { return }
-            if hosts.object(forKey: key) != nil, closes(.lampCloseTab, in: key) || closes(.lampKeepWindow, in: key) { return }
+            if hosts.object(forKey: key) != nil, closes(.lampCloseTab, in: key) { return }
             if !closeKeyWindow() { beep() }
         }
 
@@ -3034,6 +3079,49 @@ enum CommandPaletteWindows {
             if host !== front { front = host }
             let library = frontmostLibrary(closing: closing)
             if library !== self.library { self.library = library }
+        }
+    }
+
+    /// Asks a library window's view, however the window is closed, whether it
+    /// can go (`lampKeepWindow`). SwiftUI's own delegate goes on answering
+    /// everything else. The window keeps this, since it doesn't keep its delegate.
+    final class LibraryWindowDelegate: NSObject, NSWindowDelegate {
+        private static var key: UInt8 = 0
+        private weak var inner: (any NSWindowDelegate)?
+        private let canClose: (NSWindow) -> Bool
+        private var isClear = false
+
+        private init(_ inner: (any NSWindowDelegate)?, canClose: @escaping (NSWindow) -> Bool) {
+            self.inner = inner
+            self.canClose = canClose
+        }
+
+        @MainActor static func attach(to window: NSWindow, canClose: @escaping (NSWindow) -> Bool) {
+            guard !(window.delegate is LibraryWindowDelegate) else { return }
+            let delegate = LibraryWindowDelegate(window.delegate, canClose: canClose)
+            objc_setAssociatedObject(window, &key, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            window.delegate = delegate
+        }
+
+        /// Closes a window that has been asked already.
+        @MainActor static func close(_ window: NSWindow) {
+            let delegate = window.delegate as? LibraryWindowDelegate
+            delegate?.isClear = true
+            window.performClose(nil)
+            delegate?.isClear = false
+        }
+
+        func windowShouldClose(_ window: NSWindow) -> Bool {
+            guard inner?.windowShouldClose?(window) != false else { return false }
+            return isClear || canClose(window)
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || inner?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            inner?.responds(to: selector) == true ? inner : super.forwardingTarget(for: selector)
         }
     }
 
@@ -3248,6 +3336,7 @@ struct LibraryCommandReceiver: ViewModifier {
     let interfaceMounted: Bool
     @Binding var showingRecoveryCopies: Bool
     let pane: StudyPaneState
+    let readers: ReaderTabPool?
     let tabsReady: Bool
     let pin: (LampPinnedItem) -> Void
     @Binding var paletteScope: CommandPaletteScope?
@@ -3257,6 +3346,7 @@ struct LibraryCommandReceiver: ViewModifier {
     let closePassageField: () -> Bool
     /// Says whether the window stays open for now, for a note in it.
     let keepWindow: (NSWindow) -> Bool
+    let showNote: (_ tab: UUID, NoteDraftKey) -> Void
     let clearHistory: () -> Void
     @Binding var isMakingPlan: Bool
     @Binding var showingImporter: Bool
@@ -3280,7 +3370,10 @@ struct LibraryCommandReceiver: ViewModifier {
             }
             .environment(\.studyPinHost, host)
             .environment(\.commandHost, host)
-            .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in host.pane = pane }
+            .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in
+                host.pane = pane
+                host.readers = readers
+            }
             .onChange(of: place, initial: true) { _, place in host.place = place }
             .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in
                 guard let window = note.object as? NSWindow, window === host.window,
@@ -3314,6 +3407,12 @@ struct LibraryCommandReceiver: ViewModifier {
                 guard let window = note.object as? NSWindow, window === host.window,
                       let asked = note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab else { return }
                 asked.isDone = keepWindow(window)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .lampShowNote)) { asked in
+                guard let window = asked.object as? NSWindow, window === host.window,
+                      let tab = asked.userInfo?["tab"] as? UUID,
+                      let note = asked.userInfo?["note"] as? NoteDraftKey else { return }
+                showNote(tab, note)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
                 guard let window = note.object as? NSWindow, window === host.window else { return }

@@ -27,8 +27,8 @@ extension StudyPaneState {
 
 @MainActor @Suite(.serialized, .timeLimit(.minutes(5)))
 struct NotesInspectorTests {
-    private let six = 62_004_006, seven = 62_004_007, eight = 62_004_008
-    private let mine = LampPersonalModule.notes.id
+    let six = 62_004_006, seven = 62_004_007, eight = 62_004_008
+    let mine = LampPersonalModule.notes.id
 
     @Observable final class Reloads {
         var token = UUID()
@@ -43,18 +43,22 @@ struct NotesInspectorTests {
     }
 
     /// Answers its own text's read-back at once, and any later read when told to.
-    private final class SlowPage: WKWebView {
+    final class SlowPage: WKWebView {
         /// None is a page that can't say.
         var answers: [(String?) -> Void] = []
+        /// Once set, any later read is answered with it at once.
+        var holds: String?
+        /// What it was given.
+        var loaded = "As loaded"
         /// Kept here for a test, as its editor would keep it.
         var coordinator: TipTapEditorCoordinator?
         override func evaluateJavaScript(
             _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
         ) {
             if script.contains("editorAPI.load(") {
-                completionHandler?("As loaded", nil)
+                completionHandler?(loaded, nil)
             } else if script.contains("editorAPI.getContent()") {
-                answers.append { completionHandler?($0, nil) }
+                if let holds { completionHandler?(holds, nil) } else { answers.append { completionHandler?($0, nil) } }
             } else {
                 completionHandler?(nil, nil)
             }
@@ -62,7 +66,7 @@ struct NotesInspectorTests {
     }
 
     /// Holds a page's timers, and the giving up on one that doesn't answer.
-    private let pages = TipTapReviewMarksPageTests()
+    let pages = TipTapReviewMarksPageTests()
 
     private struct ReloadingEditor: View {
         let reloads: Reloads
@@ -75,7 +79,7 @@ struct NotesInspectorTests {
         }
     }
 
-    private struct Shown {
+    struct Shown {
         let host: NSView
         let reader: ReaderWorkspace
         let pane: StudyPaneState
@@ -86,12 +90,13 @@ struct NotesInspectorTests {
         let defaults: UserDefaults
     }
 
-    private final class Opened { var references: [Int] = [] }
+    final class Opened { var references: [Int] = [] }
 
     /// Two reader tabs, the first in front with its study pane beside it, in
     /// the window that has the keys. ⌘W is answered as `LibraryRootView` does.
-    @MainActor @Observable fileprivate final class Tabs {
+    @MainActor @Observable final class Tabs {
         @ObservationIgnored let pool = ReaderTabPool()
+        @ObservationIgnored var model: LibraryModel!
         let ids: [UUID]
         var closed: [UUID] = []
         /// The notes that kept the tab, a beep for each.
@@ -119,7 +124,7 @@ struct NotesInspectorTests {
         /// As the window does, asked by ⌘W with one tab or from another place.
         func closeWindow() {
             _ = TipTapReviewMarksPageTests().holdingGiveUps {
-                if pool.canCloseWindow(closeLater: { self.windowsClosed += 1 }, keep: { tab, pane, note in
+                if pool.canCloseWindow(model: model, closeLater: { self.windowsClosed += 1 }, keep: { tab, pane, note in
                     pane.bringIntoView(note)
                     self.kept.append(note)
                     self.keptIn = tab
@@ -134,7 +139,7 @@ struct NotesInspectorTests {
                 pane.bringIntoView(note)
                 self.kept.append(note)
             }
-            pool.closeKeepingNotes(id, close: { self.closed.append(id) }, keep: keep)
+            pool.closeKeepingNotes(id, model: model, close: { self.closed.append(id) }, keep: keep)
             return true
         }
     }
@@ -159,7 +164,7 @@ struct NotesInspectorTests {
         }
     }
 
-    private func withPane(
+    func withPane(
         editorOnly: Bool = false, dark: Bool = false, tabs: Tabs? = nil, beforeShowing: (LampLibrary) -> Void = { _ in },
         _ check: (Shown) async throws -> Void
     ) async throws {
@@ -172,6 +177,7 @@ struct NotesInspectorTests {
         let defaults = temporary.defaults
         let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: defaults,
                                  agentApplicationSupportURL: nil)
+        tabs?.model = model
         let pane = tabs?.pool.currentStudyPane ?? StudyPaneState(defaults: defaults, scrollDefaults: defaults)
         let link = ReaderScrollLink(defaults: defaults)
         let verses = (1...21).map {
@@ -214,7 +220,7 @@ struct NotesInspectorTests {
     /// Each pass lets the main queue run, then lays the view out. Counted in
     /// passes rather than seconds, so a slow machine gets longer. What never
     /// comes fails here, by the line that waited for it.
-    private func wait(
+    func wait(
         _ host: NSView, at line: SourceLocation = #_sourceLocation, until ready: () -> Bool
     ) async throws {
         host.layoutSubtreeIfNeeded()
@@ -269,7 +275,7 @@ struct NotesInspectorTests {
     private func held() -> Set<Int> { OpenNoteEditors.verses.intersection([six, seven, eight]) }
 
     /// Opens a verse's editor and waits until its note is in it.
-    private func open(_ verse: Int, _ shown: Shown) async throws -> PersonalNoteDraft {
+    func open(_ verse: Int, _ shown: Shown) async throws -> PersonalNoteDraft {
         shown.reader.focusVerse(verse)
         try await wait(shown.host) { shown.pane.noteDraft(on: verse, in: mine)?.hasLoaded == true }
         return try #require(shown.pane.noteDraft(on: verse, in: mine))
@@ -378,14 +384,14 @@ struct NotesInspectorTests {
     }
 
     /// Holds the library before anything else can reach it.
-    private func holdNow(_ library: LampLibrary, until release: DispatchSemaphore) {
+    func holdNow(_ library: LampLibrary, until release: DispatchSemaphore) {
         let reached = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) { await library.hold(until: release) { reached.signal() } }
         #expect(reached.wait(timeout: .now() + 60) == .success, "The library was never held")
     }
 
     /// Lets the main queue run what is already waiting on it.
-    private func turn() async {
+    func turn() async {
         await withCheckedContinuation { turned in DispatchQueue.main.async { turned.resume() } }
     }
 
@@ -1099,7 +1105,7 @@ struct NotesInspectorTests {
         }
     }
 
-    /// ⌘W in a note whose page has yet to report what was typed, or has nothing to report.
+    /// ⌘W in a note whose page has yet to report what was typed, or has nothing to report. What it had is saved.
     @Test(arguments: [true, false])
     func closingByKeysReadsThePageFirst(isTyped: Bool) async throws {
         let tabs = Tabs()
@@ -1119,9 +1125,9 @@ struct NotesInspectorTests {
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
             try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
             await turn()
-            #expect(tabs.closed == (isTyped ? [] : [tabs.ids[0]]))
-            #expect(tabs.kept == (isTyped ? [NoteDraftKey(six, mine)] : []))
-            #expect(draft.current.content == words && tabs.windowsClosed == 0)
+            #expect(tabs.closed == [tabs.ids[0]] && tabs.kept.isEmpty && tabs.windowsClosed == 0)
+            #expect(draft.current.content == words && !draft.hasUnsavedEdits)
+            #expect(try await shown.model.personalNote(for: six)?.content == words)
             await pages.runHeldTimers(web)
         }
     }
@@ -1212,17 +1218,17 @@ struct NotesInspectorTests {
             saving.signal()
             try await wait(shown.host) { !web.answers.isEmpty || !tabs.closed.isEmpty || !tabs.kept.isEmpty }
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
-            for reply in web.answers { reply(typesOn ? "Typed on" : "As loaded") }
+            web.holds = typesOn ? "Typed on" : "As loaded"
+            for reply in web.answers { reply(web.holds) }
             try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
-            #expect(tabs.closed == (typesOn ? [] : [tabs.ids[0]]))
-            #expect(tabs.kept == (typesOn ? [NoteDraftKey(eight, mine)] : []))
-            #expect(draft.current.content == (typesOn ? "Typed on" : "As loaded"))
+            #expect(tabs.closed == [tabs.ids[0]] && tabs.kept.isEmpty)
+            #expect(try await shown.model.personalNote(for: eight)?.content == web.holds)
             web.answers = []
         }
     }
 
     /// Every tab goes with its window, those out of sight too.
-    @Test(arguments: ["no note", "nothing typed", "typed"], [false, true])
+    @Test(arguments: ["no note", "nothing typed", "typed", "changed"], [false, true])
     func closingAWindowByKeysAsksEveryTabsNotes(_ note: String, isHidden: Bool) async throws {
         let tabs = Tabs()
         try await withPane(tabs: tabs) { shown in
@@ -1231,22 +1237,27 @@ struct NotesInspectorTests {
                 #expect(tabs.windowsClosed == 1 && tabs.kept.isEmpty)
                 return
             }
-            let (_, web) = openSlowPage(on: eight, shown)
+            // Refused where another device has written one meanwhile.
+            if note == "changed" { try await shown.model.library.setPersonalVerseNote(reference: eight, content: "Elsewhere") }
+            let (_, web) = openSlowPage(on: eight, shown, isNew: true)
             defer { web.coordinator = nil }
             if isHidden {
                 // Left with its page read, and not evicted for it.
                 _ = pages.holdingGiveUps { _ = tabs.pool.show(tabs.ids[1]) }
-                for reply in web.answers { reply("As loaded") }
+                for reply in web.answers { reply("") }
                 web.answers = []
                 try #require(tabs.pool.studyPane(for: tabs.ids[0]) === shown.pane && tabs.pool.currentID == tabs.ids[1])
             }
             tabs.closeWindow()
             #expect(tabs.windowsClosed == 0 && tabs.kept.isEmpty)
-            for reply in web.answers { reply(note == "typed" ? "Typed on" : "As loaded") }
+            web.holds = note == "nothing typed" ? "" : "Typed on"
+            for reply in web.answers { reply(web.holds) }
             try await wait(shown.host) { tabs.windowsClosed > 0 || !tabs.kept.isEmpty }
-            #expect(tabs.windowsClosed == (note == "typed" ? 0 : 1))
-            #expect(tabs.kept == (note == "typed" ? [NoteDraftKey(eight, mine)] : []))
-            #expect(tabs.keptIn == (note == "typed" ? tabs.ids[0] : nil))
+            #expect(tabs.windowsClosed == (note == "changed" ? 0 : 1))
+            #expect(tabs.kept == (note == "changed" ? [NoteDraftKey(eight, mine)] : []))
+            #expect(tabs.keptIn == (note == "changed" ? tabs.ids[0] : nil))
+            #expect(try await shown.model.personalNote(for: eight)?.content
+                == ["typed": "Typed on", "changed": "Elsewhere"][note])
             web.answers = []
         }
     }
@@ -1289,11 +1300,13 @@ struct NotesInspectorTests {
             other.isSaving = false
             try await wait(shown.host) { !web.answers.isEmpty || !tabs.closed.isEmpty || !tabs.kept.isEmpty }
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
-            for reply in web.answers { reply(typesOn ? "Typed on" : "As loaded") }
+            // No such note is stored now, so what is typed on with can't be saved over it.
+            web.holds = typesOn ? "Typed on" : "As loaded"
+            for reply in web.answers { reply(web.holds) }
             try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
             #expect(tabs.closed == (typesOn ? [] : [tabs.ids[0]]))
             #expect(tabs.kept == (typesOn ? [NoteDraftKey(eight, mine)] : []))
-            #expect(draft.current.content == (typesOn ? "Typed on" : "As loaded"))
+            #expect(draft.current.content == web.holds)
             web.answers = []
         }
     }
@@ -1334,16 +1347,18 @@ struct NotesInspectorTests {
         }
     }
 
-    /// A stored note open in a page that answers when the test has it.
-    private func openSlowPage(on verse: Int, _ shown: Shown) -> (draft: PersonalNoteDraft, page: SlowPage) {
+    /// A note open in a page that answers when the test has it: one read
+    /// from the library, though nothing is stored, or a new one.
+    func openSlowPage(on verse: Int, _ shown: Shown, isNew: Bool = false) -> (draft: PersonalNoteDraft, page: SlowPage) {
         let draft = shown.pane.openNoteDraft(on: verse, in: NoteTarget(mine, in: shown.model)), web = SlowPage()
-        draft.load(LampVerseNote(reference: verse, content: "As loaded"))
+        draft.load(isNew ? nil : LampVerseNote(reference: verse, content: "As loaded"))
+        web.loaded = draft.current.content
         let page = TipTapEditorCoordinator(mediaScopeID: "note")
         let text = draft.editorContent(for: draft.editorID)
         page.webView = web
         page.currentText = { text.wrappedValue }
         page.onContentChanged = { text.wrappedValue = $0 }
-        page.setContent("As loaded")
+        page.setContent(web.loaded)
         page.becomeReady()
         draft.pageOpened(page)
         web.coordinator = page
@@ -1379,6 +1394,8 @@ struct NotesInspectorTests {
             tabs.pool.current.focusVerse(six)
             draft.current.title = "Note typed"
             try await wait(shown.host) { titles(in: shown.host) == ["Note typed"] }
+            // Changed meanwhile on another device, so it can't be saved.
+            try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
             switch place {
             case "another tool": shown.pane.apply(.showTool(.commentary))
             case "a pin": shown.pane.apply(.pin(.writing(moduleID: "module", id: "id", title: "Morning")))
@@ -1399,6 +1416,7 @@ struct NotesInspectorTests {
             #expect(shown.pane.column == .study && shown.pane.study.showing == .tool(.notes))
             #expect(shown.reader.selectedVerseReference == six)
             try await wait(shown.host) { titles(in: shown.host) == ["Note typed"] }
+            #expect(words(in: shown.host).contains("changed elsewhere"))
             let field = try #require(titleField(in: shown.host)), window = try #require(shown.host.window)
             let top = shown.host.bounds.height - field.convert(field.bounds, to: nil).maxY
             #expect(window.contentView === shown.host && (0..<400).contains(top), "\(top) from the top")
@@ -1409,12 +1427,15 @@ struct NotesInspectorTests {
     @Test func ofSeveralNotesTheOneOnTheVerseBeingReadIsShown() async throws {
         let tabs = Tabs()
         try await withPane(tabs: tabs) { shown in
+            // Each is new here, and written elsewhere since.
+            try await shown.model.library.setPersonalVerseNote(reference: eight, content: "Elsewhere")
             for verse in [six, seven, eight] {
                 shown.pane.closeNoteDraft(shown.pane.typeNote("Typed", at: verse, in: shown.model))
             }
-            for (verse, note) in [(seven, seven), (nil, six), (62_004_020, six)] {
+            for (count, (verse, note)) in [(seven, seven), (nil, six), (62_004_020, six)].enumerated() {
                 tabs.pool.current.focusVerse(verse)
                 tabs.pressCommandW()
+                try await wait(shown.host) { tabs.kept.count > count || !tabs.closed.isEmpty }
                 #expect(tabs.kept.last == NoteDraftKey(note, mine))
             }
             #expect(tabs.kept.count == 3 && tabs.closed.isEmpty)
@@ -1530,6 +1551,17 @@ struct NotesInspectorTests {
                 }
                 await pages.pageHasAnswered(try #require(page(in: shown.host)?.webView))
                 try draw(shown.host, to: out, "another-module", dark)
+
+                // What quitting asks, for a note changed elsewhere, one that couldn't be saved, and both.
+                let failure = try #require(shown.pane.noteDraft(on: 62_005_002, in: mine))
+                failure.fail("The disk is full.")
+                let unsaved = [open, failure].map { NotesAtQuit.Unsaved(window: NSWindow(), tab: UUID(), draft: $0) }
+                for (name, notes) in [("quit-changed", [unsaved[0]]), ("quit-failed", [unsaved[1]]), ("quit-both", unsaved)] {
+                    let alert = NotesAtQuit.alert(about: notes)
+                    alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    alert.layout()
+                    try draw(try #require(alert.window.contentView), to: out, name, dark)
+                }
 
                 let window = try #require(shown.host.window)
                 let other = StudyPaneState(defaults: shown.defaults, scrollDefaults: shown.defaults)
