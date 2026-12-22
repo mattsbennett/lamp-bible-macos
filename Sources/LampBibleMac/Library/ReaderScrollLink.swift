@@ -196,6 +196,10 @@ struct VerseAnchoredScrollView<Content: View>: View {
     /// between Read and Edit): the focused verse is scrolled to again once
     /// the new cards are in, or the old offset lands somewhere else.
     var relayout: Int = 0
+    /// A verse to scroll to as soon as it has a card here, wherever the reader
+    /// or this pane is, and what to do once it has been.
+    var landing: Int?
+    var landed: () -> Void = {}
     @ViewBuilder let content: Content
 
     @EnvironmentObject private var scrollLink: ReaderScrollLink
@@ -204,6 +208,13 @@ struct VerseAnchoredScrollView<Content: View>: View {
     /// reader on screen nor speak for it.
     @Environment(StudyPaneState.self) private var pane: StudyPaneState?
     private var isOnScreen: Bool { pane?.isStudyOnScreen ?? true }
+    private struct Arrival: Equatable {
+        let isOnScreen: Bool
+        let landing: Int?
+    }
+    private var arrival: Arrival {
+        Arrival(isOnScreen: isOnScreen, landing: anchors.contains { $0.reference == landing } ? landing : nil)
+    }
     @State private var position = VersePanePosition.new
     @State private var isAdoptingReaderPosition = true
     @State private var pendingInitialAnchor: Int?
@@ -264,12 +275,13 @@ struct VerseAnchoredScrollView<Content: View>: View {
                 guard isOnScreen else { return }
                 scroll(proxy, to: reference)
             }
-            .task(id: isOnScreen) {
+            .task(id: arrival) {
                 guard !Task.isCancelled, pane?.isOnScreen != false else { return }
-                let target = position.update(
+                let kept = position.update(
                     isOnScreen: isOnScreen, anchors: anchors, focus: focusedReference, link: scrollLink
                 )
-                guard let target else {
+                let landing = isOnScreen ? arrival.landing : nil
+                guard let target = landing ?? kept else {
                     pendingInitialAnchor = nil
                     isAdoptingReaderPosition = false
                     return
@@ -283,6 +295,7 @@ struct VerseAnchoredScrollView<Content: View>: View {
                 await Task.yield()
                 guard !Task.isCancelled, isOnScreen else { return }
                 proxy.scrollTo(target, anchor: .top)
+                defer { if landing != nil, !Task.isCancelled { landed() } }
 
                 // `scrollTo` can be a no-op when the target was already visible,
                 // in which case SwiftUI sends no second visibility callback. End

@@ -85,8 +85,62 @@ struct NotesInspectorTests {
 
     private final class Opened { var references: [Int] = [] }
 
+    /// Two reader tabs, the first in front with its study pane beside it, in
+    /// the window that has the keys. ⌘W is answered as `LibraryRootView` does.
+    @MainActor @Observable fileprivate final class Tabs {
+        @ObservationIgnored let pool = ReaderTabPool()
+        let ids: [UUID]
+        var closed: [UUID] = []
+        /// The notes that kept the tab, a beep for each.
+        var kept: [NoteDraftKey] = []
+        var windowsClosed = 0
+        @ObservationIgnored let host = CommandPaletteWindows.Host(kind: .library)
+        @ObservationIgnored private var registry: CommandPaletteWindows.Registry?
+
+        init() { ids = [pool.currentID, UUID()] }
+
+        func register(_ window: NSWindow) {
+            registry = CommandPaletteWindows.Registry(
+                keyWindow: { [weak window] in window }, windows: { [weak window] in [window].compactMap { $0 } },
+                closeKeyWindow: { [unowned self] in windowsClosed += 1; return true }, beep: {}
+            )
+            registry?.register(host, in: window)
+        }
+
+        func pressCommandW() { registry?.closeTab() }
+
+        func closeInFront(_ chosen: UUID?) -> Bool {
+            let id = chosen ?? pool.currentID
+            pool.closeKeepingNotes(id) { self.closed.append(id) } keep: { pane, note in
+                pane.bringIntoView(note)
+                self.kept.append(note)
+            }
+            return true
+        }
+    }
+
+    private struct TabInFront: View {
+        let tabs: Tabs
+        let pane: StudyPaneState
+        var body: some View {
+            VStack(spacing: 0) {
+                LibraryTabBar(
+                    kind: .reader, items: tabs.ids.map { LibraryTabStripItem(id: $0, title: "1 John 4", isNamed: false) },
+                    selectedID: tabs.ids[0], select: { _ in }, close: { _ in }, closeInFront: tabs.closeInFront,
+                    duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in }, clearNameTitle: "", newTabHelp: "", newTab: {}
+                )
+                if pane.isOpen {
+                    ReaderSidebarContent(showsChat: pane.column == .chat) {
+                        StudyInspectorView(isPresented: pane.column == .study, recordTypedQuery: {}, choosePin: {})
+                    } chat: { Color.clear }
+                }
+            }
+            .environment(\.commandHost, tabs.host)
+        }
+    }
+
     private func withPane(
-        editorOnly: Bool = false, dark: Bool = false, beforeShowing: (LampLibrary) -> Void = { _ in },
+        editorOnly: Bool = false, dark: Bool = false, tabs: Tabs? = nil, beforeShowing: (LampLibrary) -> Void = { _ in },
         _ check: (Shown) async throws -> Void
     ) async throws {
         let temporary = TemporaryDefaults("lamp.notes-inspector.")
@@ -98,7 +152,7 @@ struct NotesInspectorTests {
         let defaults = temporary.defaults
         let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: defaults,
                                  agentApplicationSupportURL: nil)
-        let pane = StudyPaneState(defaults: defaults, scrollDefaults: defaults)
+        let pane = tabs?.pool.currentStudyPane ?? StudyPaneState(defaults: defaults, scrollDefaults: defaults)
         let link = ReaderScrollLink(defaults: defaults)
         let verses = (1...21).map {
             LampVerse(id: 62_004_000 + $0, number: $0, text: "Words \($0)", beginsParagraph: true)
@@ -122,6 +176,7 @@ struct NotesInspectorTests {
                                              openInNewTab: { _ in })
         let view = editorOnly
             ? AnyView(ReloadingEditor(reloads: reloads, verse: verses[5], target: pane.target(in: model)))
+            : tabs != nil ? AnyView(TabInFront(tabs: tabs!, pane: pane))
             : AnyView(Leavable(reloads: reloads) { NotesInspectorView() })
         let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(reader)
             .environmentObject(link).environment(pane).environment(\.readerReferenceActions, actions)
@@ -131,19 +186,25 @@ struct NotesInspectorTests {
         window.contentView = host
         window.showOffScreen()
         host.layoutSubtreeIfNeeded()
+        tabs?.register(window)
         try await check(Shown(host: host, reader: reader, pane: pane, link: link, model: model, reloads: reloads, opened: opened,
                               defaults: defaults))
     }
 
-    /// Waits however long the machine takes: the suite's time limit is the
-    /// only bound. Each pass lets the main queue run, then lays the view out.
-    private func wait(_ host: NSView, until ready: () -> Bool) async throws {
+    /// Each pass lets the main queue run, then lays the view out. Counted in
+    /// passes rather than seconds, so a slow machine gets longer. What never
+    /// comes fails here, by the line that waited for it.
+    private func wait(
+        _ host: NSView, at line: SourceLocation = #_sourceLocation, until ready: () -> Bool
+    ) async throws {
         host.layoutSubtreeIfNeeded()
-        while !ready() {
-            try Task.checkCancellation()
+        var left = 500_000
+        while left > 0, !ready() {
+            left -= 1
             await turn()
             host.layoutSubtreeIfNeeded()
         }
+        try #require(ready(), "It never came", sourceLocation: line)
     }
 
     private func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap { views(in: $0) } }
@@ -205,6 +266,14 @@ struct NotesInspectorTests {
     private func typeUnreported(
         on verse: Int, _ shown: Shown
     ) async throws -> (draft: PersonalNoteDraft, page: WKWebView, text: String) {
+        let (draft, web) = try await openPage(on: verse, shown)
+        let text = await pages.evaluate(
+            web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String
+        try #require(text?.contains("---") == true && !draft.hasUnsavedEdits)
+        return (draft, web, try #require(text))
+    }
+
+    private func openPage(on verse: Int, _ shown: Shown) async throws -> (draft: PersonalNoteDraft, page: WKWebView) {
         shown.reader.focusVerse(verse)
         try await wait(shown.host) {
             guard let draft = shown.pane.noteDraft(on: verse, in: mine), let page = page(in: shown.host) else { return false }
@@ -214,10 +283,7 @@ struct NotesInspectorTests {
         let draft = try #require(shown.pane.noteDraft(on: verse, in: mine))
         let web = try #require(page(in: shown.host)?.webView)
         await pages.holdTimers(web)
-        let text = await pages.evaluate(
-            web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String
-        try #require(text?.contains("---") == true && !draft.hasUnsavedEdits)
-        return (draft, web, try #require(text))
+        return (draft, web)
     }
 
     @Test func theSelectedVerseShowsItsOwnEditor() async throws {
@@ -1010,6 +1076,158 @@ struct NotesInspectorTests {
             #expect(pool.keptIDs.contains(tab) == (answer == "typed"))
             #expect(draft.current.content == (answer == "typed" ? "Typed to the end" : "As loaded"))
             web.answers = []
+        }
+    }
+
+    /// ⌘W in a note whose page has yet to report what was typed, or has nothing to report.
+    @Test(arguments: [true, false])
+    func closingByKeysReadsThePageFirst(isTyped: Bool) async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft: PersonalNoteDraft, web: WKWebView, words: String
+            if isTyped {
+                (draft, web, words) = try await typeUnreported(on: six, shown)
+            } else {
+                (draft, web) = try await openPage(on: six, shown)
+                words = draft.current.content
+            }
+            shown.host.window?.makeFirstResponder(web)
+            // Twice, as a key held a moment too long: one answer.
+            tabs.pressCommandW()
+            tabs.pressCommandW()
+            #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            await turn()
+            #expect(tabs.closed == (isTyped ? [] : [tabs.ids[0]]))
+            #expect(tabs.kept == (isTyped ? [NoteDraftKey(six, mine)] : []))
+            #expect(draft.current.content == words && tabs.windowsClosed == 0)
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    @Test func closingByKeysClosesATabWithNoNoteOpenAtOnce() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { _ in
+            tabs.pressCommandW()
+            #expect(tabs.closed == [tabs.ids[0]] && tabs.windowsClosed == 0)
+        }
+    }
+
+    /// ⌘S and then ⌘W: the tab closes once the note is saved.
+    @Test func closingByKeysWaitsForASave() async throws {
+        let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
+        defer { saving.signal() }
+        try await withPane(tabs: tabs) { shown in
+            let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
+            let giveUps = pages.holdingGiveUps {
+                holdNow(shown.model.library, until: saving)
+                draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+                tabs.pressCommandW()
+            }
+            await turn()
+            #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
+            saving.signal()
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed == [tabs.ids[0]] && tabs.kept.isEmpty)
+            for giveUp in giveUps { giveUp() }
+            #expect(tabs.kept.isEmpty)
+        }
+    }
+
+    /// What it holds isn't known, so the tab stays, and can be asked to close again.
+    @Test func closingByKeysKeepsATabWhosePageNeverAnswers() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            let draft = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model)), web = SlowPage()
+            draft.load(LampVerseNote(reference: eight, content: "As loaded"))
+            let page = TipTapEditorCoordinator(mediaScopeID: "note")
+            let text = draft.editorContent(for: draft.editorID)
+            page.webView = web
+            page.currentText = { text.wrappedValue }
+            page.onContentChanged = { text.wrappedValue = $0 }
+            page.setContent("As loaded")
+            page.becomeReady()
+            draft.pageOpened(page)
+            for giveUp in pages.holdingGiveUps({ tabs.pressCommandW() }) { giveUp() }
+            #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
+            web.answers = []
+            _ = pages.holdingGiveUps { tabs.pressCommandW() }
+            for reply in web.answers { reply("As loaded") }
+            try await wait(shown.host) { !tabs.closed.isEmpty || tabs.kept.count > 1 }
+            #expect(tabs.closed == [tabs.ids[0]])
+            web.answers = []
+        }
+    }
+
+    /// Closing would lose the word of a failure only until it has been in sight.
+    @Test func closingByKeysShowsAFailureOnce() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft = try await open(six, shown)
+            try await wait(shown.host) { draft.isOnAPage && !draft.isLoading }
+            shown.pane.column = .chat
+            _ = try await failOutOfSight(draft, shown)
+            try #require(!draft.hasUnsavedEdits && draft.hasUnseenError)
+            tabs.pressCommandW()
+            try await wait(shown.host) { !tabs.kept.isEmpty && shown.pane.noteToBringIntoView == nil }
+            #expect(tabs.closed.isEmpty)
+            tabs.pressCommandW()
+            try await wait(shown.host) { !tabs.closed.isEmpty || tabs.kept.count > 1 }
+            #expect(tabs.closed == [tabs.ids[0]])
+        }
+    }
+
+    @Test(arguments: ["another tool", "a pin", "the chat", "a shut column", "Read", "another verse", "scrolled away"])
+    func theNoteThatKeepsATabIsBroughtIntoView(from place: String) async throws {
+        let tabs = Tabs()
+        try await withAssistiveReading { try await withPane(tabs: tabs) { shown in
+            try await fillChapter(shown)
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft = try await open(six, shown)
+            tabs.pool.current.focusVerse(six)
+            draft.current.title = "Note typed"
+            try await wait(shown.host) { titles(in: shown.host) == ["Note typed"] }
+            switch place {
+            case "another tool": shown.pane.apply(.showTool(.commentary))
+            case "a pin": shown.pane.apply(.pin(.writing(moduleID: "module", id: "id", title: "Morning")))
+            case "the chat": shown.pane.column = .chat
+            case "a shut column": shown.pane.column = nil
+            case "Read": shown.defaults.set(true, forKey: "notes.readingMode")
+            case "another verse": shown.reader.focusVerse(62_004_020)
+            default: _ = try await scrollAway(shown)
+            }
+            if !["the chat", "scrolled away"].contains(place) {
+                try await wait(shown.host) { titles(in: shown.host) != ["Note typed"] }
+            }
+            // The Reader has been scrolled on, which a tool shown again would follow.
+            if place != "scrolled away" { shown.link.readerDidScroll(to: 62_004_018) }
+            tabs.pressCommandW()
+            try await wait(shown.host) { !tabs.kept.isEmpty && shown.pane.noteToBringIntoView == nil }
+            #expect(tabs.kept == [NoteDraftKey(six, mine)] && tabs.closed.isEmpty)
+            #expect(shown.pane.column == .study && shown.pane.study.showing == .tool(.notes))
+            #expect(shown.reader.selectedVerseReference == six)
+            try await wait(shown.host) { titles(in: shown.host) == ["Note typed"] }
+            let field = try #require(titleField(in: shown.host)), window = try #require(shown.host.window)
+            let top = shown.host.bounds.height - field.convert(field.bounds, to: nil).maxY
+            #expect(window.contentView === shown.host && (0..<400).contains(top), "\(top) from the top")
+        } }
+    }
+
+    /// The verse being read's, though another's comes first in the chapter.
+    @Test func ofSeveralNotesTheOneOnTheVerseBeingReadIsShown() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            for verse in [six, seven, eight] {
+                shown.pane.closeNoteDraft(shown.pane.typeNote("Typed", at: verse, in: shown.model))
+            }
+            for (verse, note) in [(seven, seven), (nil, six), (62_004_020, six)] {
+                tabs.pool.current.focusVerse(verse)
+                tabs.pressCommandW()
+                #expect(tabs.kept.last == NoteDraftKey(note, mine))
+            }
+            #expect(tabs.kept.count == 3 && tabs.closed.isEmpty)
         }
     }
 

@@ -336,6 +336,8 @@ final class StudyPaneState {
             failedNotes.remove(key)
         }
         if kept.editors == 0, !draft.wouldLoseWork, !draft.isOnAPage { noteDrafts[key] = nil }
+        // On the next turn, since a tab isn't closed from inside a draft's own change.
+        if closing != nil { DispatchQueue.main.async { [weak self] in self?.answerClosing() } }
     }
 
     private func forgetNoteDraft(_ key: NoteDraftKey) {
@@ -358,6 +360,46 @@ final class StudyPaneState {
     /// about to go out of sight.
     func readNotePages() {
         for kept in noteDrafts.values { kept.draft.readPage() }
+    }
+
+    // MARK: Closing by ⌘W
+
+    /// What closing has asked and still waits to hear.
+    @ObservationIgnored private var closing: (id: UUID, preferred: Int?, answer: (NoteDraftKey?) -> Void)?
+
+    /// Finds a note that closing this pane's tab would lose, `verse`'s first,
+    /// once every page has handed over its words and every save has ended:
+    /// at once where there is nothing to wait for. A page or a save that takes
+    /// too long counts as one that would be lost.
+    func findNoteLostByClosing(preferring verse: Int?, then answer: @escaping (NoteDraftKey?) -> Void) {
+        // Pressed again before the first press was answered.
+        guard closing == nil else { return }
+        let id = UUID()
+        // Asked for before the pages are read, so it comes before they are given up on.
+        PageReleaseReads.shared.afterPatience { [weak self] in
+            if self?.closing?.id == id { self?.answerClosing(isLate: true) }
+        }
+        readNotePages()
+        closing = (id, verse, answer)
+        answerClosing()
+    }
+
+    private func answerClosing(isLate: Bool = false) {
+        guard let closing, isLate || !noteDrafts.values.contains(where: { $0.draft.isSettling }) else { return }
+        self.closing = nil
+        let lost = noteDrafts.filter { $0.value.draft.isLostByClosing }.keys.sorted()
+        let onVerse = lost.filter { $0.reference == closing.preferred }
+        closing.answer(onVerse.first { $0.module == noteTarget.map { LampExactID($0.id) } } ?? onVerse.first ?? lost.first)
+    }
+
+    /// The note to go to and scroll to, until the notes have done so.
+    fileprivate(set) var noteToBringIntoView: NoteDraftKey?
+
+    /// Shows a note with something to lose, whatever tool, pin or chat is in its place.
+    func bringIntoView(_ note: NoteDraftKey) {
+        noteToBringIntoView = note
+        apply(.showTool(.notes))
+        column = .study
     }
 
     /// Turns the pane to a kept draft's own module, so choosing its verse
@@ -1146,7 +1188,9 @@ struct NotesInspectorView: View {
                             VerseAnchoredScrollView(
                                 anchors: groups.map { VerseAnchor(reference: $0.id, endReference: $0.endReference) },
                                 focusedReference: reader.selectedVerseReference,
-                                relayout: isReadingNotes ? 1 : 0
+                                relayout: isReadingNotes ? 1 : 0,
+                                landing: studyPane.noteToBringIntoView?.reference,
+                                landed: { studyPane.noteToBringIntoView = nil }
                             ) {
                                 ForEach(groups) { group in
                                     // Give the lazy stack one stable scroll target per verse.
@@ -1186,6 +1230,21 @@ struct NotesInspectorView: View {
         .onChange(of: newNoteReference, initial: true) { _, reference in
             if let reference { studyPane.composingReference = reference }
         }
+        .onChange(of: studyPane.noteToBringIntoView, initial: true) { _, note in
+            if let note, let draft = studyPane.noteDraft(on: note.reference, in: note.module.string) { goTo(draft) }
+        }
+    }
+
+    private func goTo(_ draft: PersonalNoteDraft) {
+        isReadingNotes = false
+        studyPane.showUnsavedNote(draft)
+        if isInChapter(draft.reference) {
+            reader.focusVerse(draft.reference)
+        } else {
+            referenceActions.openInCurrent(draft.reference)
+        }
+        studyPane.returnToReader(because: .verseChosen(draft.reference),
+                                 installedCommentaryIDs: model.commentaries.map(\.id))
     }
 
     /// Above the notes rather than over them, so a card scrolls out of sight
@@ -1221,15 +1280,7 @@ struct NotesInspectorView: View {
                 if let draft = studyPane.noteDraft(on: note.reference, in: note.module.string) {
                     let verse = LampBibleReferenceFormatter.describeRange(from: note.reference, to: note.reference)
                     Button(note.module == LampExactID(target.id) ? verse : "\(verse) (\(draft.target.name))") {
-                        isReadingNotes = false
-                        studyPane.showUnsavedNote(draft)
-                        if isInChapter(note.reference) {
-                            reader.focusVerse(note.reference)
-                        } else {
-                            referenceActions.openInCurrent(note.reference)
-                        }
-                        studyPane.returnToReader(because: .verseChosen(note.reference),
-                                                 installedCommentaryIDs: model.commentaries.map(\.id))
+                        goTo(draft)
                     }
                     .buttonStyle(.lampText(.lampLink))
                     .help(help)
@@ -2061,8 +2112,13 @@ final class PersonalNoteDraft {
     var isBusy: Bool { isLoading || isSaving || isAttaching }
     // The stored note's read isn't counted: one cancelled as its editor closed never ends.
     var wouldLoseWork: Bool {
-        hasUnsavedEdits || isSaving || isAttaching || hasUnseenError || pageReads > 0
-            || PageReleaseReads.shared.isOwed(pageKey)
+        hasUnsavedEdits || isAttaching || hasUnseenError || isSettling
+    }
+    /// Whether a page still owes its words, or a save is on its way.
+    fileprivate var isSettling: Bool { isSaving || pageReads > 0 || PageReleaseReads.shared.isOwed(pageKey) }
+    /// As `wouldLoseWork`, but a failure that is in sight has been told.
+    fileprivate var isLostByClosing: Bool {
+        hasUnsavedEdits || isAttaching || isSettling || (hasUnseenError && !isShown)
     }
     /// Whether a page may still hold words it hasn't reported. SwiftUI can
     /// close the editor before it takes the page down, so that alone doesn't tell.

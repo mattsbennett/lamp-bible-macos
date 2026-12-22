@@ -1910,6 +1910,7 @@ extension LampMeasure {
         }
         try openTab()
         try await waitFor("a second tab") { hasTabs(2) }
+        try await keepUnsavedNote(model: model, isKept: { hasTabs(2) && libraries.count == 1 })
         try await pressClosing("⌘W", "the tab just opened gone, and its window still there") { hasTabs(1) && libraries.count == 1 }
         // On the turn it opens.
         try openTab()
@@ -1938,6 +1939,30 @@ extension LampMeasure {
             try await pressClosing("⌘W", "a tab fewer, of \(count)") { hasTabs(count - 1) && libraries.count == 1 }
         }
         try await pressClosing("⇧⌘W", "with one tab, the window closed") { libraries.isEmpty }
+    }
+
+    /// ⌘W with a note typed and not saved in the tab in front: the tab stays,
+    /// with the note in place of the tool that was there. The note is then as
+    /// it was stored, so the next ⌘W closes the tab.
+    private static func keepUnsavedNote(model: LibraryModel, isKept: () -> Bool) async throws {
+        let registry = CommandPaletteWindows.registry
+        guard let pane = registry.front?.pane else { throw MeasureError("no study pane in front") }
+        let beep = registry.beep
+        var beeps = 0
+        registry.beep = { beeps += 1 }
+        defer { registry.beep = beep }
+        pane.tool = LampStudyPane.Tool.commentary.rawValue
+        let draft = pane.openNoteDraft(on: john11, in: pane.target(in: model))
+        draft.load(nil)
+        draft.current.content = "Typed"
+        defer {
+            draft.load(nil)
+            pane.closeNoteDraft(draft)
+        }
+        try await pressClosing("⌘W", "a tab with an unsaved note kept, with the note") {
+            isKept() && beeps == 1 && pane.column == .study && pane.study.showing == .tool(.notes)
+                && pane.noteToBringIntoView == nil && draft.isOnAPage
+        }
     }
 
     /// Presses a key a turn after the row it is for came on, with the menus

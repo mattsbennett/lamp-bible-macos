@@ -822,9 +822,15 @@ struct LibraryRootView: View {
     }
 
     /// Closes the tab just `chosen`, or the open one, where there are others.
+    /// One with a note that would be lost stays, and shows the note.
     private func closeReaderTabInFront(_ chosen: UUID?) -> Bool {
         guard planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
-        closeReaderTab(chosen ?? readerTabs.selectedID)
+        let id = chosen ?? readerTabs.selectedID
+        readerPool.closeKeepingNotes(id) { closeReaderTab(id) } keep: { pane, note in
+            selectReaderTab(id)
+            pane.bringIntoView(note)
+            CommandPaletteWindows.registry.beep()
+        }
         return true
     }
 
@@ -2772,7 +2778,7 @@ enum CommandPaletteWindows {
         @ObservationIgnored private let nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
         /// Closes the window that has the keys, or says that it can't.
         @ObservationIgnored private let closeKeyWindow: @MainActor () -> Bool
-        @ObservationIgnored private let beep: @MainActor () -> Void
+        @ObservationIgnored var beep: @MainActor () -> Void
         @ObservationIgnored private var watches: Set<AnyCancellable> = []
         /// Commands that, finding no library window, had one opened, which
         /// takes them as it registers. Past a few seconds the request is
