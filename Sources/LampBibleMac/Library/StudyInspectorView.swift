@@ -364,9 +364,10 @@ final class StudyPaneState {
 
     // MARK: Closing by ⌘W
 
-    /// What closing has asked and still waits to hear.
+    /// What closing has asked and still waits to hear, and the notes saved
+    /// meanwhile, whose pages may have been typed in since they were read.
     @ObservationIgnored private var closing: (
-        id: UUID, preferred: Int?, waitedForSave: Bool, answer: (NoteDraftKey?) -> Void
+        id: UUID, preferred: Int?, saved: Set<NoteDraftKey>, answer: (NoteDraftKey?) -> Void
     )?
 
     /// Finds a note that closing this pane's tab would lose, `verse`'s first,
@@ -382,24 +383,23 @@ final class StudyPaneState {
             if self?.closing?.id == id { self?.answerClosing(isLate: true) }
         }
         readNotePages()
-        closing = (id, verse, false, answer)
+        closing = (id, verse, [], answer)
         answerClosing()
     }
 
     private func answerClosing(isLate: Bool = false) {
         guard let closing else { return }
         if !isLate {
-            if noteDrafts.values.contains(where: { $0.draft.isSaving }) { self.closing?.waitedForSave = true }
+            self.closing?.saved.formUnion(noteDrafts.filter { $0.value.draft.isSaving }.keys)
             guard !noteDrafts.values.contains(where: { $0.draft.isSettling }) else { return }
-            // A page takes typing while its note is saved, so it is read again.
-            if closing.waitedForSave {
-                self.closing?.waitedForSave = false
+            if !closing.saved.isEmpty {
+                self.closing?.saved = []
                 readNotePages()
                 return answerClosing()
             }
         }
         self.closing = nil
-        let lost = noteDrafts.filter { $0.value.draft.isLostByClosing }.keys.sorted()
+        let lost = noteDrafts.filter { $0.value.draft.isLostByClosing || closing.saved.contains($0.key) }.keys.sorted()
         let onVerse = lost.filter { $0.reference == closing.preferred }
         closing.answer(onVerse.first { $0.module == noteTarget.map { LampExactID($0.id) } } ?? onVerse.first ?? lost.first)
     }

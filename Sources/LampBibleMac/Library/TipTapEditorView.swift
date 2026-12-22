@@ -1130,8 +1130,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         flush { _ in then() }
     }
 
-    /// As above, and says whether the page's text is known: false from a page
-    /// that didn't answer, or answered without it.
+    /// As above, and says whether the host now has the page's words: false
+    /// from a page that didn't answer, or whose answer wasn't delivered.
     func flush(answered: @escaping (Bool) -> Void) {
         guard webView != nil, isReady, hasLoadedContent else {
             answered(true)
@@ -1156,11 +1156,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             }
             // Given up on, it delivers nothing: the step went ahead without it,
             // and a page made since may hold typing it would replace.
-            if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration,
-               !self.hostHasUnseenText {
-                self.deliver(pageMarkdown: editorMarkdown)
-            }
-            proceed(result is String)
+            guard waiting, let editorMarkdown = result as? String, generation == self.loadGeneration,
+                  !self.hostHasUnseenText else { return proceed(false) }
+            self.deliver(pageMarkdown: editorMarkdown)
+            proceed(true)
         }
     }
 

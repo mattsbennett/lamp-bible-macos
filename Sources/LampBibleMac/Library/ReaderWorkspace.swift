@@ -1337,16 +1337,22 @@ extension ReaderTabPool {
         }
     }
 
-    /// For the only tab, which goes with its window: whether nothing in it
-    /// would be lost, as far as is known at once. `closeLater` runs where that
-    /// is found out only later, and `keep` where something would be.
+    /// Whether the window can close, as far as is known at once: nothing in
+    /// any of its tabs would be lost. `closeLater` runs where that is found
+    /// out only later, and `keep` for the first tab that would lose a note.
     func canCloseWindow(
-        with tab: UUID, closeLater: @escaping () -> Void, keep: @escaping (StudyPaneState, NoteDraftKey) -> Void
+        closeLater: @escaping () -> Void, keep: @escaping (UUID, StudyPaneState, NoteDraftKey) -> Void
     ) -> Bool {
         var isAsking = true, isClear = false
-        closeKeepingNotes(tab) {
-            if isAsking { isClear = true } else { closeLater() }
-        } keep: { keep($0, $1) }
+        func ask(_ tabs: ArraySlice<UUID>) {
+            guard let tab = tabs.first else {
+                if isAsking { isClear = true } else { closeLater() }
+                return
+            }
+            closeKeepingNotes(tab) { ask(tabs.dropFirst()) } keep: { keep(tab, $0, $1) }
+        }
+        // The one that can be typed in last, so that its words are the newest.
+        ask(ArraySlice(keptIDs.filter { $0 != currentID } + [currentID]))
         isAsking = false
         return isClear
     }

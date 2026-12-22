@@ -386,6 +386,8 @@ struct LampWindowRegistryTests {
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
         var isChoosingPassage = false
+        var hasUnsavedNote = false
+        var asksToKeep = 0
         var historiesCleared = 0
         var beeps = 0
     }
@@ -410,6 +412,10 @@ struct LampWindowRegistryTests {
                     library.fieldsClosed += 1
                     defer { library.isChoosingPassage = false }
                     return library.isChoosingPassage
+                },
+                keepWindow: { _ in
+                    library.asksToKeep += 1
+                    return library.hasUnsavedNote
                 },
                 clearHistory: { library.historiesCleared += 1 },
                 isMakingPlan: $library.makingPlan, showingImporter: $library.importer,
@@ -1287,6 +1293,34 @@ struct LampWindowRegistryTests {
         desk.registry.closeTab()
         #expect((reader.ids.count, desk.closes) == (place == .reader ? (1, 0) : (2, 1)))
         #expect(desk.beeps == 0)
+    }
+
+    /// By its only tab, or from a place without one: its notes are out of
+    /// sight and as much lost.
+    @Test(arguments: [LampLibraryPlace.reader, .search, .books])
+    func aWindowWithAnUnsavedNoteStays(_ place: LampLibraryPlace) async throws {
+        let temporary = TemporaryDefaults("lamp.menu.keepWindow.")
+        defer { temporary.remove() }
+        let desk = Desk(notifications: NotificationCenter.default)
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let shown = Shown(), window = FakeWindow(), library = Library()
+        shown.place = place
+        library.isMounted = true
+        library.place = place
+        let tabs = TabbedPlaces(shown: shown, reader: Bar(.reader, 1), search: Bar(.search, 1))
+        let view = NSHostingView(rootView: LibraryContents(library: library, pane: pane, tabs: tabs)
+            .frame(width: 600, height: 60))
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        await turns(view)
+        desk.registry.register(try #require(CommandPaletteWindows.registry.host(of: window)), in: window)
+        desk.bringForward(window)
+        library.hasUnsavedNote = true
+        desk.registry.closeTab()
+        #expect(desk.closes == 0 && library.asksToKeep == 1)
+        library.hasUnsavedNote = false
+        desk.registry.closeTab()
+        #expect(desk.closes == 1 && library.asksToKeep == 2 && desk.beeps == 0)
     }
 
     /// The system's own Close, which asks a window whether it should: never

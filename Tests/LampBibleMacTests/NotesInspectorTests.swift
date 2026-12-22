@@ -116,8 +116,17 @@ struct NotesInspectorTests {
             TipTapReviewMarksPageTests().holdingGiveUps { registry?.closeTab() }
         }
 
-        /// Whether the window has the one tab, and closes with it.
-        var hasOneTab = false
+        /// As the window does, asked by ⌘W with one tab or from another place.
+        func closeWindow() {
+            _ = TipTapReviewMarksPageTests().holdingGiveUps {
+                if pool.canCloseWindow(closeLater: { self.windowsClosed += 1 }, keep: { tab, pane, note in
+                    pane.bringIntoView(note)
+                    self.kept.append(note)
+                    self.keptIn = tab
+                }) { windowsClosed += 1 }
+            }
+        }
+        var keptIn: UUID?
 
         func closeInFront(_ chosen: UUID?) -> Bool {
             let id = chosen ?? pool.currentID
@@ -125,11 +134,8 @@ struct NotesInspectorTests {
                 pane.bringIntoView(note)
                 self.kept.append(note)
             }
-            guard hasOneTab else {
-                pool.closeKeepingNotes(id, close: { self.closed.append(id) }, keep: keep)
-                return true
-            }
-            return !pool.canCloseWindow(with: id, closeLater: { self.windowsClosed += 1 }, keep: keep)
+            pool.closeKeepingNotes(id, close: { self.closed.append(id) }, keep: keep)
+            return true
         }
     }
 
@@ -1190,7 +1196,10 @@ struct NotesInspectorTests {
     @Test(arguments: [true, false])
     func closingByKeysReadsThePageAgainAfterASave(typesOn: Bool) async throws {
         let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
-        defer { saving.signal() }
+        // The second read begins when it will, so its wait can't be held.
+        let reads = PageReleaseReads.shared, patience = reads.patience
+        reads.patience = 600
+        defer { saving.signal(); reads.patience = patience }
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1212,25 +1221,63 @@ struct NotesInspectorTests {
         }
     }
 
-    /// The only tab goes with its window, which waits for its notes too.
-    @Test(arguments: ["no note", "nothing typed", "typed"])
-    func closingTheOnlyTabByKeysKeepsItsWindowForANote(_ note: String) async throws {
+    /// Every tab goes with its window, those out of sight too.
+    @Test(arguments: ["no note", "nothing typed", "typed"], [false, true])
+    func closingAWindowByKeysAsksEveryTabsNotes(_ note: String, isHidden: Bool) async throws {
         let tabs = Tabs()
-        tabs.hasOneTab = true
         try await withPane(tabs: tabs) { shown in
             guard note != "no note" else {
-                tabs.pressCommandW()
+                tabs.closeWindow()
                 #expect(tabs.windowsClosed == 1 && tabs.kept.isEmpty)
                 return
             }
             let (_, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
-            tabs.pressCommandW()
+            if isHidden {
+                // Left with its page read, and not evicted for it.
+                _ = pages.holdingGiveUps { _ = tabs.pool.show(tabs.ids[1]) }
+                for reply in web.answers { reply("As loaded") }
+                web.answers = []
+                try #require(tabs.pool.studyPane(for: tabs.ids[0]) === shown.pane && tabs.pool.currentID == tabs.ids[1])
+            }
+            tabs.closeWindow()
             #expect(tabs.windowsClosed == 0 && tabs.kept.isEmpty)
             for reply in web.answers { reply(note == "typed" ? "Typed on" : "As loaded") }
             try await wait(shown.host) { tabs.windowsClosed > 0 || !tabs.kept.isEmpty }
             #expect(tabs.windowsClosed == (note == "typed" ? 0 : 1))
             #expect(tabs.kept == (note == "typed" ? [NoteDraftKey(eight, mine)] : []))
+            #expect(tabs.keptIn == (note == "typed" ? tabs.ids[0] : nil))
+            web.answers = []
+        }
+    }
+
+    /// The wait can end just as the save does, before the page is read again.
+    @Test func closingByKeysKeepsATabSavedAsItsWaitEnds() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            draft.isSaving = true
+            let giveUps = tabs.pressCommandW()
+            for reply in web.answers { reply("As loaded") }
+            draft.isSaving = false
+            for giveUp in giveUps { giveUp() }
+            #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
+            web.answers = []
+        }
+    }
+
+    /// An answer about the text before a reload says nothing of what is there now.
+    @Test func aReadOvertakenByAReloadIsNotAnAnswer() async throws {
+        try await withPane { shown in
+            let (_, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            let page = try #require(web.coordinator)
+            var known: [Bool] = []
+            _ = pages.holdingGiveUps { page.flush(answered: { known.append($0) }) }
+            page.setContent("From elsewhere")
+            for reply in web.answers { reply("As loaded") }
+            #expect(known == [false])
             web.answers = []
         }
     }

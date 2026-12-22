@@ -177,6 +177,9 @@ struct LibraryRootView: View {
                 workspace.isChoosingPassage = false
                 return true
             },
+            keepWindow: { window in
+                !readerPool.canCloseWindow(closeLater: { window.performClose(nil) }, keep: { keepOpen($0, showing: $2, in: $1) })
+            },
             clearHistory: { workspace.clearHistory() },
             isMakingPlan: $isMakingPlan, showingImporter: $showingImporter, showingStudyDataImporter: $showingStudyDataImporter
         ))
@@ -824,26 +827,23 @@ struct LibraryRootView: View {
         readerPool.close(id)
     }
 
-    /// Closes the tab just `chosen`, or the open one, or says that it is the
-    /// only one and its window can close. One with a note that would be lost
-    /// stays, and shows the note.
+    /// Closes the tab just `chosen`, or the open one, where there are others.
+    /// One with a note that would be lost stays, and shows the note.
     private func closeReaderTabInFront(_ chosen: UUID?) -> Bool {
-        guard planReadingMode == nil else { return false }
+        guard planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
         let id = chosen ?? readerTabs.selectedID
-        let keep = { (pane: StudyPaneState, note: NoteDraftKey) in
-            selectReaderTab(id)
-            pane.bringIntoView(note)
-            CommandPaletteWindows.registry.beep()
+        readerPool.closeKeepingNotes(id) { closeReaderTab(id) } keep: { keepOpen(id, showing: $1, in: $0) }
+        return true
+    }
+
+    private func keepOpen(_ tab: UUID, showing note: NoteDraftKey, in pane: StudyPaneState) {
+        if tab != readerTabs.selectedID {
+            planReadingMode = nil
+            selectReaderTab(tab)
         }
-        guard readerTabs.tabs.count == 1 else {
-            readerPool.closeKeepingNotes(id, close: { closeReaderTab(id) }, keep: keep)
-            return true
-        }
-        // This window, which may not have the keys by the time its page answers.
-        let window = NSApp.keyWindow
-        return !readerPool.canCloseWindow(with: id, closeLater: {
-            if readerTabs.tabs.count > 1 { closeReaderTab(id) } else { window?.performClose(nil) }
-        }, keep: keep)
+        select(.reader)
+        pane.bringIntoView(note)
+        CommandPaletteWindows.registry.beep()
     }
 
     /// Frees a closed tab's conversation, and takes the workspace with it
@@ -2708,7 +2708,7 @@ enum CommandPaletteWindows {
         }
 
         /// Asks a window to close its tab in front, or its palette or passage
-        /// field, and has the answer.
+        /// field, or to stay open for a note, and has the answer.
         @MainActor final class CloseTab {
             var isDone = false
         }
@@ -2970,7 +2970,7 @@ enum CommandPaletteWindows {
             guard let key = keyWindow() else { return beep() }
             // The passage field is a popover, with the keys or about to have them.
             if let owner = owner(of: key), !owner.bySheet, closes(.lampCloseField, in: owner.host.window) { return }
-            if hosts.object(forKey: key) != nil, closes(.lampCloseTab, in: key) { return }
+            if hosts.object(forKey: key) != nil, closes(.lampCloseTab, in: key) || closes(.lampKeepWindow, in: key) { return }
             if !closeKeyWindow() { beep() }
         }
 
@@ -3232,6 +3232,8 @@ struct LibraryCommandReceiver: ViewModifier {
     let go: (LibraryRoute) -> Void
     /// Says whether it was open.
     let closePassageField: () -> Bool
+    /// Says whether the window stays open for now, for a note in it.
+    let keepWindow: (NSWindow) -> Bool
     let clearHistory: () -> Void
     @Binding var isMakingPlan: Bool
     @Binding var showingImporter: Bool
@@ -3284,6 +3286,11 @@ struct LibraryCommandReceiver: ViewModifier {
                 } else {
                     asked.isDone = closePassageField()
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .lampKeepWindow)) { note in
+                guard let window = note.object as? NSWindow, window === host.window,
+                      let asked = note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab else { return }
+                asked.isDone = keepWindow(window)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
                 guard let window = note.object as? NSWindow, window === host.window else { return }

@@ -81,6 +81,10 @@ extension Notification.Name {
     /// Asks the library window it names (`object`) to close its palette or
     /// passage field, where one is open. Sent by `Registry.closeTab` first.
     static let lampCloseField = Notification.Name("lampCloseField")
+
+    /// Asks the library window it names (`object`), about to close, to stay
+    /// where a note in it would be lost. Sent by `Registry.closeTab` last.
+    static let lampKeepWindow = Notification.Name("lampKeepWindow")
 }
 
 extension FocusedValues {
