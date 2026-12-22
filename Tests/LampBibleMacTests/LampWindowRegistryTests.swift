@@ -572,11 +572,11 @@ struct LampWindowRegistryTests {
         for (isShowing, beeps) in [(false, 0), (true, 1), (false, 1)] {
             library.showsChanges = isShowing
             await turns(window.contentView!)
-            library.isPalettePresented = false
+            library.paletteScope = nil
             NotificationCenter.default.post(
                 name: .lampLibraryCommand, object: window, userInfo: ["command": PendingLibraryCommands.Command.palette]
             )
-            #expect(library.isPalettePresented == !isShowing)
+            #expect((library.paletteScope != nil) == !isShowing)
             #expect(library.beeps == beeps)
         }
     }
