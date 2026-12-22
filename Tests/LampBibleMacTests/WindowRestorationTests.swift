@@ -40,6 +40,27 @@ struct WindowRestorationTests {
     }
 }
 
+extension WindowRestorationTests {
+    /// Reference and import windows are opened when wanted, not found again
+    /// at the next launch, where one could be in front of the library.
+    @Test func noWindowSceneComesBackAtLaunch() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Sources/LampBibleMac/App/LampBibleMacApp.swift"),
+            encoding: .utf8
+        )
+        let scenes = source.components(separatedBy: "\n        Window(").dropFirst()
+        #expect(scenes.count == 2)
+        for scene in scenes {
+            let own = scene.components(separatedBy: "\n        WindowGroup(")[0]
+            #expect(own.contains("\n        .restorationBehavior(.disabled)"), "\(scene.prefix { $0 != "," })")
+        }
+    }
+}
+
 /// The app holds its long-lived objects without watching them. Watched by
 /// the app, any change one of them published built every scene again —
 /// every window's toolbar, the menus, the menu bar item — and an autosave

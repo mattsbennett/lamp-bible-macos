@@ -363,6 +363,7 @@ struct LampWindowRegistryTests {
         }
 
         var showsRecovery = false
+        var showsChanges = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
         var historiesCleared = 0
@@ -539,6 +540,35 @@ struct LampWindowRegistryTests {
         #expect(library.showsRecovery && library.paletteScope == nil)
         #expect(!another.showsRecovery)
         #expect((library.beeps, another.beeps) == (4, 0))
+    }
+
+    /// Nor before the keyboard changes' sheet is attached.
+    @Test func thePaletteDoesNotOpenUnderTheKeyboardChanges() async {
+        let temporary = TemporaryDefaults("lamp.menu.changes.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let library = Library()
+        library.isMounted = true
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        struct Shown: View {
+            let library: Library
+            let contents: LibraryContents
+            var body: some View { contents.environment(\.isShowingKeyboardChanges, library.showsChanges) }
+        }
+        window.contentView = NSHostingView(rootView: Shown(library: library, contents: LibraryContents(library: library, pane: pane)))
+        for (isShowing, beeps) in [(false, 0), (true, 1), (false, 1)] {
+            library.showsChanges = isShowing
+            await turns(window.contentView!)
+            library.isPalettePresented = false
+            NotificationCenter.default.post(
+                name: .lampLibraryCommand, object: window, userInfo: ["command": PendingLibraryCommands.Command.palette]
+            )
+            #expect(library.isPalettePresented == !isShowing)
+            #expect(library.beeps == beeps)
+        }
     }
 
     // MARK: - What the library is asked for
@@ -2592,6 +2622,34 @@ struct LampWindowRegistryTests {
         await settle()
         let after = drawn().merging(before) { $0 - $1 }.filter { $0.value != 0 }
         #expect(Set(after.keys) == ["New Tab", "Close Tab"])
+    }
+
+    /// The library's writing would start behind its sheet, whatever the menu
+    /// had when it was drawn.
+    @Test func aWritingIsNotStartedBehindTheLibrarysSheet() async throws {
+        let typing = Typing()
+        let desk = Desk()
+        let (library, _) = desk.open(.library), (writing, _) = desk.open(.writing)
+        let ofLibrary = FakeWindow(), ofWriting = FakeWindow()
+        ofLibrary.sheetOf = library
+        ofWriting.sheetOf = writing
+        var beeps = 0
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: VStack {
+            Offering(typing: typing)
+            NewWritingRow(windows: desk.registry, beep: { beeps += 1 })
+        }.environment(\.accessibilityEnabled, true))
+        await turns(window.contentView!)
+        let row = try #require(SpokenElement.all(in: window.contentView).first { $0.name == "New Writing" })
+        for (key, started, beeped) in [(library, 1, 0), (ofLibrary, 1, 1), (ofWriting, 2, 1)] {
+            desk.key = key
+            row.press()
+            await turns(window.contentView!)
+            #expect((typing.done.count, beeps) == (started, beeped))
+        }
     }
 
     /// Chosen, the row does what the view would now, not when it first offered.

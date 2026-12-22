@@ -299,6 +299,7 @@ struct LampBibleMacApp: App {
         Window("Keyboard Shortcuts", id: "keyboard-shortcuts") {
             KeyboardShortcutsView()
         }
+        .restorationBehavior(.disabled)
         .defaultSize(width: 520, height: 640)
         .commandsRemoved()
 
@@ -307,6 +308,7 @@ struct LampBibleMacApp: App {
                 .environmentObject(libraryModel)
                 .lampWritingToolsGate()
         }
+        .restorationBehavior(.disabled)
         .defaultSize(width: 1_100, height: 700)
         // File › Import or Create Content… opens it and brings it forward.
         .commandsRemoved()

@@ -2878,6 +2878,10 @@ enum CommandPaletteWindows {
             return nil
         }
 
+        /// Whether the keys are with a sheet of a library window, as things
+        /// stand when it is asked.
+        var isBehindLibrarySheet: Bool { owner(of: keyWindow()).map { $0.bySheet && $0.host.kind == .library } ?? false }
+
         /// What Go's steps do now.
         var steps: Host.Steps? { isCovered ? nil : front?.steps }
 
@@ -3119,9 +3123,12 @@ struct LibraryCommandReceiver: ViewModifier {
     @Binding var showingImporter: Bool
     @Binding var showingStudyDataImporter: Bool
 
-    private var openingSheet: Bool { isMakingPlan || showingImporter || showingStudyDataImporter }
+    private var openingSheet: Bool {
+        isMakingPlan || showingImporter || showingStudyDataImporter || isShowingKeyboardChanges
+    }
 
     var beep: () -> Void = { NSSound.beep() }
+    @Environment(\.isShowingKeyboardChanges) private var isShowingKeyboardChanges
     @State private var host = CommandPaletteWindows.Host(kind: .library)
     @State private var pending = PendingLibraryCommands()
 
@@ -3172,7 +3179,8 @@ struct LibraryCommandReceiver: ViewModifier {
         presentReadyCommands()
     }
 
-    /// A sheet can attach several turns after it is requested.
+    /// Whether `window` has a sheet, or is about to: a sheet attaches some
+    /// turns after it is asked for.
     private func hasSheet(_ window: NSWindow) -> Bool {
         showingRecoveryCopies || openingSheet || window.attachedSheet != nil
     }

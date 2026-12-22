@@ -447,13 +447,17 @@ struct NewTabRow: View {
 }
 
 struct NewWritingRow: View {
+    var windows = CommandPaletteWindows.registry
+    var beep: () -> Void = { NSSound.beep() }
     @FocusedValue(\.newWritingAction) private var newWriting
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let _ = menuDrawn("New Writing")
         Button("New Writing") {
-            if let newWriting {
+            if windows.isBehindLibrarySheet {
+                beep()
+            } else if let newWriting {
                 newWriting()
             } else {
                 openWindow(id: "devotional-editor", value: DevotionalEditorRequest())

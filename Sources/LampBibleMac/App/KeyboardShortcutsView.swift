@@ -54,23 +54,42 @@ struct KeyboardShortcutsView: View {
         let rows: [Row]
     }
 
+    /// Commands whose keys work from a button before their row is in the menu bar.
+    static let keysBeforeRows: Set<String> = [
+        "study.linkScrolling", "view.studyTools", "view.readerChat", "view.larger", "view.smaller", "writing.done",
+    ]
+
+    /// A row's name whatever is in front: where its title in the menu says how
+    /// things stand, the page says all it does.
+    private static func title(of item: LampMenuItem) -> String {
+        switch item.id {
+        // The menu has the current headword, or "No Pinned Item".
+        case "study.pinned": return "Show Pinned Item"
+        case "view.sidebar", "view.studyTools", "view.readerChat":
+            return "Show or Hide " + item.title.split(separator: " ").dropFirst().joined(separator: " ")
+        case "go.previousStep", "go.nextStep":
+            let steps = LampMenuContext.Step.allCases.filter { $0 != .none }.map(\.rawValue)
+            return (item.id == "go.nextStep" ? "Next " : "Previous ")
+                + steps.dropLast().joined(separator: ", ") + " or " + steps[steps.count - 1]
+        default: return item.title
+        }
+    }
+
     /// Include conditional commands even when the shortcuts window has focus.
-    static let groups: [Group] = {
+    static func groups(aiEnabled: Bool) -> [Group] {
         var context = LampMenuContext()
         context.window = .library
         context.place = .reader
         context.step = .chapter
-        context.aiEnabled = true
+        context.aiEnabled = aiEnabled
         // Document tabs expose the built Close Tab command.
         context.tabs = .init(kind: .document, count: 2)
         context.formatTarget = .visual
 
         var groups = LampMenuBar.menus(context).compactMap { menu -> Group? in
             let rows = menu.items.flatMap(\.flattened).compactMap { item -> Row? in
-                guard item.isBuilt, let key = item.shortcut else { return nil }
-                // A pin's menu title is the current headword, or "No Pinned Item".
-                let title = item.id == "study.pinned" ? "Show Pinned Item" : item.title
-                return Row(title: title, keys: [key] + item.alternates)
+                guard item.isBuilt || keysBeforeRows.contains(item.id), let key = item.shortcut else { return nil }
+                return Row(title: title(of: item), keys: [key] + item.alternates)
             }
             return rows.isEmpty ? nil : Group(title: menu.title, rows: rows)
         }
@@ -80,31 +99,42 @@ struct KeyboardShortcutsView: View {
             .sorted { $0.title < $1.title }
         groups.append(Group(title: "Text editors", rows: editors))
         return groups
-    }()
+    }
 
+    @AppStorage(AIFeatures.key) private var aiEnabled = AIFeatures.defaultValue
     @State private var showingChanges = false
 
     var body: some View {
         VStack(spacing: 0) {
-            List {
-                ForEach(Self.groups, id: \.title) { group in
-                    Section(group.title) {
-                        ForEach(group.rows, id: \.keys) { row in
-                            Self.shortcutRow(row)
-                        }
-                    }
-                }
-            }
-            .listStyle(.inset)
+            Shortcuts(aiEnabled: aiEnabled)
             Divider()
             HStack {
                 Spacer()
-                Button("Keyboard Changes…") { showingChanges = true }
+                Button("Show Keyboard Changes") { showingChanges = true }
             }
             .padding()
         }
         .frame(minWidth: 400, minHeight: 320)
         .sheet(isPresented: $showingChanges) { KeyboardChangesSheet() }
+    }
+
+    /// Apart from the setting, which draws its view again at every write to
+    /// the defaults.
+    private struct Shortcuts: View {
+        let aiEnabled: Bool
+
+        var body: some View {
+            List {
+                ForEach(KeyboardShortcutsView.groups(aiEnabled: aiEnabled), id: \.title) { group in
+                    Section(group.title) {
+                        ForEach(group.rows, id: \.keys) { row in
+                            KeyboardShortcutsView.shortcutRow(row)
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset)
+        }
     }
 
     static func shortcutRow(_ row: Row) -> some View {
