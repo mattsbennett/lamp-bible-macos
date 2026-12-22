@@ -1705,7 +1705,10 @@ final class PersonalNoteDraft {
     }
 
     var isBusy: Bool { isLoading || isSaving || isAttaching }
-    var canDelete: Bool { isSavedNote && !isBusy }
+    // A note that arrived by sync shares its verse's picture folder with a
+    // draft begun here, so deleting it would take the draft's pictures.
+    var blocksDeletion: Bool { isBusy || (!isSavedNote && current.mediaJSON != nil) }
+    var canDelete: Bool { isSavedNote && !blocksDeletion }
 
     func editorContent(for page: UUID) -> Binding<String> {
         Binding(get: { self.current.content }, set: { text in
@@ -1774,14 +1777,20 @@ final class PersonalNoteDraft {
                     mediaJSON: submitted.mediaJSON
                 )
                 guard reader.selectedVerseReference == reference else { return }
-                if LampLibrary.VerseNoteEdit(title: submitted.title, content: submitted.content,
-                                              footnotes: footnotes).isEmpty {
-                    clearAfterDeletion(verse: LampBibleReferenceFormatter.components(of: reference).verse)
-                    return
-                }
-                // Saved, the quote is the note's like anything else in it.
                 seededContent = ""
                 seed = nil
+                if LampLibrary.VerseNoteEdit(title: submitted.title, content: submitted.content,
+                                              footnotes: footnotes).isEmpty {
+                    // The focused page may already hold more typing than it has reported.
+                    // Keep it mounted and clear only what was actually submitted.
+                    saved = Fields(rangeEndVerse: LampBibleReferenceFormatter.components(of: reference).verse)
+                    if current.title == submitted.title { current.title = "" }
+                    if !current.content.isEmpty, current.content == submitted.content { current.content = "" }
+                    if current.rangeEndVerse == submitted.rangeEndVerse { current.rangeEndVerse = saved.rangeEndVerse }
+                    if current.footnotes == submitted.footnotes { current.footnotes = [] }
+                    if current.mediaJSON == submitted.mediaJSON { current.mediaJSON = nil }
+                    return
+                }
                 current.footnotes = footnotes.map(NoteFootnoteDraft.init)
                 saved = submitted
                 saved.footnotes = current.footnotes
@@ -1802,11 +1811,12 @@ struct NoteDeletion {
     let reference: Int
     let target: NoteTarget
     let draft: PersonalNoteDraft?
+    var fromReader = false
 
     /// The reader's menu can ask about a verse the editor isn't showing.
     var question: String { "Delete the note on \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))?" }
 
-    @MainActor var isEnabled: Bool { draft?.isBusy != true }
+    @MainActor var isEnabled: Bool { draft?.blocksDeletion != true }
 
     @MainActor @discardableResult
     func confirm(in model: LibraryModel) -> Task<Void, Never>? {
@@ -1823,7 +1833,7 @@ struct NoteDeletion {
                     draft?.clearAfterDeletion(verse: LampBibleReferenceFormatter.components(of: reference).verse)
                 }
             } catch {
-                if let draft { draft.errorMessage = target.message(for: error) }
+                if let draft, !fromReader { draft.errorMessage = target.message(for: error) }
                 else { model.errorMessage = target.message(for: error) }
             }
         }

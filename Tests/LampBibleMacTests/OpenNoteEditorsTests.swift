@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct OpenNoteEditorsTests {
-    @Test func theHoldFollowsTheEditorAndEndsWithIt() {
+    @Test func theHoldFollowsTheEditorAndEndsWithIt() throws {
         let temporary = TemporaryDefaults("lamp.note-editor.")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
@@ -39,6 +39,19 @@ struct OpenNoteEditorsTests {
         window.orderBack(nil)
         host.layoutSubtreeIfNeeded()
         #expect(!window.isKeyWindow)
+        #expect(OpenNoteEditors.verses.contains(first))
+
+        // A deletion replaces the web editor inside the same verse hold.
+        func owner(in view: NSView) -> TipTapEditorCoordinator? {
+            if let page = view as? TipTapWebView { return page.page?.owner }
+            return view.subviews.lazy.compactMap { owner(in: $0) }.first
+        }
+        let original = try #require(owner(in: host))
+        let draft = try #require(pane.noteDraft)
+        draft.clearAfterDeletion(verse: 16)
+        host.layoutSubtreeIfNeeded()
+        let replacement = try #require(owner(in: host))
+        #expect(replacement !== original)
         #expect(OpenNoteEditors.verses.contains(first))
 
         // ReaderTabHosts hides the hosting view of a kept tab.

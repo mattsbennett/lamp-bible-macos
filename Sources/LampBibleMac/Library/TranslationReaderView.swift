@@ -22,7 +22,8 @@ struct ReaderNoteMenu {
                   LampExactID(destination.moduleID) == module else { return nil }
             return draft
         }
-        return NoteDeletion(reference: reference, target: NoteTarget(module.string, in: model), draft: draft)
+        return NoteDeletion(reference: reference, target: NoteTarget(module.string, in: model), draft: draft,
+                            fromReader: true)
     }
 
     func requestDeletion(_ reference: Int) {
@@ -105,7 +106,7 @@ struct TranslationReaderView: View, Equatable {
     }
     @State private var highlightVerse: LampVerse?
     /// The highlight controls by the words selected or the highlight clicked.
-    @State private var highlighter = ReaderHighlighter()
+    @State private(set) var highlighter = ReaderHighlighter()
     /// The words a lookup was made from, marked while the study pane shows
     /// their entry.
     @State private var lookupMarker = ReaderLookupMarker()
@@ -304,7 +305,7 @@ struct TranslationReaderView: View, Equatable {
             prepareChapterForStudy(reference: reference)
             selectVerseFromReader(reference)
         }
-        .onAppear { highlighter.actions = highlighterActions }
+        .onAppear { highlighter.actions = highlighterActions(studyPane: studyPane, noteDeletion: $noteDeletion) }
         // The named marks of the set new highlights go to, read again when
         // the options sheet, where they are named, closes.
         .task(id: "\(workspace.selectedTranslationID ?? "")|\(highlightVerse == nil)") {
@@ -316,7 +317,7 @@ struct TranslationReaderView: View, Equatable {
 
     /// What the highlight controls read and write: the reader's own
     /// highlights in the translation being read.
-    private var highlighterActions: ReaderHighlighter.Actions {
+    func highlighterActions(studyPane: StudyPaneState, noteDeletion: Binding<NoteDeletion?>) -> ReaderHighlighter.Actions {
         let model = model
         let workspace = workspace
         func setID() -> String? {
@@ -345,7 +346,7 @@ struct TranslationReaderView: View, Equatable {
             openNote: { reference, quote in
                 composeNote(on: reference, quoting: quote)
             },
-            notes: ReaderNoteMenu(studyPane: studyPane, model: model) { noteDeletion = $0 },
+            notes: ReaderNoteMenu(studyPane: studyPane, model: model) { noteDeletion.wrappedValue = $0 },
             copy: { spans, text in
                 let verses = spans.compactMap { verse($0.reference) }
                 copyAsCitation(verses, selectedText: text.isEmpty ? nil : text)
@@ -1916,7 +1917,7 @@ struct TranslationReaderView: View, Equatable {
         copyContextMenuEntries(for: paragraph.verses)
     }
 
-    private func verseContextMenuEntries(_ verse: LampVerse) -> [ReaderContextMenuEntry] {
+    func verseContextMenuEntries(_ verse: LampVerse) -> [ReaderContextMenuEntry] {
         var entries = copyContextMenuEntries(for: [verse])
         entries.append(.separator)
         entries.append(.verseNotes(verse.id, highlighter))
