@@ -380,26 +380,10 @@ struct LibraryRootView: View {
         } message: { _ in
             Text("Choose a default in Settings to stop being asked.")
         }
-        .onChange(of: workspace.requestedSearch) { _, words in
-            guard let words else { return }
-            // Words, not a key: a key left from an analysis would keep the
-            // analysis on screen in place of the search.
-            showSearch(SearchTab(query: words))
-            workspace.requestedSearch = nil
-        }
         .onChange(of: workspace.requestedSearchTab) { _, tab in
             guard let tab else { return }
             showSearch(tab)
             workspace.requestedSearchTab = nil
-        }
-        .onChange(of: workspace.requestedStrongsKey) { _, key in
-            guard let key else { return }
-            // Scripture is named here rather than left to the pane. The pane
-            // moves the search to scripture when a key is typed into it, but
-            // a key arriving with the tab is not typed into anything, and
-            // the analysis only shows on scripture.
-            showSearch(SearchTab(query: key, kind: .translation, strongsKey: key))
-            workspace.requestedStrongsKey = nil
         }
         .onChange(of: selection) { _, selected in
             revealGroup(for: selected)
@@ -603,6 +587,23 @@ struct LibraryRootView: View {
     private func showSearch(_ tab: SearchTab) {
         searchTabs.show(tab)
         select(.search)
+    }
+
+    /// Words, not a key: a key left from an analysis would keep the analysis
+    /// on screen in place of the search.
+    ///
+    /// Called outright, not watched for as a value of the workspace's:
+    /// SwiftUI drops a change that comes in the same frame as the last.
+    private func showSearch(for words: String) {
+        showSearch(SearchTab(query: words))
+    }
+
+    /// Scripture is named here rather than left to the pane. The pane moves
+    /// the search to scripture when a key is typed into it, but a key
+    /// arriving with the tab is not typed into anything, and the analysis
+    /// only shows on scripture.
+    private func showAnalysis(of key: String) {
+        showSearch(SearchTab(query: key, kind: .translation, strongsKey: key))
     }
 
     /// What ⌘T does here, or nil where it does nothing.
@@ -1328,8 +1329,8 @@ struct LibraryRootView: View {
                     PassagePickerPopover(
                         isPresented: readerLocationPickerBinding,
                         open: { goToPassage($0) },
-                        openSearch: { workspace.requestedSearch = $0 },
-                        openAnalysis: { workspace.requestedStrongsKey = $0 }
+                        openSearch: { showSearch(for: $0) },
+                        openAnalysis: { showAnalysis(of: $0) }
                     )
                         .environmentObject(model)
                 }
@@ -2147,7 +2148,7 @@ extension LibraryRootView {
                 openWindow(id: "reader")
             }
         case .analysis(let key):
-            workspace.requestedStrongsKey = key
+            showAnalysis(of: key)
         case .dictionaryArticle(let link):
             guard let place = DictionaryArticlePlace(link: link) else { return }
             // A launch URL can precede the window's first reader tab.
@@ -2161,7 +2162,7 @@ extension LibraryRootView {
         case .commentary(let target):
             followCommentary(target)
         case .search(let words):
-            workspace.requestedSearch = words
+            showSearch(for: words)
         case .section(let section):
             select(section)
         case .duplicateTab:

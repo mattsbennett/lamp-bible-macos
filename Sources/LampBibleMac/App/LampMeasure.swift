@@ -2053,15 +2053,16 @@ extension LampMeasure {
         try await pressStep("Show Previous Tab", "the first again") { model.activeReader === first }
         try await pressInARow(model: model)
 
-        // The window's searches, kept as they change.
+        // The window's searches, kept as they change. Both are asked for in one
+        // turn: neither takes the other's place.
         func searches() -> SearchTabCollection? {
             SearchTabSessionStore.sessions().first.map { SearchTabSessionStore.load(session: $0, resumingLastSession: false) }
         }
-        for words in ["waited", "wept"] {
-            CommandPaletteWindows.send(.route(.search(words))) {}
-            try await waitFor("a search for \(words)") {
-                searches()?.selected.query == words && CommandPaletteWindows.registry.front?.place == .search
-            }
+        let words = ["waited", "wept"]
+        for words in words { CommandPaletteWindows.send(.route(.search(words))) {} }
+        try await waitFor("a tab for each of two searches") {
+            searches()?.tabs.map(\.query) == words && searches()?.selected.query == words.last
+                && CommandPaletteWindows.registry.front?.place == .search
         }
         try await pause(.milliseconds(500))
         context.place = .search
@@ -2408,7 +2409,7 @@ extension LampMeasure {
         var hasPalette: Bool {
             func holds(_ view: NSView?) -> Bool {
                 guard let view else { return false }
-                return (view as? NSTextField)?.accessibilityLabel() == "Go to anything"
+                return (view as? NSTextField)?.accessibilityLabel() == CommandPaletteScope.everything.placeholder
                     || view.subviews.contains(where: holds)
             }
             return holds(libraries.first?.contentView)

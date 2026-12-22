@@ -56,17 +56,11 @@ struct ReaderCompanions: DynamicProperty {
 /// the window went.
 @MainActor
 final class ReaderWorkspace: ObservableObject {
-    /// Words typed into the reader's passage field that turned out not to be
-    /// a passage. The root watches this and shows the search; the reader has
-    /// no way to reach the sidebar's selection itself, and this is the object
-    /// they already share.
-    @Published var requestedSearch: String?
     /// A search tab to show as it is: the study pane's way to the reader's
-    /// highlights across the library.
+    /// highlights across the library. The root watches this and shows the
+    /// search; the pane has no way to reach the sidebar's selection itself,
+    /// and this is the object they already share.
     @Published var requestedSearchTab: SearchTab?
-    /// A Strong's key typed into the same field, which belongs to the
-    /// analysis rather than to a text search.
-    @Published var requestedStrongsKey: String?
 
     @Published private(set) var selectedTranslationID: String?
     @Published private(set) var selectedBookNumber: Int?
