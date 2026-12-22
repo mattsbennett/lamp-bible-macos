@@ -129,7 +129,7 @@ struct NotesInspectorTests {
         host.sizingOptions = []
         beforeShowing(model.library)
         window.contentView = host
-        window.orderBack(nil)
+        window.showOffScreen()
         host.layoutSubtreeIfNeeded()
         try await check(Shown(host: host, reader: reader, pane: pane, link: link, model: model, reloads: reloads, opened: opened,
                               defaults: defaults))
