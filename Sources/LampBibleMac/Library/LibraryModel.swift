@@ -456,9 +456,10 @@ final class LibraryModel: ObservableObject {
     }
 
     /// `agentApplicationSupportURL` is where the helper's descriptor is
-    /// published, and where what outside apps ask for waits. A test's model passes nil: given the real one, a model
-    /// over a throwaway library withdrew the reader's own descriptor on every
-    /// test run, pointing it at that library with outside apps turned off.
+    /// published, and where what outside apps ask for waits. A test's model
+    /// passes nil: given the real one, a model over a throwaway library
+    /// withdrew the reader's own descriptor on every test run, pointing it at
+    /// that library with outside apps turned off.
     init(
         library: LampLibrary? = nil,
         defaults: UserDefaults = .standard,

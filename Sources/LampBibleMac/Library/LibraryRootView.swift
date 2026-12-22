@@ -2315,22 +2315,24 @@ extension LibraryRootView {
         return WritingDestination(id: LampExactID(id), module: module)
     }
 
-    /// Whether another window has the writing open to edit. An installed
-    /// writing of the same id is another writing, and is read here.
-    static func isShownElsewhere(_ destination: WritingDestination, in writings: [LampDevotional]) -> Bool {
-        guard let window = OpenWritingEditors.window(showing: destination.id.string), !window.isKeyWindow else {
-            return false
-        }
+    /// Whether another window than the one with `pane` has the writing open
+    /// to edit. An installed writing of the same id is another writing, and
+    /// is read here: so is one whose module isn't listed yet.
+    static func isOpenElsewhere(
+        _ destination: WritingDestination, in writings: [LampDevotional], from pane: StudyPaneState
+    ) -> Bool {
+        guard let window = OpenWritingEditors.window(having: destination.id.string),
+              CommandPaletteWindows.registry.host(of: window)?.pane !== pane else { return false }
         guard let module = destination.module else { return true }
-        return !writings.contains {
-            LampExactID($0.id) == destination.id && LampExactID($0.moduleID) == module && !$0.isEditable
+        return writings.contains {
+            LampExactID($0.id) == destination.id && LampExactID($0.moduleID) == module && $0.isEditable
         }
     }
 
     // MARK: Palette rows
 
     private func openWriting(_ destination: WritingDestination) {
-        if Self.isShownElsewhere(destination, in: model.devotionals) {
+        if Self.isOpenElsewhere(destination, in: model.devotionals, from: studyPane) {
             OpenWritingEditors.bringForward(destination.id.string)
             return
         }

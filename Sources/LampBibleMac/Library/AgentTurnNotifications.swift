@@ -276,6 +276,9 @@ final class PaneVisibility {
         return shown.width > 1 && shown.height > 1
     }
 
+    /// The window the pane is in, drawn there or not.
+    var window: NSWindow? { view?.window }
+
     /// The window the pane is drawn in with room, whether or not it is in
     /// front: what a click on a notification brings forward. Nil for a pane
     /// folded away or in a tab behind another.
@@ -413,11 +416,19 @@ enum OpenWritingEditors {
         return NSApp.orderedWindows.first { shown.contains($0) } ?? shown.first
     }
 
+    /// The window that has the writing open: the one showing it, or an
+    /// editor's own window where it isn't drawn at the moment. A library
+    /// window not showing it has gone on to something else.
+    static func window(having writingID: String) -> NSWindow? {
+        window(showing: writingID) ?? editors[LampExactID(writingID)]?.values.lazy.compactMap(\.window)
+            .first { CommandPaletteWindows.registry.host(of: $0)?.kind != .library }
+    }
+
     /// Brings forward the window that has the writing open, as it stands:
-    /// a link to it opens no other. False when no window shows it.
+    /// a link to it opens no other. False when no window has it.
     @discardableResult
     static func bringForward(_ writingID: String) -> Bool {
-        guard let window = window(showing: writingID) else { return false }
+        guard let window = window(having: writingID) else { return false }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         return true
