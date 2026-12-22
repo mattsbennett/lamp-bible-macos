@@ -1704,7 +1704,14 @@ final class PersonalNoteDraft {
         !saved.title.isEmpty || !saved.content.isEmpty || !saved.footnotes.isEmpty || saved.mediaJSON != nil
     }
 
-    var canDelete: Bool { isSavedNote && !isLoading && !isSaving && !isAttaching }
+    var isBusy: Bool { isLoading || isSaving || isAttaching }
+    var canDelete: Bool { isSavedNote && !isBusy }
+
+    func editorContent(for page: UUID) -> Binding<String> {
+        Binding(get: { self.current.content }, set: { text in
+            if page == self.editorID { self.current.content = text }
+        })
+    }
 
     var isSeededOnly: Bool {
         !seededContent.isEmpty
@@ -1743,6 +1750,47 @@ final class PersonalNoteDraft {
         confirmingDeletion = false
     }
 
+    @discardableResult
+    func submit(reference: Int, target: NoteTarget, reader: ReaderWorkspace, studyPane: StudyPaneState,
+                model: LibraryModel, hold: OpenNoteEditors.Hold) -> Task<Void, Never> {
+        let submitted = current
+        let footnotes = submitted.footnotes.compactMap(\.lampFootnote)
+        // The verse itself always, though the translation being read may leave
+        // it out, then the verses the range runs on through.
+        let submittedReferences = [reference] + (reader.chapter?.verses
+            .filter { $0.id > reference && $0.number <= submitted.rangeEndVerse }
+            .map(\.id) ?? [])
+        isSaving = true
+        errorMessage = nil
+        return hold.run { [self] in
+            defer { isSaving = false }
+            do {
+                try await studyPane.saveNote(
+                    in: model, to: target, reference: reference,
+                    title: submitted.title,
+                    content: submitted.content,
+                    verseReferences: submittedReferences,
+                    footnotes: footnotes,
+                    mediaJSON: submitted.mediaJSON
+                )
+                guard reader.selectedVerseReference == reference else { return }
+                if LampLibrary.VerseNoteEdit(title: submitted.title, content: submitted.content,
+                                              footnotes: footnotes).isEmpty {
+                    clearAfterDeletion(verse: LampBibleReferenceFormatter.components(of: reference).verse)
+                    return
+                }
+                // Saved, the quote is the note's like anything else in it.
+                seededContent = ""
+                seed = nil
+                current.footnotes = footnotes.map(NoteFootnoteDraft.init)
+                saved = submitted
+                saved.footnotes = current.footnotes
+            } catch {
+                errorMessage = target.message(for: error)
+            }
+        }
+    }
+
     func clearAfterDeletion(verse: Int) {
         // A new web editor drops undo history and rejects late typing from the deleted note.
         editorID = UUID()
@@ -1758,16 +1806,22 @@ struct NoteDeletion {
     /// The reader's menu can ask about a verse the editor isn't showing.
     var question: String { "Delete the note on \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))?" }
 
+    @MainActor var isEnabled: Bool { draft?.isBusy != true }
+
     @MainActor @discardableResult
     func confirm(in model: LibraryModel) -> Task<Void, Never>? {
-        guard !target.editors.closedHere, draft?.canDelete != false else { return nil }
+        guard !target.editors.closedHere, isEnabled else { return nil }
+        // A note can arrive by sync after the editor opened empty. Its new draft is independent.
+        let editingSavedNote = draft?.isSavedNote == true
         draft?.isSaving = true
         return OpenNoteEditors.Hold(reference).run {
             defer { draft?.isSaving = false }
             do {
                 try await model.savePersonalNote(reference: reference, moduleID: target.id, title: nil,
                                                  content: "", verseReferences: [reference], footnotes: [])
-                draft?.clearAfterDeletion(verse: LampBibleReferenceFormatter.components(of: reference).verse)
+                if editingSavedNote {
+                    draft?.clearAfterDeletion(verse: LampBibleReferenceFormatter.components(of: reference).verse)
+                }
             } catch {
                 if let draft { draft.errorMessage = target.message(for: error) }
                 else { model.errorMessage = target.message(for: error) }
@@ -1842,7 +1896,7 @@ struct PersonalNoteEditor: View {
                     isDirty: hasUnsavedEdits,
                     showFallback: moduleID != LampPersonalModule.notes.id || studyPane.noteNotice != nil
                 )
-                .disabled(draft.isLoading || draft.isSaving || draft.isAttaching)
+                .disabled(draft.isBusy)
                 TextField("Title (optional)", text: $draft.current.title)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 8)
@@ -1911,7 +1965,7 @@ struct PersonalNoteEditor: View {
             OtherNotes(
                 rows: NamedNote.rows(
                     personal: otherPersonalNote, editable: editableNotes, excluding: moduleID, model: model),
-                canEdit: !hasUnsavedEdits && !draft.isLoading && !draft.isSaving && !draft.isAttaching,
+                canEdit: !hasUnsavedEdits && !draft.isBusy,
                 edit: switchModule
             )
 
@@ -2069,57 +2123,19 @@ struct PersonalNoteEditor: View {
         // The editor can close before TipTap answers the read.
         let hold = OpenNoteEditors.Hold(reference)
         guard let editorCoordinator else {
-            submit(content: draft.current.content, hold: hold)
+            submit(hold: hold)
             return
         }
         draft.isSaving = true
         editorCoordinator.getContent { latest in
             draft.current.content = latest
-            submit(content: latest, hold: hold)
+            submit(hold: hold)
         }
     }
 
-    private func submit(content submittedContent: String, hold: OpenNoteEditors.Hold) {
-        let submittedMedia = draft.current.mediaJSON
-        let submittedTitle = draft.current.title
-        let submittedRangeEndVerse = draft.current.rangeEndVerse
-        let submittedFootnotes = draft.current.footnotes.compactMap(\.lampFootnote)
-        // The verse itself always, though the translation being read may leave
-        // it out, then the verses the range runs on through.
-        let submittedReferences = [reference] + (reader.chapter?.verses
-            .filter { $0.id > reference && $0.number <= submittedRangeEndVerse }
-            .map(\.id) ?? [])
-        draft.isSaving = true
-        draft.errorMessage = nil
-        hold.run {
-            defer { draft.isSaving = false }
-            do {
-                try await studyPane.saveNote(
-                    in: model, to: target, reference: reference,
-                    title: submittedTitle,
-                    content: submittedContent,
-                    verseReferences: submittedReferences,
-                    footnotes: submittedFootnotes,
-                    mediaJSON: submittedMedia
-                )
-                if reader.selectedVerseReference == reference {
-                    if LampLibrary.VerseNoteEdit(title: submittedTitle, content: submittedContent,
-                                                  footnotes: submittedFootnotes).isEmpty {
-                        draft.clearAfterDeletion(verse: verseNumber)
-                        return
-                    }
-                    // Saved, the quote is the note's like anything else in it.
-                    draft.seededContent = ""
-                    draft.seed = nil
-                    draft.current.footnotes = submittedFootnotes.map(NoteFootnoteDraft.init)
-                    draft.saved = .init(title: submittedTitle, content: submittedContent,
-                                        rangeEndVerse: submittedRangeEndVerse, footnotes: draft.current.footnotes,
-                                        mediaJSON: submittedMedia)
-                }
-            } catch {
-                draft.errorMessage = target.message(for: error)
-            }
-        }
+    private func submit(hold: OpenNoteEditors.Hold) {
+        draft.submit(reference: reference, target: target, reader: reader, studyPane: studyPane,
+                     model: model, hold: hold)
     }
 
     /// The same visual editor the devotional editor uses, in its compact layout so
@@ -2170,9 +2186,7 @@ struct PersonalNoteEditor: View {
 
             let editorID = draft.editorID
             TipTapEditorView(
-                markdownContent: Binding(get: { draft.current.content }, set: {
-                    if editorID == draft.editorID { draft.current.content = $0 }
-                }),
+                markdownContent: draft.editorContent(for: editorID),
                 fontSize: NoteEditorMetrics.fontSize,
                 mediaScopeID: destination.ownerID,
                 mediaScope: .note,

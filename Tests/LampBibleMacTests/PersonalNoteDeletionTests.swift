@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import LampBibleMacSupport
 import LampCore
 import LampModuleKit
 import Testing
@@ -11,7 +12,7 @@ struct PersonalNoteDeletionTests {
     private let footnote = LampVerseFootnote(id: "a", kind: nil, content: "Compare Genesis 1.")
     private let picture = LampMediaReference(id: "sun", type: .image, filename: "sun.png", mimeType: "image/png")
 
-    private func withModel(_ check: (LibraryModel) async throws -> Void) async throws {
+    private func withModel(_ check: (LibraryModel, StudyPaneState) async throws -> Void) async throws {
         let temporary = TemporaryDefaults("lamp.delete-note.")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
@@ -20,11 +21,11 @@ struct PersonalNoteDeletionTests {
         }
         let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
                                  agentApplicationSupportURL: nil)
-        try await check(model)
+        try await check(model, StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults))
     }
 
     @Test func deletingRecordsTheDeletionAndClearsTheRowAndDraft() async throws {
-        try await withModel { model in
+        try await withModel { model, _ in
             let root = model.library.rootURL
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let source = root.appendingPathComponent("sun.png")
@@ -90,7 +91,7 @@ struct PersonalNoteDeletionTests {
     }
 
     @Test func cancellingKeepsTheDraftAndSavedNote() async throws {
-        try await withModel { model in
+        try await withModel { model, _ in
             let note = try #require(try await model.library.setPersonalVerseNote(reference: reference, content: "Saved"))
             let draft = PersonalNoteDraft()
             draft.load(note, verse: 1)
@@ -107,7 +108,7 @@ struct PersonalNoteDeletionTests {
     }
 
     @Test func failureKeepsEditsAndReportsTheError() async throws {
-        try await withModel { model in
+        try await withModel { model, _ in
             let module = try await model.library.createEditableModule(kind: .notes, name: "Study")
             let target = NoteTarget(module.id, in: model)
             let note = try #require(try await model.library.setPersonalVerseNote(
@@ -122,6 +123,206 @@ struct PersonalNoteDeletionTests {
             #expect(draft.saved.content == "Saved")
             #expect(draft.errorMessage == target.message(for: LampLibraryError.moduleNotFound(module.id)))
             #expect(draft.canDelete)
+        }
+    }
+
+    private func saveNote(
+        in model: LibraryModel, at verse: Int, moduleID: String = LampPersonalModule.notes.id
+    ) async throws {
+        try await model.savePersonalNote(reference: verse, moduleID: moduleID, title: nil, content: "Light",
+                                         verseReferences: [verse], footnotes: [])
+    }
+
+    @Test func readerMatchesBothTheVerseAndTheChosenModule() async throws {
+        try await withModel { model, pane in
+            try await model.createEditableModule(kind: .notes, name: "Study")
+            let module = try #require(model.editableNoteModules.first)
+            try await saveNote(in: model, at: reference)
+            try await saveNote(in: model, at: reference, moduleID: module.id)
+            try await saveNote(in: model, at: reference + 1, moduleID: module.id)
+            let draft = PersonalNoteDraft()
+            draft.destination = .init(reference: reference, moduleID: module.id)
+            draft.load(try await model.personalNote(for: reference, moduleID: module.id), verse: 1)
+            pane.noteDraft = draft
+            var requests: [NoteDeletion] = []
+            let menu = ReaderNoteMenu(studyPane: pane, model: model) { requests.append($0) }
+            pane.chooseNoteModule(module.id, in: model)
+            menu.requestDeletion(reference)
+            menu.requestDeletion(reference + 1)
+            pane.chooseNoteModule(personal, in: model)
+            menu.requestDeletion(reference)
+            try #require(requests.count == 3)
+            #expect(requests.map(\.reference) == [reference, reference + 1, reference])
+            #expect(requests.map { $0.target.id } == [module.id, module.id, personal])
+            #expect(requests[0].draft === draft)
+            #expect(requests[1].draft == nil)
+            #expect(requests[2].draft == nil)
+        }
+    }
+
+    private func highlighter(
+        _ notes: ReaderNoteMenu, open: @escaping (Int, String?) -> Void = { _, _ in }
+    ) -> ReaderHighlighter {
+        let highlighter = ReaderHighlighter()
+        highlighter.actions = .init(
+            highlights: { _ in [] }, translation: { nil }, verseLength: { _ in 5 },
+            save: { _, _, _, _ in }, restyle: { _, _, _ in }, delete: { _ in },
+            openNote: open, notes: notes, copy: { _, _ in }, moreOptions: { _ in }, failed: { _ in })
+        return highlighter
+    }
+
+    @Test func readerPresentsEvenWhenChatDisablesTheMountedEditor() async throws {
+        try await withModel { model, pane in
+            try await saveNote(in: model, at: reference)
+            let draft = PersonalNoteDraft()
+            draft.destination = .init(reference: reference, moduleID: personal)
+            draft.load(try await model.personalNote(for: reference), verse: 1)
+            draft.current.content = "Unsaved"
+            pane.noteDraft = draft
+            pane.column = .chat
+            try #require(!pane.isStudyOnScreen)
+            var presented: NoteDeletion?
+            let notes = ReaderNoteMenu(studyPane: pane, model: model) { presented = $0 }
+            let row = ReaderNativeContextMenuAugmenter.Coordinator(entries: [.verseNotes(reference, highlighter(notes))])
+            let menu = NSMenu()
+            row.augment(menu: menu)
+            let index = menu.indexOfItem(withTitle: "Delete Note…")
+            try #require(index >= 0)
+            menu.performActionForItem(at: index)
+            #expect(!draft.confirmingDeletion)
+            let deletion = try #require(presented)
+            try #require(deletion.draft === draft)
+            let work = try #require(deletion.confirm(in: model))
+            await work.value
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(draft.current == .init(rangeEndVerse: 1))
+        }
+    }
+
+    @Test func menuChecksTheLiveEditorWhenOpenedAndKeepsNewTextAfterSync() async throws {
+        try await withModel { model, pane in
+            let draft = PersonalNoteDraft()
+            draft.destination = .init(reference: reference, moduleID: personal)
+            draft.load(nil, verse: 1)
+            draft.current.content = "Still writing"
+            pane.noteDraft = draft
+            var presented: NoteDeletion?
+            let notes = ReaderNoteMenu(studyPane: pane, model: model) { presented = $0 }
+            let row = ReaderNativeContextMenuAugmenter.Coordinator(entries: [.verseNotes(reference, highlighter(notes))])
+            let menu = NSMenu()
+            row.augment(menu: menu)
+            #expect(menu.item(withTitle: "Delete Note…") == nil)
+            try await saveNote(in: model, at: reference)
+            for flag in [\PersonalNoteDraft.isLoading, \.isSaving, \.isAttaching] {
+                draft[keyPath: flag] = true
+                row.augment(menu: menu)
+                #expect(menu.item(withTitle: "Delete Note…")?.isEnabled == false)
+                draft[keyPath: flag] = false
+            }
+            row.augment(menu: menu)
+            let item = try #require(menu.item(withTitle: "Delete Note…"))
+            try #require(item.isEnabled)
+            menu.performActionForItem(at: menu.index(of: item))
+            let deletion = try #require(presented)
+            let work = try #require(deletion.confirm(in: model))
+            await work.value
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(draft.current.content == "Still writing" && draft.hasUnsavedEdits)
+        }
+    }
+
+    @Test func confirmRechecksEveryBusyState() async throws {
+        try await withModel { model, _ in
+            for flag in [\PersonalNoteDraft.isLoading, \.isSaving, \.isAttaching] {
+                try await saveNote(in: model, at: reference)
+                let draft = PersonalNoteDraft()
+                draft.load(try await model.personalNote(for: reference), verse: 1)
+                let deletion = NoteDeletion(reference: reference, target: NoteTarget(personal, in: model), draft: draft)
+                try #require(deletion.isEnabled)
+                draft[keyPath: flag] = true
+                let work = deletion.confirm(in: model)
+                #expect(work == nil)
+                await work?.value
+            }
+        }
+    }
+
+    @Test func oldPageCannotWriteIntoTheEmptiedEditor() async throws {
+        try await withModel { model, _ in
+            try await saveNote(in: model, at: reference)
+            let draft = PersonalNoteDraft()
+            draft.load(try await model.personalNote(for: reference), verse: 1)
+            let oldPage = draft.editorContent(for: draft.editorID)
+            oldPage.wrappedValue = "Before"
+            try #require(draft.current.content == "Before")
+            let deletion = NoteDeletion(reference: reference, target: NoteTarget(personal, in: model), draft: draft)
+            let work = try #require(deletion.confirm(in: model))
+            await work.value
+            oldPage.wrappedValue = "Late edit"
+            #expect(draft.current.content.isEmpty)
+            draft.editorContent(for: draft.editorID).wrappedValue = "New page"
+            #expect(draft.current.content == "New page")
+        }
+    }
+
+    @Test func savingClearedTextAlsoClearsTheRangeAndMedia() async throws {
+        try await withModel { model, pane in
+            let reader = ReaderWorkspace()
+            reader.focusVerse(reference)
+            let media = try LampPortableDevotionalMedia.appending(picture, to: nil)
+            try await model.savePersonalNote(reference: reference, title: nil, content: "![Sun](sun.png)",
+                                             verseReferences: [reference, reference + 1], footnotes: [], mediaJSON: media)
+            let draft = PersonalNoteDraft()
+            draft.load(try await model.personalNote(for: reference), verse: 1)
+            try #require(draft.current.rangeEndVerse == 2 && draft.current.mediaJSON == media)
+            draft.current.content = ""
+            await draft.submit(reference: reference, target: NoteTarget(personal, in: model), reader: reader,
+                               studyPane: pane, model: model, hold: OpenNoteEditors.Hold(reference)).value
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(draft.current.rangeEndVerse == 1)
+            #expect(draft.current.mediaJSON == nil)
+            draft.revert()
+            #expect(draft.current == .init(rangeEndVerse: 1))
+        }
+    }
+
+    @Test func noteItemsAppearOnceWithOrWithoutASelectionOrRowFallback() async throws {
+        try await withModel { model, pane in
+            var quote: String?
+            let notes = ReaderNoteMenu(studyPane: pane, model: model) { _ in }
+            let highlighter = highlighter(notes) { _, words in quote = words }
+            let row = ReaderNativeContextMenuAugmenter.Coordinator(entries: [.verseNotes(reference, highlighter)])
+            let text = NSTextView()
+            text.textStorage?.setAttributedString(NSAttributedString(string: "Light", attributes: [
+                ReaderTextMarks.verse: NSNumber(value: reference), ReaderHighlightMarks.offset: NSNumber(value: 0)
+            ]))
+            @MainActor func wordsMenu() -> NSMenu {
+                let menu = NSMenu()
+                for item in highlighter.menuItems(in: text, selection: NSRange(location: 0, length: 3), at: 1) {
+                    menu.addItem(item)
+                }
+                return menu
+            }
+            let newNote = wordsMenu()
+            row.augment(menu: newNote)
+            #expect(newNote.items.filter { $0.title == "Add Note" }.count == 1)
+            #expect(newNote.item(withTitle: "Delete Note…") == nil)
+            let add = try #require(newNote.item(withTitle: "Add Note"))
+            newNote.performActionForItem(at: newNote.index(of: add))
+            #expect(quote == "Lig")
+
+            try await saveNote(in: model, at: reference)
+            // Paragraphs get the text menu alone. Both verse layouts add a row menu,
+            // which also serves clicks off the text where the highlighter has no target.
+            let paragraph = wordsMenu()
+            let verse = wordsMenu()
+            row.augment(menu: verse)
+            let margin = NSMenu()
+            row.augment(menu: margin)
+            for menu in [paragraph, verse, margin] {
+                #expect(menu.items.filter { $0.title == "Edit Note" }.count == 1)
+                #expect(menu.items.filter { $0.title == "Delete Note…" }.count == 1)
+            }
         }
     }
 }

@@ -1360,48 +1360,11 @@ struct ReaderLexicalHoverDetailsView: View {
     }
 }
 
-struct ReaderContextMenuEntry {
-    enum Kind {
-        case action(() -> Void)
-        case submenu([ReaderContextMenuEntry])
-        case separator
-    }
-
-    let title: String
-    let systemImage: String?
-    let isEnabled: Bool
-    let kind: Kind
-
-    static func action(
-        _ title: String,
-        systemImage: String? = nil,
-        isEnabled: Bool = true,
-        perform: @escaping () -> Void
-    ) -> Self {
-        Self(
-            title: title,
-            systemImage: systemImage,
-            isEnabled: isEnabled,
-            kind: .action(perform)
-        )
-    }
-
-    static func submenu(
-        _ title: String,
-        systemImage: String? = nil,
-        entries: [ReaderContextMenuEntry]
-    ) -> Self {
-        Self(
-            title: title,
-            systemImage: systemImage,
-            isEnabled: true,
-            kind: .submenu(entries)
-        )
-    }
-
-    static var separator: Self {
-        Self(title: "", systemImage: nil, isEnabled: false, kind: .separator)
-    }
+enum ReaderContextMenuEntry {
+    case action(String, systemImage: String? = nil, perform: () -> Void)
+    case submenu(String, systemImage: String? = nil, entries: [ReaderContextMenuEntry])
+    case verseNotes(Int, ReaderHighlighter)
+    case separator
 }
 
 @MainActor
@@ -1460,7 +1423,7 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
         view.showsLinkCursor = showsLinkCursor
     }
 
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         private static let injectedIdentifierPrefix = "lamp.reader-context-menu."
 
         var entries: [ReaderContextMenuEntry]
@@ -1477,7 +1440,7 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
                 nativeMenu.removeItem(item)
             }
 
-            let customMenu = menu(title: "Reader", entries: entries)
+            let customMenu = menu(title: "Reader", entries: entries, nativeMenu: nativeMenu)
             var insertionIndex = 0
             while let item = customMenu.items.first {
                 customMenu.removeItem(item)
@@ -1496,32 +1459,31 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
             }
         }
 
-        private func menu(title: String, entries: [ReaderContextMenuEntry]) -> NSMenu {
+        private func menu(title: String, entries: [ReaderContextMenuEntry], nativeMenu: NSMenu) -> NSMenu {
             let menu = NSMenu(title: title)
             for entry in entries {
-                switch entry.kind {
+                switch entry {
                 case .separator:
                     menu.addItem(.separator())
-                case .submenu(let children):
-                    let item = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
-                    item.image = entry.systemImage.flatMap {
-                        NSImage(systemSymbolName: $0, accessibilityDescription: entry.title)
+                case .verseNotes(let reference, let highlighter):
+                    // Prefer the text view's items, which carry the selected words for Add Note.
+                    if !nativeMenu.items.contains(where: { $0.identifier == ReaderHighlighter.noteIdentifier }) {
+                        for item in highlighter.noteItems(for: reference, quote: nil) { menu.addItem(item) }
                     }
-                    item.submenu = self.menu(title: entry.title, entries: children)
+                case .submenu(let title, let systemImage, let children):
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.image = systemImage.flatMap {
+                        NSImage(systemSymbolName: $0, accessibilityDescription: title)
+                    }
+                    item.submenu = self.menu(title: title, entries: children, nativeMenu: nativeMenu)
                     menu.addItem(item)
-                case .action(let perform):
-                    let index = actions.count
-                    actions.append(perform)
-                    let item = NSMenuItem(
-                        title: entry.title,
-                        action: entry.isEnabled ? #selector(performMenuAction(_:)) : nil,
-                        keyEquivalent: ""
-                    )
+                case .action(let title, let systemImage, let perform):
+                    let item = NSMenuItem(title: title, action: #selector(performMenuAction(_:)), keyEquivalent: "")
                     item.target = self
-                    item.tag = index
-                    item.isEnabled = entry.isEnabled
-                    item.image = entry.systemImage.flatMap {
-                        NSImage(systemSymbolName: $0, accessibilityDescription: entry.title)
+                    item.tag = actions.count
+                    actions.append(perform)
+                    item.image = systemImage.flatMap {
+                        NSImage(systemSymbolName: $0, accessibilityDescription: title)
                     }
                     menu.addItem(item)
                 }
@@ -2025,9 +1987,7 @@ final class ReaderHighlighter: NSObject {
         /// Opens the verse's note; the words chosen, if any, to quote in a
         /// new one.
         var openNote: (Int, String?) -> Void
-        var hasNote: (Int) -> Bool
-        var canDeleteNote: (Int) -> Bool
-        var deleteNote: (Int) -> Void
+        var notes: ReaderNoteMenu
         var copy: ([ReaderHighlightMarks.Span], String) -> Void
         var moreOptions: (Int) -> Void
         var failed: (Error) -> Void
@@ -2210,26 +2170,32 @@ final class ReaderHighlighter: NSObject {
         // only the bar offered one.
         if let reference = reference(of: target) {
             items.append(.separator())
-            let saved = actions.hasNote(reference)
-            let title = saved ? "Edit Note" : "Add Note"
-            let note = NSMenuItem(title: title, action: #selector(menuNote(_:)), keyEquivalent: "")
-            note.target = self
-            note.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)
-            note.representedObject = NoteChoice(reference: reference, quote: Self.quote(of: target))
-            items.append(note)
-            if saved {
-                let delete = NSMenuItem(title: "Delete Note…", action: #selector(menuDeleteNote(_:)), keyEquivalent: "")
-                delete.target = self
-                if !actions.canDeleteNote(reference) {
-                    delete.action = nil
-                    delete.isEnabled = false
-                }
-                delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
-                delete.representedObject = reference
-                items.append(delete)
-            }
+            items += noteItems(for: reference, quote: Self.quote(of: target))
         }
         return items
+    }
+
+    fileprivate static let noteIdentifier = NSUserInterfaceItemIdentifier("lamp.reader.note")
+
+    // Both the text view and the row fallback resolve the live editor only as the menu opens.
+    fileprivate func noteItems(for reference: Int, quote: String?) -> [NSMenuItem] {
+        guard let actions else { return [] }
+        let deletion = actions.notes.deletion(for: reference)
+        let title = deletion == nil ? "Add Note" : "Edit Note"
+        let note = NSMenuItem(title: title, action: #selector(menuNote(_:)), keyEquivalent: "")
+        note.identifier = Self.noteIdentifier
+        note.target = self
+        note.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)
+        note.representedObject = NoteChoice(reference: reference, quote: quote)
+        guard let deletion else { return [note] }
+        let enabled = deletion.isEnabled
+        let delete = NSMenuItem(title: "Delete Note…", action: enabled ? #selector(menuDeleteNote(_:)) : nil,
+                                keyEquivalent: "")
+        delete.target = self
+        delete.isEnabled = enabled
+        delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+        delete.representedObject = reference
+        return [note, delete]
     }
 
     private final class NoteChoice: NSObject {
@@ -2241,7 +2207,7 @@ final class ReaderHighlighter: NSObject {
     @objc private func menuDeleteNote(_ sender: NSMenuItem) {
         guard let reference = sender.representedObject as? Int else { return }
         close()
-        actions?.deleteNote(reference)
+        actions?.notes.requestDeletion(reference)
     }
 
     @objc private func menuNote(_ sender: NSMenuItem) {
