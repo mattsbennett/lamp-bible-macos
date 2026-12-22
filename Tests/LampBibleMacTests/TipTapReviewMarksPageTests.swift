@@ -258,7 +258,10 @@ struct TipTapReviewMarksPageTests {
         defer { pending?.release() }
         recording.tally = WritingOpenTally()
         let host = NSHostingController(rootView: editor())
+        // In place, the library window's size is its own.
+        if inPlace { host.sizingOptions = [] }
         window.contentViewController = host
+        if inPlace { window.setContentSize(NSSize(width: 1200, height: 740)) }
         window.showOffScreen()
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
         func bodyText() -> MeasuredTextView? {
@@ -304,6 +307,7 @@ struct TipTapReviewMarksPageTests {
         }
 
         let frame = target.convert(target.bounds, to: nil)
+        #expect(frame.height > 300)
         let types = surface == .markdown || surface == .bundled
         let expected = types ? "Ax" + text.dropFirst() : text
         if types {
