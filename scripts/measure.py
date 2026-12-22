@@ -40,12 +40,13 @@ n, median, p90, min and max, in milliseconds.
   step, so it isn't this figure.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
-- `menus` times nothing. It writes the menu bar in eight states, and fails
+- `menus` times nothing. It writes the menu bar in each state it reaches, and fails
   where the bar isn't the built rows of the app's model and the extras it lists,
   where a row of File that stands in for one of the system's opens no window,
-  where another reader tab or a setting no row reads draws any of the bar, or
-  where a row of Go doesn't get to its place or a step of its pair doesn't move
-  a book, Writing, a pinned headword or a writing's window and move it back.
+  where another reader tab draws any of the bar but Go's step pair, or a
+  setting no row reads draws any of it, or where a row of Go doesn't get to its
+  place or a step of its pair doesn't move the reader, a plan's readings, a
+  book, Writing or a writing's window and move it back.
   The copy has no key window, so what the rows that follow the focus do, and
   what draws them, isn't checked.
 

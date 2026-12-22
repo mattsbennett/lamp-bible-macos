@@ -393,11 +393,14 @@ enum LampMeasure {
     /// first call of a measuring launch runs its measure.
     static func libraryLoaded(
         model: LibraryModel, openWindow: OpenWindowAction,
-        select: @escaping @MainActor (LibrarySection) -> Void, requestWriting: @escaping @MainActor (String) -> Void
+        select: @escaping @MainActor (LibrarySection) -> Void, requestWriting: @escaping @MainActor (String) -> Void,
+        plan: Binding<PlanReadingMode?>
     ) {
         guard let launch, !started else { return }
         started = true
-        Task { @MainActor in await run(launch, model: model, openWindow: openWindow, select: select, requestWriting: requestWriting) }
+        Task { @MainActor in
+            await run(launch, model: model, openWindow: openWindow, select: select, requestWriting: requestWriting, plan: plan)
+        }
     }
 
     /// Called by Studio whenever its deck or designer changes: Studio is
@@ -422,7 +425,8 @@ enum LampMeasure {
 
     private static func run(
         _ launch: Launch, model: LibraryModel, openWindow: OpenWindowAction,
-        select: @MainActor (LibrarySection) -> Void, requestWriting: @MainActor (String) -> Void
+        select: @MainActor (LibrarySection) -> Void, requestWriting: @MainActor (String) -> Void,
+        plan: Binding<PlanReadingMode?>
     ) async {
         let root = model.library.rootURL
         // None once the run has finished: a window showed before the library
@@ -459,7 +463,7 @@ enum LampMeasure {
             }
             if launch.measure == menusMeasure {
                 try await pause(.seconds(3))
-                try await auditMenus(model: model, openWindow: openWindow, select: select, recorder: recorder)
+                try await auditMenus(model: model, openWindow: openWindow, select: select, plan: plan, recorder: recorder)
                 watchdog.cancel()
                 finish(failed: nil)
                 return
@@ -1213,7 +1217,7 @@ extension LampMeasure {
 
 extension LampMeasure {
     /// The menu bar as it stands on screen, held against `LampMenuBar`. It
-    /// times nothing: it writes the whole bar in four states, how wide its
+    /// times nothing: it writes the whole bar in each state, how wide its
     /// titles are and the room beside the notch, and fails where the bar isn't
     /// the model's built rows and what is owed (`menusOwed`). Then it opens a
     /// window from each row of File that stands in for one of the system's.
@@ -1634,6 +1638,10 @@ extension LampMeasure {
     }
 
     private static var articleWaiter: CheckedContinuation<Void, Never>?
+    private static var hasPinnedEntries = false
+
+    /// Called by the Reader's pin as the chips of its headword's entries show.
+    static func pinnedEntriesAppeared() { hasPinnedEntries = true }
 
     /// Called by Dictionaries & Lexicons as it shows an entry.
     static func dictionaryArticleAppeared() {
@@ -1642,7 +1650,8 @@ extension LampMeasure {
     }
 
     private static func auditMenus(
-        model: LibraryModel, openWindow: OpenWindowAction, select: @MainActor (LibrarySection) -> Void, recorder: Recorder
+        model: LibraryModel, openWindow: OpenWindowAction, select: @MainActor (LibrarySection) -> Void,
+        plan: Binding<PlanReadingMode?>, recorder: Recorder
     ) async throws {
         // The bar is drawn some turns after what it reads has changed.
         func settled() async throws {
@@ -1685,8 +1694,10 @@ extension LampMeasure {
         // As the system reads with no key window.
         context.isSidebarShown = false
         context.place = .reader
+        context.step = .chapter
+        context.steps = .init(previous: true, next: true)
         select(.reader)
-        try await settled()
+        try await read(john11, in: model)
         try audit("reader", context)
 
         guard case .dictionaries(let index) = try await model.dictionaryCatalog(for: model.dictionaryInventory)
@@ -1705,8 +1716,8 @@ extension LampMeasure {
         UserDefaults.standard.set(false, forKey: AIFeatures.key)
         context.aiEnabled = false
         context.place = .reader
-        context.step = .none
-        context.steps = .init()
+        context.step = .chapter
+        context.steps = .init(previous: true, next: true)
         select(.reader)
         try await settled()
         try audit("reader with AI off", context)
@@ -1715,7 +1726,7 @@ extension LampMeasure {
 
         try await countMenuRedraws(model: model, select: select, settled: settled)
         context.aiEnabled = true
-        try await stepPlaces(model: model, entries: entries, context: context, select: select, audit: audit)
+        try await stepPlaces(model: model, entries: entries, context: context, select: select, plan: plan, audit: audit)
 
         _ = try await openWriting(root: model.library.rootURL, openWindow: openWindow, surface: .prose)
         try await settled()
@@ -1742,6 +1753,25 @@ extension LampMeasure {
         try await goFromMenu()
     }
 
+    private static let john11 = 43_011_001
+
+    /// Opens the passage at `reference` in the reader in front, and waits for
+    /// it to be read in.
+    private static func read(_ reference: Int, in model: LibraryModel) async throws {
+        guard let translation = model.activeReader?.selectedTranslationID ?? model.translations.first?.id else {
+            throw MeasureError("the clone has no translation to read")
+        }
+        let location = ReaderLocation.typed(reference: reference, through: reference, in: translation)
+        CommandPaletteWindows.send(.route(.location(location, placement: .here))) {}
+        try await waitFor("\(reference) on the page") { isReading(reference, in: model) }
+        try await pause(.milliseconds(500))
+    }
+
+    private static func isReading(_ reference: Int, in model: LibraryModel) -> Bool {
+        guard let reader = model.activeReader, !reader.isLoadingChapter, let chapter = reader.chapter else { return false }
+        return chapter.book.id == reference / 1_000_000 && chapter.number == reference / 1_000 % 1_000
+    }
+
     /// Counts what is drawn of the bar as the library window goes to another
     /// place, as its reader opens another tab, and as a setting that no row
     /// reads is written. It says nothing of what a focused value draws: with
@@ -1762,8 +1792,8 @@ extension LampMeasure {
         guard let translation = reader?.selectedTranslationID ?? model.translations.first?.id else {
             throw MeasureError("the clone has no translation to read")
         }
-        let john11 = ReaderLocation.typed(reference: 43_011_001, through: 43_011_001, in: translation)
-        let tab = try await redraws { CommandPaletteWindows.send(.route(.location(john11, placement: .newTab))) {} }
+        let place11 = ReaderLocation.typed(reference: john11, through: john11, in: translation)
+        let tab = try await redraws { CommandPaletteWindows.send(.route(.location(place11, placement: .newTab))) {} }
         let setting = "lamp.measure.unread"
         let stored = try await redraws { UserDefaults.standard.set(true, forKey: setting) }
         UserDefaults.standard.removeObject(forKey: setting)
@@ -1772,7 +1802,11 @@ extension LampMeasure {
             "drawn since launch": CommandPaletteWindows.registry.menuRedraws,
         ])
         guard model.activeReader !== reader else { throw MeasureError("the reader opened no tab") }
-        guard place == ["Go’s places": 1], tab.isEmpty, stored.isEmpty else {
+        // The step pair reads the place, and the passage: each can take it
+        // more than one drawing, off while a passage or a book is read in.
+        let steps = "Go’s steps"
+        guard place.filter({ $0.key != steps }) == ["Go’s places": 1], place[steps] != nil,
+              tab.allSatisfy({ $0.key == steps }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
@@ -1816,11 +1850,12 @@ extension LampMeasure {
     }
 
     /// Steps there and back by Go's pair in each place of the library window
-    /// that has one: a book's sections, Writing, and a pinned headword's
-    /// entries. Then a place with none, the pin still in the Reader.
+    /// that has one: the Reader, alone, beside a pinned headword's chips and
+    /// in plan mode; a book's sections; and Writing. Then a place with none.
     private static func stepPlaces(
         model: LibraryModel, entries: [LampDictionaryIndex.Entry], context: LampMenuContext,
-        select: @MainActor (LibrarySection) -> Void, audit: (String, LampMenuContext) throws -> Void
+        select: @MainActor (LibrarySection) -> Void, plan: Binding<PlanReadingMode?>,
+        audit: (String, LampMenuContext) throws -> Void
     ) async throws {
         var context = context
         func show(_ place: LampLibraryPlace, _ step: LampMenuContext.Step, _ ends: LampMenuContext.Ends = .init()) {
@@ -1828,7 +1863,22 @@ extension LampMeasure {
             context.step = step
             context.steps = ends
         }
-        let onward = LampMenuContext.Ends(next: true)
+        let onward = LampMenuContext.Ends(next: true), both = LampMenuContext.Ends(previous: true, next: true)
+        let john12 = john11 + 1_000
+
+        try await read(john11, in: model)
+        try await pressStep("Next Chapter", "John 12") { isReading(john12, in: model) }
+        try await pressStep("Previous Chapter", "John 11 again") { isReading(john11, in: model) }
+        guard let books = model.activeReader?.books, let first = books.first, let last = books.last else {
+            throw MeasureError("the reader has no books")
+        }
+        try await read(first.id * 1_000_000 + 1_001, in: model)
+        show(.reader, .chapter, onward)
+        try audit("the Bible's first chapter", context)
+        try await read(last.id * 1_000_000 + last.chapterCount * 1_000 + 1, in: model)
+        show(.reader, .chapter, .init(previous: true))
+        try audit("the Bible's last chapter", context)
+        try await read(john11, in: model)
 
         var book: (id: String, first: LampBookSection)?
         for candidate in try await model.library.bookModules() where book == nil {
@@ -1864,15 +1914,39 @@ extension LampMeasure {
         select(.reader)
         guard let pane = CommandPaletteWindows.registry.front?.pane else { throw MeasureError("no study pane in front") }
         pane.pinBesideReader(page.dictionaryPin)
-        try await waitFor("the pin's chips showing") { CommandPaletteWindows.registry.steps?.kind == .entry }
+        try await waitFor("the pin's chips showing") { hasPinnedEntries }
         try await pause(.milliseconds(500))
-        show(.reader, .entry, onward)
+        show(.reader, .chapter, both)
         try audit("reader with a pin's chips", context)
-        func isPinned(_ index: Int) -> Bool {
-            pane.study.pinned?.dictionaryPlace?.sameEntry(as: entry.headwords[index].place) == true
+        var isPinned: Bool { pane.study.showing == .pinned(page.dictionaryPin) }
+        try await pressStep("Next Chapter", "John 12, the pin as it was") { isReading(john12, in: model) && isPinned }
+        try await pressStep("Previous Chapter", "John 11, the pin as it was") { isReading(john11, in: model) && isPinned }
+
+        // John 11, Psalm 23 and Romans 8, opened as a plan's row opens them.
+        let readings = [(john11, 57), (19_023_001, 6), (45_008_001, 39)].enumerated().map { index, passage in
+            LampPlanReading(id: index, startReference: passage.0, endReference: passage.0 + passage.1 - 1)
         }
-        try await pressStep("Next Entry", "the headword's second entry") { isPinned(1) }
-        try await pressStep("Previous Entry", "its first again") { isPinned(0) }
+        plan.wrappedValue = PlanReadingMode(
+            planID: "lamp.measure", planName: "Measured", day: 1, year: 2026, readings: readings, activeReadingID: 0)
+        func isOnReading(_ index: Int) -> Bool {
+            guard let reader = model.activeReader else { return false }
+            return plan.wrappedValue?.activeReadingID == index && !reader.isLoadingPlanReading
+                && reader.loadedPlanReadingRequest?.startReference == readings[index].startReference
+                && isReading(readings[index].startReference, in: model)
+        }
+        try await waitFor("the plan's first reading open") { isOnReading(0) }
+        try await pause(.milliseconds(500))
+        show(.reader, .planReading, onward)
+        try audit("a plan's first reading, a pin's chips beside it", context)
+        try await pressStep("Next Plan Reading", "the second reading") { isOnReading(1) }
+        show(.reader, .planReading, both)
+        try audit("a plan's second reading", context)
+        try await pressStep("Next Plan Reading", "the last reading") { isOnReading(2) }
+        show(.reader, .planReading, .init(previous: true))
+        try audit("a plan's last reading", context)
+        try await pressStep("Previous Plan Reading", "the second again") { isOnReading(1) }
+        plan.wrappedValue = nil
+        try await waitFor("chapters again out of the plan") { CommandPaletteWindows.registry.steps?.kind == .chapter }
 
         select(.today)
         try await waitFor("Today, with nothing to step by") {

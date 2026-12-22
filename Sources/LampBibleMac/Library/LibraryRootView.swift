@@ -214,7 +214,7 @@ struct LibraryRootView: View {
             #if DEBUG || LAMP_MEASURE
             LampMeasure.libraryLoaded(
                 model: model, openWindow: openWindow,
-                select: select, requestWriting: { requestedDevotionalID = $0 }
+                select: select, requestWriting: { requestedDevotionalID = $0 }, plan: $planReadingMode
             )
             #endif
         }
@@ -1042,6 +1042,9 @@ struct LibraryRootView: View {
                 sectionDetail
             }
         }
+        // Here, not in the reader, which takes no updates out of sight and
+        // so couldn't say that it no longer steps.
+        .modifier(TakesSteps(steps: showsReader ? workspace.steps(in: planReadingMode) : nil, step: stepReader))
         // The separators inside the content run from here to the bottom of the
         // window and, with nothing across the top, stopped in mid-air under
         // the toolbar. This closes them off, in the same colour they are.
@@ -1060,25 +1063,6 @@ struct LibraryRootView: View {
         Binding(get: { workspace.isChoosingPassage }, set: { workspace.isChoosingPassage = $0 })
     }
 
-    private var activePlanReadingIndex: Int? {
-        guard let mode = planReadingMode else { return nil }
-        return mode.readings.firstIndex { $0.id == mode.activeReadingID }
-    }
-
-    private var canNavigateReaderBackward: Bool {
-        if planReadingMode != nil {
-            return activePlanReadingIndex.map { $0 > 0 } ?? false
-        }
-        return workspace.canNavigateBackward
-    }
-
-    private var canNavigateReaderForward: Bool {
-        if let mode = planReadingMode {
-            return activePlanReadingIndex.map { $0 < mode.readings.index(before: mode.readings.endIndex) } ?? false
-        }
-        return workspace.canNavigateForward
-    }
-
     private var canNavigateBookBackward: Bool {
         guard planReadingMode == nil,
               let bookNumber = workspace.selectedBookNumber,
@@ -1093,39 +1077,23 @@ struct LibraryRootView: View {
         return index < workspace.books.index(before: workspace.books.endIndex)
     }
 
-    private var backwardNavigationTitle: String {
-        planReadingMode == nil ? "Previous Chapter" : "Previous Plan Reading"
+    private func stepReader(forward: Bool) {
+        workspace.step(forward: forward, in: $planReadingMode)
     }
 
-    private var forwardNavigationTitle: String {
-        planReadingMode == nil ? "Next Chapter" : "Next Plan Reading"
-    }
-
-    /// Moves the plan's open reading to `reading`, in the current tab.
-    private func openPlanReadingStep(_ reading: LampPlanReading) {
-        guard var mode = planReadingMode else { return }
-        mode.activeReadingID = reading.id
-        planReadingMode = mode
-        workspace.openReference(reading.startReference)
-    }
-
-    private func navigateReaderBackward() {
-        guard let mode = planReadingMode else {
-            workspace.navigateBackward()
-            return
+    /// The toolbar's button for one of Go's step pair: its name, whether it
+    /// is on, and the key its tooltip gives are the menu row's.
+    private func readerStepButton(forward: Bool) -> some View {
+        let steps = workspace.steps(in: planReadingMode)
+        let row = LampMenuBar.stepPair(steps.kind, steps.ends)[forward ? 1 : 0]
+        return Button {
+            stepReader(forward: forward)
+        } label: {
+            Image(systemName: forward ? "chevron.right" : "chevron.left")
         }
-        guard let index = activePlanReadingIndex, index > mode.readings.startIndex else { return }
-        openPlanReadingStep(mode.readings[mode.readings.index(before: index)])
-    }
-
-    private func navigateReaderForward() {
-        guard let mode = planReadingMode else {
-            workspace.navigateForward()
-            return
-        }
-        guard let index = activePlanReadingIndex,
-              index < mode.readings.index(before: mode.readings.endIndex) else { return }
-        openPlanReadingStep(mode.readings[mode.readings.index(after: index)])
+        .disabled(!row.isEnabled)
+        .help(row.tooltip)
+        .accessibilityLabel(row.title)
     }
 
     /// Goes where the passage picker was pointed. A reference that named a
@@ -1336,15 +1304,7 @@ struct LibraryRootView: View {
                 .help("Previous Book")
                 .accessibilityLabel("Previous Book")
 
-                Button {
-                    navigateReaderBackward()
-                } label: {
-                    Image(systemName: "chevron.left")
-                }
-                .disabled(!canNavigateReaderBackward || workspace.isLoadingChapter || workspace.isLoadingPlanReading)
-                .keyboardShortcut("[", modifiers: .command)
-                .help(backwardNavigationTitle)
-                .accessibilityLabel(backwardNavigationTitle)
+                readerStepButton(forward: false)
 
                 Button {
                     workspace.isChoosingPassage.toggle()
@@ -1374,15 +1334,7 @@ struct LibraryRootView: View {
                         .environmentObject(model)
                 }
 
-                Button {
-                    navigateReaderForward()
-                } label: {
-                    Image(systemName: "chevron.right")
-                }
-                .disabled(!canNavigateReaderForward || workspace.isLoadingChapter || workspace.isLoadingPlanReading)
-                .keyboardShortcut("]", modifiers: .command)
-                .help(forwardNavigationTitle)
-                .accessibilityLabel(forwardNavigationTitle)
+                readerStepButton(forward: true)
 
                 Button {
                     navigateBookForward()

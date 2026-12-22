@@ -260,12 +260,6 @@ struct PinnedDictionaryEntries {
     func chips(choose: @escaping (DictionaryListing.Row) -> Void) -> DictionaryEntryChips {
         DictionaryEntryChips(row: row, sources: sources, choose: choose)
     }
-
-    /// Go's step pair while the chips show: a tab out of sight, and one with
-    /// Chat over its tools, keep theirs mounted.
-    @MainActor func steps(in pane: StudyPaneState) -> CommandPaletteWindows.Host.Steps? {
-        pane.isSelectedTab && pane.column == .study ? .init(.entry, row.ends) : nil
-    }
 }
 
 struct StudyPinnedItemView: View {
@@ -440,10 +434,12 @@ struct StudyPinnedItemView: View {
                     }
                     .id(-1)
                     if let entries {
-                        let chips = dictionary.chips(entries, pane: pane, model: model)
-                        chips.modifier(TakesSteps(steps: entries.steps(in: pane)) { forward in
-                            if let next = chips.row.stepped(forward: forward) { chips.choose(next) }
-                        })
+                        // Chosen by a click only: beside the reader, Go's
+                        // step pair moves its chapters.
+                        dictionary.chips(entries, pane: pane, model: model)
+                            #if DEBUG || LAMP_MEASURE
+                            .onAppear { LampMeasure.pinnedEntriesAppeared() }
+                            #endif
                     }
                     DictionaryArticleView(page: page)
                 }

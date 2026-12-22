@@ -246,8 +246,9 @@ func menuDrawn(_ name: String, reading windows: CommandPaletteWindows.Registry? 
 
 // MARK: - Go
 
-/// Previous and next in the window in front: its book's sections, its
-/// writings, or the entries of the headword it shows.
+/// Previous and next in the window in front: the Reader's chapters or a
+/// plan's readings, a book's sections, its writings, or the entries of the
+/// headword Dictionaries shows.
 struct GoSteps: View {
     var windows = CommandPaletteWindows.registry
 

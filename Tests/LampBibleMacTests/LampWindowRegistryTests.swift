@@ -663,6 +663,83 @@ struct LampWindowRegistryTests {
         #expect(shown() == ["Previous Section, off", "Next Section, off"])
     }
 
+    /// A reader of John, two chapters, and Acts, one, at `chapter` of John.
+    private func withReader(at chapter: Int, _ body: (ReaderWorkspace) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temporary = TemporaryDefaults("lamp.reader.steps.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        _ = try await library.install(from: ModuleMediaFixture.translation(
+            id: "BSB", in: root, books: [("John", 43, 2), ("Acts", 44, 1)]))
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let reader = ReaderWorkspace()
+        reader.start(model: model, at: ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: chapter))
+        try await body(reader)
+    }
+
+    private func isRead(_ reader: ReaderWorkspace) async {
+        for await loading in reader.$isLoadingChapter.values where !loading { break }
+    }
+
+    private func place(_ reader: ReaderWorkspace) -> [Int?] { [reader.selectedBookNumber, reader.selectedChapterNumber] }
+
+    @Test func theReaderStepsItsChaptersOnceEachIsReadIn() async throws {
+        try await withReader(at: 1) { reader in
+            let none = Binding<PlanReadingMode?>.constant(nil)
+            #expect(reader.steps(in: nil) == .init(.chapter, .init()))
+            await isRead(reader)
+            #expect(reader.steps(in: nil) == .init(.chapter, .init(next: true)))
+            reader.step(forward: false, in: none)
+            #expect(place(reader) == [43, 1])
+            reader.step(forward: true, in: none)
+            #expect(place(reader) == [43, 2])
+            // A second press before the chapter is in goes nowhere.
+            #expect(reader.steps(in: nil) == .init(.chapter, .init()))
+            reader.step(forward: true, in: none)
+            #expect(place(reader) == [43, 2])
+            await isRead(reader)
+            #expect(reader.steps(in: nil) == .init(.chapter, .init(previous: true, next: true)))
+            reader.step(forward: true, in: none)
+            await isRead(reader)
+            #expect(place(reader) == [44, 1])
+            #expect(reader.steps(in: nil) == .init(.chapter, .init(previous: true)))
+            reader.step(forward: false, in: none)
+            #expect(place(reader) == [43, 2])
+        }
+    }
+
+    /// A plan's readings go in the plan's order, not the Bible's.
+    @Test func inAPlanTheReaderStepsItsReadings() async throws {
+        try await withReader(at: 2) { reader in
+            await isRead(reader)
+            let verses = [43_002_001, 44_001_001, 43_001_001]
+            var open: PlanReadingMode? = PlanReadingMode(
+                planID: "gospel", planName: "Gospel", day: 1, year: 2026,
+                readings: verses.enumerated().map { .init(id: $0, startReference: $1, endReference: $1) }, activeReadingID: 0)
+            let plan = Binding(get: { open }, set: { open = $0 })
+            #expect(reader.steps(in: open) == .init(.planReading, .init(next: true)))
+            for (index, passage) in [(1, [44, 1]), (2, [43, 1])] {
+                reader.step(forward: true, in: plan)
+                #expect(open?.activeReadingID == index)
+                #expect(place(reader) == passage)
+                await isRead(reader)
+                #expect(reader.steps(in: open) == .init(.planReading, .init(previous: true, next: index == 1)))
+            }
+            // The last reading's chapter has another after it.
+            reader.step(forward: true, in: plan)
+            #expect(open?.activeReadingID == 2)
+            #expect(place(reader) == [43, 1])
+            reader.step(forward: false, in: plan)
+            #expect(open?.activeReadingID == 1)
+            reader.isLoadingPlanReading = true
+            #expect(reader.steps(in: open) == .init(.planReading, .init()))
+        }
+    }
+
     @Test func aWritingWindowStepsThroughItsListAsItIsSearched() {
         func writing(_ id: String, _ title: String, _ content: String = "", kind: String? = nil, own: Bool = true) -> LampDevotional {
             LampDevotional(id: id, moduleID: "mine", moduleName: "My Writing", title: title, category: kind,

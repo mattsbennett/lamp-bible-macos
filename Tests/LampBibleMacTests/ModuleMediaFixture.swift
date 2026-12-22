@@ -33,12 +33,19 @@ enum ModuleMediaFixture {
         return try compiled(JSONSerialization.data(withJSONObject: book), id: id, in: directory)
     }
 
-    /// A translation of one verse: a kind this version places no media for.
-    static func translation(id: String, in directory: URL) throws -> URL {
+    /// A translation of one verse to a chapter: a kind this version places no media for.
+    static func translation(
+        id: String, in directory: URL, books: [(name: String, number: Int, chapters: Int)] = [("John", 43, 1)]
+    ) throws -> URL {
+        let books = books.map { book in
+            let chapters = (1...book.chapters).map { chapter -> String in
+                #"{"chapter":\#(chapter),"verses":[{"v":1,"content":{"text":"In the beginning"}}]}"#
+            }
+            return #"{"id":"\#(book.name)","name":"\#(book.name)","number":\#(book.number),"testament":"NT","chapters":[\#(chapters.joined(separator: ","))]}"#
+        }
         let json = #"""
         {"meta":{"schemaVersion":"1.0","id":"\#(id)","type":"translation","name":"\#(id)","abbreviation":"\#(id)","language":"en","versification":"eng"},
-         "books":[{"id":"John","name":"John","number":43,"testament":"NT","chapters":[{"chapter":1,"verses":[
-           {"v":1,"content":{"text":"In the beginning"}}]}]}]}
+         "books":[\#(books.joined(separator: ","))]}
         """#
         return try compiled(Data(json.utf8), id: id, in: directory)
     }

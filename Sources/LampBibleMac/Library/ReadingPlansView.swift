@@ -17,6 +17,13 @@ struct PlanReadingMode: Equatable {
         readings.first { $0.id == activeReadingID }
     }
 
+    /// The reading after the active one, or before it.
+    func reading(forward: Bool) -> LampPlanReading? {
+        guard let active = readings.firstIndex(where: { $0.id == activeReadingID }) else { return nil }
+        let index = active + (forward ? 1 : -1)
+        return readings.indices.contains(index) ? readings[index] : nil
+    }
+
     /// Each reading's verses, for whether a verse opened from elsewhere is
     /// in the plan (`CommentaryReaderMove.opening(_:planReadings:)`).
     var readingRanges: [ClosedRange<Int>] {

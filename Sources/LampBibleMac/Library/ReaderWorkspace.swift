@@ -293,6 +293,30 @@ final class ReaderWorkspace: ObservableObject {
             || index < books.index(before: books.endIndex)
     }
 
+    /// What Go's step pair and the toolbar's buttons move the reader by: its
+    /// chapters, or the readings of a plan that is open. Off while a passage
+    /// is being read in, whose book may not be settled yet.
+    func steps(in plan: PlanReadingMode?) -> CommandPaletteWindows.Host.Steps {
+        guard !isLoadingChapter, !isLoadingPlanReading else { return .init(plan == nil ? .chapter : .planReading, .init()) }
+        guard let plan else {
+            return .init(.chapter, .init(previous: canNavigateBackward, next: canNavigateForward))
+        }
+        return .init(.planReading, .init(
+            previous: plan.reading(forward: false) != nil, next: plan.reading(forward: true) != nil
+        ))
+    }
+
+    /// Takes the step `steps(in:)` offers, or none where it offers none.
+    func step(forward: Bool, in plan: Binding<PlanReadingMode?>) {
+        let ends = steps(in: plan.wrappedValue).ends
+        guard forward ? ends.next : ends.previous else { return }
+        guard let reading = plan.wrappedValue?.reading(forward: forward) else {
+            return forward ? navigateForward() : navigateBackward()
+        }
+        plan.wrappedValue?.activeReadingID = reading.id
+        openReference(reading.startReference)
+    }
+
     var canGoBackInHistory: Bool { history.canGoBack }
     var canGoForwardInHistory: Bool { history.canGoForward }
     var recentLocations: [ReaderLocation] {

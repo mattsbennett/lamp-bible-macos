@@ -315,6 +315,14 @@ struct LampMenuBarTests {
         #expect(reserved.isSuperset(of: ["⌥⌘Q", "⌃⌘Q", "⇧⌘Q", "⌃⌘D", "⌘⌫", "⌘⌦", "⌘←", "⌘→"]))
     }
 
+    @Test func aButtonsTooltipGivesTheRowsKey() throws {
+        let both = LampMenuContext.Ends(previous: true, next: true)
+        #expect(LampMenuBar.stepPair(.chapter, both).map(\.tooltip) == ["Previous Chapter (⌥⌘←)", "Next Chapter (⌥⌘→)"])
+        #expect(LampMenuBar.stepPair(.planReading, both).map(\.tooltip)
+            == ["Previous Plan Reading (⌥⌘←)", "Next Plan Reading (⌥⌘→)"])
+        #expect(try Self.row("go.exitPlanMode", in: Self.planMode).tooltip == "Exit Plan Mode")
+    }
+
     // MARK: - Titles
 
     @Test func theStepPairIsNamedByThePlaceInFront() throws {
@@ -664,10 +672,8 @@ struct LampMenuBarTests {
             "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
             #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
-            #"LibraryRootView.swift .keyboardShortcut("[", modifiers: .command)"#,
             #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .option])"#,
             #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .shift])"#,
-            #"LibraryRootView.swift .keyboardShortcut("]", modifiers: .command)"#,
             #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .option])"#,
             #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .shift])"#,
             #"LibraryRootView.swift .keyboardShortcut("i", modifiers: [.command, .shift])"#,

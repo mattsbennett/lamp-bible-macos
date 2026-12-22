@@ -1020,30 +1020,9 @@ extension DictionaryArticleSupportTests {
         }
     }
 
-    @MainActor @Test func onlyTheSelectedReaderTabTakesTheStepPairForItsPinsEntries() async throws {
-        let groups = try await arkGroups()
-        let row = try #require(groups.first?.rows.first?.selecting(Place(moduleID: "one", key: "b")))
-        let temporary = TemporaryDefaults("lamp.pin.keys.")
-        defer { temporary.remove() }
-        let pane = StudyPaneState(defaults: temporary.defaults)
-        let item = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "one", key: "b", title: "ARK")
-        pane.pinBesideReader(item)
-        let entries = try #require(PinnedDictionaryEntries(
-            pin: item, moduleName: "One", index: LampDictionaryIndex([row.words]), sources: []))
-        final class Changes { var count = 0 }
-        let changes = Changes()
-        withObservationTracking { _ = entries.steps(in: pane) } onChange: { changes.count += 1 }
-        let both = CommandPaletteWindows.Host.Steps(.entry, .init(previous: true, next: true))
-        #expect(entries.steps(in: pane) == both)
-        pane.isOnScreen = false
-        #expect(changes.count == 1)
-        #expect(entries.steps(in: pane) == nil)
-        pane.isOnScreen = true
-        #expect(entries.steps(in: pane) == both)
-    }
-
-    /// A library window's study column: each kept tab's pin in a hosting view
-    /// of its own, hidden with its tab.
+    /// A library window's Reader: the step pair offered by the window, from
+    /// the tab on screen, over each kept tab's pin in a hosting view of its
+    /// own, hidden with its tab.
     private struct PinnedTabs: View {
         @ObservedObject var tabs: ReaderTabPool
 
@@ -1054,6 +1033,7 @@ extension DictionaryArticleSupportTests {
                     if let pin = pane.study.pinned { StudyPinnedItemView(item: pin) } else { Text("John 11") }
                 }.environment(pane))
             }
+            .modifier(TakesSteps(steps: tabs.current.steps(in: nil)) { tabs.current.step(forward: $0, in: .constant(nil)) })
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: true, showingRecoveryCopies: .constant(false), pane: tabs.currentStudyPane,
                 tabsReady: true, pin: { _ in }, isPalettePresented: .constant(false), place: .reader,
@@ -1062,10 +1042,14 @@ extension DictionaryArticleSupportTests {
         }
     }
 
-    @MainActor @Test func theStepPairIsThePinsOfTheTabOnScreen() async throws {
+    /// Whether or not a pinned headword's chips show beside it, which a click
+    /// alone chooses between.
+    @MainActor @Test func theStepPairIsTheChaptersOfTheTabOnScreen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installChipExamples(at: root)
+        _ = try await library.install(from: ModuleMediaFixture.translation(
+            id: "BSB", in: root, books: [("John", 43, 2), ("Acts", 44, 1)]))
         let temporary = TemporaryDefaults("lamp.pin.tabs.")
         defer { temporary.remove() }
         let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
@@ -1073,18 +1057,18 @@ extension DictionaryArticleSupportTests {
         func pin(_ moduleID: String, _ key: String) async throws -> LampPinnedItem {
             try #require(try await DictionaryArticlePage.read(Place(moduleID: moduleID, key: key), library: library)).dictionaryPin
         }
-        // Three entries under one headword: Smith's first is the second.
-        let first = try await pin("example-articles", "synagogue")
-        let middle = try await pin("smith", "one"), last = try await pin("smith", "two")
+        // Of three entries under one headword, the first and the last.
+        let first = try await pin("example-articles", "synagogue"), last = try await pin("smith", "two")
         typealias Steps = CommandPaletteWindows.Host.Steps
-        let onward = Steps(.entry, .init(next: true)), back = Steps(.entry, .init(previous: true))
+        let onward = Steps(.chapter, .init(next: true)), back = Steps(.chapter, .init(previous: true))
 
         for other in [nil, last] {
             let tabs = ReaderTabPool()
             let a = tabs.currentID, b = UUID()
-            let paneA = tabs.currentStudyPane
+            let readerA = tabs.current, paneA = tabs.currentStudyPane
+            readerA.start(model: model, at: ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 1))
             paneA.pinBesideReader(first)
-            let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 300, height: 600),
+            let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 280, height: 540),
                                   styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.contentView = nil; window.close() }
@@ -1094,33 +1078,42 @@ extension DictionaryArticleSupportTests {
             window.orderBack(nil)
             view.layoutSubtreeIfNeeded()
             let host = try #require(CommandPaletteWindows.registry.host(of: window))
+            /// Only the three wrapped chips make this article taller than the window.
+            func showsChips() -> Bool {
+                func scroll(_ view: NSView) -> NSScrollView? {
+                    view.isHidden ? nil : (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scroll($0) }.first
+                }
+                guard let scroll = scroll(view), let document = scroll.documentView else { return false }
+                return document.frame.height > scroll.contentSize.height
+            }
             func turn() async {
                 view.layoutSubtreeIfNeeded()
                 await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
             }
-            /// Long enough for the tab's view to be handed over and drawn.
+            /// Long enough for a tab's view to be handed over and drawn.
             func settle(until isDone: () -> Bool = { true }) async {
                 for _ in 0..<500 where !isDone() { await turn() }
                 for _ in 0..<10 { await turn() }
             }
-            await settle { host.steps == onward }
+            await settle { host.steps == onward && showsChips() }
+            try #require(showsChips())
             #expect(host.steps == onward)
 
-            tabs.show(b)
+            let readerB = tabs.show(b).workspace
+            readerB.start(model: model, at: ReaderLocation(translationID: "BSB", bookNumber: 44, chapterNumber: 1))
             if let other { tabs.currentStudyPane.pinBesideReader(other) }
-            let theirs = other.map { _ in back }
-            await settle { host.steps == theirs }
-            #expect(host.steps == theirs, "the other tab")
+            await settle { host.steps == back && (other == nil || showsChips()) }
+            #expect(host.steps == back, "the other tab")
 
             tabs.show(a)
             await settle { host.steps == onward }
             #expect(host.steps == onward, "the first tab again")
             NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["forward": true])
-            await paneA.articleTask?.value
-            await settle()
-            #expect(paneA.study.showing == .pinned(middle))
-            #expect(host.steps == Steps(.entry, .init(previous: true, next: true)))
-            #expect(other == nil || tabs.studyPane(for: b)?.study.showing == .pinned(last))
+            await settle { host.steps == Steps(.chapter, .init(previous: true, next: true)) }
+            #expect([readerA.selectedBookNumber, readerA.selectedChapterNumber] == [43, 2])
+            #expect([readerB.selectedBookNumber, readerB.selectedChapterNumber] == [44, 1])
+            #expect(host.steps == Steps(.chapter, .init(previous: true, next: true)))
+            #expect(paneA.study.showing == .pinned(first))
         }
     }
 

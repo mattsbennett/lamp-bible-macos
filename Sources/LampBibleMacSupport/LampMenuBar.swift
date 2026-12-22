@@ -93,6 +93,9 @@ public struct LampMenuItem: Identifiable, Equatable, Sendable {
     public var isBuilt = false
     public var items: [LampMenuItem] = []
 
+    /// The tooltip of a button that does the same: "Next Chapter (⌥⌘→)".
+    public var tooltip: String { shortcut.map { "\(title) (\($0))" } ?? title }
+
     /// This row and every row under it.
     public var flattened: [LampMenuItem] { [self] + items.flatMap(\.flattened) }
 }
