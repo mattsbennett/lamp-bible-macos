@@ -10,7 +10,9 @@ Sources, all checked rather than assumed:
 - Swift packages: versions from the Xcode project's Package.resolved, licence texts from the
   matching SwiftPM checkouts in .build/checkouts (run `swift package resolve` first). Every
   resolved package must be listed in PACKAGES or EXCLUDED, so a new dependency can't ship
-  without a notice.
+  without a notice. Code a package carries under a licence of its own (Yams's libYAML) is in
+  VENDORED, its licence text kept in scripts/vendored-licences, and checked against the
+  package version it was read for.
 - Editor bundle: the Mac's TipTap editor is a copy of the iOS app's, so its JavaScript notices
   are copied from the iOS repo. The two files are deliberately no longer byte-identical, so what
   is checked is the packages rather than the bytes: the Mac's copy must still be the one
@@ -61,6 +63,22 @@ MAP_NOTICE_SOURCE = REPOS / "lamp-bible-core" / "Sources" / "LampCore" / "Resour
 
 
 @dataclass(frozen=True)
+class Vendored:
+    """Code a package carries inside it under its own licence, which the package's LICENSE
+    does not cover."""
+
+    #: The package version this was read for; another version stops the run until it is read again.
+    package_version: str
+    #: Where it sits in the package's checkout.
+    path: str
+    name: str
+    spdx: str
+    url: str
+    #: Its licence text, kept in this repository because the checkout doesn't carry it.
+    licence: Path
+
+
+@dataclass(frozen=True)
 class Package:
     name: str
     spdx: str
@@ -83,6 +101,17 @@ PACKAGES: dict[str, Package] = {
     "swiftuiektensions": Package("SwiftUIEKtensions", "NOASSERTION", "app, via SwiftyChat"),
     "swiftychat": Package("SwiftyChat", "Apache-2.0", "app (agent chat)"),
     "yams": Package("Yams", "MIT", "lamp-mcp helper, via MCP Swift SDK"),
+}
+
+VENDORED_LICENCES = ROOT / "scripts" / "vendored-licences"
+
+# Keyed by Package.resolved identity, as PACKAGES.
+VENDORED: dict[str, list[Vendored]] = {
+    # Yams compiles libYAML from Sources/CYaml into the helper (its CHANGELOG: "Update libyaml
+    # to 0.2.7" in 6.4.1). Yams's LICENSE is its own; libYAML's, from the 0.2.7 tag of
+    # github.com/yaml/libyaml, is not in the checkout.
+    "yams": [Vendored("6.4.1", "Sources/CYaml", "libYAML 0.2.7", "MIT", "https://github.com/yaml/libyaml",
+                      VENDORED_LICENCES / "libyaml-0.2.7-License.txt")],
 }
 
 # Shipped packages with a known licence gap that the project owner has decided to accept.
@@ -253,6 +282,20 @@ def package_notice(identity: str, pin: dict, gaps: list[str]) -> tuple[str, str,
         # Apache-2.0 §4(d) requires a NOTICE file's attribution to travel with the work.
         parts.append(f"----- {notice.name} -----\n\n{notice.read_text(encoding='utf-8').strip()}")
 
+    for vendored in VENDORED.get(identity, []):
+        if version != vendored.package_version:
+            raise NoticeError(
+                f"{package.name} is now {version}, but what it vendors was read at "
+                f"{vendored.package_version}. Check what {vendored.path} holds now and its licence, "
+                "then update VENDORED."
+            )
+        if not (directory / vendored.path).is_dir():
+            raise NoticeError(f"{package.name} {version} no longer has {vendored.path}; update VENDORED.")
+        parts.append(
+            f"----- {vendored.name}, in {vendored.path} -----\n{vendored.url}\nLicence: {vendored.spdx}\n\n"
+            + vendored.licence.read_text(encoding="utf-8").strip()
+        )
+
     file_name = f"{package.name.replace(' ', '-')}-{package.spdx.replace(' AND ', '+')}.txt"
     header = f"{package.name} {version}\n{pin['location']}\nLicence: {package.spdx}\n\n"
     (OUTPUT / file_name).write_text(header + "\n\n".join(parts) + "\n", encoding="utf-8")
@@ -414,6 +457,10 @@ def main() -> int:
     }:
         raise NoticeError("Package.resolved and the Xcode project's Package.resolved disagree; resolve both.")
 
+    unshipped = set(VENDORED) - set(PACKAGES)
+    if unshipped:
+        raise NoticeError("VENDORED lists packages that no longer ship: " + ", ".join(sorted(unshipped)))
+
     stale = set(ACCEPTED_GAPS) - set(PACKAGES)
     if stale:
         raise NoticeError("ACCEPTED_GAPS lists packages that no longer ship: " + ", ".join(sorted(stale)))
@@ -441,7 +488,8 @@ def main() -> int:
         if result is None:
             swift_rows.append(f"- {PACKAGES[identity].name} {version} — NO LICENCE PUBLISHED")
         else:
-            swift_rows.append(f"- {PACKAGES[identity].name} {version} — {result[2]} — {result[0]}")
+            carried = "".join(f", with {v.name} ({v.spdx})" for v in VENDORED.get(identity, []))
+            swift_rows.append(f"- {PACKAGES[identity].name} {version}{carried} — {result[2]} — {result[0]}")
 
     for name in EDITOR_NOTICE_FILES:
         shutil.copy2(IOS_NOTICES / name, OUTPUT / name)

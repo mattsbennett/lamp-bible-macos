@@ -27,7 +27,10 @@ Each CLI's own lines, from its first up to that call, are written beside its tra
     scripts/check-mcp-clients.py --update        # record today's openings as the baseline
 
 The CLIs are started the way Lamp starts them, with only lamp-mcp configured, against an
-empty library in a temporary folder. Without --call, Antigravity is checked over ACP by
+empty library in a temporary folder. lamp-mcp runs with a home of its own there too
+(CFFIXED_USER_HOME and HOME), so it reads no descriptor, settings or writing requests from
+the reader's Application Support and writes none there; the CLIs keep the reader's home,
+where they are signed in. Without --call, Antigravity is checked over ACP by
 starting a session, and OpenCode with `opencode mcp list`; neither sends a prompt. Claude
 Code and Codex each answer a one-word prompt, which spends a little of the reader's quota;
 --call spends a little more, on every CLI. Run it after a CLI updates and before an install.
@@ -98,12 +101,33 @@ class Exchange:
             if "error" in reply:
                 error = reply["error"] or {}
                 return index, f'error {error.get("code")}: {error.get("message")}'
-            result = reply.get("result") or {}
+            result = reply.get("result")
+            problem = tool_result_problem(result)
+            if problem:
+                return index, f"not a tool result: {problem}"
             if result.get("isError"):
-                text = " ".join(c.get("text", "") for c in result.get("content", []) if isinstance(c, dict))
+                text = " ".join(c.get("text", "") for c in result["content"])
                 return index, f"isError: {text[:200]}"
             return index, "ok"
         return None
+
+
+def tool_result_problem(result) -> str | None:
+    """Why `result` is not a `tools/call` result as MCP shapes one, or None when it is: an
+    object whose `content` is a list of blocks, each an object naming its `type`, with
+    `isError`, if there, true or false and `structuredContent`, if there, an object."""
+    if not isinstance(result, dict):
+        return "no result object" if result is None else f"a {type(result).__name__}, not an object"
+    content = result.get("content")
+    if not isinstance(content, list):
+        return "no content list"
+    if not all(isinstance(block, dict) and isinstance(block.get("type"), str) for block in content):
+        return "a content block without a type"
+    if "isError" in result and not isinstance(result["isError"], bool):
+        return "isError is not true or false"
+    if "structuredContent" in result and not isinstance(result["structuredContent"], dict):
+        return "structuredContent is not an object"
+    return None
 
 
 @dataclass
@@ -182,12 +206,15 @@ def read_lines(path: Path) -> list[tuple[str, dict]]:
     return lines
 
 
-def recorder(directory: Path, helper: Path) -> Path:
-    """A stand-in for lamp-mcp that keeps both directions, one pair of files per process."""
+def recorder(directory: Path, helper: Path, home: Path) -> Path:
+    """A stand-in for lamp-mcp that keeps both directions, one pair of files per process,
+    and runs lamp-mcp in `home` rather than the reader's: Foundation takes the user's
+    Library, and so Application Support, from CFFIXED_USER_HOME."""
     script = directory / "lamp-mcp-recorder"
     script.write_text(
         "#!/bin/bash\n"
         f'dir={json.dumps(str(directory))}\n'
+        f'export CFFIXED_USER_HOME={json.dumps(str(home))} HOME={json.dumps(str(home))}\n'
         'tee -a "$dir/sent.$$.jsonl" | '
         f'{json.dumps(str(helper))} "$@" 2>>"$dir/stderr.$$.log" | '
         'tee -a "$dir/received.$$.jsonl"\n'
@@ -281,8 +308,9 @@ def check_opencode(work: Path, server: Path, arguments: list[str], calls: bool) 
 
 
 def call_opencode(work: Path, server: Path, arguments: list[str]) -> str:
-    """`opencode run`, as Lamp's reader chat starts it: Lamp's server with Code Mode off,
-    and an agent that may use Lamp's tools and nothing else (readOnlyOpenCodeJSON)."""
+    """`opencode run`, as Lamp's reader chat starts it: Lamp's server with Code Mode off
+    (readOnlyOpenCodeJSON), and an agent that may call Lamp's `list_modules` and nothing
+    else, as Claude is allowed only that tool here."""
     command = [str(server), *arguments]
     if (major_version("opencode") or 1) >= 2:
         config = {
@@ -291,14 +319,14 @@ def call_opencode(work: Path, server: Path, arguments: list[str]) -> str:
             "agents": {"lamp-check": {
                 "description": "Calls one Lamp tool", "mode": "primary",
                 "permissions": [{"action": "*", "resource": "*", "effect": "deny"},
-                                {"action": "lamp_*", "resource": "*", "effect": "allow"}]}},
+                                {"action": f"lamp_{CALLED_TOOL}", "resource": "*", "effect": "allow"}]}},
         }
     else:
         config = {
             "$schema": "https://opencode.ai/config.json",
             "mcp": {"lamp": {"type": "local", "command": command, "enabled": True}},
             "agent": {"lamp-check": {"description": "Calls one Lamp tool", "mode": "primary",
-                                     "permission": {"*": "deny", "lamp_*": "allow"}}},
+                                     "permission": {"*": "deny", f"lamp_{CALLED_TOOL}": "allow"}}},
         }
     (work / "opencode.json").write_text(json.dumps(config))
     # The prompt goes on standard input, as Lamp gives it (AgentChatLaunchArguments).
@@ -377,21 +405,27 @@ def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> st
         session = call(2, "session/new", {"cwd": str(work), "mcpServers": [
             {"name": "lamp", "command": str(server), "args": arguments, "env": []}]})
         if session is None:
-            return "no answer to session/new"
+            return Failure("no answer to session/new")
         if "error" in session:
-            return f'session/new: {session["error"].get("message")} (sign in with `agy` first)'
+            return Failure(f'session/new: {session["error"].get("message")} (sign in with `agy` first)')
         if not calls:
             return ""
         session_id = (session.get("result") or {}).get("sessionId")
-        # The mode a reader chat runs in: ask before edits and commands.
-        call(3, "session/set_mode", {"sessionId": session_id, "modeId": "default"})
+        # The mode a reader chat runs in: ask before edits and commands. A prompt in any
+        # other mode is not the check, so a switch that fails stops it, as it stops a
+        # reader chat's turn (NativeAgentChatView).
+        mode = call(3, "session/set_mode", {"sessionId": session_id, "modeId": "default"})
+        if mode is None:
+            return Failure("no answer to session/set_mode")
+        if "error" in mode:
+            return Failure(f'session/set_mode: {(mode["error"] or {}).get("message")}')
         turn = call(4, "session/prompt", {"sessionId": session_id,
                                           "prompt": [{"type": "text", "text": CALL_PROMPT}]})
         asked_note = ("asked permission for: " + "; ".join(asked)) if asked else "never asked permission"
         if turn is None:
-            return f"no answer to session/prompt; {asked_note}"
+            return Failure(f"no answer to session/prompt; {asked_note}")
         if "error" in turn:
-            return f'session/prompt: {turn["error"].get("message")}; {asked_note}'
+            return Failure(f'session/prompt: {turn["error"].get("message")}; {asked_note}')
         return asked_note
     finally:
         process.stdin.close()
@@ -399,6 +433,11 @@ def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> st
             process.wait(timeout=20)
         except subprocess.TimeoutExpired:
             process.kill()
+
+
+class Failure(str):
+    """A check's note that is a failure in itself: the client was never put in the state the
+    check needs, whatever its transcript shows."""
 
 
 CHECKS = {"agy": check_agy, "claude": check_claude, "codex": check_codex, "opencode": check_opencode}
@@ -429,6 +468,10 @@ def main() -> int:
     library = root / "library"
     library.mkdir()
     arguments = ["--library-root", str(library)]
+    # lamp-mcp's home: an empty Application Support, so no switch the reader set in Lamp
+    # applies, and nothing a tool leaves for Lamp reaches their Lamp.
+    home = root / "home"
+    (home / "Library" / "Application Support").mkdir(parents=True)
 
     results: list[Result] = []
     for client in wanted:
@@ -444,7 +487,7 @@ def main() -> int:
         work = root / client
         work.mkdir()
         print(f"Checking {client}…", flush=True)
-        note = CHECKS[client](work, recorder(work, helper), arguments, options.call)
+        note = CHECKS[client](work, recorder(work, helper, home), arguments, options.call)
         results.append(Result(client, version_of(client), exchanges(work), note=note))
         if options.call:
             (work / "fixture.jsonl").write_text(
@@ -466,8 +509,9 @@ def main() -> int:
         # A request left unanswered is the failure that hides, even when the
         # client fell back and got the tools in the end.
         called = result.call_outcome(CALLED_TOOL) if options.call else "ok"
-        status = "ok" if tools and not missing and called == "ok" else "FAIL"
-        failed |= not tools or bool(missing) or called != "ok"
+        broken = isinstance(result.note, Failure)
+        status = "ok" if tools and not missing and called == "ok" and not broken else "FAIL"
+        failed |= not tools or bool(missing) or called != "ok" or broken
         print(f"- {result.client} {result.version}: {status}")
         print(f"    opened with {' → '.join(opening.get('methods') or ['nothing'])}, "
               f"offering MCP {', '.join(opening.get('protocolVersions') or ['?'])}")

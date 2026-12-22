@@ -7,8 +7,9 @@ import System
 import Testing
 
 /// Each client Lamp is used from, replayed against the helper's server as it
-/// opens: Claude Code and agy with MCP 2026-07-28's `server/discover`, each
-/// request then standing alone, and Codex and OpenCode with `initialize`.
+/// opens: today with MCP 2026-07-28's `server/discover`, each request then
+/// standing alone, and an older Codex, or any client falling back, with
+/// `initialize`.
 /// Replies are awaited by id on the transport's own stream, so a request the
 /// server leaves unanswered fails the suite's time limit rather than hanging.
 @Suite(.timeLimit(.minutes(1)))
@@ -238,40 +239,51 @@ struct LampMCPClientReplayTests {
     /// each request, nothing on its output but JSON lines, and the end of its
     /// input the end of the server.
     @Test func servesJSONLinesOverStandardInputAndOutputUntilInputEnds() async throws {
-        let fixture = try Self.fixture()
-        defer { try? FileManager.default.removeItem(at: fixture) }
-        let input = Pipe(), output = Pipe()
-        let serving = Task {
-            try await LampMCPServerFactory.runStdio(
-                library: LampAgentLibrary(libraryRootURL: fixture),
-                applicationSupportURL: nil,
-                input: FileDescriptor(rawValue: input.fileHandleForReading.fileDescriptor),
-                output: FileDescriptor(rawValue: output.fileHandleForWriting.fileDescriptor)
-            )
-        }
-        var lines = output.fileHandleForReading.bytes.lines.makeAsyncIterator()
-        func ask(_ line: String) async throws -> [String: Any] {
-            input.fileHandleForWriting.write(Data((line + "\n").utf8))
-            let reply = try #require(try await lines.next())
-            return try #require(Wire.object(reply))
-        }
-        let initialized = try await ask(Self.handshakeClients[0].opening)
-        #expect(initialized["id"] as? Int == 0)
-        #expect(initialized["result"] != nil)
-        input.fileHandleForWriting.write(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8 + [0x0A]))
-        let listed = try await ask(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-        #expect(listed["id"] as? Int == 1)
-        #expect(listed["result"] != nil)
+        try await Stdio.session { stdio in
+            let initialized = try await stdio.ask(Self.handshakeClients[0].opening)
+            #expect(initialized["id"] as? Int == 0)
+            #expect(initialized["result"] != nil)
+            try stdio.write(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            let listed = try await stdio.ask(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            #expect(listed["id"] as? Int == 1)
+            #expect(listed["result"] != nil)
 
-        try input.fileHandleForWriting.close()
-        try await serving.value
-        try output.fileHandleForWriting.close()
-        // Nothing more was written: no log line, no stray reply.
-        let rest = try await lines.next()
-        #expect(rest == nil, "after the replies: \(rest ?? "")")
+            try stdio.endInput()
+            try await stdio.serving.value
+            // Nothing more was written: no log line, no stray reply.
+            let rest = try await stdio.lines.next()
+            #expect(rest == nil, "after the replies: \(rest ?? "")")
+        }
     }
 
-    // MARK: - A tool's errors
+    /// A request as long as the limit is served; one byte longer is not
+    /// answered, and serving ends with the SDK's error.
+    @Test func arequestAsLongAsTheLimitIsServedAndALongerOneEndsServing() async throws {
+        let limit = 4096
+        func padded(_ id: Int, to length: Int) -> String {
+            let head = #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/list""#
+            return head + String(repeating: " ", count: length - head.utf8.count - 1) + "}"
+        }
+        #expect(padded(1, to: limit).utf8.count == limit)
+        try await Stdio.session(longestRequest: limit) { stdio in
+            _ = try await stdio.ask(Self.handshakeClients[0].opening)
+            try stdio.write(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            let listed = try await stdio.ask(padded(1, to: limit))
+            #expect(listed["id"] as? Int == 1)
+            #expect(listed["result"] != nil)
+
+            try stdio.write(padded(2, to: limit + 1))
+            let rest = try await stdio.lines.next()
+            #expect(rest == nil, "after the limit: \(rest ?? "")")
+            // Ended already, by the long line; ending the input as well only
+            // matters if it was served, so the wait below cannot hang.
+            try stdio.endInput()
+            await #expect(throws: MCPError.internalError("Message longer than \(limit) bytes")) {
+                try await stdio.serving.value
+            }
+        }
+        #expect(LampMCPServerFactory.longestRequest == 16 << 20)
+    }
 
     @Test func atoolsOwnFailureIsAResultMarkedAsAnError() async throws {
         let result = try await LampMCPServerFactory.toolResult {
@@ -307,6 +319,76 @@ struct LampMCPClientReplayTests {
 
     /// One client's end of a connection to the helper's server, over memory,
     /// used by one test at a time.
+    /// The helper served over a pair of pipes, as `lamp-mcp` serves its
+    /// client. When serving ends, however it ends, its output closes, so a
+    /// reader waiting for a reply sees the end instead of waiting on.
+    final class Stdio: @unchecked Sendable {
+        let serving: Task<Void, Error>
+        var lines: AsyncLineSequence<FileHandle.AsyncBytes>.AsyncIterator
+        private let input: Pipe
+        private let lock = NSLock()
+        private var inputOpen = true
+
+        private init(fixture: URL, longestRequest: Int) {
+            let input = Pipe(), output = Pipe()
+            self.input = input
+            serving = Task {
+                defer { try? output.fileHandleForWriting.close() }
+                try await LampMCPServerFactory.runStdio(
+                    library: LampAgentLibrary(libraryRootURL: fixture),
+                    applicationSupportURL: nil,
+                    input: FileDescriptor(rawValue: input.fileHandleForReading.fileDescriptor),
+                    output: FileDescriptor(rawValue: output.fileHandleForWriting.fileDescriptor),
+                    longestRequest: longestRequest
+                )
+            }
+            lines = output.fileHandleForReading.bytes.lines.makeAsyncIterator()
+        }
+
+        /// Runs `body` against a fresh helper, and on every way out ends its
+        /// input and waits for it to stop, so a failure cannot leave it
+        /// serving.
+        static func session(
+            longestRequest: Int = LampMCPServerFactory.longestRequest,
+            _ body: (Stdio) async throws -> Void
+        ) async throws {
+            let fixture = try LampMCPClientReplayTests.fixture()
+            defer { try? FileManager.default.removeItem(at: fixture) }
+            let stdio = Stdio(fixture: fixture, longestRequest: longestRequest)
+            do {
+                try await body(stdio)
+            } catch {
+                stdio.serving.cancel()
+                try? stdio.endInput()
+                _ = await stdio.serving.result
+                throw error
+            }
+            try? stdio.endInput()
+            _ = await stdio.serving.result
+        }
+
+        func write(_ line: String) throws {
+            try input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
+        }
+
+        /// Sends a request and reads one line back: the reply, as the helper
+        /// answers requests one at a time here.
+        func ask(_ line: String) async throws -> [String: Any] {
+            try write(line)
+            let reply = try #require(try await lines.next(), "serving ended before the reply")
+            return try #require(Wire.object(reply))
+        }
+
+        /// Closes the helper's input, once.
+        func endInput() throws {
+            let open = lock.withLock { () -> Bool in
+                defer { inputOpen = false }
+                return inputOpen
+            }
+            if open { try input.fileHandleForWriting.close() }
+        }
+    }
+
     final class Wire {
         private let server: Server
         private let client: InMemoryTransport

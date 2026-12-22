@@ -105,6 +105,18 @@ public enum LampMCPServerFactory {
 
     /// Serves Lamp over standard input and output until the client closes
     /// its end. The descriptors are given so a test can own them.
+    /// The longest line, in bytes, the helper reads as one request: 16 MiB,
+    /// the SDK's own default, named here so it is Lamp's choice. The largest
+    /// requests Lamp's tools take are text a model writes out in full as
+    /// arguments: `import_writings` and `plan_writing_import` with inline
+    /// `documents`, a deck's whole JSON, a writing's new `draft`. A model's
+    /// reply is far shorter than this; pictures and recordings come by
+    /// path, never inline. A longer line ends the helper: it is not
+    /// answered, the server stops, and the helper exits 64 with "lamp-mcp:
+    /// Internal error: Message longer than 16 MiB" on standard error, so the
+    /// client sees the server close.
+    public static let longestRequest = 16 << 20
+
     public static func runStdio(
         library: LampAgentLibrary,
         libraryRootURL: URL? = nil,
@@ -116,7 +128,8 @@ public enum LampMCPServerFactory {
         readerChatID: UUID? = nil,
         readerChatProviderID: String? = nil,
         input: FileDescriptor = .standardInput,
-        output: FileDescriptor = .standardOutput
+        output: FileDescriptor = .standardOutput,
+        longestRequest: Int = longestRequest
     ) async throws {
         let server = await makeServer(
             library: library,
@@ -136,7 +149,9 @@ public enum LampMCPServerFactory {
             readerChatID: readerChatID,
             readerChatProviderID: readerChatProviderID
         )
-        try await server.start(transport: StdioTransport(input: input, output: output))
+        try await server.start(transport: StdioTransport(
+            input: input, output: output, maximumMessageLength: longestRequest
+        ))
         try await server.waitUntilFinished()
     }
 }

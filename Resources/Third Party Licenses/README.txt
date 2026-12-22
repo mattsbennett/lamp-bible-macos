@@ -16,7 +16,7 @@ Swift packages (in the app and its lamp-mcp helper):
 - SwiftTerm 1.20.0 — MIT — SwiftTerm-MIT.txt
 - SwiftUIEKtensions 0.4.0 — No licence published — SwiftUIEKtensions-no-licence.txt
 - SwiftyChat 4.1.1 — Apache-2.0 — SwiftyChat-Apache-2.0.txt
-- Yams 6.4.1 — MIT — Yams-MIT.txt
+- Yams 6.4.1, with libYAML 0.2.7 (MIT) — MIT — Yams-MIT.txt
 
 Writing editor (the iPhone and iPad app's bundle; the Mac's copy is styled for the Mac
 and adds no packages of its own):
