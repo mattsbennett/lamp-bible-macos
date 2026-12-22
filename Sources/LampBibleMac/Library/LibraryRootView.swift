@@ -173,7 +173,8 @@ struct LibraryRootView: View {
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
             pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
             isPalettePresented: $showingCommandPalette, place: place, go: go,
-            closePassageField: { if workspace.isChoosingPassage { workspace.isChoosingPassage = false } }
+            closePassageField: { if workspace.isChoosingPassage { workspace.isChoosingPassage = false } },
+            clearHistory: { workspace.clearHistory() }
         ))
         // Kept outside the branch above so the library still loads while the
         // splash is what's on screen.
@@ -1048,6 +1049,10 @@ struct LibraryRootView: View {
             steps: showsReader ? workspace.steps(in: planReadingMode) : nil,
             stepBook: stepReaderBook, exitPlan: { planReadingMode = nil }, step: stepReader
         ))
+        .modifier(SaysReadingHistory(
+            ends: .init(previous: workspace.canGoBackInHistory, next: workspace.canGoForwardInHistory),
+            passages: workspace.recentLocations, model: model
+        ))
         // The separators inside the content run from here to the bottom of the
         // window and, with nothing across the top, stopped in mid-air under
         // the toolbar. This closes them off, in the same colour they are.
@@ -1127,13 +1132,6 @@ struct LibraryRootView: View {
         let book = workspace.selectedBook?.name
             ?? workspace.selectedBookNumber.map { model.bookName($0, in: nil) } ?? "Book"
         return "\(translation) \u{00B7} \(book) \(workspace.selectedChapterNumber)"
-    }
-
-    private func historyLabel(_ location: ReaderLocation) -> String {
-        let book = model.bookName(location.bookNumber, in: location.translationID)
-        let translation = model.translations.first { $0.id == location.translationID }
-        let name = translation?.abbreviation ?? translation?.name ?? location.translationID
-        return "\(book) \(location.chapterNumber) (\(name))"
     }
 
     private var readAloudButtonTitle: String {
@@ -1327,20 +1325,18 @@ struct LibraryRootView: View {
                 workspace.goBackInHistory()
             }
             .disabled(!workspace.canGoBackInHistory)
-            .keyboardShortcut("[", modifiers: [.command, .option])
 
             Button("Forward in Reading History", systemImage: "arrow.uturn.forward") {
                 workspace.goForwardInHistory()
             }
             .disabled(!workspace.canGoForwardInHistory)
-            .keyboardShortcut("]", modifiers: [.command, .option])
 
             Menu {
                 if workspace.recentLocations.isEmpty {
                     Text("No Reading History")
                 } else {
                     ForEach(workspace.recentLocations, id: \.self) { location in
-                        Button(historyLabel(location)) {
+                        Button(model.passageName(location)) {
                             workspace.openHistoryLocation(location)
                         }
                     }
@@ -2040,6 +2036,8 @@ enum LibraryRoute: Equatable {
     case section(LibrarySection)
     /// The reader, its passage field open.
     case passageField
+    /// The reader, one passage back in its history or forward.
+    case history(forward: Bool)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
     case writing(String)
     case plan(String)
@@ -2144,6 +2142,10 @@ extension LibraryRootView {
         case .passageField:
             select(.reader)
             workspace.isChoosingPassage = true
+        case .history(let forward):
+            guard forward ? workspace.canGoForwardInHistory : workspace.canGoBackInHistory else { return }
+            if forward { workspace.goForwardInHistory() } else { workspace.goBackInHistory() }
+            select(.reader)
         case .book(let moduleID, let sectionID, let anchor):
             // Cleared, then asked for on the next turn: Books follows a
             // change in what is asked for, and asking for the book it was
@@ -2487,11 +2489,11 @@ extension LibraryRootView {
             CommandPaletteItem(
                 id: "command:back", row: menu["go.back"], detail: "Reading history",
                 systemImage: "chevron.backward", keywords: ["Previous place", "History"],
-                perform: { _ in workspace.goBackInHistory(); select(.reader) }
+                perform: { _ in go(to: .history(forward: false)) }
             ),
             CommandPaletteItem(
                 id: "command:forward", row: menu["go.forward"], detail: "Reading history",
-                systemImage: "chevron.forward", perform: { _ in workspace.goForwardInHistory(); select(.reader) }
+                systemImage: "chevron.forward", perform: { _ in go(to: .history(forward: true)) }
             ),
             CommandPaletteItem(
                 id: "command:study-tools", row: menu["view.studyTools"],
@@ -2547,7 +2549,7 @@ extension LibraryRootView {
         for location in workspace.recentLocations.prefix(5) {
             items.append(CommandPaletteItem(
                 id: "recent:\(location.translationID):\(location.bookNumber):\(location.chapterNumber):\(location.verseReference ?? 0)",
-                group: .recent, title: paletteLabel(location), systemImage: "clock.arrow.circlepath",
+                group: .recent, title: model.passageName(location), systemImage: "clock.arrow.circlepath",
                 opensPlaces: true, perform: { placement in go(to: .location(location, placement: placement)) }
             ))
         }
@@ -2582,14 +2584,6 @@ extension LibraryRootView {
             ))
         }
         return items
-    }
-
-    /// "John 3 (BSB)", as the reader's history menu names a place.
-    private func paletteLabel(_ location: ReaderLocation) -> String {
-        let book = model.bookName(location.bookNumber, in: location.translationID)
-        let translation = model.translations.first { $0.id == location.translationID }
-        let name = translation?.abbreviation ?? translation?.name ?? location.translationID
-        return "\(book) \(location.chapterNumber) (\(name))"
     }
 
     private static func paletteIcon(for kind: LampModuleKind) -> String {
@@ -2660,6 +2654,17 @@ enum CommandPaletteWindows {
             case exitPlan
         }
 
+        /// A passage the Reader has left, by its name in the history.
+        struct Visit: Equatable {
+            let location: ReaderLocation
+            let title: String
+        }
+
+        /// Whether the Reader in a library window can go back and forward,
+        /// and the passages behind it, the last first (`SaysReadingHistory`).
+        var history = LampMenuContext.Ends()
+        var visits: [Visit] = []
+
         /// As the view that takes the steps last said (`TakesSteps`).
         private(set) var steps: Steps?
         /// That view. As one place gives way to another, the new one can say
@@ -2684,6 +2689,9 @@ enum CommandPaletteWindows {
         /// a window with nothing focused in it is still in front, and so is
         /// one behind Settings, which doesn't register.
         private(set) weak var front: Host?
+        /// The object of the library window that `send` sends to, whose
+        /// history Go lists. Nil with none open.
+        private(set) weak var library: Host?
         /// Whether the keys are with a sheet, or a window that doesn't
         /// register: a step in `front` would then happen behind it.
         private(set) var isCovered = false
@@ -2786,14 +2794,23 @@ enum CommandPaletteWindows {
             post(command, to: library)
         }
 
+        /// Forgets where the Reader has been in the frontmost library window,
+        /// which stays where it is: there is nothing in it to see.
+        func clearHistory() {
+            guard let library = frontmostLibrary()?.window else { return }
+            post(.clearHistory, to: library)
+        }
+
         private func post(_ command: PendingLibraryCommands.Command, to library: NSWindow) {
             notifications.post(name: .lampLibraryCommand, object: library, userInfo: ["command": command])
         }
 
         /// The frontmost library window's object, a minimised one included.
-        func frontmostLibrary() -> Host? {
-            if let key = host(of: keyWindow()), key.kind == .library { return key }
-            let libraries = windows().filter { hosts.object(forKey: $0)?.kind == .library }
+        func frontmostLibrary() -> Host? { frontmostLibrary(closing: nil) }
+
+        private func frontmostLibrary(closing: NSWindow?) -> Host? {
+            if let key = host(of: keyWindow()), key.kind == .library, key.window !== closing { return key }
+            let libraries = windows().filter { $0 !== closing && hosts.object(forKey: $0)?.kind == .library }
             return (libraries.first(where: \.isVisible) ?? libraries.first(where: \.isMiniaturized))
                 .flatMap { hosts.object(forKey: $0) }
         }
@@ -2832,6 +2849,8 @@ enum CommandPaletteWindows {
                 $0 !== closing && $0.isVisible && hosts.object(forKey: $0) != nil
             }.flatMap { hosts.object(forKey: $0) }
             if host !== front { front = host }
+            let library = frontmostLibrary(closing: closing)
+            if library !== self.library { self.library = library }
         }
     }
 
@@ -2912,6 +2931,35 @@ struct TakesSteps: ViewModifier {
     }
 }
 
+/// Tells the menus where the Reader in a library window has been.
+struct SaysReadingHistory: ViewModifier {
+    let ends: LampMenuContext.Ends
+    /// Those it can go back through, the last first.
+    let passages: [ReaderLocation]
+    /// Not watched: the view this is on is drawn again as the library changes.
+    let model: LibraryModel
+    @Environment(\.commandHost) private var host
+
+    /// All that a passage's name comes from. Naming them at every drawing of
+    /// the window would look through the library for each.
+    private struct Named: Equatable {
+        let passages: [ReaderLocation]
+        let modules: [LampInstalledModule]
+        let books: [String: [Int: String]]
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: ends, initial: true) { _, ends in host?.history = ends }
+            .onChange(
+                of: Named(passages: passages, modules: model.modules, books: model.translationBookNames), initial: true
+            ) { _, named in
+                let visits = named.passages.map { CommandPaletteWindows.Host.Visit(location: $0, title: model.passageName($0)) }
+                if host?.visits != visits { host?.visits = visits }
+            }
+    }
+}
+
 /// One window's requests, in order, until its interface is there. Repeated
 /// opens coalesce, two toggles cancel and the last of several routes is the
 /// one followed.
@@ -2923,7 +2971,7 @@ struct TakesSteps: ViewModifier {
 /// sheet, which would take what is typed for it. All beep.
 struct PendingLibraryCommands {
     enum Command: Equatable {
-        case palette, recovery
+        case palette, recovery, clearHistory
         case route(LibraryRoute)
 
         var isRoute: Bool { if case .route = self { true } else { false } }
@@ -2972,6 +3020,7 @@ struct LibraryCommandReceiver: ViewModifier {
     let place: LampLibraryPlace?
     let go: (LibraryRoute) -> Void
     let closePassageField: () -> Void
+    let clearHistory: () -> Void
     var beep: () -> Void = { NSSound.beep() }
     @State private var host = CommandPaletteWindows.Host(kind: .library)
     @State private var pending = PendingLibraryCommands()
@@ -3035,6 +3084,7 @@ struct LibraryCommandReceiver: ViewModifier {
                 closePassageField()
                 isPalettePresented.toggle()
             case .recovery: showingRecoveryCopies = true
+            case .clearHistory: clearHistory()
             case .route(let route):
                 isPalettePresented = false
                 go(route)

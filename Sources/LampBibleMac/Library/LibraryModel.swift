@@ -339,6 +339,13 @@ final class LibraryModel: ObservableObject {
         translationID.flatMap { translationBookNames[$0] } ?? [:]
     }
 
+    /// "John 3 (BSB)": a passage as the Reader's history names it.
+    func passageName(_ location: ReaderLocation) -> String {
+        let translation = modules.first { $0.kind == .translation && $0.id == location.translationID }
+        let name = translation?.abbreviation ?? translation?.name ?? location.translationID
+        return "\(bookName(location.bookNumber, in: location.translationID)) \(location.chapterNumber) (\(name))"
+    }
+
     /// "Génesis 1:1": one verse, its book as the translation names it.
     func describeVerse(_ reference: Int, in translationID: String?) -> String {
         let place = LampBibleReferenceFormatter.components(of: reference)

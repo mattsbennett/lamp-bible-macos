@@ -507,6 +507,7 @@ final class ReaderWorkspace: ObservableObject {
     }
 
     func clearHistory() {
+        objectWillChange.send()
         history.clear(keeping: currentLocation)
     }
 

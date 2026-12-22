@@ -334,6 +334,7 @@ struct LampWindowRegistryTests {
         var showsRecovery = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
+        var historiesCleared = 0
         var beeps = 0
     }
 
@@ -347,6 +348,7 @@ struct LampWindowRegistryTests {
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
                 tabsReady: false, pin: { _ in }, isPalettePresented: $library.isPalettePresented, place: .reader,
                 go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 },
+                clearHistory: { library.historiesCleared += 1 },
                 beep: { library.beeps += 1 }
             ))
         }
@@ -388,6 +390,8 @@ struct LampWindowRegistryTests {
         #expect(!library.isPalettePresented && library.fieldsClosed == 1)
         #expect(library.went == [.section(.books), .passageField])
         #expect(another.went == [] && !another.isPalettePresented)
+        post(.clearHistory)
+        #expect(library.went.count == 2 && (library.historiesCleared, another.historiesCleared) == (1, 0))
         #expect(library.beeps == 0)
         // Asked for in one turn, before Recovery Copies' sheet is attached.
         post(.recovery)
@@ -412,7 +416,7 @@ struct LampWindowRegistryTests {
     /// Going elsewhere would take the sheet away with what is typed in it,
     /// and going once it has closed could be minutes later. The palette would
     /// show under the sheet, which would take its words.
-    @Test(arguments: [PendingLibraryCommands.Command.route(.section(.search)), .palette])
+    @Test(arguments: [PendingLibraryCommands.Command.route(.section(.search)), .palette, .clearHistory])
     func behindASheetAllButRecoveryBeepAndAreDropped(_ command: PendingLibraryCommands.Command) {
         var commands = PendingLibraryCommands()
         var beeps = 0
@@ -737,8 +741,115 @@ struct LampWindowRegistryTests {
         #expect(asked == ["exit"])
     }
 
+    /// Back, Forward and the list are the library window's, whatever window
+    /// is in front of it, and go to it as the places do.
+    @Test func goListsTheHistoryOfTheLibraryWindowACommandGoesTo() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let menu = NSHostingMenu(rootView: Group {
+            GoHistoryPair(windows: desk.registry)
+            ReadingHistoryMenu(windows: desk.registry)
+        })
+        /// Holds the menu against the model for `host`'s history.
+        func check(_ host: CommandPaletteWindows.Host?) async throws -> NSMenu {
+            for _ in 0..<5 {
+                menu.update()
+                menu.items.last?.submenu?.update()
+                await turns(NSView())
+            }
+            var context = LampMenuContext()
+            context.window = .writing
+            context.history = host?.history ?? .init()
+            context.readingHistory = (host?.visits ?? []).enumerated().map { .init(id: "\($0)", title: $1.title) }
+            let model = try #require(LampMenuBar.menus(context).first { $0.title == "Go" }).items.prefix(3)
+            let live = menu.items.map(LampMeasure.MenuRow.init), list = try #require(menu.items.last?.submenu)
+            #expect(live.map(\.title) == model.map(\.title))
+            #expect(live.map(\.shortcut) == model.map(\.shortcut))
+            #expect(live.prefix(2).map(\.isEnabled) == model.prefix(2).map(\.isEnabled))
+            let rows = list.items.map(LampMeasure.MenuRow.init), modelRows = try #require(model.last).items
+            #expect(rows.map(\.isSeparator) == modelRows.map { $0.kind == .separator })
+            #expect(rows.filter { !$0.isSeparator }.map(\.title) == modelRows.filter { $0.kind != .separator }.map(\.title))
+            #expect(rows.filter { !$0.isSeparator }.map(\.isEnabled) == modelRows.filter { $0.kind != .separator }.map(\.isEnabled))
+            return list
+        }
+        _ = try await check(nil)
+
+        let (behind, behindHost) = desk.open(.library), (library, host) = desk.open(.library)
+        let (writing, _) = desk.open(.writing)
+        for window in [behind, library, writing] { desk.bringForward(window) }
+        let john = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 11)
+        let acts = ReaderLocation(translationID: "BSB", bookNumber: 44, chapterNumber: 1)
+        behindHost.history = .init(next: true)
+        host.history = .init(previous: true)
+        // Left twice, John is listed twice.
+        host.visits = [(john, "John 11 (BSB)"), (acts, "Acts 1 (BSB)"), (john, "John 11 (BSB)")].map { .init(location: $0, title: $1) }
+        let list = try await check(host)
+        #expect(!menu.items[1].isEnabled)
+        menu.performActionForItem(at: 0)
+        for row in [1, 2] { list.performActionForItem(at: row) }
+        #expect(desk.posted.map(\.command) == [
+            .route(.history(forward: false)),
+            .route(.location(acts, placement: .here)), .route(.location(john, placement: .here)),
+        ])
+        #expect(desk.posted.allSatisfy { $0.window === library } && library.asked == ["key", "key", "key"])
+        // Nothing to see, so its window stays where it is.
+        list.performActionForItem(at: 4)
+        #expect(desk.posted.last?.command == .clearHistory && desk.posted.last?.window === library)
+        #expect(library.asked.count == 3)
+
+        // The window closed, the next one's; and then nobody's.
+        for (window, next) in [(library, behindHost), (behind, nil)] {
+            desk.notifications.post(name: NSWindow.willCloseNotification, object: window)
+            desk.windows.removeAll { $0 === window }
+            #expect(desk.registry.library === next)
+            _ = try await check(next)
+        }
+    }
+
+    private struct Reading: View {
+        @ObservedObject var reader: ReaderWorkspace
+        let model: LibraryModel
+
+        var body: some View {
+            Text("John 1").modifier(SaysReadingHistory(
+                ends: .init(previous: reader.canGoBackInHistory, next: reader.canGoForwardInHistory),
+                passages: reader.recentLocations, model: model
+            ))
+        }
+    }
+
+    @Test func aWindowSaysWhereItsReaderHasBeen() async throws {
+        try await withReader(at: 1) { reader, model in
+            await isRead(reader)
+            let host = CommandPaletteWindows.Host(kind: .library)
+            let view = NSHostingView(rootView: Reading(reader: reader, model: model).environment(\.commandHost, host))
+            @MainActor func check(_ ends: LampMenuContext.Ends, _ titles: [String]) async {
+                await turns(view)
+                #expect(host.history == ends)
+                #expect(host.visits.map(\.title) == titles)
+                #expect(host.visits.map(\.location) == reader.recentLocations)
+            }
+            await check(.init(), [])
+            for (book, chapter) in [(43, 2), (44, 1), (43, 2)] {
+                reader.openHistoryLocation(ReaderLocation(translationID: "BSB", bookNumber: book, chapterNumber: chapter))
+                await isRead(reader)
+            }
+            await check(.init(previous: true), ["Acts 1 (BSB)", "John 2 (BSB)"])
+            reader.goBackInHistory()
+            await check(.init(previous: true, next: true), ["John 2 (BSB)"])
+            await isRead(reader)
+            reader.clearHistory()
+            await check(.init(), [])
+            #expect(place(reader) == [44, 1])
+        }
+    }
+
     /// A reader of John, two chapters, and Acts, one, at `chapter` of John.
     private func withReader(at chapter: Int, _ body: (ReaderWorkspace) async throws -> Void) async throws {
+        try await withReader(at: chapter) { reader, _ in try await body(reader) }
+    }
+
+    private func withReader(at chapter: Int, _ body: (ReaderWorkspace, LibraryModel) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let temporary = TemporaryDefaults("lamp.reader.steps.")
         defer {
@@ -752,7 +863,7 @@ struct LampWindowRegistryTests {
         await model.refreshNow()
         let reader = ReaderWorkspace()
         reader.start(model: model, at: ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: chapter))
-        try await body(reader)
+        try await body(reader, model)
     }
 
     private func isRead(_ reader: ReaderWorkspace) async {
@@ -1235,6 +1346,9 @@ struct LampWindowRegistryTests {
         #expect(offered.contains("steps: showsReader ? workspace.steps(in: planReadingMode) : nil"))
         #expect(offered.contains("stepBook: stepReaderBook, exitPlan: { planReadingMode = nil }, step: stepReader"))
         #expect(try declaration("private func goButton(").contains(".help(row.tooltip)"))
+        #expect(detail[place...].contains(".modifier(SaysReadingHistory("))
+        #expect(detail.contains("ends: .init(previous: workspace.canGoBackInHistory, next: workspace.canGoForwardInHistory),"))
+        #expect(detail.contains("passages: workspace.recentLocations, model: model"))
         for button in ["readerStepButton", "bookStepButton"] {
             #expect(try declaration("private func \(button)(").contains("goButton("))
         }

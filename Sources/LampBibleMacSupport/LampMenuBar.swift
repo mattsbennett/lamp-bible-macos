@@ -226,6 +226,8 @@ public struct LampMenuContext: Equatable, Sendable {
     public var step = Step.none
     public var steps = Ends()
     public var bibleBooks = Ends()
+    /// The Reader's, in the library window in front or, from another kind of
+    /// window, the frontmost behind it.
     public var history = Ends()
     public var readingHistory: [Row] = []
     /// Each plan's readings for today.
@@ -330,6 +332,26 @@ public enum LampMenuBar {
             item("go.nextBibleBook", "Next Bible Book", nextBibleBook,
                  enabled: ends.next, former: ["Next Book"], built: true),
         ]
+    }
+
+    /// The Reader's way back through the passages it has shown, and forward
+    /// again, wherever the person is.
+    public static func historyPair(_ ends: LampMenuContext.Ends) -> [LampMenuItem] {
+        [
+            item("go.back", "Back", back, enabled: ends.previous,
+                 former: ["Back in Reading History", "Go Back"], built: true),
+            item("go.forward", "Forward", forward, enabled: ends.next,
+                 former: ["Forward in Reading History", "Go Forward"], built: true),
+        ]
+    }
+
+    /// The passages Back goes through, the last first, and the way to forget them.
+    public static func readingHistory(_ passages: [LampMenuContext.Row]) -> LampMenuItem {
+        let rows = passages.map { item("go.history.\($0.id)", $0.title, built: true) }
+        return item("go.history", "Reading History", kind: .list, former: ["History"], built: true, items: sections([
+            rows.isEmpty ? [item("go.history.none", "No Reading History", enabled: false, built: true)] : rows,
+            rows.isEmpty ? [] : [item("go.clearHistory", "Clear History", built: true)],
+        ], in: "go.history"))
     }
 
     /// Off where the Reader isn't in front with a plan open.
@@ -652,7 +674,6 @@ private extension LampMenuBar {
     }
 
     static func go(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let history = context.readingHistory.map { item("go.history.\($0.id)", $0.title) }
         let readings = context.todaysReadings.enumerated().flatMap { index, plan in
             [item("go.todaysReadings.plan\(index)", plan.title, kind: .heading)]
                 + plan.rows.map { item("go.todaysReadings.\($0.id)", $0.title, kind: .toggle, on: $0.isOn) }
@@ -672,16 +693,7 @@ private extension LampMenuBar {
             }
         }
         return [
-            [
-                item("go.back", "Back", back, enabled: context.history.previous,
-                     former: ["Back in Reading History", "Go Back"]),
-                item("go.forward", "Forward", forward, enabled: context.history.next,
-                     former: ["Forward in Reading History", "Go Forward"]),
-                item("go.history", "Reading History", kind: .list, former: ["History"], items: sections([
-                    history.isEmpty ? [item("go.history.none", "No Reading History", enabled: false)] : history,
-                    history.isEmpty ? [] : [item("go.clearHistory", "Clear History")],
-                ], in: "go.history")),
-            ],
+            historyPair(context.history) + [readingHistory(context.readingHistory)],
             [
                 item("go.passage", "Go to Passage or Search…", .init("l"), built: true),
                 item("go.anything", "Go to Anything…", .init("k"), built: true),

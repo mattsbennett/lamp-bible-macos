@@ -1665,6 +1665,13 @@ extension LampMeasure {
         }
         var differing = 0
         func audit(_ name: String, _ context: LampMenuContext) throws {
+            var context = context
+            if let reader = model.activeReader {
+                context.history = .init(previous: reader.canGoBackInHistory, next: reader.canGoForwardInHistory)
+                context.readingHistory = reader.recentLocations.enumerated().map {
+                    .init(id: "\($0)", title: model.passageName($1))
+                }
+            }
             guard let bar = NSApp.mainMenu else { throw MeasureError("the app has no menu bar") }
             openMenus()
             let live = MenuRow.rows(of: bar)
@@ -1754,6 +1761,8 @@ extension LampMeasure {
                 + ["File › Close, the system's, which stays beside Close Tab (item 21)"],
         ])
 
+        try await goThroughHistory(model: model, context: context, audit: audit)
+
         if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }
         try await openFromFileMenu(settled: settled)
         try await goFromMenu()
@@ -1810,9 +1819,10 @@ extension LampMeasure {
         guard model.activeReader !== reader else { throw MeasureError("the reader opened no tab") }
         // The step pair reads the place, and the passage: each can take it
         // more than one drawing, off while a passage or a book is read in.
-        let steps = "Go’s steps"
+        // A new tab has a history of its own.
+        let steps = "Go’s steps", history = ["Go’s Back and Forward", "Reading History"]
         guard place.filter({ $0.key != steps }) == ["Go’s places": 1], place[steps] != nil,
-              tab.allSatisfy({ $0.key == steps }), stored.isEmpty else {
+              tab.allSatisfy({ $0.key == steps || history.contains($0.key) }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
@@ -1820,20 +1830,27 @@ extension LampMeasure {
     /// Brings the bar's menus up to date as opening each does: SwiftUI leaves
     /// a menu's rows as they were until then, or until a key is looked for.
     private static func openMenus() {
-        for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { menu.delegate?.menuNeedsUpdate?(menu) }
+        for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
+            menu.delegate?.menuNeedsUpdate?(menu)
+            guard menu.title == "Go" else { continue }
+            for list in menu.items.compactMap(\.submenu) { list.delegate?.menuNeedsUpdate?(list) }
+        }
     }
 
-    /// Presses the key of the row of Go's steps named `title`, which the bar takes
-    /// with its menus as they were left, and waits for `isDone`.
+    /// Presses the key of the row of Go named `title`, one of its steps or
+    /// Back or Forward, which the bar takes with its menus as they were left,
+    /// and waits for `isDone`.
     private static func pressStep(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
-        let forward = title.hasPrefix("Next")
-        let arrow = String(UnicodeScalar(forward ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey)!)
-        var modifiers: NSEvent.ModifierFlags = [.command, .option, .function, .numericPad]
+        let isHistory = ["Back", "Forward"].contains(title)
+        let forward = title.hasPrefix("Next") || title == "Forward"
+        let arrow = isHistory ? (forward ? "]" : "[")
+            : String(UnicodeScalar(forward ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey)!)
+        var modifiers: NSEvent.ModifierFlags = isHistory ? .command : [.command, .option, .function, .numericPad]
         if title.hasSuffix("Bible Book") { modifiers.insert(.shift) }
         guard let bar = NSApp.mainMenu, let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: 0, context: nil, characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false,
-            keyCode: forward ? 124 : 123
+            keyCode: isHistory ? (forward ? 30 : 33) : (forward ? 124 : 123)
         ) else { throw MeasureError("the app has no menu bar, or no key to press") }
         guard bar.performKeyEquivalent(with: event) else { throw MeasureError("Go › \(title): the bar didn't take its key") }
         try await waitFor("Go › \(title): \(outcome)", isDone)
@@ -1979,6 +1996,60 @@ extension LampMeasure {
         try audit("today, a pin in the reader", context)
         select(.reader)
         try await pause(.milliseconds(500))
+    }
+
+    /// Back and Forward by their keys, and the list between them: from a
+    /// writing's window, which the library's comes in front of, and from
+    /// Books, each landing in the Reader. Then Clear History, which leaves
+    /// Books where it is.
+    private static func goThroughHistory(
+        model: LibraryModel, context: LampMenuContext, audit: (String, LampMenuContext) throws -> Void
+    ) async throws {
+        var context = context
+        var front: CommandPaletteWindows.Host? { CommandPaletteWindows.registry.front }
+        guard front?.kind == .writing, let reader = model.activeReader else { throw MeasureError("no writing's window in front") }
+        func isInReader(at location: ReaderLocation?) -> Bool {
+            front?.kind == .library && front?.place == .reader && !reader.isLoadingChapter
+                && reader.selectedBookNumber == location?.bookNumber && reader.selectedChapterNumber == location?.chapterNumber
+        }
+        func goToBooks() async throws {
+            CommandPaletteWindows.send(.route(.section(.books))) {}
+            try await waitFor("Books in front") { front?.place == .books }
+            try await pause(.milliseconds(500))
+        }
+        func choose(_ row: Int) throws {
+            openMenus()
+            guard let list = NSApp.mainMenu?.items.first(where: { $0.title == "Go" })?.submenu?.items
+                .first(where: { $0.title == "Reading History" })?.submenu, list.items.count > row else {
+                throw MeasureError("Reading History has no row \(row + 1)")
+            }
+            list.performActionForItem(at: row < 0 ? list.items.count - 1 : row)
+        }
+        let latest = reader.currentLocation, visits = reader.recentLocations
+        guard visits.count > 2 else { throw MeasureError("the reader has been nowhere") }
+        try await pressStep("Back", "from a writing's window, the Reader on the passage before") { isInReader(at: visits[0]) }
+        try await goToBooks()
+        try await pressStep("Back", "from Books, the Reader on the one before that") { isInReader(at: visits[1]) }
+        try await pressStep("Forward", "the later passage") { isInReader(at: visits[0]) }
+        try await goToBooks()
+        try await pressStep("Forward", "from Books, the Reader where it was") { isInReader(at: latest) }
+        try await goToBooks()
+        try choose(2)
+        try await waitFor("the Reader on the third passage of the list") { isInReader(at: visits[2]) }
+        try await goToBooks()
+        try choose(-1)
+        try await waitFor("the history cleared") { reader.recentLocations.isEmpty && front?.visits == [] }
+        try await pause(.milliseconds(500))
+        guard front?.place == .books, reader.selectedChapterNumber == visits[2].chapterNumber else { throw MeasureError("Clear History went somewhere") }
+        recorder?.note(["chosen from Go": ["Reading History's third passage: the Reader on it", "Clear History: Books still in front"]])
+        context.window = .library
+        context.place = .books
+        context.writing = nil
+        context.tabs = nil
+        context.step = .section
+        guard let steps = front?.steps else { throw MeasureError("Books has no book to step through") }
+        context.steps = steps.ends
+        try audit("books, the history cleared", context)
     }
 
     /// Steps the writing's window once and back, its list as the library has

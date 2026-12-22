@@ -200,6 +200,11 @@ struct LampBibleCommands: Commands {
         }
 
         CommandMenu("Go") {
+            GoHistoryPair()
+            ReadingHistoryMenu()
+
+            Divider()
+
             Button("Go to Passage or Search…") {
                 CommandPaletteWindows.send(.route(.passageField)) { openWindow(id: "reader") }
             }
@@ -265,6 +270,48 @@ struct GoSteps: View {
             GoRow(row: row) { windows.step(.bibleBook(forward: row.id == "go.nextBibleBook")) }
         }
         GoRow(row: LampMenuBar.exitPlanMode(kind)) { windows.step(.exitPlan) }
+    }
+}
+
+/// Back and Forward through the Reader's passages, in the library window in
+/// front or, from another kind of window, the frontmost behind it, which
+/// comes forward on the Reader.
+struct GoHistoryPair: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Go’s Back and Forward", reading: windows)
+        ForEach(LampMenuBar.historyPair(windows.library?.history ?? .init())) { row in
+            // On only where there is a library window, so none is to be opened.
+            GoRow(row: row) { windows.send(.route(.history(forward: row.id == "go.forward"))) {} }
+        }
+    }
+}
+
+/// The passages that window's Reader has left, the last first.
+struct ReadingHistoryMenu: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Reading History", reading: windows)
+        let visits = windows.library?.visits ?? []
+        // By its place in the list: a passage can be there twice.
+        let menu = LampMenuBar.readingHistory(visits.enumerated().map { .init(id: "\($0)", title: $1.title) })
+        Menu(menu.title) {
+            ForEach(Array(menu.items.enumerated()), id: \.element.id) { index, row in
+                if row.kind == .separator {
+                    Divider()
+                } else {
+                    GoRow(row: row) {
+                        if visits.indices.contains(index) {
+                            windows.send(.route(.location(visits[index].location, placement: .here))) {}
+                        } else {
+                            windows.clearHistory()
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -673,8 +673,6 @@ struct LampMenuBarTests {
             "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
             #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
-            #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .option])"#,
-            #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .option])"#,
             #"LibraryRootView.swift .keyboardShortcut("i", modifiers: [.command, .shift])"#,
             #"LibraryRootView.swift .keyboardShortcut("j", modifiers: [.command, .shift])"#,
             "LibraryTabStrip.swift .keyboardShortcut(.tab, modifiers: .control)",
