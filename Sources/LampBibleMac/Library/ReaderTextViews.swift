@@ -1514,7 +1514,7 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
                     actions.append(perform)
                     let item = NSMenuItem(
                         title: entry.title,
-                        action: #selector(performMenuAction(_:)),
+                        action: entry.isEnabled ? #selector(performMenuAction(_:)) : nil,
                         keyEquivalent: ""
                     )
                     item.target = self
@@ -2026,6 +2026,8 @@ final class ReaderHighlighter: NSObject {
         /// new one.
         var openNote: (Int, String?) -> Void
         var hasNote: (Int) -> Bool
+        var canDeleteNote: (Int) -> Bool
+        var deleteNote: (Int) -> Void
         var copy: ([ReaderHighlightMarks.Span], String) -> Void
         var moreOptions: (Int) -> Void
         var failed: (Error) -> Void
@@ -2208,12 +2210,24 @@ final class ReaderHighlighter: NSObject {
         // only the bar offered one.
         if let reference = reference(of: target) {
             items.append(.separator())
-            let title = actions.hasNote(reference) ? "Edit Note" : "Add Note"
+            let saved = actions.hasNote(reference)
+            let title = saved ? "Edit Note" : "Add Note"
             let note = NSMenuItem(title: title, action: #selector(menuNote(_:)), keyEquivalent: "")
             note.target = self
             note.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)
             note.representedObject = NoteChoice(reference: reference, quote: Self.quote(of: target))
             items.append(note)
+            if saved {
+                let delete = NSMenuItem(title: "Delete Note…", action: #selector(menuDeleteNote(_:)), keyEquivalent: "")
+                delete.target = self
+                if !actions.canDeleteNote(reference) {
+                    delete.action = nil
+                    delete.isEnabled = false
+                }
+                delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+                delete.representedObject = reference
+                items.append(delete)
+            }
         }
         return items
     }
@@ -2222,6 +2236,12 @@ final class ReaderHighlighter: NSObject {
         let reference: Int
         let quote: String?
         init(reference: Int, quote: String?) { self.reference = reference; self.quote = quote }
+    }
+
+    @objc private func menuDeleteNote(_ sender: NSMenuItem) {
+        guard let reference = sender.representedObject as? Int else { return }
+        close()
+        actions?.deleteNote(reference)
     }
 
     @objc private func menuNote(_ sender: NSMenuItem) {

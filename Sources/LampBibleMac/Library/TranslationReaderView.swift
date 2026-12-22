@@ -111,6 +111,7 @@ struct TranslationReaderView: View, Equatable {
     /// The verse the reader was showing when its side-by-side columns changed,
     /// and the passage it was in, until the new columns' text is in.
     @State private var heldColumnsAnchor: (passage: String, reference: Int)?
+    @State private var noteDeletion: NoteDeletion?
     @State private var linkActivationGate = ReaderLinkActivationGate()
     @State private var paragraphAnchors = ReaderParagraphAnchorStore()
     @Namespace private var readerScrollCoordinateSpace
@@ -173,6 +174,9 @@ struct TranslationReaderView: View, Equatable {
                 .clipped()
             }
         }
+        .noteDeletionDialog(noteDeletion, isPresented: Binding(
+            get: { noteDeletion != nil }, set: { if !$0 { noteDeletion = nil } }
+        ), in: model)
         .task(id: showingPlanQuiz) {
             isQuizTransitioning = true
             if showingPlanQuiz {
@@ -318,6 +322,8 @@ struct TranslationReaderView: View, Equatable {
                 composeNote(on: reference, quoting: quote)
             },
             hasNote: { studyPane.hasNoteInTarget($0, in: model) },
+            canDeleteNote: { noteDraft(for: $0)?.canDelete ?? true },
+            deleteNote: { requestNoteDeletion($0) },
             copy: { spans, text in
                 let verses = spans.compactMap { verse($0.reference) }
                 copyAsCitation(verses, selectedText: text.isEmpty ? nil : text)
@@ -1888,15 +1894,39 @@ struct TranslationReaderView: View, Equatable {
         copyContextMenuEntries(for: paragraph.verses)
     }
 
+    private func noteDraft(for reference: Int) -> PersonalNoteDraft? {
+        guard let draft = studyPane.noteDraft, let destination = draft.destination,
+              destination.reference == reference,
+              LampExactID(destination.moduleID) == studyPane.target(in: model).pickerID(in: model) else { return nil }
+        return draft
+    }
+
+    private func requestNoteDeletion(_ reference: Int) {
+        guard studyPane.hasNoteInTarget(reference, in: model) else { return }
+        if let draft = noteDraft(for: reference) {
+            draft.requestDeletion()
+        } else {
+            let module = studyPane.target(in: model).pickerID(in: model)
+            noteDeletion = NoteDeletion(reference: reference, target: NoteTarget(module.string, in: model), draft: nil)
+        }
+    }
+
     private func verseContextMenuEntries(_ verse: LampVerse) -> [ReaderContextMenuEntry] {
         var entries = copyContextMenuEntries(for: [verse])
         entries.append(.separator)
+        let saved = studyPane.hasNoteInTarget(verse.id, in: model)
         entries.append(.action(
-            studyPane.hasNoteInTarget(verse.id, in: model) ? "Edit Note" : "Add Note",
+            saved ? "Edit Note" : "Add Note",
             systemImage: "square.and.pencil"
         ) {
             composeNote(on: verse.id, quoting: nil)
         })
+        if saved {
+            entries.append(.action("Delete Note…", systemImage: "trash",
+                                   isEnabled: noteDraft(for: verse.id)?.canDelete ?? true) {
+                requestNoteDeletion(verse.id)
+            })
+        }
         entries.append(.action("Show Study Tools", systemImage: "sidebar.trailing") {
             prepareChapterForStudy(reference: verse.id)
             selectVerseFromReader(verse.id)
