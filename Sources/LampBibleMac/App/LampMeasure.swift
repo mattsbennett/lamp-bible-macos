@@ -1652,6 +1652,7 @@ extension LampMeasure {
         var differing = 0
         func audit(_ name: String, _ context: LampMenuContext) throws {
             guard let bar = NSApp.mainMenu else { throw MeasureError("the app has no menu bar") }
+            openMenus()
             let live = MenuRow.rows(of: bar)
             let menus = LampMenuBar.menus(context)
             let result = compareMenus(live, with: menus, owed: menusOwed, unfocused: focusedMenuRows)
@@ -1684,13 +1685,16 @@ extension LampMeasure {
         // As the system reads with no key window.
         context.isSidebarShown = false
         context.place = .reader
-        context.step = .chapter
         select(.reader)
         try await settled()
         try audit("reader", context)
 
+        guard case .dictionaries(let index) = try await model.dictionaryCatalog(for: model.dictionaryInventory)
+            .load(.allDictionaries) else { throw MeasureError("the clone has no dictionaries") }
+        let entries = index.sections.flatMap(\.entries)
         context.place = .dictionaries
         context.step = .entry
+        context.steps = .init(next: (entries.first?.headwords.count ?? 0) > 1)
         await withCheckedContinuation { continuation in
             articleWaiter = continuation
             select(.dictionaries)
@@ -1701,7 +1705,8 @@ extension LampMeasure {
         UserDefaults.standard.set(false, forKey: AIFeatures.key)
         context.aiEnabled = false
         context.place = .reader
-        context.step = .chapter
+        context.step = .none
+        context.steps = .init()
         select(.reader)
         try await settled()
         try audit("reader with AI off", context)
@@ -1709,15 +1714,18 @@ extension LampMeasure {
         try await settled()
 
         try await countMenuRedraws(model: model, select: select, settled: settled)
+        context.aiEnabled = true
+        try await stepPlaces(model: model, entries: entries, context: context, select: select, audit: audit)
 
         _ = try await openWriting(root: model.library.rootURL, openWindow: openWindow, surface: .prose)
         try await settled()
-        context.aiEnabled = true
         context.window = .writing
         context.place = nil
         context.step = .writing
         context.writing = .init(id: "measured")
-        try audit("writing window", context)
+        try await stepWritingWindow(
+            root: model.library.rootURL, openWindow: openWindow, context: &context, audit: audit
+        )
 
         // The bar learns of several documents from a focused value, which
         // the copy hasn't got.
@@ -1767,6 +1775,165 @@ extension LampMeasure {
         guard place == ["Go’s places": 1], tab.isEmpty, stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
+    }
+
+    /// Brings the bar's menus up to date as opening each does: SwiftUI leaves
+    /// a menu's rows as they were until then, or until a key is looked for.
+    private static func openMenus() {
+        for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { menu.delegate?.menuNeedsUpdate?(menu) }
+    }
+
+    /// Presses the key of the row of Go named `title`, which the bar takes
+    /// with its menus as they were left, and waits for `isDone`.
+    private static func pressStep(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
+        let forward = title.hasPrefix("Next")
+        let arrow = String(UnicodeScalar(forward ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey)!)
+        guard let bar = NSApp.mainMenu, let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .option, .function, .numericPad], timestamp: 0,
+            windowNumber: 0, context: nil, characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false,
+            keyCode: forward ? 124 : 123
+        ) else { throw MeasureError("the app has no menu bar, or no key to press") }
+        guard bar.performKeyEquivalent(with: event) else { throw MeasureError("Go › \(title): the bar didn't take its key") }
+        try await waitFor("Go › \(title): \(outcome)", isDone)
+        try await pause(.milliseconds(500))
+        guard isDone() else { throw MeasureError("Go › \(title): \(outcome), and then not") }
+        openMenus()
+        let rows = bar.items.first { $0.title == "Go" }?.submenu?.items.map(\.title) ?? []
+        guard rows.contains(title) else { throw MeasureError("Go has no \(title)") }
+        recorder?.note(["chosen from Go": ["\(title), by its key: \(outcome)"]])
+    }
+
+    private static func waitFor(_ outcome: String, _ isDone: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !isDone() {
+            guard ContinuousClock.now < deadline else {
+                let front = CommandPaletteWindows.registry.front, steps = front?.steps
+                throw MeasureError("not so in 15 seconds: \(outcome); in front \(front?.window?.identifier?.rawValue ?? "none") "
+                    + "on \(front?.place?.rawValue ?? "no place"), stepping by \(steps.map { "\($0)" } ?? "nothing")")
+            }
+            try await pause(.milliseconds(100))
+        }
+    }
+
+    /// Steps there and back by Go's pair in each place of the library window
+    /// that has one: a book's sections, Writing, and a pinned headword's
+    /// entries. Then a place with none, the pin still in the Reader.
+    private static func stepPlaces(
+        model: LibraryModel, entries: [LampDictionaryIndex.Entry], context: LampMenuContext,
+        select: @MainActor (LibrarySection) -> Void, audit: (String, LampMenuContext) throws -> Void
+    ) async throws {
+        var context = context
+        func show(_ place: LampLibraryPlace, _ step: LampMenuContext.Step, _ ends: LampMenuContext.Ends = .init()) {
+            context.place = place
+            context.step = step
+            context.steps = ends
+        }
+        let onward = LampMenuContext.Ends(next: true)
+
+        var book: (id: String, first: LampBookSection)?
+        for candidate in try await model.library.bookModules() where book == nil {
+            let sections = try await model.library.bookSections(moduleID: candidate.id)
+            if sections.count > 1, sections[0].title != sections[1].title { book = (candidate.id, sections[0]) }
+        }
+        guard let book, let library = CommandPaletteWindows.frontmostLibrary() else {
+            throw MeasureError("the clone has no book to step through, or no library window")
+        }
+        CommandPaletteWindows.send(.route(.book(moduleID: book.id, sectionID: book.first.id))) {}
+        try await waitFor("the book open") { library.subtitle == book.first.title }
+        try await pause(.milliseconds(500))
+        show(.books, .section, onward)
+        try audit("a book's first section", context)
+        try await pressStep("Next Section", "another section") { library.subtitle != book.first.title }
+        try await pressStep("Previous Section", "the first again") { library.subtitle == book.first.title }
+
+        select(.devotionals)
+        try await waitFor("a writing open in Writing") { listControls?.openID() != nil }
+        guard let list = listControls, let first = list.editableIDs().first else {
+            throw MeasureError("the clone has no writing in Writing")
+        }
+        list.select(first)
+        try await waitFor("the first writing open") { list.openID() == first }
+        // Two or more, as `openWriting` and the writing window need as well.
+        try await pressStep("Next Writing", "another writing") { list.openID() != nil && list.openID() != first }
+        try await pressStep("Previous Writing", "the first again") { list.openID() == first }
+
+        guard let entry = entries.first(where: { $0.headwords.count > 1 }),
+              let page = try await DictionaryArticlePage.read(entry.headwords[0].place, library: model.library) else {
+            throw MeasureError("the clone has no headword with two entries")
+        }
+        select(.reader)
+        guard let pane = CommandPaletteWindows.registry.front?.pane else { throw MeasureError("no study pane in front") }
+        pane.pinBesideReader(page.dictionaryPin)
+        try await waitFor("the pin's chips showing") { CommandPaletteWindows.registry.steps?.kind == .entry }
+        try await pause(.milliseconds(500))
+        show(.reader, .entry, onward)
+        try audit("reader with a pin's chips", context)
+        func isPinned(_ index: Int) -> Bool {
+            pane.study.pinned?.dictionaryPlace?.sameEntry(as: entry.headwords[index].place) == true
+        }
+        try await pressStep("Next Entry", "the headword's second entry") { isPinned(1) }
+        try await pressStep("Previous Entry", "its first again") { isPinned(0) }
+
+        select(.today)
+        try await waitFor("Today, with nothing to step by") {
+            CommandPaletteWindows.registry.front?.place == .today && CommandPaletteWindows.registry.steps == nil
+        }
+        try await pause(.milliseconds(500))
+        show(.today, .none)
+        try audit("today, a pin in the reader", context)
+        select(.reader)
+        try await pause(.milliseconds(500))
+    }
+
+    /// Steps the writing's window once and back, its list as the library has
+    /// it, sorted here. Then a second window on the writing it stepped to,
+    /// back towards the first's, which is passed over, or comes forward
+    /// where nothing lies past it.
+    private static func stepWritingWindow(
+        root: URL, openWindow: OpenWindowAction, context: inout LampMenuContext, audit: (String, LampMenuContext) throws -> Void
+    ) async throws {
+        let ids = try await LampLibrary(rootURL: root).personalDevotionals()
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map(\.id)
+        guard ids.count > 1, let index = ids.firstIndex(where: OpenWritingEditors.isOpen) else {
+            throw MeasureError("the clone has no second writing, or none is open")
+        }
+        func ends(_ index: Int) -> LampMenuContext.Ends { .init(previous: index > 0, next: index + 1 < ids.count) }
+        context.steps = ends(index)
+        try audit("writing window", context)
+        let windows = NSApp.orderedWindows.filter(\.isVisible).count
+        let forward = index + 1 < ids.count, other = index + (forward ? 1 : -1)
+        func shows(_ index: Int, not left: Int) -> Bool {
+            OpenWritingEditors.isOpen(ids[index]) && !OpenWritingEditors.isOpen(ids[left])
+                && NSApp.orderedWindows.filter(\.isVisible).count == windows
+        }
+        let names = ["Previous Writing", "Next Writing"]
+        try await pressStep(names[forward ? 1 : 0], "the next in the window's list") { shows(other, not: index) }
+        context.steps = ends(other)
+        try audit("writing window, stepped", context)
+        try await pressStep(names[forward ? 0 : 1], "the first again") { shows(index, not: other) }
+        context.steps = ends(index)
+
+        let first = OpenWritingEditors.window(showing: ids[index])
+        openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: ids[other]))
+        try await waitFor("a second writing's window in front") {
+            guard let second = OpenWritingEditors.window(showing: ids[other]) else { return false }
+            return second !== first && CommandPaletteWindows.registry.front?.window === second
+        }
+        try await pause(.milliseconds(500))
+        let past = index + (forward ? -1 : 1)
+        if ids.indices.contains(past) {
+            try await pressStep(names[forward ? 0 : 1], "the one past the writing open elsewhere") {
+                OpenWritingEditors.isOpen(ids[past]) && OpenWritingEditors.isOpen(ids[index])
+                    && !OpenWritingEditors.isOpen(ids[other])
+            }
+            OpenWritingEditors.window(showing: ids[past])?.close()
+        } else {
+            try await pressStep(names[forward ? 0 : 1], "the window with the only one left") {
+                NSApp.orderedWindows.first === first && OpenWritingEditors.isOpen(ids[other])
+            }
+            OpenWritingEditors.window(showing: ids[other])?.close()
+        }
+        try await waitFor("the second window closed") { NSApp.orderedWindows.filter(\.isVisible).count == windows }
     }
 
     /// Chooses Go's rows from where they are hardest to answer: the passage

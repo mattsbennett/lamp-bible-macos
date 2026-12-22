@@ -1020,10 +1020,9 @@ extension DictionaryArticleSupportTests {
         }
     }
 
-    @MainActor @Test func onlyTheSelectedReaderTabRegistersPinnedEntryShortcuts() async throws {
+    @MainActor @Test func onlyTheSelectedReaderTabTakesTheStepPairForItsPinsEntries() async throws {
         let groups = try await arkGroups()
         let row = try #require(groups.first?.rows.first?.selecting(Place(moduleID: "one", key: "b")))
-        let shelf = DictionaryEntryHeader(row: row, sources: [], lexiconKey: nil) { _ in }.chips
         let temporary = TemporaryDefaults("lamp.pin.keys.")
         defer { temporary.remove() }
         let pane = StudyPaneState(defaults: temporary.defaults)
@@ -1031,21 +1030,33 @@ extension DictionaryArticleSupportTests {
         pane.pinBesideReader(item)
         let entries = try #require(PinnedDictionaryEntries(
             pin: item, moduleName: "One", index: LampDictionaryIndex([row.words]), sources: []))
-        func pin() -> DictionaryEntryChips { entries.chips(in: pane) { _ in } }
         final class Changes { var count = 0 }
         let changes = Changes()
-        withObservationTracking { _ = pin() } onChange: { changes.count += 1 }
-        for (step, key) in [(-1, KeyEquivalent.leftArrow), (1, .rightArrow)] {
-            let place = try #require(row.adjacentEntry(step))
-            let expected = KeyboardShortcut(key, modifiers: [.command, .option])
-            #expect(shelf.shortcut(for: place) == expected)
-            #expect(pin().shortcut(for: place) == expected)
-            pane.isOnScreen = false
-            #expect(changes.count == 1)
-            #expect(pin().shortcut(for: place) == nil)
-            pane.isOnScreen = true
-            #expect(pin().shortcut(for: place) == expected)
+        withObservationTracking { _ = entries.steps(in: pane) } onChange: { changes.count += 1 }
+        let both = CommandPaletteWindows.Host.Steps(.entry, .init(previous: true, next: true))
+        #expect(entries.steps(in: pane) == both)
+        pane.isOnScreen = false
+        #expect(changes.count == 1)
+        #expect(entries.steps(in: pane) == nil)
+        pane.isOnScreen = true
+        #expect(entries.steps(in: pane) == both)
+    }
+
+    @Test func aHeadwordStepsThroughItsEntriesAndStopsAtEachEnd() async throws {
+        let groups = try await arkGroups()
+        var row = try #require(groups.first?.rows.first)
+        let places = row.words.map(\.place)
+        try #require(places.count > 2)
+        row = try #require(row.selecting(places[0]))
+        #expect(row.ends == .init(next: true))
+        #expect(row.stepped(forward: false) == nil)
+        for place in places.dropFirst() {
+            row = try #require(row.stepped(forward: true))
+            #expect(row.selected.place == place)
+            #expect(row.ends == .init(previous: true, next: place != places.last))
         }
+        #expect(row.stepped(forward: true) == nil)
+        #expect(row.stepped(forward: false)?.selected.place == places[places.count - 2])
     }
 
     @MainActor @Test func entryChipsWrapUnderTheTitle() async throws {

@@ -240,10 +240,7 @@ struct BookModulesView: View {
                                 if let selectedBookID { bookInformation = BookInformationRequest(id: selectedBookID) }
                             },
                             toggleBookmark: toggleCurrentBookmark,
-                            selectSection: {
-                                placeLookups.supersede()
-                                selectedSectionID = $0.id
-                            },
+                            selectSection: open,
                             anchorRequest: $anchorRequest
                         )
                         .id(section.id)
@@ -396,6 +393,24 @@ struct BookModulesView: View {
             }
         }
         .modifier(bookManagement)
+        .modifier(sectionSteps)
+    }
+
+    /// Go's step pair, by section while a book is open. Here rather than in
+    /// the section's reader, which is another view for each section.
+    private var sectionSteps: TakesSteps {
+        let isReading = errorMessage == nil && hasLoadedBooks && !books.isEmpty && !showsShelf
+        return TakesSteps(steps: isReading ? .init(.section, .init(
+            previous: previousSection != nil, next: nextSection != nil
+        )) : nil) { forward in
+            guard let section = forward ? nextSection : previousSection else { return }
+            open(section)
+        }
+    }
+
+    private func open(_ section: LampBookSection) {
+        placeLookups.supersede()
+        selectedSectionID = section.id
     }
 
     /// A book's information sheet and the question before removing one,
@@ -1489,7 +1504,6 @@ private struct BookSectionReaderView: View {
             }
             .labelStyle(.iconOnly)
             .disabled(previousSection == nil)
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
 
             Button("Next Section", systemImage: "chevron.right") {
                 if let nextSection { selectSection(nextSection) }
@@ -1498,7 +1512,6 @@ private struct BookSectionReaderView: View {
             .controlSize(.small)
             .labelStyle(.iconOnly)
             .disabled(nextSection == nil)
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
 
             Spacer()
             RequestStudyPinButton(item: section.bookPin)

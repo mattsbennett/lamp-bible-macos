@@ -768,16 +768,7 @@ struct DevotionalsView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
                     } else if covered {
-                        Color.clear.overlay {
-                            if stage == .highlight, selectedDevotional != nil {
-                                // Keep the strip's shortcuts during the settle without
-                                // mounting the next page or toggling More.
-                                HStack { previewSteps(in: listSections) }
-                                    .opacity(0)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                        Color.clear
                     } else if let devotional = selectedDevotional,
                               !devotional.isEditable || openElsewhere == devotional.id {
                         devotionalDetail(devotional, in: listSections)
@@ -821,6 +812,9 @@ struct DevotionalsView: View {
             }
         }
         .navigationTitle("Writing")
+        // Go's step pair, whatever the pane shows: a held key goes on
+        // stepping while the next writing's editor waits to open.
+        .modifier(TakesSteps(steps: .init(.writing, ends(in: listSections))) { step(forward: $0, in: listSections) })
         .reportsVisibility(to: paneVisibility)
         .toolbar {
             // Beside the window's own sidebar button, whatever the pane
@@ -1424,7 +1418,6 @@ struct DevotionalsView: View {
         }
         .labelStyle(.iconOnly)
         .disabled(neighbours.previous == nil)
-        .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
         Button("Next Writing", systemImage: "chevron.right") {
             step(forward: true, in: sections)
         }
@@ -1432,7 +1425,6 @@ struct DevotionalsView: View {
         .controlSize(.small)
         .labelStyle(.iconOnly)
         .disabled(neighbours.next == nil)
-        .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
     }
 
     /// The writing's own actions, over it, as Books puts a section's over
@@ -2021,6 +2013,11 @@ struct DevotionalsView: View {
         return model.devotionals.first { $0.isEditable && LampExactID($0.id) == LampExactID(id) }
     }
 
+    private func ends(in sections: [WritingListSection]) -> LampMenuContext.Ends {
+        let neighbours = previewNeighbours(of: selection ?? paneWritingID, in: sections)
+        return .init(previous: neighbours.previous != nil, next: neighbours.next != nil)
+    }
+
     // A repeated shortcut can arrive before the menu redraws. Read
     // the live selection each time, even while its highlight settles.
     private func step(forward: Bool, in sections: [WritingListSection]) {
@@ -2043,10 +2040,8 @@ struct DevotionalsView: View {
             Divider()
             Button("Previous Writing", systemImage: "chevron.left") { step(forward: false, in: sections) }
                 .disabled(neighbours.previous == nil)
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Next Writing", systemImage: "chevron.right") { step(forward: true, in: sections) }
                 .disabled(neighbours.next == nil)
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Divider()
             Group {
                 shareControl(devotional)

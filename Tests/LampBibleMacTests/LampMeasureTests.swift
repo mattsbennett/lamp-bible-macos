@@ -569,6 +569,10 @@ struct LampMeasureTests {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         defer { window.contentView = nil; window.close() }
+        // Go's step pair, as the menu has it.
+        let host = CommandPaletteWindows.Host(kind: .library)
+        let registry = CommandPaletteWindows.Registry(keyWindow: { window }, windows: { [window] })
+        registry.register(host, in: window)
         var requested: String? = ids[0]
         var opened: [String?] = []
         var highlights: [String?] = []
@@ -588,14 +592,10 @@ struct LampMeasureTests {
                     guard highlights.count < 3 else { return }
                 default: return
                 }
-                let key = String(UnicodeScalar(NSRightArrowFunctionKey)!)
-                let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
-                    modifierFlags: [.command, .option, .function, .numericPad], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, characters: key,
-                    charactersIgnoringModifiers: key, isARepeat: !highlights.isEmpty, keyCode: 124)!
-                #expect(window.performKeyEquivalent(with: event))
+                #expect(registry.steps?.kind == .writing)
+                registry.step(forward: true)
             })
-        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        ).environmentObject(model).environment(\.commandHost, host).defaultAppStorage(temporary.defaults)
         window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })
         window.showOffScreen()
         for _ in 0..<20 where opened.count < 2 {
@@ -606,6 +606,7 @@ struct LampMeasureTests {
         }
         #expect(highlights == Array(ids.dropFirst()))
         #expect(opened == [ids[0], ids[3]])
+        #expect(registry.steps == .init(.writing, .init(previous: true)))
     }
 
     @Test func onlyTheCurrentEditorCommitAddsOnePart() {

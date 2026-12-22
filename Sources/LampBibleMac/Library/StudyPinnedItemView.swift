@@ -257,9 +257,14 @@ struct PinnedDictionaryEntries {
         return copy
     }
 
-    @MainActor func chips(in pane: StudyPaneState, choose: @escaping (DictionaryListing.Row) -> Void) -> DictionaryEntryChips {
-        DictionaryEntryChips(row: row, sources: sources,
-                             shortcutsEnabled: pane.isSelectedTab && pane.column == .study, choose: choose)
+    func chips(choose: @escaping (DictionaryListing.Row) -> Void) -> DictionaryEntryChips {
+        DictionaryEntryChips(row: row, sources: sources, choose: choose)
+    }
+
+    /// Go's step pair while the chips show: a tab out of sight, and one with
+    /// Chat over its tools, keep theirs mounted.
+    @MainActor func steps(in pane: StudyPaneState) -> CommandPaletteWindows.Host.Steps? {
+        pane.isSelectedTab && pane.column == .study ? .init(.entry, row.ends) : nil
     }
 }
 
@@ -309,7 +314,7 @@ struct StudyPinnedItemView: View {
         }
 
         func chips(_ entries: PinnedDictionaryEntries, pane: StudyPaneState, model: LibraryModel) -> DictionaryEntryChips {
-            entries.chips(in: pane) { next in
+            entries.chips { next in
                 guard pane.isStudyOnScreen, pane.column == .study,
                       case .pinned(let item) = pane.study.showing,
                       item.dictionaryPlace?.sameEntry(as: entries.row.selected.place) == true else { return }
@@ -435,7 +440,10 @@ struct StudyPinnedItemView: View {
                     }
                     .id(-1)
                     if let entries {
-                        dictionary.chips(entries, pane: pane, model: model)
+                        let chips = dictionary.chips(entries, pane: pane, model: model)
+                        chips.modifier(TakesSteps(steps: entries.steps(in: pane)) { forward in
+                            if let next = chips.row.stepped(forward: forward) { chips.choose(next) }
+                        })
                     }
                     DictionaryArticleView(page: page)
                 }

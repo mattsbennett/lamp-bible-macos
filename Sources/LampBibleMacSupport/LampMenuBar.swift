@@ -304,6 +304,20 @@ public enum LampMenuBar {
         Dictionary(menus(context).flatMap(\.items).flatMap(\.flattened).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// Go's step pair, previous then next, named for what it moves by. Where
+    /// nothing steps it reads Section, and is off.
+    public static func stepPair(_ step: LampMenuContext.Step, _ ends: LampMenuContext.Ends) -> [LampMenuItem] {
+        let shown = step == .none ? LampMenuContext.Step.section : step
+        // The pair is found by any place's name for it.
+        let others = LampMenuContext.Step.allCases.filter { $0 != shown && $0 != .none }.map(\.rawValue)
+        return [
+            item("go.previousStep", "Previous \(shown.rawValue)", previousStep,
+                 enabled: step != .none && ends.previous, former: others.map { "Previous \($0)" }, built: true),
+            item("go.nextStep", "Next \(shown.rawValue)", nextStep,
+                 enabled: step != .none && ends.next, former: others.map { "Next \($0)" }, built: true),
+        ]
+    }
+
     // MARK: - Chords
 
     /// Chords no row of Lamp's may take, with what has each: the text
@@ -619,9 +633,6 @@ private extension LampMenuBar {
     }
 
     static func go(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let step = context.step == .none ? LampMenuContext.Step.section : context.step
-        // The pair is found by any place's name for it.
-        let others = LampMenuContext.Step.allCases.filter { $0 != step && $0 != .none }.map(\.rawValue)
         let history = context.readingHistory.map { item("go.history.\($0.id)", $0.title) }
         let readings = context.todaysReadings.enumerated().flatMap { index, plan in
             [item("go.todaysReadings.plan\(index)", plan.title, kind: .heading)]
@@ -656,12 +667,7 @@ private extension LampMenuBar {
                 item("go.passage", "Go to Passage or Search…", .init("l"), built: true),
                 item("go.anything", "Go to Anything…", .init("k"), built: true),
             ],
-            [
-                item("go.previousStep", "Previous \(step.rawValue)", previousStep,
-                     enabled: context.step != .none && context.steps.previous, former: others.map { "Previous \($0)" }),
-                item("go.nextStep", "Next \(step.rawValue)", nextStep,
-                     enabled: context.step != .none && context.steps.next, former: others.map { "Next \($0)" }),
-            ],
+            stepPair(context.step, context.steps),
             [
                 item("go.previousBibleBook", "Previous Bible Book", previousBibleBook,
                      enabled: context.isReaderInFront && context.bibleBooks.previous, former: ["Previous Book"]),

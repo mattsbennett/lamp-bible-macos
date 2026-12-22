@@ -87,6 +87,10 @@ extension Notification.Name {
     /// A command for the library window it names (`object`), sent by
     /// `CommandPaletteWindows.send`.
     static let lampLibraryCommand = Notification.Name("lampLibraryCommand")
+
+    /// A step for the window it names (`object`), sent by
+    /// `CommandPaletteWindows.Registry.step`.
+    static let lampStep = Notification.Name("lampStep")
 }
 
 extension FocusedValues {
@@ -217,6 +221,10 @@ struct LampBibleCommands: Commands {
 
             Divider()
 
+            GoSteps()
+
+            Divider()
+
             GoPlaces()
         }
 
@@ -246,6 +254,22 @@ func menuDrawn(_ name: String, reading windows: CommandPaletteWindows.Registry? 
 }
 
 // MARK: - Go
+
+/// Previous and next in the window in front: its book's sections, its
+/// writings, or the entries of the headword it shows.
+struct GoSteps: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Go’s steps", reading: windows)
+        let steps = windows.steps
+        ForEach(LampMenuBar.stepPair(steps?.kind ?? .none, steps?.ends ?? .init())) { row in
+            Button(row.title) { windows.step(forward: row.id == "go.nextStep") }
+                .keyboardShortcut(row.shortcut.map(KeyboardShortcut.init))
+                .disabled(!row.isEnabled)
+        }
+    }
+}
 
 /// The sidebar's places, under its headings, with a check on the one the
 /// window in front shows. Choosing one brings a library window forward on it.
@@ -286,6 +310,18 @@ private struct GoPlaceRows: View {
                 .keyboardShortcut(place == .search ? KeyboardShortcut("f", modifiers: [.command, .shift]) : nil)
             }
         }
+    }
+}
+
+extension KeyboardShortcut {
+    /// A row's chord as the model has it.
+    init(_ shortcut: LampMenuShortcut) {
+        var modifiers: EventModifiers = []
+        if shortcut.modifiers.contains(.control) { modifiers.insert(.control) }
+        if shortcut.modifiers.contains(.option) { modifiers.insert(.option) }
+        if shortcut.modifiers.contains(.shift) { modifiers.insert(.shift) }
+        if shortcut.modifiers.contains(.command) { modifiers.insert(.command) }
+        self.init(KeyEquivalent(shortcut.key), modifiers: modifiers)
     }
 }
 

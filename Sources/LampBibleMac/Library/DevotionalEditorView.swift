@@ -1004,7 +1004,8 @@ struct WritingEditorWindow: View {
             // By width, so the editor beside it moves with it rather than
             // jumping once the list has gone (see `LampPaneWidth`).
             HStack(spacing: 0) {
-                WritingEditorLibrary(request: selection, selectedID: chrome.writingID(for: shown), isShown: showsLibrary)
+                WritingEditorLibrary(request: selection, selectedID: chrome.writingID(for: shown), isShown: showsLibrary,
+                                     chrome: chrome)
                     .frame(width: 304)
                     // A side pane, so it recedes one step from the writing,
                     // as the in-place writing list does.
@@ -1112,6 +1113,64 @@ private struct WritingPutBackNotice: View {
     }
 }
 
+/// What the writing window lists: the writer's own writings by title, of the
+/// kind chosen, that match its search.
+struct WritingEditorList {
+    let all: [LampDevotional]
+    let query: String
+    let category: String?
+
+    init(_ all: [LampDevotional], query: String = "", category: String? = nil) {
+        self.all = all
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.category = category
+    }
+
+    private func lists(_ writing: LampDevotional) -> Bool {
+        writing.isEditable
+            && (category == nil || LampWritingCategory.foldedKey(writing.category) == LampWritingCategory.foldedKey(category))
+            && writing.matchesWritingSidebar(query)
+    }
+
+    private static func isBefore(_ one: LampDevotional, _ other: LampDevotional) -> Bool {
+        one.title.localizedStandardCompare(other.title) == .orderedAscending
+    }
+
+    var writings: [LampDevotional] { all.filter(lists).sorted(by: Self.isBefore) }
+
+    /// Where the writing with `id` is, listed or hidden by the search.
+    private func place(of id: String?) -> Int? { all.firstIndex { LampExactID.same($0.id, id) } }
+
+    /// Whether the writing at `index` comes after the one at `place`. Two of
+    /// one title keep the order they are given in.
+    private func isAfter(_ index: Int, _ place: Int) -> Bool {
+        index < place ? Self.isBefore(all[place], all[index]) : !Self.isBefore(all[index], all[place])
+    }
+
+    /// Whether there is a writing to step to each way. Asked at every save,
+    /// so nothing is sorted, and no more is searched than it takes.
+    func ends(around id: String?) -> LampMenuContext.Ends {
+        var ends = LampMenuContext.Ends()
+        guard let place = place(of: id) else { return ends }
+        for index in all.indices where index != place && !(ends.previous && ends.next) {
+            let isAfter = isAfter(index, place)
+            if !(isAfter ? ends.next : ends.previous), lists(all[index]) {
+                if isAfter { ends.next = true } else { ends.previous = true }
+            }
+        }
+        return ends
+    }
+
+    /// The writings on one side of the one with `id`, nearest first.
+    func beside(_ id: String?, forward: Bool) -> [LampDevotional] {
+        guard let place = place(of: id) else { return [] }
+        let side = all.indices
+            .filter { $0 != place && isAfter($0, place) == forward && lists(all[$0]) }
+            .map { all[$0] }.sorted(by: Self.isBefore)
+        return forward ? side : side.reversed()
+    }
+}
+
 /// The writing window's list of writing: the Writing section's list as it is
 /// there. Its own view, as the only part of the window that watches the
 /// writings: the window around it, and the editor beside it, are not drawn
@@ -1124,6 +1183,7 @@ private struct WritingEditorLibrary: View {
     /// to date as it comes back. Drawn while hidden, every save of the
     /// writing drew every row of a list nobody could see.
     let isShown: Bool
+    let chrome: WritingEditorChrome
 
     @EnvironmentObject private var model: LibraryModel
     @State private var query = ""
@@ -1134,14 +1194,8 @@ private struct WritingEditorLibrary: View {
     @AppStorage(LampReadingMode.aloud.wordsPerMinuteKey)
     private var aloudWordsPerMinute = LampReadingMode.aloud.defaultWordsPerMinute
 
-    private func writings(of all: [LampDevotional]) -> [LampDevotional] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return all
-            .filter(\.isEditable)
-            .filter { category == nil
-                || LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(category) }
-            .filter { $0.matchesWritingSidebar(query) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    private func list(of all: [LampDevotional]) -> WritingEditorList {
+        WritingEditorList(all, query: query, category: category)
     }
 
     /// The writings are read here, outside the gate, and handed in. Read in
@@ -1151,6 +1205,23 @@ private struct WritingEditorLibrary: View {
         let all = model.devotionals
         OutOfSightUpdates(isShown: isShown) { library(all) }
             .equatable()
+            // Go's step pair, whether or not the list shows.
+            .modifier(TakesSteps(steps: .init(.writing, list(of: all).ends(around: selectedID)), step: step))
+    }
+
+    /// Opens the next writing here. One open in another window, or that no
+    /// editor may open now, would close this one (`OpenWritingEditors.claim`):
+    /// it is passed over, and with no other, the nearest's window comes forward.
+    private func step(forward: Bool) {
+        // A held key steps again once the writing it asked for is open.
+        if !chrome.isHeld, let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        let ahead = list(of: model.devotionals)
+            .beside(request.flatMap { chrome.writingID(for: $0) }, forward: forward)
+        if let next = ahead.first(where: { !OpenWritingEditors.isOpen($0.id) && !WritingChatTurns.isBarred($0.id) }) {
+            request = DevotionalEditorRequest(opening: next.id, replacing: request)
+        } else {
+            ahead.lazy.compactMap { OpenWritingEditors.window(showing: $0.id) }.first?.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// The Writing section's list as it is there: the same search over it,
@@ -1194,7 +1265,7 @@ private struct WritingEditorLibrary: View {
                 }
             )) {
                 Section {
-                    ForEach(writings(of: all)) { writing in
+                    ForEach(list(of: all).writings) { writing in
                         // A view of its own, drawn again only when what it
                         // shows has changed: a save changes one writing,
                         // and every row was drawn again for it.

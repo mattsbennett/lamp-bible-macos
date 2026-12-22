@@ -660,19 +660,10 @@ struct LampMenuBarTests {
             found += Self.keysTaken(in: try String(contentsOf: file, encoding: .utf8)).map { "\(file.lastPathComponent) \($0)" }
         }
         #expect(found.sorted() == [
-            "BookModulesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
-            "BookModulesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
             "CommandPaletteView.swift func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)",
             "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
             #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
-            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
-            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
-            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
-            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
-            "DictionariesView.swift .keyboardShortcut(shortcut(for: chip.word.place))",
-            "DictionariesView.swift KeyboardShortcut(.leftArrow, modifiers: [.command, .option])",
-            "DictionariesView.swift KeyboardShortcut(.rightArrow, modifiers: [.command, .option])",
             #"LibraryRootView.swift .keyboardShortcut("[", modifiers: .command)"#,
             #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .option])"#,
             #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .shift])"#,

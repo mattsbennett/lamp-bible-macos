@@ -180,6 +180,15 @@ enum DictionaryListing: Sendable {
             return words.indices.contains(index) ? words[index].place : nil
         }
 
+        /// The row with the entry beside the chosen one chosen, as its chips stand.
+        func stepped(forward: Bool) -> Self? {
+            adjacentEntry(forward ? 1 : -1).flatMap(selecting)
+        }
+
+        var ends: LampMenuContext.Ends {
+            .init(previous: adjacentEntry(-1) != nil, next: adjacentEntry(1) != nil)
+        }
+
         func selecting(_ place: DictionaryArticlePlace) -> Self? {
             guard let index = words.firstIndex(where: { $0.place.sameEntry(as: place) }) else { return nil }
             var row = self
@@ -433,7 +442,7 @@ struct DictionariesView: View {
             .frame(minWidth: 210, idealWidth: 285, maxWidth: 320, maxHeight: .infinity, alignment: .top)
             .background(Color.lampSidebarTint)
 
-            if let selection, linkedPage != nil || browser.showing(query) {
+            if let selection = shownEntry {
                 DictionaryEntryDetail(row: selection, linkedPage: linkedPage, catalog: browser.catalog,
                                       choose: choose, pinBesideReader: pinBesideReader)
                     .id(selection.id)
@@ -443,6 +452,7 @@ struct DictionariesView: View {
             }
         }
         .navigationTitle(LampLibraryPlace.dictionaries.displayName)
+        .modifier(entrySteps)
         .searchable(text: $searchText, placement: .toolbar, prompt: sourceLabel.prompt)
         .onSubmit(of: .search) {
             let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -468,6 +478,17 @@ struct DictionariesView: View {
             await browser.apply(ready)
             guard !Task.isCancelled, browser.displayed == ready, ready == query else { return }
             selectRow(keepingCurrent: sameSource)
+        }
+    }
+
+    private var shownEntry: DictionaryListing.Row? {
+        linkedPage != nil || browser.showing(query) ? selection : nil
+    }
+
+    /// Go's step pair, by the entries that the headword's chips show.
+    private var entrySteps: TakesSteps {
+        TakesSteps(steps: .init(.entry, shownEntry?.ends ?? .init())) { forward in
+            if let next = shownEntry?.stepped(forward: forward) { choose(next) }
         }
     }
 
@@ -725,7 +746,6 @@ struct DictionaryEntryChips: View {
 
     let row: DictionaryListing.Row
     let sources: [LampDictionarySource]
-    var shortcutsEnabled = true
     let choose: (DictionaryListing.Row) -> Void
 
     private func chipLabel(_ text: String, selected: Bool) -> some View {
@@ -751,13 +771,6 @@ struct DictionaryEntryChips: View {
             .contentShape(Capsule())
     }
 
-    func shortcut(for place: DictionaryArticlePlace) -> KeyboardShortcut? {
-        guard shortcutsEnabled else { return nil }
-        if row.adjacentEntry(-1) == place { return KeyboardShortcut(.leftArrow, modifiers: [.command, .option]) }
-        if row.adjacentEntry(1) == place { return KeyboardShortcut(.rightArrow, modifiers: [.command, .option]) }
-        return nil
-    }
-
     func select(_ place: DictionaryArticlePlace) {
         guard !row.selected.place.sameEntry(as: place), let next = row.selecting(place) else { return }
         choose(next)
@@ -777,7 +790,6 @@ struct DictionaryEntryChips: View {
                 }
                 .buttonStyle(.plain)
                 .clipShape(Capsule())
-                .keyboardShortcut(shortcut(for: chip.word.place))
                 .accessibilityLabel(chip.label)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(chip.label)

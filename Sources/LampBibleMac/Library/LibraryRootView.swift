@@ -2709,7 +2709,8 @@ enum CommandPaletteWindows {
     /// One window's command object: what it tells the menu bar. Its window
     /// writes to it and a menu row reads it, and only the rows that read a
     /// property are drawn again when it changes. It holds no closures: a
-    /// command goes to the library by `send`.
+    /// command goes to the library by `send`, and a step to the window in
+    /// front by `Registry.step`.
     @MainActor @Observable final class Host {
         let kind: LampMenuContext.Window
         @ObservationIgnored fileprivate(set) weak var window: NSWindow?
@@ -2717,7 +2718,34 @@ enum CommandPaletteWindows {
         /// The place a library window shows.
         var place: LampLibraryPlace?
 
+        /// What Go's step pair moves by in the window, and whether it can
+        /// each way.
+        struct Steps: Equatable {
+            let kind: LampMenuContext.Step
+            let ends: LampMenuContext.Ends
+
+            init(_ kind: LampMenuContext.Step, _ ends: LampMenuContext.Ends) {
+                self.kind = kind
+                self.ends = ends
+            }
+        }
+        /// As the view that takes the steps last said (`TakesSteps`).
+        private(set) var steps: Steps?
+        /// That view. As one place gives way to another, the new one can say
+        /// its steps before the old one says it has none.
+        @ObservationIgnored private var stepper: UUID?
+
         init(kind: LampMenuContext.Window) { self.kind = kind }
+
+        func publish(_ steps: Steps?, by view: UUID) {
+            guard steps != nil || stepper == view else { return }
+            stepper = steps == nil ? nil : view
+            // Set only when it differs: a set of an equal value still draws
+            // the rows that read it.
+            if self.steps != steps { self.steps = steps }
+        }
+
+        func isStepped(by view: UUID) -> Bool { stepper == view }
     }
 
     @MainActor @Observable final class Registry {
@@ -2725,6 +2753,9 @@ enum CommandPaletteWindows {
         /// a window with nothing focused in it is still in front, and so is
         /// one behind Settings, which doesn't register.
         private(set) weak var front: Host?
+        /// Whether the keys are with a sheet, or a window that doesn't
+        /// register: a step in `front` would then happen behind it.
+        private(set) var isCovered = false
         @ObservationIgnored private let hosts = NSMapTable<NSWindow, Host>.weakToWeakObjects()
         @ObservationIgnored private let keyWindow: @MainActor () -> NSWindow?
         /// Front to back, any minimised last.
@@ -2834,17 +2865,34 @@ enum CommandPaletteWindows {
         }
 
         /// The object of `window`, or of the window whose sheet or popover it is.
-        func host(of window: NSWindow?) -> Host? {
+        func host(of window: NSWindow?) -> Host? { owner(of: window)?.host }
+
+        private func owner(of window: NSWindow?) -> (host: Host, bySheet: Bool)? {
             var window = window
+            var bySheet = false
             while let next = window {
-                if let host = hosts.object(forKey: next) { return host }
+                if let host = hosts.object(forKey: next) { return (host, bySheet) }
+                if next.sheetParent != nil { bySheet = true }
                 window = next.sheetParent ?? next.parent
             }
             return nil
         }
 
+        /// What Go's step pair does now.
+        var steps: Host.Steps? { isCovered ? nil : front?.steps }
+
+        /// Steps the window in front, by the view that said it could.
+        func step(forward: Bool) {
+            guard !isCovered, let window = front?.window else { return }
+            notifications.post(name: .lampStep, object: window, userInfo: ["forward": forward])
+        }
+
         fileprivate func update(closing: NSWindow? = nil) {
-            let key = host(of: keyWindow())
+            let keyWindow = keyWindow()
+            let owner = owner(of: keyWindow)
+            let covered = keyWindow != nil && keyWindow !== closing && owner?.bySheet != false
+            if covered != isCovered { isCovered = covered }
+            let key = owner?.host
             let found = key?.window === closing ? nil : key
             let host = found ?? windows().first {
                 $0 !== closing && $0.isVisible && hosts.object(forKey: $0) != nil
@@ -2895,11 +2943,41 @@ struct RegistersWindow: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.background {
-            CommandPaletteWindows.Registrar(host: host)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-        }
+        content
+            .environment(\.commandHost, host)
+            .background {
+                CommandPaletteWindows.Registrar(host: host)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+extension EnvironmentValues {
+    /// The command object of the window a view is in, of any kind. A library
+    /// window's is `studyPinHost` too, which is nil in the others.
+    @Entry var commandHost: CommandPaletteWindows.Host?
+}
+
+/// Has Go's step pair move by what this view shows, for as long as `steps`
+/// says so and the view is there.
+struct TakesSteps: ViewModifier {
+    /// Nil while the view shows nothing to step through.
+    let steps: CommandPaletteWindows.Host.Steps?
+    let step: (_ forward: Bool) -> Void
+    @Environment(\.commandHost) private var host
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { host?.publish(steps, by: id) }
+            .onChange(of: steps) { _, steps in host?.publish(steps, by: id) }
+            .onDisappear { host?.publish(nil, by: id) }
+            .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
+                guard let host, let window = note.object as? NSWindow, window === host.window, host.isStepped(by: id),
+                      let forward = note.userInfo?["forward"] as? Bool else { return }
+                step(forward)
+            }
     }
 }
 
@@ -2969,6 +3047,7 @@ struct LibraryCommandReceiver: ViewModifier {
                     .accessibilityHidden(true)
             }
             .environment(\.studyPinHost, host)
+            .environment(\.commandHost, host)
             .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in host.pane = pane }
             .onChange(of: place, initial: true) { _, place in host.place = place }
             .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in

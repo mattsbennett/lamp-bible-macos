@@ -44,7 +44,7 @@ struct LampWindowRegistryTests {
         var windows: [NSWindow] = []
         /// Kept here as a window's contents keep theirs.
         var hosts: [CommandPaletteWindows.Host] = []
-        let notifications = NotificationCenter()
+        let notifications: NotificationCenter
         var now = Date(timeIntervalSinceReferenceDate: 0)
         /// Work left for the next turn.
         var later: [@MainActor () -> Void] = []
@@ -56,7 +56,8 @@ struct LampWindowRegistryTests {
         var posted: [(command: PendingLibraryCommands.Command?, window: NSWindow?)] = []
         private var watch: AnyCancellable?
 
-        init() {
+        init(notifications: NotificationCenter = NotificationCenter()) {
+            self.notifications = notifications
             watch = notifications.publisher(for: .lampLibraryCommand).sink { [unowned self] note in
                 posted.append((note.userInfo?["command"] as? PendingLibraryCommands.Command, note.object as? NSWindow))
             }
@@ -472,6 +473,181 @@ struct LampWindowRegistryTests {
         #expect(marked() == ["Writing"])
         #expect(await drawn { desk.bringForward(writing) } == 1)
         #expect(marked() == [])
+    }
+
+    // MARK: - Go's step pair
+
+    /// What a view in a window steps through, and what it was asked to do.
+    @Observable fileprivate final class Stepping {
+        var steps: CommandPaletteWindows.Host.Steps?
+        var isThere = true
+        var asked: [Bool] = []
+
+        init(_ steps: CommandPaletteWindows.Host.Steps?) { self.steps = steps }
+    }
+
+    /// Two places of a window, one shown over the other for a moment.
+    private struct Places: View {
+        let places: [Stepping]
+
+        var body: some View {
+            VStack {
+                ForEach(places.indices, id: \.self) { index in
+                    if places[index].isThere {
+                        Text("John 11").modifier(TakesSteps(steps: places[index].steps) { places[index].asked.append($0) })
+                    }
+                }
+            }
+        }
+    }
+
+    private func turns(_ view: NSView) async {
+        for _ in 0..<5 {
+            view.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
+    }
+
+    @Test func aStepIsTakenByTheViewThatOfferedItInTheWindowInFront() async {
+        let desk = Desk(notifications: NotificationCenter.default)
+        func open(_ kind: LampMenuContext.Window, _ places: [Stepping]) -> (FakeWindow, NSView) {
+            let (window, host) = desk.open(kind)
+            let view = NSHostingView(rootView: Places(places: places).environment(\.commandHost, host))
+            window.contentView = view
+            return (window, view)
+        }
+        let book = Stepping(.init(.section, .init(next: true)))
+        let writing = Stepping(.init(.writing, .init(previous: true, next: true))), silent = Stepping(nil)
+        let (bookWindow, bookView) = open(.bookReader, [book])
+        let (writingWindow, writingView) = open(.writing, [writing, silent])
+        defer { for window in [bookWindow, writingWindow] { window.contentView = nil } }
+        await turns(bookView)
+        await turns(writingView)
+
+        desk.bringForward(bookWindow)
+        #expect(desk.registry.steps == book.steps)
+        desk.registry.step(forward: true)
+        #expect((book.asked, writing.asked) == ([true], []))
+        desk.bringForward(writingWindow)
+        #expect(desk.registry.steps == writing.steps)
+        desk.registry.step(forward: false)
+        #expect((book.asked, writing.asked, silent.asked) == ([true], [false], []))
+
+        // The ends as they become, and the view that offers next takes over.
+        writing.steps = .init(.writing, .init(previous: true))
+        await turns(writingView)
+        #expect(desk.registry.steps == writing.steps)
+        silent.steps = .init(.entry, .init(next: true))
+        await turns(writingView)
+        #expect(desk.registry.steps == silent.steps)
+        desk.registry.step(forward: true)
+        #expect((writing.asked, silent.asked) == ([false], [true]))
+        // The one it took over from leaves it alone as it goes.
+        writing.isThere = false
+        await turns(writingView)
+        #expect(desk.registry.steps == silent.steps)
+        silent.isThere = false
+        await turns(writingView)
+        #expect(desk.registry.steps == nil)
+    }
+
+    /// The keys are then with a sheet, or with Settings, and a step would
+    /// move something behind it.
+    @Test func nothingStepsBehindASheetOrAWindowThatDoesNotRegister() {
+        let desk = Desk()
+        var asked = 0
+        let watch = desk.notifications.publisher(for: .lampStep).sink { _ in asked += 1 }
+        defer { watch.cancel() }
+        let (window, host) = desk.open(.writing)
+        let steps = CommandPaletteWindows.Host.Steps(.writing, .init(next: true))
+        host.publish(steps, by: UUID())
+        let sheet = FakeWindow(), popover = FakeWindow(), onSheet = FakeWindow()
+        sheet.sheetOf = window
+        popover.popoverOf = window
+        onSheet.popoverOf = sheet
+        for (key, isOn) in [(window, true), (sheet, false), (popover, true), (onSheet, false), (FakeWindow(), false),
+                            (window, true)] {
+            desk.key = key
+            desk.notifications.post(name: NSWindow.didBecomeKeyNotification, object: key)
+            #expect(desk.registry.front === host)
+            #expect(desk.registry.steps == (isOn ? steps : nil))
+            asked = 0
+            desk.registry.step(forward: true)
+            #expect(asked == (isOn ? 1 : 0))
+        }
+        // Behind another app nothing is key, and the bar reads as it did.
+        desk.bringForward(window, key: false)
+        #expect(desk.registry.steps == steps)
+    }
+
+    @Test func theStepPairIsNamedForWhatItMovesByAndDrawnOnlyWhenThatChanges() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        var asked: [Bool?] = []
+        let watch = desk.notifications.publisher(for: .lampStep).sink { asked.append($0.userInfo?["forward"] as? Bool) }
+        defer { watch.cancel() }
+        let (first, firstHost) = desk.open(.library)
+        let (second, _) = desk.open(.library)
+        let view = UUID()
+        firstHost.publish(.init(.section, .init(next: true)), by: view)
+        desk.bringForward(first)
+        let menu = NSHostingMenu(rootView: GoSteps(windows: desk.registry))
+        let content = NSView()
+        func drawn(_ change: () -> Void) async -> Int {
+            await turns(content)
+            let before = desk.registry.menuRedraws["Go’s steps", default: 0]
+            change()
+            for _ in 0..<5 {
+                menu.update()
+                await turns(content)
+            }
+            return desk.registry.menuRedraws["Go’s steps", default: 0] - before
+        }
+        func shown() -> [String] { rows(menu).map { $0.title + ($0.isEnabled ? "" : ", off") } }
+        #expect(shown() == ["Previous Section, off", "Next Section"])
+        let keys = rows(menu).map { ($0.keyEquivalent, $0.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask)) }
+        #expect(keys.map(\.0) == [NSLeftArrowFunctionKey, NSRightArrowFunctionKey].map { String(UnicodeScalar($0)!) })
+        #expect(keys.allSatisfy { $0.1.subtracting([.function, .numericPad]) == [.option, .command] })
+        menu.performActionForItem(at: 1)
+        #expect(asked == [true])
+
+        #expect(await drawn { firstHost.publish(.init(.section, .init(next: true)), by: view) } == 0)
+        #expect(await drawn { firstHost.place = .books } == 0)
+        #expect(await drawn { firstHost.publish(.init(.writing, .init(previous: true)), by: view) } == 1)
+        #expect(shown() == ["Previous Writing", "Next Writing, off"])
+        menu.performActionForItem(at: 0)
+        #expect(asked == [true, false])
+        #expect(await drawn { firstHost.publish(.init(.entry, .init()), by: view) } == 1)
+        #expect(shown() == ["Previous Entry, off", "Next Entry, off"])
+        #expect(await drawn { desk.bringForward(second) } == 1)
+        #expect(shown() == ["Previous Section, off", "Next Section, off"])
+    }
+
+    @Test func aWritingWindowStepsThroughItsListAsItIsSearched() {
+        func writing(_ id: String, _ title: String, _ content: String = "", kind: String? = nil, own: Bool = true) -> LampDevotional {
+            LampDevotional(id: id, moduleID: "mine", moduleName: "My Writing", title: title, category: kind,
+                           content: content, isEditable: own)
+        }
+        // By title with numbers in order, one title twice, one not the writer's own.
+        let all = [
+            writing("ten", "Sign 10", "The raising of Lazarus"), writing("same-1", "Bethany", "Two days"),
+            writing("not-mine", "Bethlehem", own: false), writing("two", "Sign 2", "Lazarus", kind: "sermon"),
+            writing("same-2", "Bethany", "Lazarus is ill"), writing("wept", "Jesus Wept", kind: "sermon"),
+        ]
+        func check(_ list: WritingEditorList, _ order: [String]) {
+            #expect(list.writings.map(\.id) == order)
+            for id in all.filter(\.isEditable).map(\.id) {
+                let before = list.beside(id, forward: false).map(\.id), after = list.beside(id, forward: true).map(\.id)
+                #expect(list.ends(around: id) == .init(previous: !before.isEmpty, next: !after.isEmpty))
+                #expect(before.reversed() + (order.contains(id) ? [id] : []) + after == order, "around \(id)")
+            }
+        }
+        check(WritingEditorList(all), ["same-1", "same-2", "wept", "two", "ten"])
+        check(WritingEditorList(all, query: " lazarus "), ["same-2", "two", "ten"])
+        check(WritingEditorList(all, category: "Sermon"), ["wept", "two"])
+        // A new writing, not saved yet, is nowhere in the list.
+        #expect(WritingEditorList(all).ends(around: nil) == .init())
+        #expect(WritingEditorList(all).beside("unsaved", forward: true).isEmpty)
     }
 
     // MARK: - Rows that follow the focus
