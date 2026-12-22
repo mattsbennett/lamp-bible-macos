@@ -76,6 +76,22 @@ extension CommandPaletteItem {
             keywords: row.formerNames + keywords, perform: perform
         )
     }
+
+    /// Back and Forward through the Reader's passages, each only where it can
+    /// go: chosen, a row closes the palette, whatever it does.
+    static func history(_ ends: LampMenuContext.Ends, go: @escaping (_ forward: Bool) -> Void) -> [CommandPaletteItem] {
+        let rows = LampMenuBar.historyPair(ends)
+        return [
+            rows[0].isEnabled ? CommandPaletteItem(
+                id: "command:back", row: rows[0], detail: "Reading history", systemImage: "chevron.backward",
+                keywords: ["Previous place", "History"], perform: { _ in go(false) }
+            ) : nil,
+            rows[1].isEnabled ? CommandPaletteItem(
+                id: "command:forward", row: rows[1], detail: "Reading history", systemImage: "chevron.forward",
+                perform: { _ in go(true) }
+            ) : nil,
+        ].compactMap { $0 }
+    }
 }
 
 /// One kind of the library's matches, on a page of its own, pushed over the

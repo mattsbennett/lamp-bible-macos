@@ -177,6 +177,8 @@ final class ReaderWorkspace: ObservableObject {
         model.markInitialContentLoaded()
     }
 
+    /// Opens the tab where it starts, which is where its history starts too:
+    /// Back returns there from the first move, and is off until then.
     func start(model: LibraryModel, at location: ReaderLocation?) {
         guard self.model == nil else { return }
         self.model = model
@@ -187,6 +189,10 @@ final class ReaderWorkspace: ObservableObject {
                 chapter: location.chapterNumber,
                 verse: nil
             )
+            history.clear(keeping: ReaderLocation(
+                translationID: selectedTranslationID ?? location.translationID, bookNumber: location.bookNumber,
+                chapterNumber: selectedChapterNumber, verseReference: location.verseReference
+            ))
         } else {
             adoptIfUnplaced()
         }
@@ -212,6 +218,7 @@ final class ReaderWorkspace: ObservableObject {
             chapter: model.selectedChapterNumber,
             verse: model.selectedVerseReference
         )
+        record()
     }
 
     /// Goes to a place, reading it if this workspace is not there already.
@@ -485,19 +492,35 @@ final class ReaderWorkspace: ObservableObject {
         loadBooksAndChapter()
     }
 
-    func goBackInHistory() {
-        guard let location = history.goBack() else { return }
-        apply(location)
+    /// Goes back to the passage before in this tab's history, or forward
+    /// again, and has `select` bring the Reader up to show it. With nowhere
+    /// to go, the window stays where it is.
+    func goThroughHistory(forward: Bool, in plan: Binding<PlanReadingMode?>, select: (LibrarySection) -> Void) {
+        guard let location = forward ? history.goForward() : history.goBack() else { return }
+        show(location, in: plan)
+        select(.reader)
     }
 
-    func goForwardInHistory() {
-        guard let location = history.goForward() else { return }
-        apply(location)
-    }
-
-    func openHistoryLocation(_ location: ReaderLocation) {
+    func openHistoryLocation(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?> = .constant(nil)) {
         history.visit(location)
-        apply(location)
+        show(location, in: plan)
+    }
+
+    /// Shows a place where `plan` may have a reading on screen in its stead:
+    /// one outside its readings leaves it first, by `CommentaryReaderMove`'s
+    /// rule for a link. In a reading, a chapter is shown by its first verse,
+    /// for the page to scroll to.
+    private func show(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?>) {
+        guard let readings = plan.wrappedValue?.readingRanges else { return apply(location) }
+        let start = location.startReference
+        if case .leavePlanAndOpen = CommentaryReaderMove.opening(start, planReadings: readings) {
+            plan.wrappedValue = nil
+            return apply(location)
+        }
+        apply(ReaderLocation(
+            translationID: location.translationID, bookNumber: location.bookNumber,
+            chapterNumber: location.chapterNumber, verseReference: start
+        ))
     }
 
     /// Goes to a tab's place. Changing tabs is not a move to record: back
@@ -646,6 +669,9 @@ final class ReaderWorkspace: ObservableObject {
                     self.replacesMissingBook = false
                     record()
                     mirror()
+                } else if history.current == nil {
+                    // A first launch's, whose book wasn't known until now.
+                    record()
                 }
 
                 let read = try await model.chapterContents(
@@ -902,6 +928,11 @@ final class ReaderScrollMemory {
         places[tab] = nil
         defaults.removeObject(forKey: key(for: tab))
     }
+
+    #if DEBUG || LAMP_MEASURE
+    /// How far down its passage the page is.
+    var offset: CGFloat? { scrollView?.contentView.bounds.minY }
+    #endif
 
     /// Whether `passage` is about to be put back where it was left, so the
     /// reader should not scroll it anywhere itself.

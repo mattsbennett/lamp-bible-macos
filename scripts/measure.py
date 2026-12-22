@@ -47,7 +47,7 @@ n, median, p90, min and max, in milliseconds.
   setting no row reads draws any of it, or where a row of Go doesn't get to its
   place, a step of its pair doesn't move the reader, a plan's readings, a
   book, Writing or a writing's window and move it back, its Bible Book pair
-  doesn't move the reader, Exit Plan Mode doesn't leave the plan, Back, Forward
+  doesn't move the reader, Exit Plan Mode, or Back past the plan's readings, doesn't leave the plan, Back, Forward
   or a passage of Reading History doesn't show the Reader there from Books or a
   writing's window, or Clear History leaves Books.
   The copy has no key window, so what the rows that follow the focus do, and

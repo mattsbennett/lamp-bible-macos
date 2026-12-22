@@ -997,9 +997,7 @@ struct LibraryRootView: View {
     }
 
     private func updateActivePlanReading(for location: ReaderLocation?) {
-        guard var mode = planReadingMode, let location else { return }
-        let reference = location.verseReference
-            ?? location.bookNumber * 1_000_000 + location.chapterNumber * 1_000 + 1
+        guard var mode = planReadingMode, let reference = location?.startReference else { return }
         guard let reading = mode.readings.first(where: {
             reference >= $0.startReference && reference <= $0.endReference
         }), reading.id != mode.activeReadingID else { return }
@@ -1101,6 +1099,17 @@ struct LibraryRootView: View {
             LampMenuBar.bibleBookPair(workspace.steps(in: planReadingMode).bibleBooks)[forward ? 1 : 0],
             systemImage: forward ? "chevron.right.2" : "chevron.left.2"
         ) { stepReaderBook(forward: forward) }
+    }
+
+    /// Back or Forward as Go's row has it, for this window's reader.
+    private func historyButton(forward: Bool) -> some View {
+        let ends = LampMenuContext.Ends(previous: workspace.canGoBackInHistory, next: workspace.canGoForwardInHistory)
+        let row = LampMenuBar.historyPair(ends)[forward ? 1 : 0]
+        return Button(row.title, systemImage: forward ? "arrow.uturn.forward" : "arrow.uturn.backward") {
+            go(to: .history(forward: forward))
+        }
+        .disabled(!row.isEnabled)
+        .help(row.tooltip)
     }
 
     /// Goes where the passage picker was pointed. A reference that named a
@@ -1321,23 +1330,18 @@ struct LibraryRootView: View {
         }
 
         ToolbarItemGroup(placement: .navigation) {
-            Button("Back in Reading History", systemImage: "arrow.uturn.backward") {
-                workspace.goBackInHistory()
-            }
-            .disabled(!workspace.canGoBackInHistory)
+            historyButton(forward: false)
 
-            Button("Forward in Reading History", systemImage: "arrow.uturn.forward") {
-                workspace.goForwardInHistory()
-            }
-            .disabled(!workspace.canGoForwardInHistory)
+            historyButton(forward: true)
 
             Menu {
                 if workspace.recentLocations.isEmpty {
                     Text("No Reading History")
                 } else {
-                    ForEach(workspace.recentLocations, id: \.self) { location in
+                    // By its place in the list: a passage can be there twice.
+                    ForEach(Array(workspace.recentLocations.enumerated()), id: \.offset) { _, location in
                         Button(model.passageName(location)) {
-                            workspace.openHistoryLocation(location)
+                            go(to: .location(location, placement: .here))
                         }
                     }
                     Divider()
@@ -2111,7 +2115,7 @@ extension LibraryRootView {
         case .location(let location, let placement):
             switch placement {
             case .here:
-                workspace.openHistoryLocation(location)
+                workspace.openHistoryLocation(location, in: $planReadingMode)
                 select(.reader)
             case .newTab:
                 openReaderTab(at: location)
@@ -2143,9 +2147,7 @@ extension LibraryRootView {
             select(.reader)
             workspace.isChoosingPassage = true
         case .history(let forward):
-            guard forward ? workspace.canGoForwardInHistory : workspace.canGoBackInHistory else { return }
-            if forward { workspace.goForwardInHistory() } else { workspace.goBackInHistory() }
-            select(.reader)
+            workspace.goThroughHistory(forward: forward, in: $planReadingMode, select: select)
         case .book(let moduleID, let sectionID, let anchor):
             // Cleared, then asked for on the next turn: Books follows a
             // change in what is asked for, and asking for the book it was
@@ -2486,15 +2488,11 @@ extension LibraryRootView {
                 id: "command:import-study-data", row: menu["file.importStudyData"],
                 systemImage: "tray.and.arrow.down", perform: { _ in showingStudyDataImporter = true }
             ),
-            CommandPaletteItem(
-                id: "command:back", row: menu["go.back"], detail: "Reading history",
-                systemImage: "chevron.backward", keywords: ["Previous place", "History"],
-                perform: { _ in go(to: .history(forward: false)) }
-            ),
-            CommandPaletteItem(
-                id: "command:forward", row: menu["go.forward"], detail: "Reading history",
-                systemImage: "chevron.forward", perform: { _ in go(to: .history(forward: true)) }
-            ),
+        ]
+        items += CommandPaletteItem.history(
+            .init(previous: workspace.canGoBackInHistory, next: workspace.canGoForwardInHistory)
+        ) { go(to: .history(forward: $0)) }
+        items += [
             CommandPaletteItem(
                 id: "command:study-tools", row: menu["view.studyTools"],
                 systemImage: "sidebar.trailing",
@@ -2546,9 +2544,10 @@ extension LibraryRootView {
     /// books you are reading and the writing you were last in.
     fileprivate func paletteRecentItems() -> [CommandPaletteItem] {
         var items: [CommandPaletteItem] = []
-        for location in workspace.recentLocations.prefix(5) {
+        for (index, location) in workspace.recentLocations.prefix(5).enumerated() {
             items.append(CommandPaletteItem(
-                id: "recent:\(location.translationID):\(location.bookNumber):\(location.chapterNumber):\(location.verseReference ?? 0)",
+                // By its place in the list: a passage can be there twice.
+                id: "recent:\(index)",
                 group: .recent, title: model.passageName(location), systemImage: "clock.arrow.circlepath",
                 opensPlaces: true, perform: { placement in go(to: .location(location, placement: placement)) }
             ))
@@ -2766,7 +2765,9 @@ enum CommandPaletteWindows {
         /// registers. One window for all: it takes the last palette or place
         /// asked for before then, and Recovery Copies besides, whose copies
         /// may be all there is of what was typed.
-        /// Never nobody, so a menu row that sends one is never disabled.
+        ///
+        /// Some window always takes it, so a menu row that sends one is never
+        /// disabled. One for a window already open goes by `sendIfOpen`.
         func send(_ command: PendingLibraryCommands.Command, openLibrary: () -> Void) {
             guard let library = frontmostLibrary()?.window else {
                 if isWindowComing {
@@ -2792,6 +2793,14 @@ enum CommandPaletteWindows {
                 update()
             }
             post(command, to: library)
+        }
+
+        /// Sends `command` as `send` does where a library window is open, and
+        /// drops it where none is: the history it goes through went with the
+        /// window. Its menu row can be a moment behind.
+        func sendIfOpen(_ command: PendingLibraryCommands.Command) {
+            guard frontmostLibrary() != nil else { return }
+            send(command) {}
         }
 
         /// Forgets where the Reader has been in the frontmost library window,

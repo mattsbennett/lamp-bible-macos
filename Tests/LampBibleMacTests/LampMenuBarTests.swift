@@ -321,6 +321,7 @@ struct LampMenuBarTests {
         #expect(LampMenuBar.stepPair(.planReading, both).map(\.tooltip)
             == ["Previous Plan Reading (⌥⌘←)", "Next Plan Reading (⌥⌘→)"])
         #expect(LampMenuBar.bibleBookPair(both).map(\.tooltip) == ["Previous Bible Book (⌥⇧⌘←)", "Next Bible Book (⌥⇧⌘→)"])
+        #expect(LampMenuBar.historyPair(both).map(\.tooltip) == ["Back (⌘[)", "Forward (⌘])"])
         #expect(try Self.row("go.exitPlanMode", in: Self.planMode).tooltip == "Exit Plan Mode")
     }
 

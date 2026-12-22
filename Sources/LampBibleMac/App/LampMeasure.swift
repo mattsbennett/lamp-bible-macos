@@ -1877,7 +1877,8 @@ extension LampMeasure {
     /// Steps there and back by Go's pair in each place of the library window
     /// that has one: the Reader, alone, beside a pinned headword's chips and
     /// in plan mode; a book's sections; and Writing. Then a place with none.
-    /// In the Reader also a Bible book on and back, and out of the plan.
+    /// In the Reader also a Bible book on and back, and out of the plan, by
+    /// Back to a passage it doesn't hold and by Exit Plan Mode.
     private static func stepPlaces(
         model: LibraryModel, entries: [LampDictionaryIndex.Entry], context: LampMenuContext,
         select: @MainActor (LibrarySection) -> Void, plan: Binding<PlanReadingMode?>,
@@ -1958,8 +1959,9 @@ extension LampMeasure {
         let readings = [(john11, 57), (19_023_001, 6), (45_008_001, 39)].enumerated().map { index, passage in
             LampPlanReading(id: index, startReference: passage.0, endReference: passage.0 + passage.1 - 1)
         }
-        plan.wrappedValue = PlanReadingMode(
+        let opened = PlanReadingMode(
             planID: "lamp.measure", planName: "Measured", day: 1, year: 2026, readings: readings, activeReadingID: 0)
+        plan.wrappedValue = opened
         func isOnReading(_ index: Int) -> Bool {
             guard let reader = model.activeReader else { return false }
             return plan.wrappedValue?.activeReadingID == index && !reader.isLoadingPlanReading
@@ -1970,6 +1972,11 @@ extension LampMeasure {
         try await pause(.milliseconds(500))
         show(.reader, .planReading, onward)
         try audit("a plan's first reading, a pin's chips beside it", context)
+        // Within the reading, only the page's scrolling shows that Back did anything.
+        guard let page = model.activeReader?.scrollMemory else { throw MeasureError("no reader") }
+        try await read(john11 + 43, in: model)
+        try await waitFor("the plan's page on John 11:44") { (page.offset ?? 0) > 100 && isOnReading(0) }
+        try await pressStep("Back", "the top of the reading") { page.offset == 0 && isOnReading(0) }
         try await pressStep("Next Plan Reading", "the second reading") { isOnReading(1) }
         show(.reader, .planReading, both)
         try audit("a plan's second reading", context)
@@ -1977,6 +1984,26 @@ extension LampMeasure {
         show(.reader, .planReading, .init(previous: true))
         try audit("a plan's last reading", context)
         try await pressStep("Previous Plan Reading", "the second again") { isOnReading(1) }
+
+        // Back through the readings, and then to what was read before them.
+        guard let reader = model.activeReader else { throw MeasureError("no reader") }
+        while plan.wrappedValue != nil {
+            let visits = reader.recentLocations
+            guard let start = visits.first?.startReference else { throw MeasureError("no passage before the plan") }
+            let isInPlan = readings.contains { ($0.startReference...$0.endReference).contains(start) }
+            try await pressStep("Back", isInPlan ? "\(start), a reading of the plan" : "\(start), out of the plan") {
+                reader.recentLocations.count == visits.count - 1 && isReading(start, in: model)
+                    && (plan.wrappedValue != nil) == isInPlan
+            }
+        }
+        guard isReading(john12, in: model) || isReading(john11, in: model) else { throw MeasureError("Back out of the plan went elsewhere") }
+        show(.reader, .chapter, both, books: both)
+        try audit("back out of a plan", context)
+        plan.wrappedValue = opened
+        try await read(john11, in: model)
+        try await waitFor("the plan's first reading open again") { isOnReading(0) }
+        try await pause(.milliseconds(500))
+        openMenus()
         guard let go = NSApp.mainMenu?.items.first(where: { $0.title == "Go" })?.submenu,
               let exit = go.items.firstIndex(where: { $0.title == "Exit Plan Mode" }) else {
             throw MeasureError("Go has no Exit Plan Mode")

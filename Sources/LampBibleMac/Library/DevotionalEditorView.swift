@@ -971,12 +971,9 @@ struct WritingEditorWindow: View {
 
     private var selection: Binding<DevotionalEditorRequest?> {
         Binding(get: { shown }, set: { next in
-            // The writing just left, chosen before the window has drawn
-            // another: its editor is still here, and goes on. A second one
-            // would find the writing taken, and close the window.
-            let kept = chrome.editor(holding: next?.devotionalID)?.windowValue
-            continued = kept?.continued
-            request = kept?.request ?? next
+            let value = chrome.windowValue(askedFor: next)
+            continued = value.continued
+            request = value.request
         })
     }
 
@@ -1026,6 +1023,8 @@ struct WritingEditorWindow: View {
                 .environment(\.writingEditorDone, done)
         }
         .sharesWritingPaneRows()
+        // Said as it is drawn, so not for a writing stepped past before then.
+        .onChange(of: shown, initial: true) { _, shown in chrome.mounted = shown }
         // Attached to the value, not left to the toggle's `withAnimation`:
         // `showsLibrary` lives in defaults, whose change is published on its
         // own turn of the run loop, outside that transaction. See
@@ -7125,10 +7124,28 @@ struct WritingEditorLocation: Equatable {
     }
 
     /// What a window holds to show this editor: the request it was made
-    /// for, or, with its writing recovered into a new copy, the copy's.
+    /// for, or, where that doesn't name the writing it has open (a new one
+    /// since saved, or one recovered into a copy), a request for that
+    /// writing, by which opening it elsewhere finds the window.
     var windowValue: (request: DevotionalEditorRequest, continued: Self?) {
-        guard let loadedID, let opened = request.devotionalID, !LampExactID.same(opened, loadedID) else { return (request, nil) }
+        guard let loadedID, !LampExactID.same(request.devotionalID, loadedID) else { return (request, nil) }
         return (DevotionalEditorRequest(devotionalID: loadedID), self)
+    }
+
+    /// What the window holds once asked for `next`, this editor being the
+    /// one still on its page, whatever it was asked for since.
+    ///
+    /// Asked for the writing this has open, or is opening, it goes on: a
+    /// second editor would find the writing taken, and close the window. For
+    /// another writing under this editor's own identity, as the original of
+    /// a recovered copy is, the request takes a new one, or this editor
+    /// would stay on the page in its place.
+    func windowValue(askedFor next: DevotionalEditorRequest) -> (request: DevotionalEditorRequest, continued: Self?) {
+        guard let id = next.devotionalID else { return (next, nil) }
+        if LampExactID.same(loadedID ?? request.devotionalID, id) { return windowValue }
+        var next = next
+        if LampExactID.same(next.editorIdentity, request.editorIdentity) { next.draftID = UUID() }
+        return (next, nil)
     }
 }
 
@@ -7266,10 +7283,18 @@ final class WritingEditorChrome {
         location?.writingID(for: request) ?? request.devotionalID
     }
 
-    /// The editor in front, where the writing it has open is `writingID`.
-    func editor(holding writingID: String?) -> WritingEditorLocation? {
-        guard let writingID, let location, LampExactID.same(location.loadedID, writingID) else { return nil }
-        return location
+    /// The request of the editor on the window's page, from before it has
+    /// loaded, when it hasn't claimed this yet.
+    @ObservationIgnored var mounted: DevotionalEditorRequest?
+
+    /// What the window holds once asked for `next`, given the editor on its page.
+    func windowValue(
+        askedFor next: DevotionalEditorRequest?
+    ) -> (request: DevotionalEditorRequest?, continued: WritingEditorLocation?) {
+        guard let next, let mounted else { return (next, nil) }
+        let isLoaded = LampExactID.same(location?.request.editorIdentity, mounted.editorIdentity)
+        return WritingEditorLocation(request: mounted, loadedID: isLoaded ? location?.loadedID : nil)
+            .windowValue(askedFor: next)
     }
 
     @ObservationIgnored fileprivate private(set) var actions = WritingEditorToolbarActions()

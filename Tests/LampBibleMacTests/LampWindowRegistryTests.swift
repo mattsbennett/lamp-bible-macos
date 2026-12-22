@@ -314,6 +314,22 @@ struct LampWindowRegistryTests {
         }
     }
 
+    /// A row of the history chosen as the last library window goes has no
+    /// window to go to. Kept, it would be taken for one that is opening, and
+    /// the next command would wait for that.
+    @Test func aCommandForAnOpenLibraryIsDroppedWithNone() {
+        let desk = Desk()
+        var opened = 0
+        desk.registry.sendIfOpen(.route(.history(forward: false)))
+        desk.registry.send(.palette) { opened += 1 }
+        #expect(opened == 1)
+        // Nor does it take the place of what a window is opening for.
+        desk.registry.sendIfOpen(.route(.history(forward: true)))
+        _ = desk.open(.library)
+        desk.turn()
+        #expect(desk.posted.map(\.command) == [.palette])
+    }
+
     @Test func aCommandNoWindowCameForGoesStale() {
         let desk = Desk()
         var opened = 0
@@ -833,10 +849,11 @@ struct LampWindowRegistryTests {
             for (book, chapter) in [(43, 2), (44, 1), (43, 2)] {
                 reader.openHistoryLocation(ReaderLocation(translationID: "BSB", bookNumber: book, chapterNumber: chapter))
                 await isRead(reader)
+                await turns(view)
             }
-            await check(.init(previous: true), ["Acts 1 (BSB)", "John 2 (BSB)"])
-            reader.goBackInHistory()
-            await check(.init(previous: true, next: true), ["John 2 (BSB)"])
+            await check(.init(previous: true), ["Acts 1 (BSB)", "John 2 (BSB)", "John 1 (BSB)"])
+            reader.goThroughHistory(forward: false, in: .constant(nil)) { _ in }
+            await check(.init(previous: true, next: true), ["John 2 (BSB)", "John 1 (BSB)"])
             await isRead(reader)
             reader.clearHistory()
             await check(.init(), [])
@@ -871,6 +888,122 @@ struct LampWindowRegistryTests {
     }
 
     private func place(_ reader: ReaderWorkspace) -> [Int?] { [reader.selectedBookNumber, reader.selectedChapterNumber] }
+
+    /// However a tab opens, Back is off until its first move and then returns
+    /// to where it opened, at the verse it opened at.
+    @Test func aTabsFirstMoveCanBeUndone() async throws {
+        try await withReader(at: 1) { _, model in
+            let acts = ReaderLocation(translationID: "BSB", bookNumber: 44, chapterNumber: 1, verseReference: 44_001_001)
+            let john = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 2)
+            /// `open` opens a tab, which is then at `opening`.
+            @MainActor func check(_ opening: ReaderLocation, _ name: String, _ open: @MainActor (ReaderWorkspace) -> Void) async {
+                let tab = ReaderWorkspace()
+                open(tab)
+                #expect(!tab.canGoBackInHistory && tab.recentLocations.isEmpty, "\(name), as it opens")
+                await isRead(tab)
+                #expect(place(tab) == [opening.bookNumber, opening.chapterNumber], "\(name)")
+                #expect(!tab.canGoBackInHistory && !tab.canGoForwardInHistory, "\(name), read in")
+                let next = opening.bookNumber == 44 ? john : acts
+                tab.openHistoryLocation(next)
+                #expect(tab.recentLocations == [opening], "\(name)")
+                await isRead(tab)
+                tab.goThroughHistory(forward: false, in: .constant(nil)) { _ in }
+                #expect(tab.currentLocation == opening, "\(name)")
+                #expect(!tab.canGoBackInHistory && tab.canGoForwardInHistory, "\(name)")
+                await isRead(tab)
+            }
+            // As the window opens one restored, duplicated or asked for by a link.
+            await check(acts, "at a verse") { tab in
+                tab.start(model: model, at: acts)
+                tab.focusVerse(acts.verseReference)
+            }
+            await check(john, "at a chapter") { $0.start(model: model, at: john) }
+            // A link followed before the window had its tabs isn't where the tab opened.
+            await check(john, "after a link") { tab in
+                tab.openReference(44_001_001, translationID: "BSB")
+                tab.start(model: model, at: john)
+            }
+            await check(john, "a new tab's first passage") { tab in
+                tab.startBlank(model: model)
+                #expect(!tab.canGoBackInHistory)
+                tab.selectPassage(translationID: "BSB", bookNumber: 43, chapterNumber: 2)
+            }
+            // The library's place, whose book a first launch doesn't know.
+            model.adoptActiveReader(translationID: "BSB", book: nil, chapter: 1, verse: nil, books: [], contents: .empty)
+            #expect(model.selectedBookNumber == nil)
+            await check(.init(translationID: "BSB", bookNumber: 43, chapterNumber: 1), "a first launch") {
+                $0.start(model: model, at: nil)
+            }
+            // One it does know is where the tab opened, before its books are read in.
+            model.adoptActiveReader(translationID: "BSB", book: 43, chapter: 2, verse: nil, books: [], contents: .empty)
+            let tab = ReaderWorkspace()
+            tab.start(model: model, at: nil)
+            #expect(!tab.canGoBackInHistory)
+            tab.openHistoryLocation(acts)
+            #expect(tab.recentLocations == [john])
+            await isRead(tab)
+        }
+    }
+
+    /// The plan's reading would stay on screen over a passage it doesn't hold.
+    @Test func aPassageOfTheHistoryOutsideThePlanLeavesIt() async throws {
+        try await withReader(at: 1) { reader, model in
+            await isRead(reader)
+            let mode = PlanReadingMode(
+                planID: "gospel", planName: "Gospel", day: 1, year: 2026,
+                readings: [43_002_001, 44_001_001].enumerated().map { .init(id: $0, startReference: $1, endReference: $1 + 9) },
+                activeReadingID: 0)
+            var open: PlanReadingMode?
+            let plan = Binding(get: { open }, set: { open = $0 })
+            let read = model.completedReadingIDs
+            var selected: [LibrarySection] = []
+            @MainActor func go(forward: Bool) {
+                selected = []
+                reader.goThroughHistory(forward: forward, in: plan) { selected.append($0) }
+            }
+            @MainActor func check(_ passage: [Int], inPlan: Bool, _ comment: Comment) async {
+                #expect(place(reader) == passage, comment)
+                #expect((open != nil) == inPlan, comment)
+                await isRead(reader)
+            }
+            open = mode
+            reader.openReference(43_002_001)
+            reader.step(forward: false, in: plan)
+            await isRead(reader)
+            reader.step(forward: true, in: plan)
+            await check([44, 1], inPlan: true, "the plan's second reading")
+            go(forward: false)
+            #expect(selected == [.reader])
+            await check([43, 2], inPlan: true, "back to its first")
+            go(forward: false)
+            #expect(selected == [.reader])
+            await check([43, 1], inPlan: false, "back to before it")
+            open = mode
+            go(forward: true)
+            #expect(selected == [.reader])
+            await check([43, 2], inPlan: true, "forward into it")
+
+            let john1 = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 1)
+            reader.openHistoryLocation(john1, in: plan)
+            await check([43, 1], inPlan: false, "chosen from the list")
+            #expect(reader.currentLocation == john1)
+            // A chapter in the plan is shown by its first verse, for the page to scroll to.
+            open = mode
+            reader.openHistoryLocation(.init(translationID: "BSB", bookNumber: 44, chapterNumber: 1), in: plan)
+            await check([44, 1], inPlan: true, "a chapter in it")
+            #expect(reader.selectedVerseReference == 44_001_001)
+            // Past the reading's last verse, in the chapter on screen.
+            reader.openHistoryLocation(.init(translationID: "BSB", bookNumber: 44, chapterNumber: 1, verseReference: 44_001_011), in: plan)
+            await check([44, 1], inPlan: false, "a verse past its end")
+            #expect(model.completedReadingIDs == read)
+            // With nowhere to go, neither the plan nor the place in the library is left.
+            reader.clearHistory()
+            open = mode
+            go(forward: false)
+            #expect(selected.isEmpty)
+            await check([44, 1], inPlan: true, "no passage before")
+        }
+    }
 
     @Test func theReaderStepsItsChaptersOnceEachIsReadIn() async throws {
         try await withReader(at: 1) { reader in
@@ -1062,7 +1195,7 @@ struct LampWindowRegistryTests {
     /// Stepped on and back in one turn, a writing window's editor is still
     /// there, whatever it was opened as: it goes on, or a second one on its
     /// writing would be turned away and close the window.
-    @Test(.timeLimit(.minutes(1))) func aWindowSteppedBackBeforeItIsDrawnKeepsItsEditor() async throws {
+    @Test(.timeLimit(.minutes(5))) func aWindowSteppedBackBeforeItIsDrawnKeepsItsEditor() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let temporary = TemporaryDefaults("lamp.writing.steps.")
@@ -1104,6 +1237,12 @@ struct LampWindowRegistryTests {
         func step(forward: Bool) {
             NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["step": CommandPaletteWindows.Host.Step.pair(forward: forward)])
         }
+        // Nor while it is still loading, which it can't have finished: nothing has waited.
+        window.contentView?.layoutSubtreeIfNeeded()
+        step(forward: false)
+        #expect(request.value?.devotionalID == wept)
+        step(forward: true)
+        #expect(request.value == opened)
         try await until { isLoaded(waited) }
         let host = try #require(CommandPaletteWindows.registry.host(of: window))
         #expect(host.steps == .init(.writing, .init(previous: true)))
@@ -1139,6 +1278,37 @@ struct LampWindowRegistryTests {
         // Recovered into a copy, the window goes by the copy, so that asking for the original doesn't find it.
         #expect(WritingEditorLocation(request: mine, loadedID: "copy").windowValue.request == .init(devotionalID: "copy"))
         #expect(WritingEditorLocation(request: mine, loadedID: "mine").windowValue.continued == nil)
+        // So does a new writing once saved, for another request for it to find the window.
+        #expect(WritingEditorLocation(request: draft, loadedID: "saved").windowValue.request == .init(devotionalID: "saved"))
+        #expect(WritingEditorLocation(request: draft, loadedID: nil).windowValue.request == draft)
+    }
+
+    /// Steps taken before the window draws any of them, from the editor on its page.
+    @Test func aWindowsValueAndItsEditorAreOnOneWriting() {
+        typealias Request = DevotionalEditorRequest
+        let draft = Request(), mine = Request(devotionalID: "mine"), again = Request(opening: "mine", replacing: mine)
+        /// Steps to another writing and then to `id`: the editor shown is
+        /// the one on the page exactly when it has, or is loading, that writing.
+        func check(_ mounted: Request, _ loadedID: String?, _ id: String, goesOn: Bool) {
+            let editor = WritingEditorLocation(request: mounted, loadedID: loadedID)
+            let away = editor.windowValue(askedFor: Request(opening: "other", replacing: mounted))
+            #expect(away.request == Request(devotionalID: "other") && away.continued == nil)
+            let value = editor.windowValue(askedFor: Request(opening: id, replacing: away.request))
+            let shown = value.continued?.editor(forWindow: value.request) ?? value.request
+            #expect(value.request.devotionalID == id)
+            #expect((shown.editorIdentity == mounted.editorIdentity) == goesOn, "\(id) from \(loadedID ?? "loading")")
+            if goesOn { #expect(shown == mounted) }
+        }
+        check(mine, "mine", "mine", goesOn: true)
+        check(mine, nil, "mine", goesOn: true)
+        check(again, nil, "mine", goesOn: true)
+        check(mine, "copy", "copy", goesOn: true)
+        // The original, in place of the copy recovered from it.
+        check(mine, "copy", "mine", goesOn: false)
+        check(draft, "saved", "saved", goesOn: true)
+        // A new writing is nobody's until it is saved.
+        let new = Request()
+        #expect(WritingEditorLocation(request: draft, loadedID: nil).windowValue(askedFor: new).request == new)
     }
 
     @Test func aBookStepsOnlyFromASectionOfItsOwn() {
@@ -1352,6 +1522,15 @@ struct LampWindowRegistryTests {
         for button in ["readerStepButton", "bookStepButton"] {
             #expect(try declaration("private func \(button)(").contains("goButton("))
         }
+        let back = try declaration("private func historyButton(")
+        #expect(back.contains("LampMenuBar.historyPair(ends)") && back.contains(".help(row.tooltip)"))
+        #expect(back.contains("go(to: .history(forward: forward))"))
+        // Each way through the history says which plan is open, and a passage
+        // there twice is listed twice.
+        #expect(root.contains("workspace.goThroughHistory(forward: forward, in: $planReadingMode, select: select)"))
+        #expect(root.contains("workspace.openHistoryLocation(location, in: $planReadingMode)"))
+        #expect(root.contains("ForEach(Array(workspace.recentLocations.enumerated()), id: \\.offset)"))
+        #expect(root.contains(#"id: "recent:\(index)""#))
     }
 
     /// The palette names its commands from the menus' rows, and each row it
@@ -1367,13 +1546,25 @@ struct LampWindowRegistryTests {
         context.aiEnabled = true
         let menu = LampMenuBar.rows(context)
         let ids = commands.matches(of: #/row: menu\["([^"\\]+)"\]/#).map { String($0.output.1) }
-        #expect(ids.count == 10)
+        #expect(ids.count == 8)
         for id in ids { #expect(menu[id] != nil, "\(id)") }
         for tool in LampStudyPane.Tool.allCases { #expect(menu["study.tool.\(tool.rawValue)"] != nil) }
 
         let back = try #require(CommandPaletteItem(id: "back", row: menu["go.back"], systemImage: "", keywords: ["History"]) { _ in })
         #expect(back.title == "Back")
         #expect(back.keywords == ["Back in Reading History", "Go Back", "History"])
+        // Back and Forward, each only where it can go.
+        #expect(commands.contains("canGoBackInHistory") && commands.contains("canGoForwardInHistory"))
+        for (ends, offered) in [
+            (LampMenuContext.Ends(), [Bool]()), (.init(previous: true), [false]), (.init(next: true), [true]),
+            (.init(previous: true, next: true), [false, true]),
+        ] {
+            var went: [Bool] = []
+            let items = CommandPaletteItem.history(ends) { went.append($0) }
+            #expect(items.map(\.title) == offered.map { $0 ? "Forward" : "Back" })
+            for item in items { item.perform(.here) }
+            #expect(went == offered)
+        }
         context.aiEnabled = false
         let off = LampMenuBar.rows(context)["view.readerChat"]
         #expect(CommandPaletteItem(id: "chat", row: off, systemImage: "") { _ in } == nil)

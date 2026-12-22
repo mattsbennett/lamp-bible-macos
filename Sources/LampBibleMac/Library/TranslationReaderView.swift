@@ -599,21 +599,6 @@ struct TranslationReaderView: View, Equatable {
         workspace.openReference(reading.startReference)
     }
 
-    /// Goes where the passage picker was pointed. A reference that named a
-    /// verse is opened as a reference, so the reader lands on the verse; a
-    /// chapter is a passage, which the history records as one move.
-    private func goToPassage(_ location: ReaderLocation) {
-        if let verse = location.verseReference {
-            workspace.openReference(verse, translationID: location.translationID)
-        } else {
-            workspace.selectPassage(
-                translationID: location.translationID,
-                bookNumber: location.bookNumber,
-                chapterNumber: location.chapterNumber
-            )
-        }
-    }
-
     private func passageView(_ chapters: [LampChapter]) -> some View {
         let sections = chapters.map { ReaderPassageChapter(chapter: $0) }
         let passageIdentity = sections.map(\.id).joined(separator: ",")
@@ -681,6 +666,7 @@ struct TranslationReaderView: View, Equatable {
                     // its content, which is what used to make opening the column an
                     // O(passage) operation.
                     .frame(width: viewport.size.width)
+                    .id("passage-top")
                 }
                 .frame(width: viewport.size.width, height: viewport.size.height)
                 .scrollIndicators(isPanelTransitioning ? .hidden : .automatic)
@@ -780,6 +766,12 @@ struct TranslationReaderView: View, Equatable {
                     // cross-reference — where the verse is somewhere off screen.
                     guard !isSelectingVerseFromReader else {
                         isSelectingVerseFromReader = false
+                        return
+                    }
+                    // The opening of the plan reading on the page, gone back to
+                    // from further down it: its top, with the header.
+                    if let reference, planReadingMode?.activeReading?.startReference == reference {
+                        withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo("passage-top", anchor: .top) }
                         return
                     }
                     scrollToReaderLocation(proxy, chapters: chapters)
@@ -2129,29 +2121,6 @@ struct TranslationReaderView: View, Equatable {
             scrollMemory.saveCurrent()
         }
     }
-
-    private var readerLocationTitle: String {
-        // This window's translation, not the library's, which follows
-        // whichever reader was used last.
-        let translation = model.translations
-            .first { $0.id == workspace.selectedTranslationID }?.abbreviation ?? "Translation"
-        if let reading = planReadingMode?.activeReading {
-            return "\(translation) \u{00B7} \(reading.displayDescription)"
-        }
-        // A book the translation lacks is still named: it is where the
-        // reader was sent, and the page under the title says it is missing.
-        let book = workspace.selectedBook?.name
-            ?? workspace.selectedBookNumber.map { model.bookName($0, in: nil) } ?? "Book"
-        return "\(translation) \u{00B7} \(book) \(workspace.selectedChapterNumber)"
-    }
-
-    private func historyLabel(_ location: ReaderLocation) -> String {
-        let book = model.bookName(location.bookNumber, in: location.translationID)
-        let translation = model.translations.first { $0.id == location.translationID }
-        let name = translation?.abbreviation ?? translation?.name ?? location.translationID
-        return "\(book) \(location.chapterNumber) (\(name))"
-    }
-
 }
 
 

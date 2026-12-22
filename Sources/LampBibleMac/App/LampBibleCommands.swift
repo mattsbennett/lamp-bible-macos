@@ -282,8 +282,7 @@ struct GoHistoryPair: View {
     var body: some View {
         let _ = menuDrawn("Go’s Back and Forward", reading: windows)
         ForEach(LampMenuBar.historyPair(windows.library?.history ?? .init())) { row in
-            // On only where there is a library window, so none is to be opened.
-            GoRow(row: row) { windows.send(.route(.history(forward: row.id == "go.forward"))) {} }
+            GoRow(row: row) { windows.sendIfOpen(.route(.history(forward: row.id == "go.forward"))) }
         }
     }
 }
@@ -304,7 +303,7 @@ struct ReadingHistoryMenu: View {
                 } else {
                     GoRow(row: row) {
                         if visits.indices.contains(index) {
-                            windows.send(.route(.location(visits[index].location, placement: .here))) {}
+                            windows.sendIfOpen(.route(.location(visits[index].location, placement: .here)))
                         } else {
                             windows.clearHistory()
                         }

@@ -1153,6 +1153,11 @@ public typealias ReaderTab = LampReaderTab
 public typealias ReaderTabCollection = LampReaderTabCollection
 public typealias ReaderTabSessionStore = LampReaderTabSessionStore
 
+public extension LampReaderLocation {
+    /// The verse it opens at: its chapter's first, where it names none.
+    var startReference: Int { verseReference ?? bookNumber * 1_000_000 + chapterNumber * 1_000 + 1 }
+}
+
 public extension LampReaderTabSessionStore {
     /// Where this app's windows keep their tabs: a store of their own, apart
     /// from the app's settings. Written to those, every tab chosen woke each

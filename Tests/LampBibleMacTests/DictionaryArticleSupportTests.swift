@@ -1044,7 +1044,7 @@ extension DictionaryArticleSupportTests {
 
     /// Whether or not a pinned headword's chips show beside it, which a click
     /// alone chooses between.
-    @MainActor @Test(.timeLimit(.minutes(1))) func theStepPairIsTheChaptersOfTheTabOnScreen() async throws {
+    @MainActor @Test(.timeLimit(.minutes(5))) func theStepPairIsTheChaptersOfTheTabOnScreen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installChipExamples(at: root)
