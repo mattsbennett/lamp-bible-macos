@@ -310,6 +310,29 @@ struct LampMCPClientReplayTests {
         #expect(await transport.disconnects == 1)
     }
 
+    /// A session that fails while starting removes its library and stops
+    /// the server it started before the failure reaches the test.
+    @Test func asessionThatFailsToStartLeavesNothingBehind() async throws {
+        struct Refused: Error {}
+        var started: (fixture: URL, server: Server)?
+        do {
+            try await Wire.session(beforeConnecting: { fixture, server in
+                started = (fixture, server)
+                throw Refused()
+            }) { _ in
+                Issue.record("the session ran its body")
+            }
+            Issue.record("the session did not fail")
+        } catch is Refused {}
+        let (fixture, server) = try #require(started)
+        #expect(!FileManager.default.fileExists(atPath: fixture.path))
+        // Stopped: it starts again, where a server still running refuses at
+        // once with `alreadyConnected`.
+        let (_, again) = InMemoryTransport.makePair()
+        try await server.start(transport: again)
+        await server.stop()
+    }
+
     @Test func atoolsOwnFailureIsAResultMarkedAsAnError() async throws {
         let result = try await LampMCPServerFactory.toolResult {
             throw LampMCPToolError.unknownTool("missing")
@@ -440,22 +463,43 @@ struct LampMCPClientReplayTests {
     final class Wire {
         private let server: Server
         private let client: InMemoryTransport
-        private let fixture: URL
         private var replies: AsyncThrowingStream<Data, any Error>.AsyncIterator
 
-        private init(server: Server, client: InMemoryTransport, fixture: URL,
+        private init(server: Server, client: InMemoryTransport,
                      replies: AsyncThrowingStream<Data, any Error>.AsyncIterator) {
             self.server = server
             self.client = client
-            self.fixture = fixture
             self.replies = replies
         }
 
         /// Runs `body` against the server as the helper makes it, reading an
-        /// empty library and none of the person's own settings, and stops
-        /// both ends and removes the library however `body` ends.
-        static func session(_ body: (Wire) async throws -> Void) async throws {
-            let wire = try await start()
+        /// empty library and none of the person's own settings. The library
+        /// is removed, and whatever was started is stopped, however this
+        /// ends: in `body`, or in starting before it. `beforeConnecting`
+        /// runs once the server has started, for a test of that.
+        static func session(
+            beforeConnecting: (URL, Server) async throws -> Void = { _, _ in },
+            _ body: (Wire) async throws -> Void
+        ) async throws {
+            let fixture = try LampMCPClientReplayTests.fixture()
+            defer { try? FileManager.default.removeItem(at: fixture) }
+            let server = await LampMCPServerFactory.makeServer(
+                library: LampAgentLibrary(libraryRootURL: fixture),
+                applicationSupportURL: nil
+            )
+            let (client, serverSide) = InMemoryTransport.makePair()
+            let wire: Wire
+            do {
+                try await server.start(transport: serverSide)
+                try await beforeConnecting(fixture, server)
+                try await client.connect()
+                wire = Wire(server: server, client: client,
+                            replies: await client.receive().makeAsyncIterator())
+            } catch {
+                await server.stop()
+                await client.disconnect()
+                throw error
+            }
             do {
                 try await body(wire)
             } catch {
@@ -465,23 +509,9 @@ struct LampMCPClientReplayTests {
             await wire.stop()
         }
 
-        private static func start() async throws -> Wire {
-            let fixture = try LampMCPClientReplayTests.fixture()
-            let server = await LampMCPServerFactory.makeServer(
-                library: LampAgentLibrary(libraryRootURL: fixture),
-                applicationSupportURL: nil
-            )
-            let (client, serverSide) = InMemoryTransport.makePair()
-            try await server.start(transport: serverSide)
-            try await client.connect()
-            return Wire(server: server, client: client, fixture: fixture,
-                        replies: await client.receive().makeAsyncIterator())
-        }
-
         func stop() async {
             await server.stop()
             await client.disconnect()
-            try? FileManager.default.removeItem(at: fixture)
         }
 
         func send(_ line: String) async throws {
