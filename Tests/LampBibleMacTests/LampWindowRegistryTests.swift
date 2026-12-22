@@ -1136,6 +1136,98 @@ struct LampWindowRegistryTests {
         }
     }
 
+    enum PassageRoute: CaseIterable {
+        // Books, Writing, Quizzes, links, the palette and the picker's verse row.
+        case reference, translatedReference, chapter, palette, notes, chat, standaloneBook, newTab, blankTab
+    }
+
+    @Test(arguments: PassageRoute.allCases, [true, false])
+    func aPassageOpensOnThePage(route: PassageRoute, inside: Bool) async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let temporary = TemporaryDefaults("lamp.plan.routes.")
+            defer { temporary.remove() }
+            let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+            let pool = ReaderTabPool()
+            var mode: PlanReadingMode?
+            let plan = Binding(get: { mode }, set: { mode = $0 })
+            let source = UUID()
+            pool.claimFirst(for: source, plan: plan)
+            let reader = pool.current
+            reader.start(model: model, at: initial.currentLocation)
+            await isRead(reader)
+            let completed = model.completedReadingIDs
+            let readings = [43_002_001, 44_001_001].enumerated().map {
+                LampPlanReading(id: $0, startReference: $1, endReference: $1)
+            }
+            mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                                   readings: readings, activeReadingID: 0)
+            reader.openPlanReading(readings[0])
+            @MainActor func checkPage(_ verse: Int, reading: Int?) async {
+                let tab = pool.current
+                await isRead(tab)
+                let page = TranslationReaderView(
+                    model: model, workspace: tab, isShown: true, planReadingMode: plan,
+                    readerSidebar: .constant(nil), lexicalHoverStore: ReaderLexicalHoverStore(),
+                    isSidebarTransitioning: false, showImporter: {})
+                let request = page.planReadingChapterRequest
+                #expect(request?.readingID == reading)
+                await page.loadPlanReadingChapters(for: request)
+                #expect(tab.displayedVerseIDs == [verse])
+                #expect(tab.currentLocation?.startReference == verse)
+                #expect(tab.selectedTranslationID == "BSB")
+                #expect(model.completedReadingIDs == completed)
+            }
+            await checkPage(43_002_001, reading: 0)
+            let before = reader.currentLocation
+            let location = ReaderLocation(translationID: "BSB", bookNumber: inside ? 44 : 43, chapterNumber: 1)
+            let verse = location.startReference
+            switch route {
+            case .reference: reader.openReference(verse)
+            case .translatedReference: reader.openReference(verse, translationID: "BSB")
+            case .chapter: reader.selectPassage(translationID: "BSB", bookNumber: location.bookNumber, chapterNumber: 1)
+            case .palette: reader.openHistoryLocation(location, in: plan)
+            case .notes:
+                try await model.library.setPersonalVerseNote(reference: verse, content: "Here")
+                let notes = try await model.library.notesAndHighlights()
+                let note = try #require(notes.items.first)
+                note.open(in: reader, pane: pane, model: model) { #expect($0 == .reader) }
+            case .chat:
+                let id = UUID()
+                defer { OpenReaderChats.release(id) }
+                var tabs = ReaderTabCollection()
+                OpenReaderChats.open(
+                    id, reading: .init(chapter: verse - 1, translationID: "BSB"),
+                    tabs: &tabs, reader: reader, pane: pane, model: model,
+                    leave: OpenReaderChats.release, select: { #expect($0 == .reader) })
+            case .standaloneBook:
+                reader.becomeActive(in: model)
+                model.openReference(verse, translationID: nil)
+            case .newTab:
+                pool.show(UUID()).workspace.start(model: model, at: location)
+            case .blankTab:
+                let tab = pool.show(UUID()).workspace
+                tab.startBlank(model: model)
+                tab.openReference(verse, translationID: "BSB")
+            }
+            await checkPage(verse, reading: inside ? 1 : nil)
+            if inside { #expect(pool.current.selectedVerseReference == verse) }
+            if route == .newTab || route == .blankTab {
+                // A new tab starts here. It cannot go Back into the source tab.
+                #expect(!pool.current.canGoBackInHistory)
+                #expect(reader.currentLocation == before)
+                pool.current.openReference(43_002_001)
+                await isRead(pool.current)
+                pool.current.goThroughHistory(forward: false, in: plan) { _ in }
+                await checkPage(verse, reading: inside ? 1 : nil)
+            } else {
+                reader.goThroughHistory(forward: false, in: plan) { #expect($0 == .reader) }
+                #expect(reader.currentLocation == before)
+                await checkPage(43_002_001, reading: inside ? 0 : nil)
+            }
+        }
+    }
+
     /// The plan's reading would stay on screen over a passage it doesn't hold.
     @Test func aPassageOfTheHistoryOutsideThePlanLeavesIt() async throws {
         try await withReader(at: 1) { reader, model in

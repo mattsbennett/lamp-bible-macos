@@ -130,6 +130,9 @@ final class ReaderWorkspace: ObservableObject {
     var isOnScreen = true
     /// The window's last reader anchor when this tab went out of sight.
     var savedReaderAnchor: Int?
+    /// The plan belongs to the window. Even a passage sent directly to the
+    /// active workspace by another window must move the page drawn over it.
+    fileprivate var windowPlan: Binding<PlanReadingMode?> = .constant(nil)
     /// A plan reading's chapters as the reader read them, which the
     /// toolbar reads aloud and moves through.
     @Published var planReadingChapters: [LampChapter] = []
@@ -183,15 +186,17 @@ final class ReaderWorkspace: ObservableObject {
         guard self.model == nil else { return }
         self.model = model
         if let location {
+            // A link opened in a new tab starts its own history here.
+            let verse = planVerse(for: location.startReference, in: windowPlan)
             open(
                 translationID: location.translationID,
                 book: location.bookNumber,
                 chapter: location.chapterNumber,
-                verse: nil
+                verse: verse
             )
             history.clear(keeping: ReaderLocation(
                 translationID: selectedTranslationID ?? location.translationID, bookNumber: location.bookNumber,
-                chapterNumber: selectedChapterNumber, verseReference: location.verseReference
+                chapterNumber: selectedChapterNumber, verseReference: verse ?? location.verseReference
             ))
         } else {
             adoptIfUnplaced()
@@ -267,7 +272,7 @@ final class ReaderWorkspace: ObservableObject {
     /// the reader's, which the study tools follow.
     func openChapter(holding reference: Int) {
         guard chapter?.verses.contains(where: { $0.id == reference }) != true else { return }
-        openReference(reference)
+        moveToReference(reference)
     }
 
     /// Chooses a verse within the chapter already open.
@@ -332,7 +337,7 @@ final class ReaderWorkspace: ObservableObject {
             return forward ? navigateForward() : navigateBackward()
         }
         plan.wrappedValue?.activeReadingID = reading.id
-        openReference(reading.startReference)
+        openPlanReading(reading)
     }
 
     /// Opens the first chapter of the next book, or of the one before, where
@@ -378,7 +383,7 @@ final class ReaderWorkspace: ObservableObject {
             $0.book.id == selectedBookNumber && $0.number == selectedChapterNumber ? $0 : nil
         }
         if let reference = selectedVerseReference ?? current?.verses.first?.id {
-            destination.openReference(reference, translationID: id, switchingTranslation: true)
+            destination.moveToReference(reference, translationID: id, switchingTranslation: true)
         } else {
             let book = isBlank ? model?.selectedBookNumber : selectedBookNumber
             let number = isBlank ? model?.selectedChapterNumber ?? 1 : selectedChapterNumber
@@ -418,6 +423,12 @@ final class ReaderWorkspace: ObservableObject {
 
     func selectPassage(translationID: String, bookNumber: Int, chapterNumber: Int) {
         guard !translationID.isEmpty, bookNumber > 0, chapterNumber > 0 else { return }
+        if windowPlan.wrappedValue != nil {
+            openHistoryLocation(ReaderLocation(
+                translationID: translationID, bookNumber: bookNumber, chapterNumber: chapterNumber
+            ))
+            return
+        }
         guard selectedTranslationID != translationID
                 || selectedBookNumber != bookNumber
                 || selectedChapterNumber != chapterNumber
@@ -431,10 +442,24 @@ final class ReaderWorkspace: ObservableObject {
         loadBooksAndChapter()
     }
 
+    /// Any passage chosen outside the page, including a link sent to the
+    /// library's active reader.
+    func openReference(_ reference: Int, translationID: String? = nil) {
+        let translation = translationID ?? selectedTranslationID
+            ?? (windowPlan.wrappedValue == nil ? nil : model?.selectedTranslationID)
+        let target = planVerse(for: reference, in: windowPlan) ?? reference
+        moveToReference(target, translationID: translation)
+    }
+
+    /// The plan itself chose the reading, even where two readings overlap.
+    func openPlanReading(_ reading: LampPlanReading) {
+        moveToReference(reading.startReference)
+    }
+
     /// `switchingTranslation`: the move changes which translation is read,
     /// so a book the new one lacks gives way to its nearest rather than a
     /// notice that it is missing.
-    func openReference(
+    private func moveToReference(
         _ encodedReference: Int,
         translationID: String? = nil,
         switchingTranslation: Bool = false
@@ -501,26 +526,36 @@ final class ReaderWorkspace: ObservableObject {
         select(.reader)
     }
 
-    func openHistoryLocation(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?> = .constant(nil)) {
+    func openHistoryLocation(_ location: ReaderLocation) {
+        openHistoryLocation(location, in: windowPlan)
+    }
+
+    func openHistoryLocation(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?>) {
         history.visit(location)
         show(location, in: plan)
     }
 
-    /// Shows a place where `plan` may have a reading on screen in its stead:
-    /// one outside its readings leaves it first, by `CommentaryReaderMove`'s
-    /// rule for a link. In a reading, a chapter is shown by its first verse,
-    /// for the page to scroll to.
     private func show(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?>) {
-        guard let readings = plan.wrappedValue?.readingRanges else { return apply(location) }
-        let start = location.startReference
+        let verse = planVerse(for: location.startReference, in: plan)
+        open(translationID: location.translationID, book: location.bookNumber,
+             chapter: location.chapterNumber, verse: verse ?? location.verseReference)
+    }
+
+    /// The window draws its active reading ahead of the tab's chapter.
+    /// Leave the plan for a passage outside it. Inside, choose the reading
+    /// now and give the page a verse to scroll to even for a whole chapter.
+    private func planVerse(for start: Int, in plan: Binding<PlanReadingMode?>) -> Int? {
+        guard let mode = plan.wrappedValue else { return nil }
+        let readings = mode.readingRanges
         if case .leavePlanAndOpen = CommentaryReaderMove.opening(start, planReadings: readings) {
             plan.wrappedValue = nil
-            return apply(location)
+            return nil
         }
-        apply(ReaderLocation(
-            translationID: location.translationID, bookNumber: location.bookNumber,
-            chapterNumber: location.chapterNumber, verseReference: start
-        ))
+        if let index = readings.firstIndex(where: { $0.contains(start) }),
+           mode.readings[index].id != mode.activeReadingID {
+            plan.wrappedValue?.activeReadingID = mode.readings[index].id
+        }
+        return start
     }
 
     /// Goes to a tab's place. Changing tabs is not a move to record: back
@@ -1128,7 +1163,8 @@ final class ReaderTabPool: ObservableObject {
 
     /// Names the workspace the window started with after the tab it turns
     /// out to be showing, once the window's tabs have been read.
-    func claimFirst(for tab: UUID) {
+    func claimFirst(for tab: UUID, plan: Binding<PlanReadingMode?> = .constant(nil)) {
+        current.windowPlan = plan
         guard tab != currentID else { return }
         workspaces[tab] = workspaces.removeValue(forKey: currentID)
         studyPanes[tab] = studyPanes.removeValue(forKey: currentID)
@@ -1146,6 +1182,7 @@ final class ReaderTabPool: ObservableObject {
         hiddenSizes[tab] = nil
         let isNew = workspaces[tab] == nil
         let workspace = workspaces[tab] ?? ReaderWorkspace(recentChapters: recentChapters)
+        workspace.windowPlan = current.windowPlan
         workspaces[tab] = workspace
         if studyPanes[tab] == nil { studyPanes[tab] = newStudyPane() }
         if tab != currentID {

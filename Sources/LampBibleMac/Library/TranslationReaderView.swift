@@ -476,7 +476,7 @@ struct TranslationReaderView: View, Equatable {
         }
     }
 
-    private var planReadingChapterRequest: PlanReadingChapterRequest? {
+    var planReadingChapterRequest: PlanReadingChapterRequest? {
         guard let translationID = workspace.selectedTranslationID,
               let reading = planReadingMode?.activeReading else { return nil }
         return PlanReadingChapterRequest(
@@ -499,7 +499,7 @@ struct TranslationReaderView: View, Equatable {
 
     /// `rereading` reads again a reading already on screen, which stays there
     /// until the new copy is in.
-    private func loadPlanReadingChapters(
+    func loadPlanReadingChapters(
         for request: PlanReadingChapterRequest?,
         rereading: Bool = false
     ) async {
@@ -596,7 +596,7 @@ struct TranslationReaderView: View, Equatable {
         guard var mode = planReadingMode else { return }
         mode.activeReadingID = reading.id
         planReadingMode = mode
-        workspace.openReference(reading.startReference)
+        workspace.openPlanReading(reading)
     }
 
     private func passageView(_ chapters: [LampChapter]) -> some View {

@@ -660,7 +660,7 @@ struct LibraryRootView: View {
         // there, not at the top of John 3.
         let pending = model.takePendingReaderLocation()
         // The workspace the window started with is the open tab's.
-        readerPool.claimFirst(for: readerTabs.selectedID)
+        readerPool.claimFirst(for: readerTabs.selectedID, plan: $planReadingMode)
         // The open tab as it was left: where it was scrolled, and its
         // selected verse. A place asked for instead goes to its verse.
         if pending == nil {
@@ -983,7 +983,8 @@ struct LibraryRootView: View {
     private func openPlanReading(_ mode: PlanReadingMode) {
         guard let reading = mode.activeReading else { return }
         planReadingMode = mode
-        openReferenceInCurrentTab(reading.startReference)
+        workspace.openPlanReading(reading)
+        select(.reader)
     }
 
     private func openAllPlanReadings(_ mode: PlanReadingMode) {
