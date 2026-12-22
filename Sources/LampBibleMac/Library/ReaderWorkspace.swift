@@ -196,6 +196,7 @@ final class ReaderWorkspace: ObservableObject {
             if let historyToRestore {
                 history = historyToRestore
                 self.historyToRestore = nil
+                if let verse { resolveChapterStop(at: verse) }
                 return
             }
             history.clear(keeping: ReaderLocation(
@@ -667,9 +668,8 @@ final class ReaderWorkspace: ObservableObject {
     func refreshQuietly() {
         guard !isBlank else { return }
         // A chat can bring this tab forward while another tab's plan is open.
-        if let location = currentLocation, let verse = planVerse(for: location.startReference, in: windowPlan),
-           selectedVerseReference != verse {
-            selectedVerseReference = verse
+        if let location = currentLocation, let verse = planVerse(for: location.startReference, in: windowPlan) {
+            if selectedVerseReference != verse { selectedVerseReference = verse }
             resolveChapterStop(at: verse)
         }
         loadBooksAndChapter()

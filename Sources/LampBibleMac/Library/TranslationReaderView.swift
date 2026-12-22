@@ -28,6 +28,15 @@ struct ReaderNoteMenu {
     }
 }
 
+extension ReadAloudController {
+    func stopIfReadingChanged(from old: PlanReadingMode?, to mode: PlanReadingMode?) {
+        if !LampExactID.same(old?.planID, mode?.planID) || old?.day != mode?.day
+            || old?.year != mode?.year || old?.activeReading != mode?.activeReading {
+            stop()
+        }
+    }
+}
+
 extension PlanReadingMode {
     /// The reader moves the page with scrollTo. Its animations can begin
     /// after the transaction's completion and can run into one another.
@@ -282,7 +291,8 @@ struct TranslationReaderView: View, Equatable {
             readAloud.stop()
             studyPane.dropLookupMark()
         }
-        .onChange(of: planReadingMode) { _, mode in
+        .onChange(of: planReadingMode) { old, mode in
+            readAloud.stopIfReadingChanged(from: old, to: mode)
             if mode == nil { showingPlanQuiz = false }
             studyPane.dropLookupMark()
         }

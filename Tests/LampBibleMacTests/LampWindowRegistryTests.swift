@@ -1678,6 +1678,53 @@ struct LampWindowRegistryTests {
         }
     }
 
+    @Test func readAloudStopsWhenTheReadingChangesWithinAChapter() throws {
+        let readings = [
+            LampPlanReading(id: 0, startReference: 19_119_001, endReference: 19_119_088),
+            LampPlanReading(id: 1, startReference: 19_119_089, endReference: 19_119_176),
+        ]
+        func mode(plan: String = "psalms", day: Int = 1, year: Int = 2026, active: Int = 0) -> PlanReadingMode {
+            PlanReadingMode(planID: plan, planName: "Psalms", day: day, year: year,
+                            readings: readings, activeReadingID: active)
+        }
+        let speech = ReadAloudController { _ in }
+        func check(_ old: PlanReadingMode?, _ new: PlanReadingMode?, _ expected: ReadAloudController.State) {
+            speech.play(items: [.init(reference: 19_119_001, verseNumber: 1, text: "Verse")],
+                        startingAt: nil, language: "en", rate: 0.5) {}
+            speech.stopIfReadingChanged(from: old, to: new)
+            #expect(speech.state == expected)
+        }
+        check(mode(), mode(active: 1), .stopped)
+        check(mode(), nil, .stopped)
+        check(nil, mode(), .stopped)
+        check(mode(), mode(plan: "daily"), .stopped)
+        check(mode(), mode(day: 2), .stopped)
+        check(mode(), mode(year: 2027), .stopped)
+        // Completion marks live on the model, leaving the mode unchanged.
+        check(mode(), mode(), .playing)
+        speech.stop()
+        let view = try source("Library/TranslationReaderView.swift")
+        let change = try #require(view.range(of: ".onChange(of: planReadingMode)")).upperBound
+        #expect(view[change...].components(separatedBy: "\n        }")[0]
+            .contains("readAloud.stopIfReadingChanged(from: old, to: mode)"))
+    }
+
+    @Test func readAloudControlsStayAvailableWhileTheReadingIsUnavailable() throws {
+        typealias State = ReadAloudController.State
+        for state in [State.playing, .paused] {
+            #expect(state.menuEnabled(hasVerses: false, hasVoice: true))
+            #expect(state.menuEnabled(hasVerses: true, hasVoice: false))
+            #expect(state.menuEnabled(hasVerses: false, hasVoice: false))
+            #expect(state.menuEnabled(hasVerses: true, hasVoice: true))
+        }
+        #expect(!State.stopped.menuEnabled(hasVerses: false, hasVoice: true))
+        #expect(!State.stopped.menuEnabled(hasVerses: true, hasVoice: false))
+        #expect(!State.stopped.menuEnabled(hasVerses: false, hasVoice: false))
+        #expect(State.stopped.menuEnabled(hasVerses: true, hasVoice: true))
+        let root = try source("Library/LibraryRootView.swift")
+        #expect(root.contains(".disabled(!workspace.readAloud.state.menuEnabled(hasVerses: !readAloudVerses.isEmpty, hasVoice: readAloudHasVoice))"))
+    }
+
     @Test func onlyNaturallyFinishingReadAloudCompletesItsReading() async throws {
         var voice: [AVSpeechUtterance] = []
         let reader = ReadAloudController { voice.append($0) }
@@ -1715,9 +1762,26 @@ struct LampWindowRegistryTests {
 
         play("cancelled", at: items[2].reference)
         try #require(voice.count == 1)
+        reader.speechSynthesizer(sender, didStart: voice[0])
         reader.speechSynthesizer(sender, didCancel: voice[0])
         await drain()
         #expect(reader.state == .stopped)
+        #expect(completed.isEmpty)
+        completed.removeAll()
+
+        play("silent", at: items[2].reference)
+        try #require(voice.count == 1)
+        reader.speechSynthesizer(sender, didFinish: voice[0])
+        await drain()
+        #expect(reader.state == .stopped && completed.isEmpty)
+        completed.removeAll()
+
+        play("only the first verse started")
+        try #require(voice.count == 3)
+        reader.speechSynthesizer(sender, didStart: voice[0])
+        for verse in voice { reader.speechSynthesizer(sender, didFinish: verse) }
+        await drain()
+        #expect(reader.state == .stopped && reader.currentReference == nil)
         #expect(completed.isEmpty)
         completed.removeAll()
 
@@ -1771,6 +1835,43 @@ struct LampWindowRegistryTests {
             reader.openPlanReading(reading)
             reader.goThroughHistory(forward: false, in: plan) { _ in }
             #expect(reader.selectedVerseReference == 43_002_005)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func returningToAChapterInAPlanTakesOneBackStop(released: Bool) async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let pool = ReaderTabPool()
+            let id = pool.currentID
+            var mode: PlanReadingMode?
+            let plan = Binding(get: { mode }, set: { mode = $0 })
+            pool.claimFirst(for: id, plan: plan)
+            let earlier = try #require(initial.currentLocation)
+            let chapter = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 2)
+            let reading = LampPlanReading(id: 0, startReference: 43_002_001, endReference: 43_002_010)
+            pool.current.start(model: model, at: earlier)
+            await isRead(pool.current)
+            pool.current.openHistoryLocation(chapter)
+            await isRead(pool.current)
+            try #require(pool.current.canGoBackInHistory)
+            if !released { pool.current.focusVerse(reading.startReference) }
+            pool.show(UUID())
+            if released { pool.releaseHidden() }
+            mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                                   readings: [reading], activeReadingID: 0)
+            let (reader, fresh) = pool.show(id)
+            try #require(fresh == released)
+            if fresh { reader.start(model: model, at: chapter) }
+            else { reader.refreshQuietly() }
+            await isRead(reader)
+            try #require(reader.canGoBackInHistory)
+            #expect(reader.selectedVerseReference == reading.startReference)
+            reader.openReference(reading.startReference)
+            reader.goThroughHistory(forward: false, in: plan) { _ in }
+            #expect(reader.currentLocation == earlier)
+            #expect(!reader.canGoBackInHistory)
+            await isRead(reader)
         }
     }
 

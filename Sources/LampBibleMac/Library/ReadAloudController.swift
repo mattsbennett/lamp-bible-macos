@@ -12,6 +12,10 @@ final class ReadAloudController: NSObject, ObservableObject {
         case stopped
         case playing
         case paused
+
+        func menuEnabled(hasVerses: Bool, hasVoice: Bool) -> Bool {
+            self != .stopped || (hasVerses && hasVoice)
+        }
     }
 
     @Published private(set) var state: State = .stopped
@@ -19,6 +23,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     private let synthesizer = AVSpeechSynthesizer()
     private var references: [ObjectIdentifier: Int] = [:]
+    private var awaitingLastStart: ObjectIdentifier?
     private var onFinish: (() -> Void)?
     private let speaker: ((AVSpeechUtterance) -> Void)?
 
@@ -60,7 +65,9 @@ final class ReadAloudController: NSObject, ObservableObject {
                 : "\(item.verseNumber). \(item.text)")
             utterance.rate = Float(min(max(rate, 0.3), 0.65))
             utterance.preUtteranceDelay = 0.04
-            references[ObjectIdentifier(utterance)] = item.reference
+            let id = ObjectIdentifier(utterance)
+            references[id] = item.reference
+            awaitingLastStart = id
             speak(utterance)
         }
         if !references.isEmpty {
@@ -81,6 +88,7 @@ final class ReadAloudController: NSObject, ObservableObject {
 
     func stop() {
         references.removeAll()
+        awaitingLastStart = nil
         onFinish = nil
         // Only a change is published: a reader stopped when nothing was
         // playing must not lay itself out again.
@@ -93,8 +101,8 @@ final class ReadAloudController: NSObject, ObservableObject {
 }
 
 extension ReadAloudController: AVSpeechSynthesizerDelegate {
-    /// Only the identity crosses queues. Hold the utterance until the
-    /// callback runs so a later queue cannot reuse its address.
+    /// Carry the utterance to the main queue so its address cannot be reused
+    /// before the callback runs. Only its identity is read there.
     private struct Identity: @unchecked Sendable {
         private let utterance: AVSpeechUtterance
         init(_ utterance: AVSpeechUtterance) { self.utterance = utterance }
@@ -108,6 +116,7 @@ extension ReadAloudController: AVSpeechSynthesizerDelegate {
         let identity = Identity(utterance)
         DispatchQueue.main.async { [weak self] in
             guard let self, let reference = references[identity.id] else { return }
+            if identity.id == awaitingLastStart { awaitingLastStart = nil }
             currentReference = reference
             state = .playing
         }
@@ -133,7 +142,8 @@ extension ReadAloudController: AVSpeechSynthesizerDelegate {
             guard let self, references.removeValue(forKey: identity.id) != nil else { return }
             if cancelled { onFinish = nil }
             guard references.isEmpty else { return }
-            let finished = onFinish
+            let finished = awaitingLastStart == nil ? onFinish : nil
+            awaitingLastStart = nil
             onFinish = nil
             currentReference = nil
             state = .stopped

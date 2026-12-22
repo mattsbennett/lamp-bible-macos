@@ -1432,7 +1432,7 @@ struct LibraryRootView: View {
             .fixedSize()
             .fittingToolbarLabel()
             .accessibilityLabel(readAloudButtonTitle)
-            .disabled(readAloudVerses.isEmpty || !readAloudHasVoice)
+            .disabled(!workspace.readAloud.state.menuEnabled(hasVerses: !readAloudVerses.isEmpty, hasVoice: readAloudHasVoice))
             .help(readAloudHasVoice
                 ? "\(readAloudButtonTitle) — the arrow has where to start from"
                 : "No \(SpeechVoices.languageName(readAloudLanguage)) voice is installed, so this translation can’t be read aloud")
