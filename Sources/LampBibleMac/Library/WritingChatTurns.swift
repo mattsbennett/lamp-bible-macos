@@ -610,7 +610,8 @@ enum WritingChatTurns {
         var ids = Set(watchers.keys)
         ids.formUnion(holds.values.map(\.writingID))
         ids.formUnion(barred.keys.map(\.string))
-        ids.formUnion(releaseWaiters.keys.map(\.string))
+        // A release waiter registers only under a hold and leaves in the
+        // same main-actor turn that releases the final hold.
         return ids
     }
 

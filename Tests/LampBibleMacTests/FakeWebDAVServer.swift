@@ -8,7 +8,7 @@ import LampModuleKit
 /// through whole passes: its offloads and its Move included.
 ///
 /// As faithful as the controller needs, and no more:
-/// - every file has a strong, quoted ETag, the same from a listing, a
+/// - by default every file has a strong, quoted ETag, the same from a listing, a
 ///   revision check and a read, so a conditional write is confirmed at once
 ///   rather than after core's patience runs out;
 /// - a conditional write or delete the server refuses throws
@@ -51,6 +51,11 @@ final class FakeWebDAVServer: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: (data: Data, etag: String)] = [:]
     private var nextTag = 1
+    private var untaggedDownloads = Set<String>()
+
+    func omitDownloadTag(for path: String) {
+        lock.withLock { _ = untaggedDownloads.insert(normalized(path)) }
+    }
     private var _connections: [Connection] = []
     private var _requests: [Request] = []
     private var _hook: (@Sendable (Request) async throws -> Void)?
@@ -178,7 +183,7 @@ final class FakeWebDAVServer: @unchecked Sendable {
     fileprivate func read(_ path: String, as method: Request.Method) async throws -> LampSyncRemoteFile? {
         let path = normalized(path)
         return try await perform(Request(method: method, path: path)) {
-            files[path].map { LampSyncRemoteFile(data: $0.data, revision: $0.etag) }
+            files[path].map { LampSyncRemoteFile(data: $0.data, revision: untaggedDownloads.contains(path) ? nil : $0.etag) }
         }
     }
 

@@ -28,7 +28,11 @@ final class WritingActivity {
             ids.formUnion(WritingChatAsked.ids)
             ids.formUnion(WritingPaneVisibility.writingIDs)
             ids.formUnion(WritingChatTurns.busyWritingIDs)
-            for use in active.allObjects { ids.formUnion(use.ids) }
+            // The temporary array from the weak table can otherwise keep
+            // a finished operation alive through the next read on this turn.
+            autoreleasepool {
+                for use in active.allObjects { ids.formUnion(use.ids) }
+            }
             for folder in KeptAgentChats.busyWritingFolders {
                 guard let id = identified[folder] else { return nil }
                 ids.insert(id)
@@ -48,29 +52,34 @@ struct DeletedWritingFolders {
     let problems: [String]
     let days: [String: Int64]
 
-    let retryAfterDownload: Bool
-    let reportedFailures: Set<String>
+    let retryAfterPass: Bool
     private let untitled: [String: String]
 
     var isVisible: Bool { !deleted.isEmpty || !unrecorded.isEmpty || !problems.isEmpty }
     var needsDailyCheck: Bool {
-        !problems.isEmpty || retryAfterDownload || deleted.contains { (days[$0.name] ?? 0) < 31 }
+        !problems.isEmpty || retryAfterPass || deleted.contains { (days[$0.name] ?? 0) < 31 }
     }
 
-    init(checked: Date, inventory: Inventory.Report?, gate: Gate.Result?,
-         broughtDown: [String] = [], failures: [String] = [], names: [LampExactID: String] = [:]) {
+    init(checked: Date, inventory: Inventory.Report, gate: Gate.Result?,
+         broughtDown: [String] = [], names: [LampExactID: String] = [:]) {
         self.checked = checked
-        deleted = inventory?.folders.filter { $0.kind == .leftover } ?? []
-        unrecorded = inventory?.folders.filter { $0.kind == .unrecorded } ?? []
+        deleted = inventory.folders.filter { $0.kind == .leftover }
+        unrecorded = inventory.folders.filter { $0.kind == .unrecorded }
         days = gate?.days ?? [:]
         let keys = (deleted + unrecorded).filter { $0.title == nil }.map(\.name).sorted()
         untitled = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($0.element, "Writing folder \($0.offset + 1)") })
 
-        var messages = inventory?.gaps.map { Self.problem($0, names: names) }
-            ?? ["Lamp couldn’t check the contents of the writing folders."]
+        let unknown = inventory.folders.contains { $0.kind == .unknown }
+        var messages = inventory.gaps.compactMap { gap -> String? in
+            switch gap {
+            case .installs, .moduleList:
+                guard unknown else { return nil }
+            default: break
+            }
+            return Self.problem(gap, names: names)
+        }
         let arrivals = Set(broughtDown.map(LampExactID.init))
         var resolved = false
-        var reported = Set<String>()
         var seenPaths = Set<LampExactID>()
         // The inventory sees the end of the pass. The count saw its start.
         // Without a leftover, keep only trouble that could conceal one.
@@ -82,17 +91,15 @@ struct DeletedWritingFolders {
                 }
             }
             switch gap {
+            case .noDeletionsYet, .noRecordsYet:
+                // The pass can publish what the gather couldn't have read yet.
+                resolved = true
+                continue
             case .revision(let path), .missingModule(let path):
                 let key = LampExactID(path)
                 guard seenPaths.insert(key).inserted else { continue }
                 if arrivals.contains(key) {
                     resolved = true
-                    continue
-                }
-                let matches = failures.filter { $0.utf8.starts(with: (path + ": ").utf8) }
-                if !matches.isEmpty {
-                    reported.formUnion(matches)
-                    messages.append("Lamp couldn’t download “\(Self.module(path, names))”. Check your connection and try syncing again.")
                     continue
                 }
             default: break
@@ -102,8 +109,7 @@ struct DeletedWritingFolders {
         if gate == nil && !deleted.isEmpty { messages.append("Lamp couldn’t check the day counts.") }
         var seen = Set<String>()
         problems = messages.filter { seen.insert($0).inserted }
-        retryAfterDownload = resolved && problems.isEmpty
-        reportedFailures = reported
+        retryAfterPass = resolved && problems.isEmpty
     }
 
     func title(_ folder: Inventory.Folder) -> String {
@@ -113,6 +119,11 @@ struct DeletedWritingFolders {
     private static func module(_ path: String, _ names: [LampExactID: String]) -> String {
         let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         return names[LampExactID(stem)] ?? stem
+    }
+
+    private static func installed(_ path: String, _ names: [LampExactID: String]) -> String {
+        let key = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return names[LampExactID(key)].map { "“\($0)”" } ?? "an installed module"
     }
 
     static func progress(_ count: Int64?, incomplete: Bool = false) -> String {
@@ -151,12 +162,16 @@ struct DeletedWritingFolders {
     }
 
     static func problem(_ gap: Inventory.Report.Gap, names: [LampExactID: String] = [:]) -> String {
-        switch gap {
+        var seen = Set<String>()
+        return switch gap {
         case .deletions: "Lamp couldn’t read the server’s record of deleted writings."
         case .workspaces: "Lamp couldn’t list the writing folders on this Mac."
         case .writings: "Lamp couldn’t read this Mac’s writings, deletions or pending moves."
         case .moduleList: "Lamp couldn’t list the installed modules."
-        case .installs(let paths): "Lamp couldn’t read these installed files: \(paths.map { module($0, names) }.joined(separator: ", "))."
+        case .installs(let paths):
+            paths.map { "Lamp couldn’t read \(installed($0, names))." }
+                .filter { seen.insert($0).inserted }
+                .joined(separator: " ")
         case .folders(let names): "Lamp couldn’t read or identify these folders: \(names.joined(separator: ", "))."
         }
     }
@@ -177,10 +192,11 @@ struct DeletedWritingFolders {
         case .writings: "Lamp couldn’t read the writings on this Mac."
         case .moves: "Lamp couldn’t read the list of writings being moved."
         case .localLedger: "Lamp couldn’t read this Mac’s record of deleted writings."
-        case .database(let name): "Lamp couldn’t read the database “\(module(name, names))”."
-        case .archive(let name): "Lamp couldn’t verify the saved module “\(module(name, names))”."
-        case .revision(let name): "Lamp couldn’t confirm that “\(module(name, names))” matches the server’s copy."
-        case .missingModule(let name): "Lamp couldn’t find a local copy of “\(module(name, names))”."
+        case .database(let name): "Lamp couldn’t read \(installed(name, names))."
+        case .archive(let name): "Lamp couldn’t verify the saved copy of \(installed(name, names))."
+        case .revision(let name), .missingModule(let name):
+            "This Mac doesn’t have the server’s version of “\(module(name, names))” yet."
+        case .noDeletionsYet, .noRecordsYet: nil
         case .ambiguous(let name): "More than one writing matches the folder “\(name)”."
         case .folder(let name): "Lamp couldn’t read the folder “\(name)”."
         case .unrecorded: nil

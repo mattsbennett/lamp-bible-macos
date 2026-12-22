@@ -1054,8 +1054,8 @@ final class LibraryModel: ObservableObject {
                         requestID: pending.requestID ?? "", result: result, libraryRoot: libraryRoot
                     )
                 }.value
-                decideWritingImportRequest(pending, outcome: outcome)
-                if let applicationSupportURL = LampAgentDescriptorStore.defaultApplicationSupportURL() {
+                decideWritingImportRequest(pending, outcome: outcome, applicationSupportURL: agentApplicationSupportURL)
+                if let applicationSupportURL = agentApplicationSupportURL {
                     try? LampWritingImportUndoHistory.record(
                         result.undo, sourceName: pending.sourceName,
                         inApplicationSupport: applicationSupportURL
@@ -1168,7 +1168,7 @@ final class LibraryModel: ObservableObject {
     /// one is presented.
     private func showNextWritingImport() async {
         try? await Task.sleep(for: .milliseconds(400))
-        await takeInRequestedWritingImport()
+        await takeInRequestedWritingImport(applicationSupportURL: agentApplicationSupportURL)
     }
 
     /// Leaves what the person chose for the agent that asked.

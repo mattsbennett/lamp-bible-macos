@@ -8,7 +8,7 @@ import LampModuleKit
 @testable import LampBibleMac
 
 extension LibrarySyncControllerPassTests {
-    private func deletedFolders(_ h: SyncHarness, ids: [String]) async throws {
+    private func seedDeletedFolders(_ h: SyncHarness, ids: [String]) async throws {
         var ledger = LampPersonalDeletionLedger()
         for id in ids {
             ledger.recordDeletion(.devotional, id, at: 90_000)
@@ -17,8 +17,12 @@ extension LibrarySyncControllerPassTests {
             try Data("{}".utf8).write(to: folder.appendingPathComponent("sync-files.json"))
         }
         try await h.library.mergePersonalDeletionLedger(ledger)
+    }
+
+    private func deletedFolders(_ h: SyncHarness, ids: [String]) async throws {
+        try await seedDeletedFolders(h, ids: ids)
         // Publish the deletion history and create this Mac’s file records.
-        // The first pass on a new server cannot yet read either.
+        // Neither is available to count until the next pass.
         try #require(await h.controller.sync(library: h.library))
     }
 
@@ -35,8 +39,10 @@ extension LibrarySyncControllerPassTests {
         #expect(during()?.contains("unknown-at-read") == true)
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func deletedWritingDownload(fails: Bool, existing: Bool) async throws {
+    enum Transfer: CaseIterable { case succeeds, offline, damaged }
+
+    @Test(arguments: Transfer.allCases, [false, true])
+    func deletedWritingDownload(transfer: Transfer, existing: Bool) async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
         let peer = try SyncHarness(server: h.server)
@@ -64,11 +70,13 @@ extension LibrarySyncControllerPassTests {
             try #require(await peer.controller.sync(library: peer.library))
             let path = "Writing/writing.lamp"
             try #require(h.server.data(at: path) != nil)
+            let fails = transfer != .succeeds
+            if transfer == .damaged { h.server.put(Data("damaged".utf8), at: path) }
             let gets = Counter()
             h.server.onRequest { request in
                 guard request.path == path, request.method == .get || request.method == .streamedGet else { return }
                 _ = gets.next()
-                if fails { throw URLError(.networkConnectionLost) }
+                if transfer == .offline { throw URLError(.networkConnectionLost) }
             }
             try #require(await c.syncRemoteChangesIfAny(library: h.library))
             try #require(gets.next() > 1)
@@ -76,8 +84,10 @@ extension LibrarySyncControllerPassTests {
             #expect(report.days[folder] == 0)
             #expect(c.tookInLastPass.contains(path) == !fails)
             if fails {
-                #expect(report.problems == ["Lamp couldn’t download “My Writing”. Check your connection and try syncing again."])
-                #expect(c.statusMessage?.contains(path) == false)
+                #expect(report.problems == ["This Mac doesn’t have the server’s version of “My Writing” yet."])
+                let reason = transfer == .offline ? URLError(.networkConnectionLost).localizedDescription
+                    : LampLibraryError.decompressionFailed.localizedDescription
+                #expect(c.statusMessage?.contains("\(path): \(reason)") == true)
             } else {
                 #expect(report.problems.isEmpty)
             }
@@ -133,6 +143,75 @@ extension LibrarySyncControllerPassTests {
         }
     }
 
+    private func relaunched(
+        _ h: SyncHarness, files: FileManager = .default, server: FakeWebDAVServer? = nil
+    ) -> LibrarySyncController {
+        let store = server ?? h.server
+        let c = LibrarySyncController(defaults: h.defaults, fileManager: files, passwords: h.passwords.seam,
+            makeWebDAVStore: { store.store(at: $0, credentials: $1) })
+        c.remoteCheckQuiet = -1
+        // A folder listing may independently start sync. Isolate the daily check.
+        c.folderProbeSpacing = .infinity
+        c.checkTime = { Date(timeIntervalSince1970: Double(LampLibrary.nowMilliseconds()) / 1000) }
+        return c
+    }
+
+    @Test func deletedWritingFirstPassReopensOnce() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        try await seedDeletedFolders(h, ids: ["gone"])
+        for (user, address) in [(SyncHarness.username, SyncHarness.endpoint),
+                                ("second", SyncHarness.endpoint), ("second", "https://elsewhere.invalid/")] {
+            let server = FakeWebDAVServer()
+            let c = relaunched(h, server: server)
+            c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
+            c.username = user
+            c.endpoint = address
+            try #require(await c.sync(library: h.library))
+            let first = try #require(c.writingFolders)
+            #expect(first.problems.isEmpty && first.days.isEmpty)
+            let next = relaunched(h, server: server)
+            next.checkTime = c.checkTime
+            #expect(await next.syncRemoteChangesIfAny(library: h.library))
+            #expect(next.writingFolders?.days[h.workspace("gone").lastPathComponent] == 0)
+            #expect(await next.syncRemoteChangesIfAny(library: h.library) == false)
+        }
+    }
+
+    @Test func deletedWritingRepeatedUntaggedDownload() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        let peer = try SyncHarness(server: h.server)
+        defer { peer.tearDown() }
+        let path = "Writing/writing.lamp"
+        try await LampLibrary.$fixedMilliseconds.withValue(100 * 86_400_000) {
+            h.controller.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
+            try await deletedFolders(h, ids: ["gone"])
+            try #require(await h.controller.sync(library: h.library))
+            let module = LampPersonalModule.writing
+            try await peer.library.savePersonalDevotional(LampDevotional(
+                id: "new", moduleID: module.id, moduleName: module.name, title: "Today", content: "Notes"))
+            try #require(await peer.controller.sync(library: peer.library))
+        }
+        h.server.omitDownloadTag(for: path)
+        for day in [101, 102] {
+            try await LampLibrary.$fixedMilliseconds.withValue(Int64(day) * 86_400_000) {
+                let before = h.server.passes
+                for _ in 0..<2 {
+                    let c = relaunched(h)
+                    try #require(await c.syncRemoteChangesIfAny(library: h.library))
+                    try #require(c.tookInLastPass.contains(path))
+                    try #require(c.writingFolders?.retryAfterPass == true)
+                }
+                let again = relaunched(h)
+                for _ in 0..<4 { _ = await again.syncRemoteChangesIfAny(library: h.library) }
+                #expect(h.server.passes == before + 2)
+            }
+        }
+    }
+
     @Test func deletedWritingDailyAttempt() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
@@ -140,15 +219,8 @@ extension LibrarySyncControllerPassTests {
         let unknown = h.workspace("unidentified")
         KeptAgentChats.beginTurn(in: unknown)
         defer { KeptAgentChats.endTurn(in: unknown) }
-        func controller() -> LibrarySyncController {
-            let c = LibrarySyncController(defaults: h.defaults, passwords: h.passwords.seam,
-                makeWebDAVStore: { h.server.store(at: $0, credentials: $1) })
-            c.remoteCheckQuiet = -1
-            c.checkTime = { Date(timeIntervalSince1970: Double(LampLibrary.nowMilliseconds()) / 1000) }
-            return c
-        }
         h.defaults.set(true, forKey: "sync.automatic")
-        var c = controller()
+        var c = relaunched(h)
         func probes(_ expected: Int, _ label: String) async {
             var starts = 0
             let subscription = c.$isSyncing.dropFirst().sink { if $0 { starts += 1 } }
@@ -170,7 +242,7 @@ extension LibrarySyncControllerPassTests {
             try #require(await c.sync(library: h.library))
         }
         await LampLibrary.$fixedMilliseconds.withValue(101 * 86_400_000) {
-            c = controller()
+            c = relaunched(h)
             #expect(c.writingFolders == nil)
             c.provider = .off
             await probes(0, "off")
@@ -189,7 +261,7 @@ extension LibrarySyncControllerPassTests {
             await probes(0, "other address")
             c.endpoint = SyncHarness.endpoint
             await probes(1, "second account")
-            c = controller()
+            c = relaunched(h)
             await probes(0, "relaunch")
             c.username = SyncHarness.username
             await probes(1, "first account")
@@ -276,28 +348,20 @@ struct DeletedWritingFoldersTests {
     typealias Inventory = LampSyncWorkspaceInventory
     let date = Date(timeIntervalSince1970: 1_797_955_200)
 
-    // Exercise the registration itself through the real pass above. Check
-    // the call sites too, without opening a window or pairing a phone.
-    @Test func registersWorkThatCanOutliveAnEditor() throws {
+    // Only private actions that require a paired connection or a live SwiftUI
+    // pane remain here. Exercise the registrations themselves through sync.
+    @Test func privatePaneAndPairedDeviceRegistrations() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/LampBibleMac/Library")
         let calls = [
-            ("AgentRemoteHost", "init(chat:", "activity = WritingActivity([id])"),
             ("AgentRemoteHost", "func startChat(", "newChat.writingID.map { WritingActivity"),
             ("AgentRemoteHost", "func model(for chat:", "WritingActivity.identify(workspace, as: id)"),
             ("DevotionalAgentWorkspaceView", "func prepareWorkspace(", "WritingActivity.identify(workspace, as: devotionalID)"),
             ("DevotionalAgentWorkspaceView", "func addContextFiles(_ urls:", "WritingActivity([devotionalID])"),
-            ("DevotionalEditorView", "static func open(", "id.map { WritingActivity"),
             ("DevotionalEditorView", "func saveNow(", "WritingActivity([identifier])"),
             ("DevotionalEditorView", "func saveEditsAsCopy(", "WritingActivity([originalID, copyID])"),
             ("DevotionalsAndQuizzesView", "func choose(_ chosen:", "openingWriting = chosen.map"),
-            ("LibraryModel", "func applyWritingImport(", "WritingActivity(pending.plan.items"),
-            ("LibraryModel", "func startWriting(", "WritingActivity([id])"),
-            ("LibraryModel", "func saveHeldWriting(", "WritingActivity([devotional.id])"),
-            ("LibraryModel", "func savingPersonalDevotional(", "WritingActivity([devotional.id])"),
-            ("NativeAgentChatView", "static var busyWritingFolders:", "model.isRunning"),
-            ("NativeAgentChatView", "static var busyWritingFolders:", "!model.pendingApprovals.isEmpty")
         ]
         for (file, function, call) in calls {
             let source = try String(contentsOf: root.appendingPathComponent(file + ".swift"), encoding: .utf8)
@@ -324,22 +388,18 @@ struct DeletedWritingFoldersTests {
         #expect(Report.lines(rows[0]) == ["This folder is empty."])
         let path = "Writing/Notes.lamp"
         let problems = Gate.Result(gaps: [.missingModule(path), .revision(path)])
-        let failed = Report(checked: date, inventory: inventory, gate: problems,
-                            failures: [path + ": offline", "Other: error"])
-        #expect(failed.problems == ["Lamp couldn’t download “Notes”. Check your connection and try syncing again."])
-        #expect(failed.reportedFailures == [path + ": offline"] && !failed.retryAfterDownload)
         let missing = Report(checked: date, inventory: inventory, gate: problems)
-        #expect(missing.problems == ["Lamp couldn’t find a local copy of “Notes”."])
-        #expect(!missing.retryAfterDownload)
+        #expect(missing.problems == ["This Mac doesn’t have the server’s version of “Notes” yet."])
+        #expect(!missing.retryAfterPass)
         let known = Report(checked: date, inventory: inventory, gate: problems, names: [LampExactID("Notes"): "Field notes"])
-        #expect(known.problems == ["Lamp couldn’t find a local copy of “Field notes”."])
+        #expect(known.problems == ["This Mac doesn’t have the server’s version of “Field notes” yet."])
         let arrived = Report(checked: date, inventory: inventory, gate: problems, broughtDown: [path])
-        #expect(arrived.problems.isEmpty && arrived.retryAfterDownload)
+        #expect(arrived.problems.isEmpty && arrived.retryAfterPass)
         let mixed = Report(checked: date, inventory: inventory, gate: .init(gaps: [.holds, .revision(path)]),
                            broughtDown: [path])
-        #expect(mixed.problems.count == 1 && !mixed.retryAfterDownload)
+        #expect(mixed.problems.count == 1 && !mixed.retryAfterPass)
         let unrelated = Report(checked: date, inventory: inventory, gate: problems, broughtDown: ["Writing/Other.lamp"])
-        #expect(!unrelated.retryAfterDownload && !unrelated.problems.isEmpty)
+        #expect(!unrelated.retryAfterPass && !unrelated.problems.isEmpty)
     }
 
     @Test func daysAndVisibility() {
@@ -351,9 +411,6 @@ struct DeletedWritingFoldersTests {
         let empty = Report(checked: date, inventory: .init(folders: [], gaps: []), gate: .init())
         #expect(!empty.isVisible)
         #expect(!empty.needsDailyCheck)
-        let interrupted = Report(checked: date, inventory: nil, gate: nil)
-        #expect(interrupted.isVisible && interrupted.needsDailyCheck)
-        #expect(interrupted.problems.count == 1)
     }
 
     @Test func everyGapNamesTheProblem() {
@@ -363,15 +420,15 @@ struct DeletedWritingFoldersTests {
             (.clock, "date and time"), (.records, "synced files"), (.workspaces, "writing folders"),
             (.databases, "installed databases"), (.archives, "saved module files"),
             (.writings, "writings on this Mac"), (.moves, "being moved"), (.localLedger, "Mac’s record"),
-            (.database("A"), "database “A”"), (.archive("B"), "saved module “B”"),
-            (.revision("C"), "“C” matches"), (.missingModule("D"), "local copy of “D”"),
+            (.database("A"), "read an installed module"), (.archive("B"), "saved copy of an installed module"),
+            (.revision("C"), "server’s version of “C”"), (.missingModule("D"), "server’s version of “D”"),
             (.ambiguous("E"), "one writing matches the folder “E”"), (.folder("F"), "read the folder “F”")
         ]
         for (gap, phrase) in checks { #expect(Report.problem(gap)?.contains(phrase) == true) }
         #expect(Report.problem(Gate.Gap.unrecorded("G")) == nil)
         let gaps: [(Inventory.Report.Gap, String)] = [
             (.deletions, "server’s record"), (.workspaces, "writing folders"), (.writings, "pending moves"),
-            (.moduleList, "installed modules"), (.installs(["A", "B"]), "installed files: A, B"),
+            (.moduleList, "installed modules"), (.installs(["A", "B"]), "read an installed module"),
             (.folders(["X", "Y"]), "folders: X, Y")
         ]
         for (gap, phrase) in gaps { #expect(Report.problem(gap).contains(phrase)) }
@@ -429,7 +486,8 @@ extension DeletedWritingFoldersTests {
         #expect(Report.summary(first.disk)?.hasPrefix("1 source, 1 chat, 1 saved version, 1 other file.") == true)
         #expect(Report.summary(first.manifest) == "1 source. Size unknown.")
         let trouble = Gate.Result(gaps: [.database("Studies.sqlite"), .missingModule("Writing/Notes.lamp")])
-        let gap = Report(checked: date, inventory: .init(folders: [first], gaps: []), gate: trouble)
+        let gap = Report(checked: date, inventory: .init(folders: [first], gaps: []), gate: trouble,
+                         names: [LampExactID("Studies"): "Studies"])
         #expect(Report.lines(list.deleted[1]).count == 1)
         #expect(Report.lines(list.deleted[2]) == ["This folder is empty."])
         #expect(gap.isVisible && gap.needsDailyCheck)
@@ -446,6 +504,7 @@ extension DeletedWritingFoldersTests {
         }
         if let path = ProcessInfo.processInfo.environment["LAMP_WRITING_CAPTURES"] {
             for (name, report) in [("list", list), ("incomplete", gap), ("unrecorded", stray)] {
+                if let only = ProcessInfo.processInfo.environment["LAMP_WRITING_CAPTURE_ONLY"], name != only { continue }
                 try capture(report, name: name, at: URL(fileURLWithPath: path, isDirectory: true))
             }
         }
@@ -476,6 +535,28 @@ extension DeletedWritingFoldersTests {
 }
 
 extension DeletedWritingFoldersTests {
+    @Test func installProblemsOnlyWhenTheyCanHideAFolder() {
+        let key = String(repeating: "a", count: 64)
+        let file = key + ".sqlite"
+        func report(_ kind: Inventory.Kind, names: [LampExactID: String] = [:]) -> Report {
+            let folder = Inventory.Folder(name: "folder", kind: kind, title: nil, disk: .init(), manifest: .init(),
+                                          serverOnly: [], offloaded: [])
+            return Report(checked: date, inventory: .init(folders: [folder], gaps: [.installs([file]), .moduleList]),
+                          gate: .init(gaps: [.database(file)]), names: names)
+        }
+        let quiet = report(.owned)
+        #expect(!quiet.isVisible && !quiet.needsDailyCheck)
+        let hidden = report(.unknown)
+        #expect(hidden.isVisible && hidden.needsDailyCheck)
+        #expect(hidden.problems == ["Lamp couldn’t read an installed module.", "Lamp couldn’t list the installed modules."])
+        let names = [LampExactID(key): "Field notes"]
+        #expect(report(.unknown, names: names).problems.first == "Lamp couldn’t read “Field notes”.")
+        #expect(Report.problem(Gate.Gap.database(file)) == "Lamp couldn’t read an installed module.")
+        #expect(Report.problem(Gate.Gap.archive(key + ".lamp")) == "Lamp couldn’t verify the saved copy of an installed module.")
+        #expect(Report.problem(Gate.Gap.database(file), names: names) == "Lamp couldn’t read “Field notes”.")
+        #expect(Report.problem(Gate.Gap.archive(key + ".lamp"), names: names) == "Lamp couldn’t verify the saved copy of “Field notes”.")
+    }
+
     @Test func irrelevantCountGapsStayQuiet() {
         let inventory = Inventory.Report(folders: [], gaps: [])
         let gate = Gate.Result(gaps: [.holds, .revision("Writing/a.lamp"), .missingModule("Writing/a.lamp"),
@@ -507,4 +588,310 @@ extension LibrarySyncControllerPassTests {
         #expect(await c.syncRemoteChangesIfAny(library: h.library) == false)
     }
 
+}
+
+extension LibrarySyncControllerPassTests {
+    @Test func deletedWritingNoMoreFoldersStopsProbes() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        try await deletedFolders(h, ids: ["gone"])
+        try #require(h.controller.writingFolders?.needsDailyCheck == true)
+        try FileManager.default.removeItem(at: h.workspace("gone"))
+        try #require(await h.controller.sync(library: h.library))
+        #expect(h.controller.writingFolders == nil)
+        let c = relaunched(h)
+        c.checkTime = { Date(timeIntervalSince1970: 200 * 86_400) }
+        #expect(await c.syncRemoteChangesIfAny(library: h.library) == false)
+    }
+
+    @Test func deletedWritingOrdinaryAttemptSurvivesFailure() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        try await deletedFolders(h, ids: ["gone"])
+        let c = relaunched(h)
+        c.checkTime = { Date(timeIntervalSince1970: 200 * 86_400) }
+        let reads = Counter()
+        h.server.onRequest { request in
+            // The layout read succeeds. The bundle pass itself fails.
+            if request.path == LampSyncSettingsStore.path, request.method == .streamedGet, reads.next() == 2 {
+                throw URLError(.networkConnectionLost)
+            }
+        }
+        try #require(await !c.sync(library: h.library))
+        h.server.onRequest(nil)
+        let next = relaunched(h)
+        next.checkTime = c.checkTime
+        #expect(await next.syncRemoteChangesIfAny(library: h.library) == false)
+    }
+
+    @Test(arguments: [false, true])
+    func deletedWritingMoveAndJoinAccount(join: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        let c = try #require(h.controller)
+        c.remoteCheckQuiet = -1
+        c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
+        try await LampLibrary.$fixedMilliseconds.withValue(100 * 86_400_000) {
+            try await deletedFolders(h, ids: ["gone"])
+            try #require(await c.sync(library: h.library))
+            let folder = h.workspace("gone").lastPathComponent
+            try #require(c.writingFolders?.days[folder] == 0)
+            // No Mac preferences or bookmarks in either archive.
+            var archive = try Self.phoneArchive()
+            if !join {
+                archive = try archive.replacingEntry(at: "Study/Notes/john.json", with: Data("{}".utf8))
+            }
+            h.server.put(try archive.compressedData(), at: LampSyncSettingsStore.path)
+            try #require(await !c.sync(library: h.library))
+            try #require(c.moveOffer == (join ? .join : .migrate))
+            c.checkTime = { Date(timeIntervalSince1970: 101 * 86_400) }
+            let connections = h.server.connections.count
+            _ = await c.syncRemoteChangesIfAny(library: h.library)
+            #expect(h.server.connections.count == connections + 1, "Only the probe while the offer is up")
+            c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
+            try #require(await c.move(library: h.library))
+            await c.passAfterMove?.value
+            // Only this address and account already have a count on this day.
+            #expect(c.writingFolders?.days[folder] == 0)
+        }
+    }
+
+    enum DestinationEdit: CaseIterable { case provider, address, writingFiles, anonymousPassword }
+
+    @Test(arguments: DestinationEdit.allCases)
+    func deletedWritingForgetReport(change: DestinationEdit) async throws {
+        let h = try SyncHarness(username: "", password: nil)
+        defer { h.tearDown() }
+        try await deletedFolders(h, ids: ["gone"])
+        let c = try #require(h.controller)
+        try #require(c.writingFolders != nil)
+        switch change {
+        case .provider: c.provider = .off
+        case .address: c.endpoint = "https://elsewhere.invalid/"
+        case .writingFiles: c.syncsWorkspaceFiles = false
+        case .anonymousPassword: try #require(c.updateWebDAVPassword(SyncHarness.password))
+        }
+        #expect(c.writingFolders == nil)
+    }
+
+    @Test func deletedWritingDestinationChangedWhileProbing() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await deletedFolders(h, ids: ["gone"])
+        h.defaults.set(true, forKey: "sync.automatic")
+        let c = relaunched(h)
+        let calls = Counter()
+        h.server.onRequest { _ in
+            if calls.next() == 1 { await MainActor.run { c.username = "different" } }
+        }
+        let before = h.server.passes
+        #expect(await c.syncRemoteChangesIfAny(library: h.library) == false)
+        #expect(h.server.passes == before)
+        h.server.onRequest(nil)
+        c.username = SyncHarness.username
+        #expect(await c.syncRemoteChangesIfAny(library: h.library))
+    }
+
+    @Test func deletedWritingPassStartedDuringProbe() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await deletedFolders(h, ids: ["gone"])
+        h.defaults.set(true, forKey: "sync.automatic")
+        let c = relaunched(h)
+        let (events, started) = AsyncStream<Void>.makeStream()
+        let (resume, release) = AsyncStream<Void>.makeStream()
+        h.server.onRequest { _ in
+            started.finish()
+            for await _ in resume {}
+        }
+        let probe = Task {
+            defer { started.finish() }
+            return await c.syncRemoteChangesIfAny(library: h.library)
+        }
+        for await _ in events {}
+        defer { release.finish() }
+        let first = Counter()
+        h.server.onRequest { _ in
+            guard first.next() == 1 else { return }
+            // The ordinary pass is reading the layout and hasn't marked today yet.
+            release.finish()
+            _ = await probe.value
+            await MainActor.run { #expect(!LampSyncRequest.takePending()) }
+        }
+        let before = h.server.passes
+        try #require(await c.sync(library: h.library))
+        #expect(h.server.passes == before + 1)
+    }
+
+    @Test func deletedWritingHandInstallStopsProbe() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await deletedFolders(h, ids: ["gone"])
+        h.defaults.set(true, forKey: "sync.automatic")
+        let c = relaunched(h)
+        let file = h.root.appendingPathComponent("study.lamp")
+        let writing = LampDevotional(id: "entry", moduleID: "study", moduleName: "Study", title: "Day", content: "Notes")
+        try LampPersonalWritingFile.archive([writing], moduleID: "study", name: "Study").write(to: file)
+        let (events, started) = AsyncStream<Void>.makeStream()
+        let finish = DispatchSemaphore(value: 0)
+        let install = Task {
+            defer { started.finish() }
+            return try await LampLibrary.$beforeModuleReplacements.withValue({
+                started.finish()
+                finish.wait()
+            }) { try await c.installReporting(from: file, library: h.library) }
+        }
+        for await _ in events {}
+        let before = h.server.connections.count
+        #expect(c.isPassRunning && !c.isSyncing)
+        #expect(await c.syncRemoteChangesIfAny(library: h.library) == false)
+        #expect(h.server.connections.count == before)
+        finish.signal()
+        _ = try await install.value
+        #expect(await c.syncRemoteChangesIfAny(library: h.library))
+    }
+
+    private final class CancelInventory: FileManager, @unchecked Sendable {
+        let visits = Counter()
+        override func contentsOfDirectory(
+            at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: DirectoryEnumerationOptions = []
+        ) throws -> [URL] {
+            if url.lastPathComponent == "Writing", url.deletingLastPathComponent().lastPathComponent == "AgentWorkspaces",
+               keys == [.isRegularFileKey], visits.next() == 2 {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        }
+    }
+
+    @Test func deletedWritingCancellationKeepsLastCheck() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await deletedFolders(h, ids: ["gone"])
+        let files = CancelInventory()
+        let c = relaunched(h, files: files)
+        c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
+        try #require(await c.sync(library: h.library))
+        let first = try #require(c.writingFolders)
+        c.checkTime = { Date(timeIntervalSince1970: 101 * 86_400) }
+        let cancelled = Task {
+            let committed = await c.sync(library: h.library)
+            return committed && Task.isCancelled
+        }
+        try #require(await cancelled.value)
+        #expect(c.writingFolders?.checked == first.checked)
+        #expect(c.writingFolders?.deleted == first.deleted)
+        #expect(c.writingFolders?.problems.isEmpty == true)
+    }
+}
+
+extension LibrarySyncControllerPassTests {
+    @Test func deletedWritingHoldsUntilLastRelease() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let id = "waiting"
+        try await deletedFolders(h, ids: [id])
+        let first = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        let last = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        var finished = false
+        let waiting = Task {
+            await WritingChatTurns.waitUntilReleased(id)
+            finished = true
+        }
+        while !finished, WritingChatTurns.waitingToOpen(id) == 0 { await Task.yield() }
+        first.release()
+        #expect(WritingChatTurns.waitingToOpen(id) == 1)
+        let ran = await h.controller.sync(library: h.library)
+        last.release()
+        await waiting.value
+        try #require(ran)
+        let report = try #require(h.controller.writingFolders)
+        #expect(report.days[h.workspace(id).lastPathComponent] == nil)
+        #expect(WritingChatTurns.waitingToOpen(id) == 0)
+        #expect(WritingActivity.reader()()?.contains(id) == false)
+    }
+
+    @Test func deletedWritingLiveChatHolds() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        try await deletedFolders(h, ids: ["reply", "approval", "remote", "idle"])
+        func model(_ id: String) -> NativeAgentChatModel {
+            let url = h.workspace(id)
+            WritingActivity.identify(url, as: id)
+            return WritingChatTurns.model(provider: .codex, workspace: url)
+        }
+        let reply = model("reply"), approval = model("approval")
+        let remote = AgentRemoteHost.OpenChat(chat: .writing("remote"), workspace: h.workspace("remote"), model: model("remote"))
+        reply.setReplyForTesting(running: true)
+        approval.setReplyForTesting(running: false, approvals: [.init(id: "a", toolName: "Read", toolInputJSON: "{}")])
+        defer {
+            withExtendedLifetime(remote) {}
+            reply.setReplyForTesting(running: false)
+            approval.setReplyForTesting(running: false)
+            for id in ["reply", "approval", "remote"] { KeptAgentChats.release(provider: .codex, workspace: h.workspace(id)) }
+        }
+        try #require(await h.controller.sync(library: h.library))
+        let report = try #require(h.controller.writingFolders)
+        #expect(report.days[h.workspace("idle").lastPathComponent] == 0)
+        for id in ["reply", "approval", "remote"] {
+            #expect(report.days[h.workspace(id).lastPathComponent] == nil, "Counted \(id)")
+        }
+    }
+
+    @Test func deletedWritingOpenAndSaveLifetimes() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let reader = WritingActivity.reader()
+        let id = UUID().uuidString
+        var duringPublish = [Bool]()
+        let token = model.writings.changes.dropFirst().sink { _ in duringPublish.append(reader()?.contains(id) == true) }
+        defer { token.cancel() }
+        let row = try await model.startWriting(id: id, title: "Day", draft: "Notes")
+        #expect(duringPublish.last == true)
+        #expect(reader()?.contains(id) == false)
+        duringPublish.removeAll()
+        try await model.savePersonalDevotional(row.withContent("Updated"))
+        #expect(duringPublish.last == true)
+        #expect(reader()?.contains(id) == false)
+        var heldWhileOpening = false
+        await WritingEditorLoad.open(id: id, in: model, active: { true }, beforeApplying: {
+            heldWhileOpening = reader()?.contains(id) == true
+        }, apply: { _ in })
+        #expect(heldWhileOpening)
+        #expect(reader()?.contains(id) == false)
+        // The inner write has returned when the missing-module recovery asks.
+        let missing = LampDevotional(id: "draft", moduleID: "lost", moduleName: "Lost", title: "Day", content: "Text")
+        var heldDuringRecovery = false
+        _ = try await model.saveHeldWriting(missing, heldAt: nil) {
+            heldDuringRecovery = reader()?.contains(missing.id) == true
+            return false
+        }
+        #expect(heldDuringRecovery)
+        #expect(reader()?.contains(missing.id) == false)
+    }
+
+    @Test func deletedWritingImportHoldsSelection() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let folder = h.root.appendingPathComponent("import")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for title in ["Morning", "Evening"] {
+            try "# \(title)\n\nNotes".write(to: folder.appendingPathComponent(title + ".md"), atomically: true, encoding: .utf8)
+        }
+        let plan = try await LampWritingImport.plan(LampWritingImport.files(at: folder), in: h.library,
+                                                   workspace: LampWritingImportNoWorkspace())
+        try #require(plan.items.count == 2)
+        let item = plan.items[0]
+        let reader = WritingActivity.reader()
+        model.applyWritingImport(PendingWritingImport(sourceName: "Example", plan: plan), selecting: [item.id])
+        #expect(reader()?.contains(item.writingID) == true)
+        #expect(reader()?.contains(plan.items[1].writingID) == false)
+        for await busy in model.$isImportingStudyData.values where !busy { break }
+        #expect(reader()?.contains(item.writingID) == false)
+    }
 }

@@ -3691,6 +3691,12 @@ final class NativeAgentChatModel: ObservableObject {
     /// Drives the turn from a test, which otherwise cannot: a real one is
     /// set by a run starting and cleared by it ending.
     func setCurrentTurnForTesting(_ turn: UUID?) { currentTurn = turn }
+
+    func setReplyForTesting(running: Bool, approvals: [AgentToolApprovalRequest] = []) {
+        isRunning = running
+        pendingApprovals = approvals
+    }
+
     /// The session the next message would resume, or nil for a recap.
     var sessionIDForTesting: String? { sessionID }
     /// Awaited as a steer's answer comes back, before the chat acts on it:

@@ -1552,7 +1552,7 @@ final class LibrarySyncController: ObservableObject {
     /// failed after it had already merged highlight sets.
     @discardableResult
     func syncRemoteChangesIfAny(library: LampLibrary) async -> Bool {
-        guard !isSyncing,
+        guard !isPassRunning,
               defaults.bool(forKey: "sync.automatic"),
               provider != .off,
               Date().timeIntervalSince(lastPassFinishedAt) > remoteCheckQuiet
@@ -1570,7 +1570,7 @@ final class LibrarySyncController: ObservableObject {
             return false
         }
         guard !Task.isCancelled, generation == destinationGeneration,
-              !isPassRunning, !installingOutsidePass, provider != .off,
+              !isPassRunning, provider != .off,
               defaults.bool(forKey: "sync.automatic") else { return false }
         if syncsWorkspaceFiles, moveOffer == nil,
            let attempted = defaults.object(forKey: key) as? NSNumber, attempted.int64Value != checkDay {
@@ -2151,11 +2151,12 @@ extension LibrarySyncController {
             await readRescueNotices(library: library)
             throw error
         }
-        var reportedFailures = Set<String>()
-        if syncsWorkspaceFilesThisPass {
+        // Cancellation after commit returns no inventory. Keep the last
+        // complete snapshot and its date, including across a cancelled retry.
+        if syncsWorkspaceFilesThisPass, let inventory = result.workspaceInventory {
             var names = before.names
             names[LampExactID(LampSyncLibrarySide.remoteWritingModuleID)] = LampPersonalModule.writing.name
-            if result.workspaceGate?.gaps.isEmpty == false || result.workspaceInventory?.incomplete == true {
+            if result.workspaceGate?.gaps.isEmpty == false || inventory.incomplete {
                 for file in (try? await library.installedModuleFiles()) ?? [] {
                     names[LampExactID(file.module.id)] = file.module.name
                     names[LampExactID(file.fileURL.deletingPathExtension().lastPathComponent)] = file.module.name
@@ -2165,17 +2166,24 @@ extension LibrarySyncController {
                 }
             }
             let report = DeletedWritingFolders(
-                checked: checkTime(), inventory: result.workspaceInventory, gate: result.workspaceGate,
-                broughtDown: result.broughtDown, failures: result.outcome.failures, names: names
+                checked: checkTime(), inventory: inventory, gate: result.workspaceGate,
+                broughtDown: result.broughtDown, names: names
             )
-            // A negative day requests one fresh look. The probe reserves the
-            // day before starting, even if that next pass fails outright.
-            if report.retryAfterDownload { markAttempt(key, day: -1) }
-            else if report.needsDailyCheck { markAttempt(key, day: attemptDay) }
-            else if pending { defaults.removeObject(forKey: key) }
+            // Keep the grant separate from the pending attempt. Even a
+            // download without a revision, repeated on every pass, can
+            // reopen the day only once, including across a relaunch.
+            let reopened = key + ".reopened"
+            if !report.needsDailyCheck {
+                if pending { defaults.removeObject(forKey: key) }
+            } else if report.retryAfterPass,
+                      (defaults.object(forKey: reopened) as? NSNumber)?.int64Value != attemptDay {
+                markAttempt(reopened, day: attemptDay)
+                markAttempt(key, day: -1)
+            } else {
+                markAttempt(key, day: attemptDay)
+            }
             if generation == destinationGeneration {
                 writingFolders = report.isVisible ? report : nil
-                reportedFailures = report.reportedFailures
             }
         }
         if !result.rescued.isEmpty { await readRescueNotices(library: library) }
@@ -2203,7 +2211,7 @@ extension LibrarySyncController {
         }
         missingFiles = result.outcome.missing
         reachedLibrary = true
-        report(result, before: before, reportedFailures: reportedFailures)
+        report(result, before: before)
     }
 
 
@@ -2212,7 +2220,7 @@ extension LibrarySyncController {
     /// A gap is not a failure: the pass carried everything else, and saying
     /// nothing would leave someone believing a file is on the server when it
     /// is not.
-    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot, reportedFailures: Set<String>) {
+    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot) {
         let outcome = result.outcome
         let gaps = result.gaps
         let skippedHighlightSets = result.skippedHighlightSets
@@ -2267,9 +2275,8 @@ extension LibrarySyncController {
                 "waiting on the server for: \(skippedHighlightSets.joined(separator: ", "))"
             )
         }
-        let failures = outcome.failures.filter { !reportedFailures.contains($0) }
-        if !failures.isEmpty {
-            parts.append(failures.prefix(2).joined(separator: "; "))
+        if !outcome.failures.isEmpty {
+            parts.append(outcome.failures.prefix(2).joined(separator: "; "))
         }
         statusMessage = parts.joined(separator: " — ")
         // Said in the log rather than the status line: it is a fault in the

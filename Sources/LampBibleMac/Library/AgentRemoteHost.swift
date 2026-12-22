@@ -337,8 +337,8 @@ final class AgentRemoteHost: ObservableObject {
 
     /// A chat a device has open: the model it follows, and what it was last
     /// told, to tell it only what changed.
-    private final class OpenChat {
-        let activity: WritingActivity?
+    final class OpenChat {
+        private let activity: WritingActivity?
         let chat: LampAgentRemoteHosting.Chat
         let workspace: URL
         let model: NativeAgentChatModel
