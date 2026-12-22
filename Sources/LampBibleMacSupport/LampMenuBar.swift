@@ -371,6 +371,18 @@ public enum LampMenuBar {
         ]
     }
 
+    public static func duplicateTab(in context: LampMenuContext) -> LampMenuItem {
+        item("file.duplicateTab", "Duplicate Tab", enabled: context.isReaderInFront, built: true)
+    }
+
+    public static let newReadingPlan = item("file.newReadingPlan", "New Reading Plan…", built: true)
+
+    public static let openWritingRow = item("file.openWriting", "Open Writing…", openWriting, built: true)
+
+    public static let installModule = item("file.installModule", "Install Module…", built: true)
+
+    public static let importStudyData = item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]), built: true)
+
     // MARK: - Chords
 
     public static let editorShortcuts: [LampMenuShortcut: String] = [
@@ -549,24 +561,24 @@ private extension LampMenuBar {
             [
                 item("file.newWindow", "New Window", .init("n"), former: ["New Reader Window"], built: true),
                 item("file.newTab", "New Tab", .init("t"), enabled: reader || search, former: ["New Reader Tab"], built: true),
-                item("file.duplicateTab", "Duplicate Tab", enabled: reader),
+                duplicateTab(in: context),
                 item("file.newBookReaderWindow", "New Book Reader Window", built: true),
                 item("file.newWritingWindow", "New Writing Window", built: true),
             ],
             [
                 item("file.newWriting", "New Writing", .init("n", [.shift, .command]), built: true),
                 item("file.newDeck", "New Deck", .init("n", [.option, .shift, .command]), built: true),
-                item("file.newReadingPlan", "New Reading Plan…"),
+                newReadingPlan,
             ],
             [
-                item("file.openWriting", "Open Writing…", openWriting),
+                openWritingRow,
                 item("file.openRecent", "Open Recent", kind: .list, items: sections([
                     recent, [item("file.clearMenu", "Clear Menu", enabled: !recent.isEmpty)],
                 ], in: "file.openRecent")),
             ],
             [
-                item("file.installModule", "Install Module…"),
-                item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]), built: true),
+                installModule,
+                importStudyData,
                 item("file.importOrCreate", "Import or Create Content…", .init("m", [.shift, .command]), built: true),
             ],
             [

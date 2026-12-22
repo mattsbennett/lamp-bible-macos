@@ -1244,7 +1244,8 @@ struct LampMeasureTests {
         let swapped = menuBar(libraryContext())
         try moved("New Deck", in: "File", to: { $0.indexOfItem(withTitle: "New Writing") }, swapped)
         #expect(audit(swapped).differences == [
-            "File: in the order New Window, New Tab, New Book Reader Window, New Writing Window, New Deck, New Writing, "
+            "File: in the order New Window, New Tab, Duplicate Tab, New Book Reader Window, New Writing Window, "
+                + "New Deck, New Writing, New Reading Plan…, Open Writing…, Install Module…, "
                 + "Import Personal Study Data…, Import or Create Content…, Save, Recovery Copies…, Close",
         ])
         let owed = LampMeasure.MenusOwed(moves: ["file.newDeck": "item 19"])
@@ -1351,11 +1352,11 @@ struct LampMeasureTests {
 
     @Test func whatIsOwedAndNotInTheBarIsReported() {
         let owed = LampMeasure.MenusOwed(
-            enabling: ["file.gone": "item 20"], moves: ["file.openWriting": "item 19"], separators: ["go.none": "item 3"]
+            enabling: ["file.gone": "item 20"], moves: ["file.missing": "item 19"], separators: ["go.none": "item 3"]
         )
         #expect(audit(menuBar(libraryContext()), owed: owed).differences == [
             "file.gone: not in the bar, and still owed to item 20",
-            "file.openWriting: not in the bar, and still owed to item 19",
+            "file.missing: not in the bar, and still owed to item 19",
             "go.none: not in the bar, and still owed to item 3",
         ])
     }

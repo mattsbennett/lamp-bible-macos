@@ -37,11 +37,11 @@ struct ReadingPlansView: View {
     /// plan is shown at once — so the request is honoured by scrolling to it
     /// rather than by selecting it.
     @Binding var initialPlanID: String?
+    @Binding var isMakingPlan: Bool
     let showImporter: () -> Void
     let openReading: (PlanReadingMode) -> Void
     let openAllReadings: (PlanReadingMode) -> Void
 
-    @State private var isMakingPlan = false
     private let date = Date()
 
     /// Brings the plan a search result named into view, and forgets the

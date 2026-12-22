@@ -1350,12 +1350,11 @@ extension LampMeasure {
 
     static let menusOwed = MenusOwed(
         extras: [
-            "File › Install Module…": .init("item 19", .init("o"), isEnabled: false),
             "View › Link Study Tool Scrolling": .init("item 11", .init("l", [.shift, .command]), isEnabled: false),
         ],
-        enabling: ["file.importStudyData": "item 19", "file.save": "item 20"],
-        moves: ["file.importStudyData": "item 19", "file.recoveryCopies": "item 20"],
-        separators: ["file.newWriting": "item 19", "file.importOrCreate": "item 19", "view.fullScreen": "item 11"],
+        enabling: ["file.save": "item 20"],
+        moves: ["file.recoveryCopies": "item 20"],
+        separators: ["view.fullScreen": "item 11"],
         // SwiftUI draws the two above Close in any app.
         doubled: ["File › Save": "item 21"]
     )
@@ -1829,7 +1828,8 @@ extension LampMeasure {
         // A new tab has a history of its own.
         // Books has no tabs, and the reader then has one more.
         let steps = "Go’s steps", tabs = "Window’s tabs", history = ["Go’s Back and Forward", "Reading History"]
-        guard place.filter({ $0.key != steps }) == ["Go’s places": 1, tabs: 1], place[steps] != nil, tab[tabs] == 1,
+        guard place.filter({ $0.key != steps }) == ["Go’s places": 1, "Duplicate Tab": 1, tabs: 1],
+              place[steps] != nil, tab[tabs] == 1,
               tab.allSatisfy({ [steps, tabs].contains($0.key) || history.contains($0.key) }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }

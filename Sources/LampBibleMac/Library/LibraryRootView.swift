@@ -87,6 +87,7 @@ struct LibraryRootView: View {
     /// back to it.
     @State private var requestedDevotionalID: String?
     @State private var requestedPlanID: String?
+    @State private var isMakingPlan = false
     @State private var requestedQuizModuleID: String?
     @State private var requestedBookSectionID: String?
     /// The block of that section a link named, cleared by Books once taken.
@@ -174,7 +175,8 @@ struct LibraryRootView: View {
             pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
             paletteScope: $paletteScope, place: place, go: go,
             closePassageField: { if workspace.isChoosingPassage { workspace.isChoosingPassage = false } },
-            clearHistory: { workspace.clearHistory() }
+            clearHistory: { workspace.clearHistory() },
+            openingSheet: { isMakingPlan || showingImporter || showingStudyDataImporter }
         ))
         // Kept outside the branch above so the library still loads while the
         // splash is what's on screen.
@@ -292,8 +294,6 @@ struct LibraryRootView: View {
                 existingWritingIDs: model.devotionals.filter(\.isEditable).map(\.id)
             ), queue: model.writingRecoveries)
         }
-        .modifier(OffersMenuAction(key: \.installModuleAction) { showingImporter = true })
-        .modifier(OffersMenuAction(key: \.importStudyDataAction) { showingStudyDataImporter = true })
         // ⌘T opens a tab in the pane being used, which is what it means
         // everywhere else on this Mac. The reader's asks which passage first;
         // a search tab has nothing to choose, so it opens and waits for
@@ -708,6 +708,13 @@ struct LibraryRootView: View {
         return workspace
     }
 
+    /// A blank tab has no location. Its copy still needs a reader of its own.
+    static func duplicateTab(_ id: UUID, in tabs: inout ReaderTabCollection) -> ReaderTab? {
+        let previous = tabs.selectedID
+        tabs.duplicate(id)
+        return tabs.selectedID == previous ? nil : tabs.selectedTab
+    }
+
     /// Copies the tab that was asked for, which is not always the open one.
     ///
     /// The open tab's place lives in the workspace until it is written back,
@@ -719,8 +726,9 @@ struct LibraryRootView: View {
         workspace.scrollMemory.save(tab: readerTabs.selectedID)
         studyPane.scrollMemory.save(tab: readerTabs.selectedID)
         recordTabSidebar()
-        guard let location = readerTabs.duplicate(id) else { return }
-        showReaderTab(readerTabs.selectedID, at: location)
+        guard let copy = Self.duplicateTab(id, in: &readerTabs) else { return }
+        planReadingMode = nil
+        showReaderTab(copy.id, at: copy.location)
         select(.reader)
     }
 
@@ -1748,7 +1756,7 @@ struct LibraryRootView: View {
             )
         case .section(.plans):
             ReadingPlansView(
-                initialPlanID: $requestedPlanID,
+                initialPlanID: $requestedPlanID, isMakingPlan: $isMakingPlan,
                 showImporter: { showingImporter = true },
                 openReading: openPlanReading,
                 openAllReadings: openAllPlanReadings
@@ -2041,6 +2049,7 @@ enum LibraryRoute: Equatable {
     case section(LibrarySection)
     /// The reader, its passage field open.
     case passageField
+    case duplicateTab, newReadingPlan, installModule, importStudyData
     /// The reader, one passage back in its history or forward.
     case history(forward: Bool)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
@@ -2144,6 +2153,15 @@ extension LibraryRootView {
             workspace.requestedSearch = words
         case .section(let section):
             select(section)
+        case .duplicateTab:
+            duplicateReaderTab(readerTabs.selectedID)
+        case .newReadingPlan:
+            select(.plans)
+            isMakingPlan = true
+        case .installModule:
+            showingImporter = true
+        case .importStudyData:
+            showingStudyDataImporter = true
         case .passageField:
             select(.reader)
             workspace.isChoosingPassage = true
@@ -3026,6 +3044,13 @@ struct PendingLibraryCommands {
         case recovery, clearHistory
         case route(LibraryRoute)
 
+        var opensSheet: Bool {
+            switch self {
+            case .recovery, .route(.newReadingPlan), .route(.installModule), .route(.importStudyData): true
+            default: false
+            }
+        }
+
         var isPalette: Bool { if case .showPalette = self { true } else { false } }
         var isRoute: Bool { if case .route = self { true } else { false } }
     }
@@ -3053,12 +3078,16 @@ struct PendingLibraryCommands {
         var ready: [Command] = []
         var isBehindSheet = sheetAttached
         var isDropped = false
+        var waitsForSheet = false
         for command in pending {
-            if !isBehindSheet { ready.append(command) } else if command != .recovery { isDropped = true }
-            // What was asked for after it is behind its sheet.
-            if command == .recovery { isBehindSheet = true }
+            if isBehindSheet {
+                if command == .recovery { waitsForSheet = true } else { isDropped = true }
+            } else {
+                ready.append(command)
+                isBehindSheet = command.opensSheet
+            }
         }
-        pending = sheetAttached ? pending.filter { $0 == .recovery } : []
+        pending = waitsForSheet ? [.recovery] : []
         if isDropped { beep() }
         return ready
     }
@@ -3076,6 +3105,7 @@ struct LibraryCommandReceiver: ViewModifier {
     let go: (LibraryRoute) -> Void
     let closePassageField: () -> Void
     let clearHistory: () -> Void
+    var openingSheet: () -> Bool = { false }
     var beep: () -> Void = { NSSound.beep() }
     @State private var host = CommandPaletteWindows.Host(kind: .library)
     @State private var pending = PendingLibraryCommands()
@@ -3124,9 +3154,10 @@ struct LibraryCommandReceiver: ViewModifier {
         presentReadyCommands()
     }
 
-    /// Whether `window` has a sheet, or is about to: Recovery Copies' is
-    /// attached some turns after it is asked for.
-    private func hasSheet(_ window: NSWindow) -> Bool { showingRecoveryCopies || window.attachedSheet != nil }
+    /// A sheet can attach several turns after it is requested.
+    private func hasSheet(_ window: NSWindow) -> Bool {
+        showingRecoveryCopies || openingSheet() || window.attachedSheet != nil
+    }
 
     private func presentReadyCommands() {
         guard let window = host.window else { return }

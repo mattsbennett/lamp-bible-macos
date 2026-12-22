@@ -33,10 +33,6 @@ struct OffersMenuAction: ViewModifier {
     }
 }
 
-private struct InstallModuleActionKey: FocusedValueKey {
-    typealias Value = MenuAction
-}
-
 private struct WritingFindKey: FocusedValueKey {
     typealias Value = WritingFindController
 }
@@ -66,10 +62,6 @@ struct WritingCloseTabKey: FocusedValueKey {
     typealias Value = MenuAction
 }
 
-private struct ImportStudyDataActionKey: FocusedValueKey {
-    typealias Value = MenuAction
-}
-
 struct NewTabActionKey: FocusedValueKey {
     typealias Value = MenuAction
 }
@@ -92,16 +84,6 @@ extension Notification.Name {
 }
 
 extension FocusedValues {
-    var installModuleAction: MenuAction? {
-        get { self[InstallModuleActionKey.self] }
-        set { self[InstallModuleActionKey.self] = newValue }
-    }
-
-    var importStudyDataAction: MenuAction? {
-        get { self[ImportStudyDataActionKey.self] }
-        set { self[ImportStudyDataActionKey.self] = newValue }
-    }
-
     /// A new tab in whichever pane is being used — the reader's asks for a
     /// passage, Search opens an empty search — and nil in a section that has
     /// no tabs, which greys the item rather than acting on a pane out of
@@ -153,9 +135,8 @@ struct LampBibleCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: .command)
 
-            InstallModuleRow()
-            ImportStudyDataRow()
             NewTabRow()
+            DuplicateTabRow()
 
             Button("New Book Reader Window") {
                 openWindow(id: "book-reader", value: BookReaderRequest())
@@ -165,6 +146,7 @@ struct LampBibleCommands: Commands {
                 openWindow(id: "devotional-editor", value: DevotionalEditorRequest())
             }
 
+            Divider()
             NewWritingRow()
 
             Button("New Deck") {
@@ -174,6 +156,8 @@ struct LampBibleCommands: Commands {
                 )
             }
             .keyboardShortcut("n", modifiers: [.command, .option, .shift])
+
+            LibraryFileRows()
 
             Button("Import or Create Content…") {
                 openWindow(id: "add-to-library")
@@ -411,29 +395,44 @@ struct MenuHeading: View {
     var body: some View { Text(title).font(.caption.bold()) }
 }
 
+struct DuplicateTabRow: View {
+    var windows = CommandPaletteWindows.registry
+
+    private var context: LampMenuContext {
+        var context = LampMenuContext()
+        context.window = windows.front?.kind ?? .none
+        context.place = windows.front?.place
+        return context
+    }
+
+    var body: some View {
+        let _ = menuDrawn("Duplicate Tab", reading: windows)
+        CommandRow(row: LampMenuBar.duplicateTab(in: context)) {
+            windows.sendIfOpen(.route(.duplicateTab))
+        }
+    }
+}
+
+struct LibraryFileRows: View {
+    var windows = CommandPaletteWindows.registry
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = menuDrawn("File’s library commands", reading: windows)
+        row(LampMenuBar.newReadingPlan, .route(.newReadingPlan))
+        Divider()
+        row(LampMenuBar.openWritingRow, .showPalette(.writings))
+        Divider()
+        row(LampMenuBar.installModule, .route(.installModule))
+        row(LampMenuBar.importStudyData, .route(.importStudyData))
+    }
+
+    private func row(_ item: LampMenuItem, _ command: PendingLibraryCommands.Command) -> some View {
+        CommandRow(row: item) { windows.send(command) { openWindow(id: "reader") } }
+    }
+}
+
 // MARK: - Rows that follow the focus
-
-struct InstallModuleRow: View {
-    @FocusedValue(\.installModuleAction) private var installModule
-
-    var body: some View {
-        let _ = menuDrawn("Install Module")
-        Button("Install Module…") { installModule?() }
-            .keyboardShortcut("o", modifiers: .command)
-            .disabled(installModule == nil)
-    }
-}
-
-struct ImportStudyDataRow: View {
-    @FocusedValue(\.importStudyDataAction) private var importStudyData
-
-    var body: some View {
-        let _ = menuDrawn("Import Personal Study Data")
-        Button("Import Personal Study Data…") { importStudyData?() }
-            .keyboardShortcut("o", modifiers: [.command, .option])
-            .disabled(importStudyData == nil)
-    }
-}
 
 struct NewTabRow: View {
     @FocusedValue(\.newTabAction) private var newTab

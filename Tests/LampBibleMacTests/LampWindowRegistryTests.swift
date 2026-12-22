@@ -347,6 +347,7 @@ struct LampWindowRegistryTests {
     @Observable fileprivate final class Library {
         var isMounted = false
         var paletteScope: CommandPaletteScope?
+        var openingSheet = false
         var showsRecovery = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
@@ -365,7 +366,7 @@ struct LampWindowRegistryTests {
                 tabsReady: false, pin: { _ in }, paletteScope: $library.paletteScope, place: .reader,
                 go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 },
                 clearHistory: { library.historiesCleared += 1 },
-                beep: { library.beeps += 1 }
+                openingSheet: { library.openingSheet }, beep: { library.beeps += 1 }
             ))
         }
     }
@@ -420,12 +421,20 @@ struct LampWindowRegistryTests {
         post(.clearHistory)
         #expect(library.went.count == 2 && (library.historiesCleared, another.historiesCleared) == (1, 0))
         #expect(library.beeps == 0)
+        post(.route(.newReadingPlan))
+        library.openingSheet = true
+        post(.route(.installModule))
+        post(.route(.importStudyData))
+        post(.showPalette(.writings))
+        #expect(library.went.last == .newReadingPlan && library.paletteScope == nil)
+        #expect(library.beeps == 3)
+        library.openingSheet = false
         // Asked for in one turn, before Recovery Copies' sheet is attached.
         post(.recovery)
         post(.palette)
         #expect(library.showsRecovery && library.paletteScope == nil)
         #expect(!another.showsRecovery)
-        #expect((library.beeps, another.beeps) == (1, 0))
+        #expect((library.beeps, another.beeps) == (4, 0))
     }
 
     // MARK: - What the library is asked for
@@ -477,6 +486,74 @@ struct LampWindowRegistryTests {
     private func rows(_ menu: NSMenu) -> [NSMenuItem] {
         menu.update()
         return menu.items
+    }
+
+    @Test(arguments: [LibraryRoute.newReadingPlan, .installModule, .importStudyData])
+    func aFileSheetTakesTheKeysAtStartup(_ route: LibraryRoute) {
+        var commands = PendingLibraryCommands()
+        commands.request(.route(route))
+        commands.request(.showPalette(.writings))
+        commands.request(.recovery)
+        var beeps = 0
+        let ready = commands.takeReady(interfaceMounted: true, sheetAttached: false) { beeps += 1 }
+        #expect(ready == [.route(route)])
+        #expect(beeps == 1)
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) == [.recovery])
+    }
+
+    @Test func duplicatingABlankTabShowsItsCopy() throws {
+        var tabs = ReaderTabCollection()
+        let original = tabs.addBlank()
+        let copy = try #require(LibraryRootView.duplicateTab(original, in: &tabs))
+        #expect(copy.isBlank && copy.id != original && copy.id == tabs.selectedID)
+        #expect(LibraryRootView.duplicateTab(UUID(), in: &tabs) == nil)
+    }
+
+    @Test func fileRowsFollowTheReaderAndReachItFromAnotherWindow() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let (library, host) = desk.open(.library)
+        let (writing, _) = desk.open(.writing)
+        let menu = NSHostingMenu(rootView: Group {
+            DuplicateTabRow(windows: desk.registry)
+            LibraryFileRows(windows: desk.registry)
+        })
+        let ids = ["file.duplicateTab", "file.newReadingPlan", "file.openWriting", "file.installModule", "file.importStudyData"]
+        for place: LampLibraryPlace? in [.reader, .search, nil] {
+            let before = desk.registry.menuRedraws
+            host.place = place
+            desk.bringForward(place == nil ? writing : library)
+            for _ in 0..<3 {
+                menu.update()
+                await turns(NSView())
+            }
+            var context = LampMenuContext()
+            if place == .search {
+                let delta = desk.registry.menuRedraws.merging(before) { $0 - $1 }.filter { $0.value != 0 }
+                #expect(delta == ["Duplicate Tab": 1])
+            }
+            context.window = place == nil ? .writing : .library
+            context.place = place
+            let model = LampMenuBar.rows(context)
+            let expected = ids.compactMap { model[$0] }
+            #expect(expected.count == ids.count && expected.allSatisfy(\.isBuilt))
+            let live = rows(menu).filter { !$0.isSeparatorItem }.map(LampMeasure.MenuRow.init)
+            #expect(live.map(\.title) == expected.map(\.title))
+            #expect(live.map(\.shortcut) == expected.map(\.shortcut))
+            #expect(live.map(\.isEnabled) == expected.map(\.isEnabled))
+            desk.posted = []
+            library.asked = []
+            for (index, row) in menu.items.enumerated() where row.isEnabled && !row.isSeparatorItem {
+                menu.performActionForItem(at: index)
+            }
+            var commands: [PendingLibraryCommands.Command] = [
+                .route(.newReadingPlan), .showPalette(.writings), .route(.installModule), .route(.importStudyData),
+            ]
+            if place == .reader { commands.insert(.route(.duplicateTab), at: 0) }
+            #expect(desk.posted.map(\.command) == commands)
+            #expect(desk.posted.allSatisfy { $0.window === library })
+            if place == nil { #expect(library.asked == Array(repeating: "key", count: 4)) }
+        }
     }
 
     @Test(arguments: [true, false]) func goHoldsThePlacesAsTheModelHasThem(aiEnabled: Bool) throws {
@@ -1535,8 +1612,6 @@ struct LampWindowRegistryTests {
                 OffersMenuAction(key: key, ofScene: true, isOffered: isOffered) { typing.done.append("\(name) \(words)") }
             }
             return Text("\(words)")
-                .modifier(offer(\.installModuleAction, "install"))
-                .modifier(offer(\.importStudyDataAction, "import"))
                 .modifier(offer(\.newTabAction, "tab", isOffered: typing.hasTabs))
                 .modifier(offer(\.newWritingAction, "writing"))
                 .modifier(offer(\.writingSave, "save"))
@@ -1545,7 +1620,7 @@ struct LampWindowRegistryTests {
     }
 
     private static let focusedRows = [
-        "Install Module", "Import Personal Study Data", "New Tab", "New Writing", "Save", "Close Tab", "Find",
+        "New Tab", "New Writing", "Save", "Close Tab", "Find",
         "Link Study Tool Scrolling",
     ]
 
@@ -1561,8 +1636,6 @@ struct LampWindowRegistryTests {
         defer { window.contentView = nil; window.close() }
         window.contentView = NSHostingView(rootView: VStack {
             Offering(typing: typing).focusedSceneValue(\.writingFind, find).focusedSceneObject(link)
-            InstallModuleRow()
-            ImportStudyDataRow()
             NewTabRow()
             NewWritingRow()
             SaveRow()

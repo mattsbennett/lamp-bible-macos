@@ -20,7 +20,7 @@ struct XcodeProjectSourcesTests {
         }
         let commands = try source("App/LampBibleCommands.swift")
         let file = try #require(commands.components(separatedBy: "CommandGroup(replacing: .newItem)").dropFirst().first)
-            .components(separatedBy: "Divider()")[0]
+            .components(separatedBy: "\n        }\n")[0]
         let action = try #require(file.components(separatedBy: #"Button("Recovery Copies…")"#).dropFirst().first)
             .components(separatedBy: "Button(")[0]
         #expect(!action.contains(".keyboardShortcut"))
