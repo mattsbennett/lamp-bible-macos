@@ -575,12 +575,14 @@ private struct CommandPaletteField: NSViewRepresentable {
             guard newWindow == nil, let window else { return }
             isLeaving = true
             let previous = previousResponder
+            // Not the window itself: closed with the palette open, it is
+            // being freed here, and a reference to it wouldn't keep it.
+            let left = ObjectIdentifier(window)
             // A turn later, and only if nothing has taken the keyboard since:
             // a route that focuses something (Search's field) keeps it.
             DispatchQueue.main.async {
-                let current = window.firstResponder
-                guard current == nil || current === window,
-                      let view = previous as? NSView, view.window === window else { return }
+                guard let view = previous as? NSView, let window = view.window, ObjectIdentifier(window) == left,
+                      window.firstResponder == nil || window.firstResponder === window else { return }
                 window.makeFirstResponder(view)
             }
         }
