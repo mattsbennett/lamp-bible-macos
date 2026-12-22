@@ -302,7 +302,13 @@ final class StudyPaneState {
     func closeNoteDraft(_ draft: PersonalNoteDraft) {
         guard noteDrafts[draft.key]?.draft === draft else { return }
         noteDrafts[draft.key]?.editors -= 1
-        if noteDrafts[draft.key]?.editors == 0 { draft.stopWaitingForLoad() }
+        if noteDrafts[draft.key]?.editors == 0 {
+            draft.stopWaitingForLoad()
+            // Looked at again once its page has answered, or is given up on.
+            PageReleaseReads.shared.whenSettled(draft.pageKey) { [weak draft] in
+                if let draft { draft.pane?.noteDraftChanged(draft) }
+            }
+        }
         noteDraftChanged(draft)
     }
 
@@ -317,7 +323,7 @@ final class StudyPaneState {
         } else if unsavedNotes.contains(key) {
             unsavedNotes.remove(key)
         }
-        if kept.editors == 0, !draft.wouldLoseWork { noteDrafts[key] = nil }
+        if kept.editors == 0, !draft.wouldLoseWork, !draft.isOnAPage { noteDrafts[key] = nil }
     }
 
     private func forgetNoteDraft(_ key: NoteDraftKey) {
@@ -1914,6 +1920,8 @@ final class PersonalNoteDraft {
     @ObservationIgnored fileprivate weak var pane: StudyPaneState?
     /// The page showing this draft, for a picture whose copy ends after its editor has closed or changed.
     @ObservationIgnored fileprivate weak var page: TipTapEditorCoordinator?
+    /// The pages showing this draft, each until it has handed over its last words.
+    @ObservationIgnored private var openPages: Set<ObjectIdentifier> = []
 
     var current = Fields() { didSet { changed() } }
     private(set) var saved = Fields()
@@ -1923,6 +1931,8 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var submitted: Fields?
     /// Counts the saves and deletions that have ended, so a read begun before one can be told from a later one.
     @ObservationIgnored private(set) var finishedWrites = 0
+    /// Counts the reads of the stored note offered to this draft, so an older one can't follow a newer.
+    @ObservationIgnored private var takes = 0
     var seed: StudyPaneState.NoteQuote?
     var seededContent = ""
     var errorMessage: String?
@@ -1955,12 +1965,39 @@ final class PersonalNoteDraft {
     }
 
     var isBusy: Bool { isLoading || isSaving || isAttaching }
-    // A read isn't counted: one cancelled as its editor closed never ends.
-    var wouldLoseWork: Bool { hasUnsavedEdits || isSaving || isAttaching }
+    // The stored note's read isn't counted: one cancelled as its editor closed never ends.
+    var wouldLoseWork: Bool { hasUnsavedEdits || isSaving || isAttaching || PageReleaseReads.shared.isOwed(pageKey) }
+    /// Whether a page may still hold words it hasn't reported. SwiftUI can
+    /// close the editor before it takes the page down, so that alone doesn't tell.
+    var isOnAPage: Bool { !openPages.isEmpty }
     // A note that arrived by sync shares its verse's picture folder with a
     // draft begun here, so deleting it would take the draft's pictures.
     var blocksDeletion: Bool { isBusy || (!isSavedNote && current.mediaJSON != nil) }
     var canDelete: Bool { isSavedNote && !blocksDeletion }
+
+    /// Names this draft's page, which is read into these words, and no other
+    /// verse's, as it is let go (`TipTapEditorView.documentKey`).
+    var pageKey: String { "note/\(editorID)" }
+
+    func pageOpened(_ page: TipTapEditorCoordinator) {
+        self.page = page
+        let id = ObjectIdentifier(page), key = page.documentKey ?? pageKey
+        openPages.insert(id)
+        page.onDetached = { [weak self] in
+            // It was asked for its last words as it was let go. One that never answers is given up on.
+            PageReleaseReads.shared.whenSettled(key) { [weak self] in
+                self?.openPages.remove(id)
+                self?.changed()
+            }
+        }
+    }
+
+    /// Returns once a page let go has handed over its last words, or has been given up on.
+    func lastPageSettled() async {
+        await withCheckedContinuation { settled in
+            PageReleaseReads.shared.whenSettled(pageKey) { settled.resume() }
+        }
+    }
 
     func editorContent(for page: UUID) -> Binding<String> {
         Binding(get: { self.current.content }, set: { text in
@@ -1995,8 +2032,9 @@ final class PersonalNoteDraft {
     /// `writes` is `finishedWrites` when the read began: one that overlaps
     /// this draft's own save may hold the note from before it.
     func take(_ note: LampVerseNote?, readAfter writes: Int) {
+        takes += 1
         guard hasLoaded else { return load(note) }
-        guard !isSaving, writes == finishedWrites, isNews(note) else { return }
+        guard canTake(note, readAfter: writes) else { return }
         guard hasUnsavedEdits else { return load(note) }
         var stored = Fields(note, on: reference)
         // Unchanged footnotes keep their rows, so typing undone by hand still counts as nothing unsaved.
@@ -2010,6 +2048,28 @@ final class PersonalNoteDraft {
             changedElsewhere = true
         }
         changed()
+    }
+
+    private func canTake(_ note: LampVerseNote?, readAfter writes: Int) -> Bool {
+        !isSaving && writes == finishedWrites && isNews(note)
+    }
+
+    /// Takes the stored note while a page shows this draft. The page is read
+    /// first, then given the note only if nothing was typed since that read:
+    /// if something was, it stays on the page and comes back here as an edit.
+    func take(_ note: LampVerseNote?, readAfter writes: Int, into page: TipTapEditorCoordinator) async {
+        takes += 1
+        let take = takes
+        await withCheckedContinuation { read in page.flush { read.resume() } }
+        // A later read of the note may have been taken meanwhile.
+        guard take == takes else { return }
+        let replacesText = canTake(note, readAfter: writes) && !hasUnsavedEdits && (note?.content ?? "") != current.content
+        self.take(note, readAfter: writes)
+        guard replacesText else { return }
+        // In the same turn, so no redraw gives the page this text outright.
+        page.replaceIfUnchanged(current.content) { [weak self] replaced in
+            if !replaced { self?.changedElsewhere = true }
+        }
     }
 
     /// Whether a stored note says anything the last one didn't. A save that changes nothing still changes the date.
@@ -2046,10 +2106,11 @@ final class PersonalNoteDraft {
             .map(\.id) ?? [])
     }
 
-    typealias PageRead = (_ answer: @escaping (String) -> Void) -> Void
+    typealias PageRead = (_ then: @escaping () -> Void) -> Void
 
     /// Saves what the page holds. TipTap reports typing on a debounce, so a
-    /// save straight after a keystroke asks the page first.
+    /// save straight after a keystroke has the page bring its words here first.
+    /// A page that can't answer brings none, which is not an emptied note.
     @discardableResult
     func save(reading page: PageRead?, in reader: ReaderWorkspace, studyPane: StudyPaneState,
               model: LibraryModel) -> Task<Void, Never> {
@@ -2058,9 +2119,7 @@ final class PersonalNoteDraft {
         guard let page else { return submit(verses: verses, studyPane: studyPane, model: model) }
         isSaving = true
         return OpenNoteEditors.Hold(reference).run { [self] in
-            current.content = await withCheckedContinuation { answer in
-                page { answer.resume(returning: $0) }
-            }
+            await withCheckedContinuation { read in page { read.resume() } }
             await submit(verses: verses, studyPane: studyPane, model: model).value
         }
     }
@@ -2446,13 +2505,18 @@ private struct NoteDraftEditor: View {
             // This draft belongs to the verse and module. Selection can leave
             // and return without SwiftUI starting another load for it.
             guard !Task.isCancelled else { return }
-            if draft.hasLoaded, draft.isNews(note), let editorCoordinator {
-                // The page may hold typing it hasn't reported, which the
-                // changed note would replace as though nothing had been typed.
-                await withCheckedContinuation { read in editorCoordinator.flush { read.resume() } }
+            if draft.hasLoaded, draft.isNews(note) {
+                // A page may hold typing it hasn't reported, which the changed
+                // note would replace as though nothing had been typed.
+                await draft.lastPageSettled()
                 guard !Task.isCancelled else { return }
             }
-            draft.take(note, readAfter: writes)
+            if draft.hasLoaded, draft.isNews(note), let editorCoordinator {
+                await draft.take(note, readAfter: writes, into: editorCoordinator)
+                guard !Task.isCancelled else { return }
+            } else {
+                draft.take(note, readAfter: writes)
+            }
             takeQuote()
         } catch {
             guard !Task.isCancelled else { return }
@@ -2478,12 +2542,8 @@ private struct NoteDraftEditor: View {
     }
 
     private func save() {
-        draft.save(reading: editorCoordinator.map { page in
-            { answer in
-                // A page freed before it answers says it is empty, which would delete the note.
-                page.getContent { text in withExtendedLifetime(page) { answer(text) } }
-            }
-        }, in: reader, studyPane: studyPane, model: model)
+        draft.save(reading: editorCoordinator.map { page in { page.flush(then: $0) } },
+                   in: reader, studyPane: studyPane, model: model)
     }
 
     /// The same visual editor the devotional editor uses, in its compact layout so
@@ -2546,13 +2606,14 @@ private struct NoteDraftEditor: View {
                 viewMode: draft.hasLoaded ? .edit : .read,
                 placeholder: "Add your notes...",
                 lineBreaks: true,
+                documentKey: draft.pageKey,
                 // Each callback takes only the state it sets. One that kept the
                 // whole editor would keep the pane, whose drafts hold their verses.
                 onCoordinatorReady: { [weak draft = draft, page = $editorCoordinator, isReady = $editorIsReady,
                                        selection = $editorSelection, height = $editorHeight,
                                        isFocused = $editorIsFocused] coordinator in
                     page.wrappedValue = coordinator
-                    draft?.page = coordinator
+                    draft?.pageOpened(coordinator)
                     isReady.wrappedValue = true
                     coordinator.onSelectionChanged = { latest in
                         DispatchQueue.main.async { selection.wrappedValue = latest }
@@ -2645,6 +2706,8 @@ private struct NoteDraftEditor: View {
                     alt: label
                 )
                 draft.current.mediaJSON = try LampPortableDevotionalMedia.appending(media, to: draft.current.mediaJSON)
+                // Its link would otherwise go in ahead of the last words of a page just let go, which are then refused.
+                await draft.lastPageSettled()
                 if let page = draft.page, page.page != nil {
                     page.updateRichMediaIDs(Set(noteMediaReferences.map(\.id)))
                     page.insertImage(mediaID: media.id, caption: label, localURL: stored)

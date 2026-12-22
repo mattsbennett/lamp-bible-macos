@@ -3,6 +3,7 @@ import LampBibleMacSupport
 import LampCore
 import SwiftUI
 import Testing
+import WebKit
 @testable import LampBibleMac
 
 private extension LampLibrary {
@@ -31,7 +32,34 @@ struct NotesInspectorTests {
 
     @Observable final class Reloads {
         var token = UUID()
+        /// False as when another tool or tab shows in the pane's place.
+        var isShown = true
     }
+
+    private struct Leavable<Content: View>: View {
+        let reloads: Reloads
+        @ViewBuilder let content: Content
+        var body: some View { if reloads.isShown { content } }
+    }
+
+    /// Answers its own text's read-back at once, and any later read when told to.
+    private final class SlowPage: WKWebView {
+        var answers: [(String) -> Void] = []
+        override func evaluateJavaScript(
+            _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            if script.contains("editorAPI.load(") {
+                completionHandler?("As loaded", nil)
+            } else if script.contains("editorAPI.getContent()") {
+                answers.append { completionHandler?($0, nil) }
+            } else {
+                completionHandler?(nil, nil)
+            }
+        }
+    }
+
+    /// Holds a page's timers, and the giving up on one that doesn't answer.
+    private let pages = TipTapReviewMarksPageTests()
 
     private struct ReloadingEditor: View {
         let reloads: Reloads
@@ -48,6 +76,7 @@ struct NotesInspectorTests {
         let host: NSView
         let reader: ReaderWorkspace
         let pane: StudyPaneState
+        let link: ReaderScrollLink
         let model: LibraryModel
         let reloads: Reloads
         let opened: Opened
@@ -93,7 +122,7 @@ struct NotesInspectorTests {
                                              openInNewTab: { _ in })
         let view = editorOnly
             ? AnyView(ReloadingEditor(reloads: reloads, verse: verses[5], target: pane.target(in: model)))
-            : AnyView(NotesInspectorView())
+            : AnyView(Leavable(reloads: reloads) { NotesInspectorView() })
         let host = NSHostingView(rootView: view.environmentObject(model).environmentObject(reader)
             .environmentObject(link).environment(pane).environment(\.readerReferenceActions, actions)
             .background(Color(nsColor: .windowBackgroundColor)).defaultAppStorage(defaults))
@@ -102,7 +131,7 @@ struct NotesInspectorTests {
         window.contentView = host
         window.orderBack(nil)
         host.layoutSubtreeIfNeeded()
-        try await check(Shown(host: host, reader: reader, pane: pane, model: model, reloads: reloads, opened: opened,
+        try await check(Shown(host: host, reader: reader, pane: pane, link: link, model: model, reloads: reloads, opened: opened,
                               defaults: defaults))
     }
 
@@ -165,12 +194,40 @@ struct NotesInspectorTests {
         return try #require(shown.pane.noteDraft(on: verse, in: mine))
     }
 
+    /// Waits until the pages that showed these drafts have handed over their last words, or been given up on.
+    private func pagesAnswer(_ shown: Shown, _ drafts: [PersonalNoteDraft]) async throws {
+        try await wait(shown.host) { drafts.allSatisfy { !$0.isOnAPage && !isOwed($0) } }
+    }
+
+    private func isOwed(_ draft: PersonalNoteDraft) -> Bool { PageReleaseReads.shared.isOwed(draft.pageKey) }
+
+    /// Types in a verse's page, which is kept from reporting it. Its timers are let run by `pages.runHeldTimers`.
+    private func typeUnreported(
+        on verse: Int, _ shown: Shown
+    ) async throws -> (draft: PersonalNoteDraft, page: WKWebView, text: String) {
+        shown.reader.focusVerse(verse)
+        try await wait(shown.host) {
+            guard let draft = shown.pane.noteDraft(on: verse, in: mine), let page = page(in: shown.host) else { return false }
+            return draft.isOnAPage && page.hasLoadedContent && !page.awaitingReadBack && page.viewMode == .edit
+                && page.lastKnownMarkdown == draft.current.content
+        }
+        let draft = try #require(shown.pane.noteDraft(on: verse, in: mine))
+        let web = try #require(page(in: shown.host)?.webView)
+        await pages.holdTimers(web)
+        let text = await pages.evaluate(
+            web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String
+        try #require(text?.contains("---") == true && !draft.hasUnsavedEdits)
+        return (draft, web, try #require(text))
+    }
+
     @Test func theSelectedVerseShowsItsOwnEditor() async throws {
         try await withPane { shown in
             for verse in [six, seven, six, seven, eight, six, seven, six] {
+                let left = [six, seven].filter { $0 != verse }.compactMap { shown.pane.noteDraft(on: $0, in: mine) }
                 shown.reader.focusVerse(verse)
                 let expected = verse == eight ? [] : ["Note \(verse % 1000)"]
                 try await wait(shown.host) { titles(in: shown.host) == expected }
+                try await pagesAnswer(shown, left)
                 #expect([six, seven, eight].filter { shown.pane.noteDraft(on: $0, in: mine) != nil }
                     == (verse == eight ? [] : [verse]), "Selected \(verse)")
             }
@@ -180,9 +237,11 @@ struct NotesInspectorTests {
     @Test func onlyTheShownVerseIsHeld() async throws {
         try await withPane { shown in
             for verse in [six, seven, eight, six] {
+                let left = [six, seven].filter { $0 != verse }.compactMap { shown.pane.noteDraft(on: $0, in: mine) }
                 shown.reader.focusVerse(verse)
                 let expected = verse == eight ? [] : ["Note \(verse % 1000)"]
                 try await wait(shown.host) { titles(in: shown.host) == expected }
+                try await pagesAnswer(shown, left)
                 #expect(held() == (verse == eight ? [] : [verse]), "Selected \(verse)")
             }
         }
@@ -280,6 +339,7 @@ struct NotesInspectorTests {
                 draft.current.title = "Note to \(ending)"
                 shown.reader.focusVerse(seven)
                 try await wait(shown.host) { titles(in: shown.host) == ["Note 7"] }
+                try await pagesAnswer(shown, [draft])
                 #expect(held() == [six, seven])
                 #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)])
                 if ending == "save" {
@@ -411,13 +471,15 @@ struct NotesInspectorTests {
         try await withPane { shown in
             let draft = try await open(six, shown)
             draft.current.content = "Typed"
-            var answer: ((String) -> Void)?
+            var answer: (() -> Void)?
             let save = draft.save(reading: { answer = $0 }, in: shown.reader, studyPane: shown.pane, model: shown.model)
             shown.reader.focusVerse(seven)
             try await wait(shown.host) { titles(in: shown.host) == ["Note 7"] && answer != nil }
             #expect(held() == [six, seven])
-            answer?("Typed to the end")
+            draft.current.content = "Typed to the end"
+            answer?()
             await save.value
+            try await pagesAnswer(shown, [draft])
             #expect(draft.saved.content == "Typed to the end" && !draft.hasUnsavedEdits && !draft.isSaving)
             #expect(shown.pane.noteDraft(on: six, in: mine) == nil)
             #expect(held() == [seven])
@@ -429,12 +491,13 @@ struct NotesInspectorTests {
         try await withPane { shown in
             let draft = try await open(six, shown)
             draft.current.rangeEndVerse = 8
-            var answer: ((String) -> Void)?
+            var answer: (() -> Void)?
             let save = draft.save(reading: { answer = $0 }, in: shown.reader, studyPane: shown.pane, model: shown.model)
             shown.reader.openReference(62_005_001)
             #expect(shown.reader.chapter?.number != 4)
             try await wait(shown.host) { answer != nil }
-            answer?("Typed")
+            draft.current.content = "Typed"
+            answer?()
             await save.value
             #expect(try await shown.model.personalNote(for: six)?.verseReferences == [six, seven, eight])
         }
@@ -509,6 +572,202 @@ struct NotesInspectorTests {
         }
     }
 
+    @Test(arguments: ["verse", "chapter", "tool or tab"])
+    func aNotePageLetGoHandsItsLastWordsToTheDraft(leaving: String) async throws {
+        try await withPane { shown in
+            let (draft, web, typed) = try await typeUnreported(on: six, shown)
+            let giveUps = pages.holdingGiveUps {
+                switch leaving {
+                case "verse": shown.reader.focusVerse(seven)
+                case "chapter": shown.reader.openReference(62_005_001)
+                default: shown.reloads.isShown = false
+                }
+                shown.host.layoutSubtreeIfNeeded()
+            }
+            try await pagesAnswer(shown, [draft])
+            #expect(draft.current.content == typed)
+            #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)] && held().contains(six))
+            #expect(shown.pane.noteDraft(on: six, in: mine) === draft)
+            #expect(try await shown.model.personalNote(for: six)?.content == "Body 6")
+            if leaving == "verse" {
+                #expect(try await open(seven, shown).current.content == "Body 7")
+            }
+            for giveUp in giveUps { giveUp() }
+            await pages.runHeldTimers(web)
+            #expect(draft.current.content == typed)
+        }
+    }
+
+    @Test func aDraftWaitingOnItsPageIsKept() async throws {
+        try await withPane { shown in
+            let (draft, web, typed) = try await typeUnreported(on: six, shown)
+            let giveUps = pages.holdingGiveUps {
+                shown.reader.focusVerse(seven)
+                shown.host.layoutSubtreeIfNeeded()
+            }
+            try #require(isOwed(draft))
+            #expect(!draft.hasUnsavedEdits)
+            #expect(shown.pane.holdsUnsavedNotes && held() == [six, seven])
+            try #require(shown.pane.noteDraft(on: six, in: mine) === draft)
+            // Back before the page has answered, the verse has the same draft.
+            shown.reader.focusVerse(six)
+            shown.host.layoutSubtreeIfNeeded()
+            #expect(shown.pane.noteDraft(on: six, in: mine) === draft)
+            try await wait(shown.host) { page(in: shown.host)?.lastKnownMarkdown == typed && !isOwed(draft) }
+            #expect(draft.current.content == typed)
+            for giveUp in giveUps { giveUp() }
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    @Test(arguments: ["never answers", "can't be read"])
+    func aPageThatHasNoAnswerLetsItsVerseGo(page: String) async throws {
+        try await withPane { shown in
+            let (draft, web, _) = try await typeUnreported(on: six, shown)
+            @MainActor func leave() {
+                shown.reader.focusVerse(seven)
+                shown.host.layoutSubtreeIfNeeded()
+            }
+            if page == "never answers" {
+                // Every wait ends before any answer can come.
+                pages.givingUpAtOnce { leave() }
+            } else {
+                _ = await pages.evaluate(web, "window.editorAPI.getContent = () => { throw new Error('gone'); }; true")
+                leave()
+            }
+            try await pagesAnswer(shown, [draft])
+            await pages.pageHasAnswered(web)
+            #expect(shown.pane.noteDraft(on: six, in: mine) == nil)
+            #expect(held() == [seven])
+            #expect(draft.current.content == "Body 6" && !draft.hasUnsavedEdits)
+            #expect(try await shown.model.personalNote(for: six)?.content == "Body 6")
+        }
+    }
+
+    @Test func aReloadWaitsForThePageLetGo() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await typeUnreported(on: six, shown)
+            await pages.runHeldTimers(web)
+            draft.revert()
+            try await wait(shown.host) { page(in: shown.host)?.lastKnownMarkdown == "Body 6" }
+            // Stands for the read of a page this verse was just left with.
+            let reads = PageReleaseReads.shared, key = draft.pageKey
+            var read = UUID()
+            _ = pages.holdingGiveUps { read = reads.begin(key) }
+            try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
+            draft.errorMessage = "Not started"
+            shown.reloads.token = UUID()
+            try await wait(shown.host) { draft.errorMessage == nil }
+            // Time enough for a load that didn't wait: the library, then two answers from the page.
+            _ = try await shown.model.personalNote(for: six)
+            for _ in 0..<3 {
+                await turn()
+                await pages.pageHasAnswered(web)
+            }
+            #expect(draft.isLoading && draft.current.content == "Body 6")
+            draft.current.content = "Last words"
+            reads.end(key, read)
+            try await wait(shown.host) { !draft.isLoading }
+            #expect(draft.current.content == "Last words")
+            #expect(draft.changedElsewhere && draft.saved.content == "From elsewhere")
+        }
+    }
+
+    @Test func aKeystrokeAfterAReloadsReadIsKept() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let draft = try #require(shown.pane.noteDraft(on: six, in: mine))
+            try await wait(shown.host) {
+                guard let page = page(in: shown.host) else { return false }
+                return draft.isOnAPage && page.lastKnownMarkdown == "Body 6" && page.hasLoadedContent
+                    && !page.awaitingReadBack && page.viewMode == .edit
+            }
+            let web = try #require(page(in: shown.host)?.webView)
+            await pages.holdTimers(web)
+            // Typed as the page's next read is answered, too late to be in it.
+            _ = await pages.evaluate(web, """
+                (() => {
+                  const read = window.editorAPI.getContent;
+                  window.editorAPI.getContent = function () {
+                    const held = read();
+                    window.editorAPI.getContent = read;
+                    window.editorAPI.insertHorizontalRule();
+                    return held;
+                  };
+                  return true;
+                })()
+                """)
+            try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
+            shown.reloads.token = UUID()
+            try await wait(shown.host) { draft.isLoading }
+            try await wait(shown.host) { !draft.isLoading }
+            await pages.pageHasAnswered(web)
+            #expect(draft.current.content.contains("Body 6") && draft.current.content.contains("---"))
+            #expect(draft.changedElsewhere && draft.saved.content == "From elsewhere")
+            shown.host.layoutSubtreeIfNeeded()
+            let onPage = await pages.evaluate(web, "window.editorAPI.getContent()") as? String
+            #expect(onPage == draft.current.content)
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    @Test func aSaveKeepsThePageUntilItAnswers() async throws {
+        try await withPane { shown in
+            let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
+            let web = SlowPage()
+            var page: TipTapEditorCoordinator? = TipTapEditorCoordinator(mediaScopeID: "note")
+            weak var kept = page
+            let text = draft.editorContent(for: draft.editorID)
+            page?.webView = web
+            page?.currentText = { text.wrappedValue }
+            page?.onContentChanged = { text.wrappedValue = $0 }
+            page?.setContent("Typed")
+            page?.becomeReady()
+            try #require(page?.hasLoadedContent == true)
+            var giveUps: [() -> Void] = []
+            let save = draft.save(reading: { [weak page] then in
+                giveUps = pages.holdingGiveUps { page?.flush(then: then) }
+            }, in: shown.reader, studyPane: shown.pane, model: shown.model)
+            try await wait(shown.host) { !web.answers.isEmpty }
+            page = nil
+            #expect(kept != nil)
+            for answer in web.answers { answer("Typed to the end") }
+            // Ends the save if the answer reached nobody.
+            for giveUp in giveUps { giveUp() }
+            await save.value
+            #expect(try await shown.model.personalNote(for: eight)?.content == "Typed to the end")
+            web.answers = []
+            #expect(kept == nil)
+        }
+    }
+
+    @Test func theSpokenVerseLeavesTheOneBeingWrittenOn() async throws {
+        try await withPane { shown in
+            _ = try await open(six, shown)
+            try await wait(shown.host) { page(in: shown.host)?.onFocusChanged != nil }
+            let page = try #require(page(in: shown.host))
+            page.onFocusChanged?(true)
+            try await wait(shown.host) { shown.link.isSuspended }
+            shown.reader.followSpokenVerse(seven, link: shown.link)
+            #expect(shown.reader.selectedVerseReference == six)
+            page.onFocusChanged?(false)
+            try await wait(shown.host) { !shown.link.isSuspended }
+            shown.reader.followSpokenVerse(seven, link: shown.link)
+            #expect(shown.reader.selectedVerseReference == seven)
+            shown.reader.followSpokenVerse(nil, link: shown.link)
+            #expect(shown.reader.selectedVerseReference == seven)
+        }
+    }
+
+    private struct DeletionAsked: View {
+        let deletion: NoteDeletion
+        let model: LibraryModel
+        @State private var isAsked = false
+        var body: some View {
+            Color.clear.onAppear { isAsked = true }
+                .noteDeletionDialog(deletion, isPresented: $isAsked, in: model)
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_NOTE_DRAFT_CAPTURES"] != nil))
     func unsavedNotesDrawOffScreen() async throws {
         let out = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["LAMP_NOTE_DRAFT_CAPTURES"]))
@@ -522,11 +781,50 @@ struct NotesInspectorTests {
                 try await wait(shown.host) {
                     titles(in: shown.host) == ["Note 6"] && page(in: shown.host)?.webView?.isHidden == false
                 }
-                let rep = try #require(shown.host.bitmapImageRepForCachingDisplay(in: shown.host.bounds))
-                shown.host.cacheDisplay(in: shown.host.bounds, to: rep)
-                try #require(rep.representation(using: .png, properties: [:]))
-                    .write(to: out.appendingPathComponent("unsaved-notes-\(dark ? "dark" : "light").png"))
+                try draw(shown.host, to: out, "unsaved-notes", dark)
+                // The open verse's words, then the same note changed on another device.
+                let open = try #require(shown.pane.noteDraft(on: six, in: mine))
+                open.current.content = "We are from God. Whoever knows God listens to us."
+                open.take(LampVerseNote(reference: six, title: "Note 6", content: "From elsewhere"),
+                          readAfter: open.finishedWrites)
+                try await wait(shown.host) {
+                    page(in: shown.host)?.lastKnownMarkdown == open.current.content
+                        && page(in: shown.host)?.awaitingReadBack == false
+                }
+                await pages.pageHasAnswered(try #require(page(in: shown.host)?.webView))
+                try draw(shown.host, to: out, "changed-elsewhere", dark)
+
+                let window = try #require(shown.host.window)
+                let deletion = NoteDeletion(reference: six, target: open.target, draft: open, fromReader: true)
+                window.contentView = NSHostingView(rootView: DeletionAsked(deletion: deletion, model: shown.model)
+                    .frame(width: 440, height: 760))
+                try await wait(shown.host) {
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    return window.attachedSheet?.contentView != nil
+                }
+                let sheet = try #require(window.attachedSheet)
+                sheet.appearance = window.appearance
+                sheet.contentView?.layoutSubtreeIfNeeded()
+                try draw(try #require(sheet.contentView), to: out, "delete-question", dark)
+                window.endSheet(sheet)
             }
         }
+    }
+
+    private func draw(_ view: NSView, to folder: URL, _ name: String, _ dark: Bool) throws {
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        // A sheet's content draws no ground of its own, and a dark one's white text on none can't be seen.
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            NSGraphicsContext.saveGraphicsState()
+            let context = NSGraphicsContext(bitmapImageRep: rep)
+            NSGraphicsContext.current = context
+            context?.compositingOperation = .destinationOver
+            NSColor.windowBackgroundColor.setFill()
+            NSRect(origin: .zero, size: rep.size).fill(using: .destinationOver)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        try #require(rep.representation(using: .png, properties: [:]))
+            .write(to: folder.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
     }
 }

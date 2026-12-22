@@ -829,8 +829,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // are see-through, where WebKit sends no first paint and a page shows
         // only by its fallback (`scheduleRevealFallback`), so a time to the
         // showing would time the fallback. Every load that went in, with
-        // whether it carried text. A load given up on is not reported.
-        if let documentKey, let webView {
+        // whether it carried text. A load given up on is not reported, nor a
+        // note's page, which is the compact kind.
+        if let documentKey, let webView, !usesCompactLayout {
             LampMeasure.writingPageLoaded(
                 webView, documentKey: documentKey, isFirst: isFirst,
                 hasText: !(markdownAsLoaded ?? "").isEmpty
@@ -1068,27 +1069,6 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         recoverFromFailedLoad()
-    }
-
-    func getContent(completion: @escaping (String) -> Void) {
-        guard webView != nil, isReady, hasLoadedContent else {
-            completion(lastKnownMarkdown)
-            return
-        }
-        evaluate("window.editorAPI.getContent()") { [weak self] result in
-            guard let self else {
-                completion("")
-                return
-            }
-            // A script that failed has no answer, which is not an empty document.
-            guard let editorMarkdown = result as? String else {
-                completion(self.lastKnownMarkdown)
-                return
-            }
-            let markdown = self.portableMarkdown(from: editorMarkdown)
-            self.lastKnownMarkdown = markdown
-            completion(markdown)
-        }
     }
 
     // MARK: - The page's text

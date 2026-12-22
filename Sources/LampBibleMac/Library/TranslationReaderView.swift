@@ -234,9 +234,7 @@ struct TranslationReaderView: View, Equatable {
                 .environmentObject(model)
         }
         .onChange(of: readAloud.currentReference) { _, reference in
-            // The verse stays put while its note has the keyboard.
-            guard followReadAloud, !scrollLink.isSuspended, let reference else { return }
-            workspace.focusVerse(reference)
+            if followReadAloud { workspace.followSpokenVerse(reference, link: scrollLink) }
         }
         .onChange(of: workspace.selectedTranslationID) { _, _ in
             readAloud.stop()
