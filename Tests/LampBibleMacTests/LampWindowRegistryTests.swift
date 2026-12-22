@@ -850,6 +850,19 @@ struct LampWindowRegistryTests {
         }
     }
 
+    /// Counted in turns rather than seconds, so a slow machine gets longer. A
+    /// change that never comes fails here, by the line that waited for it.
+    private func wait(
+        _ view: NSView, until isDone: () -> Bool, at line: SourceLocation = #_sourceLocation
+    ) async throws {
+        var left = 20_000
+        while left > 0, !isDone() {
+            left -= 1
+            await turns(view)
+        }
+        try #require(isDone(), "It never came", sourceLocation: line)
+    }
+
     @Test func aStepIsTakenByTheViewThatOfferedItInTheWindowInFront() async {
         let desk = Desk(notifications: NotificationCenter.default)
         func open(_ kind: LampMenuContext.Window, _ places: [Stepping]) -> (FakeWindow, NSView) {
@@ -2504,11 +2517,8 @@ struct LampWindowRegistryTests {
         window.contentView = NSHostingView(rootView: EditorWindow(request: request)
             .environmentObject(model).defaultAppStorage(temporary.defaults))
         window.showOffScreen()
-        func until(_ isDone: () -> Bool) async throws {
-            while !isDone() {
-                try Task.checkCancellation()
-                await turns(window.contentView!)
-            }
+        func until(_ isDone: () -> Bool, at line: SourceLocation = #_sourceLocation) async throws {
+            try await wait(window.contentView!, until: isDone, at: line)
             await turns(window.contentView!)
         }
         func isLoaded(_ id: String) -> Bool { WritingChatTurns.askStored(id).open.count == 1 }
@@ -2538,10 +2548,7 @@ struct LampWindowRegistryTests {
         #expect(request.value == DevotionalEditorRequest(devotionalID: wept))
         window.contentView = nil
         window.close()
-        while OpenWritingEditors.isOpen(wept) || !WritingChatTurns.askStored(wept).leaving.isEmpty {
-            try Task.checkCancellation()
-            await turns(NSView())
-        }
+        try await wait(NSView()) { !OpenWritingEditors.isOpen(wept) && WritingChatTurns.askStored(wept).leaving.isEmpty }
     }
 
     @Test func holdingATabKeyStepsADocumentOnlyOnce() throws {
@@ -2601,11 +2608,8 @@ struct LampWindowRegistryTests {
             .environmentObject(model).defaultAppStorage(temporary.defaults))
         window.contentView = view
         window.showOffScreen()
-        func until(_ isDone: () -> Bool) async throws {
-            while !isDone() {
-                try Task.checkCancellation()
-                await turns(view)
-            }
+        func until(_ isDone: () -> Bool, at line: SourceLocation = #_sourceLocation) async throws {
+            try await wait(view, until: isDone, at: line)
         }
         try await until { controls?.tabs().shown.count == last + 1 }
         let editor = try #require(controls), host = try #require(CommandPaletteWindows.registry.host(of: window))
@@ -2665,7 +2669,7 @@ struct LampWindowRegistryTests {
             NotificationCenter.default.post(name: .lampCloseTab, object: window, userInfo: ["asked": asked])
             return asked.isDone
         }
-        for left in [2, 1] {
+        for left in (1...last).reversed() {
             let front = editor.tabs().front
             #expect(close())
             try await until { editor.tabs().shown.count == left }
@@ -2675,10 +2679,7 @@ struct LampWindowRegistryTests {
         #expect(editor.tabs().shown.count == 1)
         window.contentView = nil
         window.close()
-        while OpenWritingEditors.isOpen(id) || !WritingChatTurns.askStored(id).leaving.isEmpty {
-            try Task.checkCancellation()
-            await turns(NSView())
-        }
+        try await wait(NSView()) { !OpenWritingEditors.isOpen(id) && WritingChatTurns.askStored(id).leaving.isEmpty }
     }
 
     @Test func anEditorIsShownAgainByTheRequestItWasMadeFor() {

@@ -482,7 +482,7 @@ struct LampMeasureTests {
                     ? AnyView(TextField("Title", text: .constant("Outgoing title")))
                     : AnyView(keyboardEditor)
                 return AnyView(surface.onAppear { mounted.append(request.devotionalID) }
-                    .modifier(StepsTabs(tabs: tabs) { _ in tabSteps += 1 }))
+                    .modifier(StepsTabs(tabs: tabs, step: { _ in tabSteps += 1 }, close: { false })))
             }, committed: { _, _ in }, choiceTime: instant, commands: { frame, next, new, selection, toggle in
                 if floating, frame.stage == .toolbar, mounted.isEmpty {
                     toggle()
