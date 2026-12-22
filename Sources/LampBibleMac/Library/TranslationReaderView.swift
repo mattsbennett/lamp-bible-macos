@@ -17,13 +17,8 @@ struct ReaderNoteMenu {
     func deletion(for reference: Int) -> NoteDeletion? {
         guard studyPane.hasNoteInTarget(reference, in: model) else { return nil }
         let module = studyPane.target(in: model).pickerID(in: model)
-        let draft = studyPane.noteDraft.flatMap { draft -> PersonalNoteDraft? in
-            guard let destination = draft.destination, destination.reference == reference,
-                  LampExactID(destination.moduleID) == module else { return nil }
-            return draft
-        }
-        return NoteDeletion(reference: reference, target: NoteTarget(module.string, in: model), draft: draft,
-                            fromReader: true)
+        return NoteDeletion(reference: reference, target: NoteTarget(module.string, in: model),
+                            draft: studyPane.noteDraft(on: reference, in: module.string), fromReader: true)
     }
 
     func requestDeletion(_ reference: Int) {
@@ -239,7 +234,8 @@ struct TranslationReaderView: View, Equatable {
                 .environmentObject(model)
         }
         .onChange(of: readAloud.currentReference) { _, reference in
-            guard followReadAloud, let reference else { return }
+            // The verse stays put while its note has the keyboard.
+            guard followReadAloud, !scrollLink.isSuspended, let reference else { return }
             workspace.focusVerse(reference)
         }
         .onChange(of: workspace.selectedTranslationID) { _, _ in

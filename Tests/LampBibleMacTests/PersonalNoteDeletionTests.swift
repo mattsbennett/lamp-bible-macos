@@ -41,8 +41,8 @@ struct PersonalNoteDeletionTests {
                                              verseReferences: [reference, reference + 1], footnotes: [footnote],
                                              mediaJSON: media)
             let note = try #require(try await model.personalNote(for: reference))
-            let draft = PersonalNoteDraft()
-            draft.load(note, verse: 1)
+            let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+            draft.load(note)
             try #require(draft.saved.rangeEndVerse == 2 && draft.saved.mediaJSON == media)
             try #require(draft.saved.footnotes.count == 1 && draft.saved.title == "Light")
             draft.current.content = "Unfinished"
@@ -70,18 +70,22 @@ struct PersonalNoteDeletionTests {
         }
     }
 
-    @Test func deleteIsOfferedForSavedNotesEvenWhileEditing() throws {
-        let draft = PersonalNoteDraft()
-        draft.load(nil, verse: 1)
+    @Test func deleteIsOfferedForSavedNotesEvenWhileEditing() async throws {
+        try await withModel { model, _ in try deleteIsOffered(in: model) }
+    }
+
+    private func deleteIsOffered(in model: LibraryModel) throws {
+        let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+        draft.load(nil)
         draft.current.content = "New"
         #expect(!draft.isSavedNote)
-        draft.load(LampVerseNote(reference: reference, content: "Saved"), verse: 1)
+        draft.load(LampVerseNote(reference: reference, content: "Saved"))
         draft.current.content = ""
         #expect(draft.hasUnsavedEdits && draft.isSavedNote)
         let media = try LampPortableDevotionalMedia.appending(picture, to: nil)
-        draft.load(LampVerseNote(reference: reference, content: "", mediaJSON: media), verse: 1)
+        draft.load(LampVerseNote(reference: reference, content: "", mediaJSON: media))
         #expect(draft.isSavedNote)
-        draft.load(LampVerseNote(reference: reference, content: "", footnotes: [footnote]), verse: 1)
+        draft.load(LampVerseNote(reference: reference, content: "", footnotes: [footnote]))
         #expect(draft.isSavedNote)
         for flag in [\PersonalNoteDraft.isSaving, \.isLoading, \.isAttaching] {
             draft[keyPath: flag] = true
@@ -94,8 +98,8 @@ struct PersonalNoteDeletionTests {
     @Test func cancellingKeepsTheDraftAndSavedNote() async throws {
         try await withModel { model, _ in
             let note = try #require(try await model.library.setPersonalVerseNote(reference: reference, content: "Saved"))
-            let draft = PersonalNoteDraft()
-            draft.load(note, verse: 1)
+            let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+            draft.load(note)
             draft.current.content = "Still editing"
             let before = draft.current
             draft.requestDeletion()
@@ -114,8 +118,8 @@ struct PersonalNoteDeletionTests {
             let target = NoteTarget(module.id, in: model)
             let note = try #require(try await model.library.setPersonalVerseNote(
                 reference: reference, moduleID: module.id, content: "Saved"))
-            let draft = PersonalNoteDraft()
-            draft.load(note, verse: 1)
+            let draft = PersonalNoteDraft(reference: reference, target: target)
+            draft.load(note)
             draft.current.content = "Still editing"
             try await model.library.deleteEditableModule(id: module.id)
             draft.requestDeletion()
@@ -134,11 +138,9 @@ struct PersonalNoteDeletionTests {
             let module = try #require(model.editableNoteModules.first)
             try await saveNote(in: model, at: reference, moduleID: module.id)
             pane.chooseNoteModule(module.id, in: model)
-            let draft = PersonalNoteDraft()
-            draft.destination = .init(reference: reference, moduleID: module.id)
-            draft.load(try await model.personalNote(for: reference, moduleID: module.id), verse: 1)
+            let draft = pane.openNoteDraft(on: reference, in: NoteTarget(module.id, in: model))
+            draft.load(try await model.personalNote(for: reference, moduleID: module.id))
             draft.current.content = "Still editing"
-            pane.noteDraft = draft
             pane.column = .chat
             let menu = ReaderNoteMenu(studyPane: pane, model: model) { _ in }
             let deletion = try #require(menu.deletion(for: reference))
@@ -165,10 +167,8 @@ struct PersonalNoteDeletionTests {
             try await saveNote(in: model, at: reference)
             try await saveNote(in: model, at: reference, moduleID: module.id)
             try await saveNote(in: model, at: reference + 1, moduleID: module.id)
-            let draft = PersonalNoteDraft()
-            draft.destination = .init(reference: reference, moduleID: module.id)
-            draft.load(try await model.personalNote(for: reference, moduleID: module.id), verse: 1)
-            pane.noteDraft = draft
+            let draft = pane.openNoteDraft(on: reference, in: NoteTarget(module.id, in: model))
+            draft.load(try await model.personalNote(for: reference, moduleID: module.id))
             var requests: [NoteDeletion] = []
             let menu = ReaderNoteMenu(studyPane: pane, model: model) { requests.append($0) }
             pane.chooseNoteModule(module.id, in: model)
@@ -182,6 +182,28 @@ struct PersonalNoteDeletionTests {
             #expect(requests[0].draft === draft)
             #expect(requests[1].draft == nil)
             #expect(requests[2].draft == nil)
+        }
+    }
+
+    @Test func theReaderMenuSeesAKeptDraft() async throws {
+        try await withModel { model, pane in
+            try await saveNote(in: model, at: reference)
+            let draft = pane.openNoteDraft(on: reference, in: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
+            let menu = ReaderNoteMenu(studyPane: pane, model: model) { _ in }
+            #expect(try #require(menu.deletion(for: reference)).takesUnsavedWords == false)
+            draft.current.content = "Typed"
+            pane.closeNoteDraft(draft)
+            let deletion = try #require(menu.deletion(for: reference))
+            #expect(deletion.draft === draft)
+            #expect(deletion.explanation.contains("words you haven’t saved"))
+            // A picture on its way still protects the note, with no editor showing it.
+            draft.isAttaching = true
+            #expect(!deletion.isEnabled)
+            draft.isAttaching = false
+            await deletion.confirm(in: model)?.value
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(pane.noteDraft(on: reference, in: personal) == nil && pane.unsavedNotes.isEmpty)
         }
     }
 
@@ -199,11 +221,9 @@ struct PersonalNoteDeletionTests {
     @Test func readerPresentsEvenWhenChatDisablesTheMountedEditor() async throws {
         try await withModel { model, pane in
             try await saveNote(in: model, at: reference)
-            let draft = PersonalNoteDraft()
-            draft.destination = .init(reference: reference, moduleID: personal)
-            draft.load(try await model.personalNote(for: reference), verse: 1)
+            let draft = pane.openNoteDraft(on: reference, in: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
             draft.current.content = "Unsaved"
-            pane.noteDraft = draft
             pane.column = .chat
             try #require(!pane.isStudyOnScreen)
             var presented: NoteDeletion?
@@ -233,11 +253,9 @@ struct PersonalNoteDeletionTests {
 
     @Test func readerProtectsAnUnsavedPictureWhenANoteArrives() async throws {
         try await withModel { model, pane in
-            let draft = PersonalNoteDraft()
-            let destination = NoteMediaDestination(reference: reference, moduleID: personal)
-            draft.destination = destination
-            draft.load(nil, verse: 1)
-            pane.noteDraft = draft
+            let draft = pane.openNoteDraft(on: reference, in: NoteTarget(personal, in: model))
+            let destination = draft.destination
+            draft.load(nil)
             try await saveNote(in: model, at: reference)
             let notes = ReaderNoteMenu(studyPane: pane, model: model) { _ in }
             let deletion = try #require(notes.deletion(for: reference))
@@ -260,7 +278,7 @@ struct PersonalNoteDeletionTests {
 
             // Deleting the note the editor shows takes its whole draft, new picture and all.
             let media = draft.current.mediaJSON
-            draft.load(try await model.personalNote(for: reference), verse: 1)
+            draft.load(try await model.personalNote(for: reference))
             draft.current.mediaJSON = media
             #expect(draft.canDelete && deletion.isEnabled)
         }
@@ -268,11 +286,9 @@ struct PersonalNoteDeletionTests {
 
     @Test func menuChecksTheLiveEditorWhenOpenedAndKeepsNewTextAfterSync() async throws {
         try await withModel { model, pane in
-            let draft = PersonalNoteDraft()
-            draft.destination = .init(reference: reference, moduleID: personal)
-            draft.load(nil, verse: 1)
+            let draft = pane.openNoteDraft(on: reference, in: NoteTarget(personal, in: model))
+            draft.load(nil)
             draft.current.content = "Still writing"
-            pane.noteDraft = draft
             var presented: NoteDeletion?
             let notes = ReaderNoteMenu(studyPane: pane, model: model) { presented = $0 }
             let row = ReaderNativeContextMenuAugmenter.Coordinator(entries: [.verseNotes(reference, highlighter(notes))])
@@ -302,8 +318,8 @@ struct PersonalNoteDeletionTests {
         try await withModel { model, _ in
             for flag in [\PersonalNoteDraft.isLoading, \.isSaving, \.isAttaching] {
                 try await saveNote(in: model, at: reference)
-                let draft = PersonalNoteDraft()
-                draft.load(try await model.personalNote(for: reference), verse: 1)
+                let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+                draft.load(try await model.personalNote(for: reference))
                 let deletion = NoteDeletion(reference: reference, target: NoteTarget(personal, in: model), draft: draft)
                 try #require(deletion.isEnabled)
                 draft[keyPath: flag] = true
@@ -317,8 +333,8 @@ struct PersonalNoteDeletionTests {
     @Test func oldPageCannotWriteIntoTheEmptiedEditor() async throws {
         try await withModel { model, _ in
             try await saveNote(in: model, at: reference)
-            let draft = PersonalNoteDraft()
-            draft.load(try await model.personalNote(for: reference), verse: 1)
+            let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
             let oldPage = draft.editorContent(for: draft.editorID)
             oldPage.wrappedValue = "Before"
             try #require(draft.current.content == "Before")
@@ -334,16 +350,13 @@ struct PersonalNoteDeletionTests {
 
     @Test func typingWhileSavingClearedTextStaysOnTheSamePageAndIsUnsaved() async throws {
         try await withModel { model, pane in
-            let reader = ReaderWorkspace()
-            reader.focusVerse(reference)
             try await saveNote(in: model, at: reference)
-            let draft = PersonalNoteDraft()
-            draft.load(try await model.personalNote(for: reference), verse: 1)
+            let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
             let page = draft.editorID
             draft.current.content = ""
             draft.current.rangeEndVerse = 2
-            let work = draft.submit(reference: reference, target: NoteTarget(personal, in: model), reader: reader,
-                                    studyPane: pane, model: model, hold: OpenNoteEditors.Hold(reference))
+            let work = draft.submit(verses: draft.coveredVerses(in: nil), studyPane: pane, model: model)
             draft.current.content = "Still typing"
             await work.value
             #expect(draft.editorID == page)
@@ -356,17 +369,14 @@ struct PersonalNoteDeletionTests {
 
     @Test func savingClearedTextAlsoClearsTheRangeAndMedia() async throws {
         try await withModel { model, pane in
-            let reader = ReaderWorkspace()
-            reader.focusVerse(reference)
             let media = try LampPortableDevotionalMedia.appending(picture, to: nil)
             try await model.savePersonalNote(reference: reference, title: nil, content: "![Sun](sun.png)",
                                              verseReferences: [reference, reference + 1], footnotes: [], mediaJSON: media)
-            let draft = PersonalNoteDraft()
-            draft.load(try await model.personalNote(for: reference), verse: 1)
+            let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
             try #require(draft.current.rangeEndVerse == 2 && draft.current.mediaJSON == media)
             draft.current.content = ""
-            await draft.submit(reference: reference, target: NoteTarget(personal, in: model), reader: reader,
-                               studyPane: pane, model: model, hold: OpenNoteEditors.Hold(reference)).value
+            await draft.submit(verses: draft.coveredVerses(in: nil), studyPane: pane, model: model).value
             #expect(try await model.personalNote(for: reference) == nil)
             #expect(draft.current.rangeEndVerse == 1)
             #expect(draft.current.mediaJSON == nil)

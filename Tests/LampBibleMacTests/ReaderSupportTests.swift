@@ -282,6 +282,42 @@ struct ReaderSupportTests {
         #expect(!secondReader.isOnScreen && !secondPane.isOnScreen)
     }
 
+    @MainActor @Test func aTabLetGoKeepsUnsavedNotes() throws {
+        let temporary = TemporaryDefaults("lamp.reader.unsaved.")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let verse = 65_001_024
+        let pool = ReaderTabPool()
+        let tab = pool.currentID, clean = UUID()
+        weak var pane = pool.studyPane(for: tab)
+        try #require(pane).closeNoteDraft(try #require(pane).typeNote("Typed", at: verse, in: model))
+        let now = Date()
+        pool.show(clean, now: now)
+        // Past the cap, the longest unseen without unsaved notes goes.
+        for _ in 0..<ReaderTabPool.capacity { pool.show(UUID(), now: now) }
+        #expect(pool.keptIDs.contains(tab) && !pool.keptIDs.contains(clean))
+        #expect(pool.keptIDs.count == ReaderTabPool.capacity)
+        // Unseen for days.
+        let last = UUID()
+        pool.show(last, now: now + 3 * ReaderTabPool.unseenLimit)
+        #expect(Set(pool.keptIDs) == [tab, last])
+        // Memory pressure, or a change of translations.
+        pool.show(UUID(), now: now + 3 * ReaderTabPool.unseenLimit)
+        pool.releaseHidden()
+        #expect(Set(pool.keptIDs) == [tab, pool.currentID])
+        #expect(pane != nil && pool.studyPane(for: tab) === pane)
+        #expect(pane?.unsavedNotes == [NoteDraftKey(verse, LampPersonalModule.notes.id)])
+        #expect(OpenNoteEditors.verses.contains(verse))
+        pool.close(tab)
+        #expect(pool.keptIDs == [pool.currentID])
+        #expect(pane == nil && !OpenNoteEditors.verses.contains(verse))
+    }
+
     @MainActor @Test func verseAndNotesCatchUpOnlyWhenTheirPlaceChanges() {
         let temporary = TemporaryDefaults("lamp.verse.cover.")
         defer { temporary.remove() }

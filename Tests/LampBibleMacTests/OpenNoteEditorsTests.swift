@@ -47,8 +47,8 @@ struct OpenNoteEditorsTests {
             return view.subviews.lazy.compactMap { owner(in: $0) }.first
         }
         let original = try #require(owner(in: host))
-        let draft = try #require(pane.noteDraft)
-        draft.clearAfterDeletion(verse: 16)
+        let draft = try #require(pane.noteDraft(on: first, in: "study"))
+        draft.clearAfterDeletion()
         host.layoutSubtreeIfNeeded()
         let replacement = try #require(owner(in: host))
         #expect(replacement !== original)

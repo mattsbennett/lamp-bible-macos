@@ -989,6 +989,9 @@ struct ScrollMemoryLink: NSViewRepresentable {
 /// - one not shown for `unseenLimit` is let go when a tab is next chosen;
 /// - all but the current are let go when the system warns that memory is
 ///   short, and when the installed translations change.
+/// A tab whose pane holds unsaved notes is kept through all three, since
+/// letting it go would lose them. Only closing the tab lets it go.
+///
 /// A tab let go opens again as any tab did before: its chapter read (from
 /// the recent ones where it can be), at the place it was scrolled to.
 @MainActor
@@ -1056,8 +1059,7 @@ final class ReaderTabPool: ObservableObject {
     /// otherwise it gets a workspace of its own, returned as `isNew` for the
     /// window to open at the tab's place.
     @discardableResult
-    func show(_ tab: UUID) -> (workspace: ReaderWorkspace, isNew: Bool) {
-        let now = Date()
+    func show(_ tab: UUID, now: Date = Date()) -> (workspace: ReaderWorkspace, isNew: Bool) {
         if tab != currentID { hiddenSizes[currentID] = liveSize }
         hiddenSizes[tab] = nil
         let isNew = workspaces[tab] == nil
@@ -1078,12 +1080,12 @@ final class ReaderTabPool: ObservableObject {
         // Let go of what has not been looked at for a day, then of the
         // longest unseen beyond the cap. Never the one being shown.
         let stale = order.filter { id in
-            id != tab && now.timeIntervalSince(lastShown[id] ?? now) > Self.unseenLimit
+            canLetGo(id) && now.timeIntervalSince(lastShown[id] ?? now) > Self.unseenLimit
         }
         stale.forEach(release)
         order.removeAll { stale.contains($0) }
-        while order.count > Self.capacity {
-            release(order.removeFirst())
+        while order.count > Self.capacity, let index = order.firstIndex(where: canLetGo) {
+            release(order.remove(at: index))
         }
         keptIDs = order
         forward()
@@ -1098,12 +1100,16 @@ final class ReaderTabPool: ObservableObject {
         keptIDs.removeAll { $0 == tab }
     }
 
-    /// Lets go of every kept tab but the one on screen.
+    /// Lets go of every kept tab but the one on screen and any holding unsaved notes.
     func releaseHidden() {
-        let hidden = keptIDs.filter { $0 != currentID }
+        let hidden = keptIDs.filter(canLetGo)
         guard !hidden.isEmpty else { return }
         hidden.forEach(release)
-        keptIDs = [currentID]
+        keptIDs.removeAll { hidden.contains($0) }
+    }
+
+    private func canLetGo(_ tab: UUID) -> Bool {
+        tab != currentID && studyPanes[tab]?.holdsUnsavedNotes != true
     }
 
     /// Notes where a tab was scrolled, then lets its workspace go.

@@ -42,10 +42,10 @@ struct NotesAndHighlightsViewTests {
 
         let editing = StudyPaneState(defaults: defaults.defaults)
         editing.chooseNoteModule(LampPersonalModule.notes.id, in: model)
-        editing.dirtyNoteReference = john + 1
+        let typed = editing.typeNote("Typed", at: john + 1, in: model)
         note.open(in: reader, pane: editing, model: model) { selection = $0 }
         #expect(editing.noteTarget?.id == LampPersonalModule.notes.id)
-        #expect(editing.dirtyNoteReference == john + 1)
+        #expect(editing.noteDraft(on: john + 1, in: LampPersonalModule.notes.id) === typed && typed.hasUnsavedEdits)
         #expect(editing.column == .study && editing.tool == "notes")
     }
 

@@ -1624,7 +1624,9 @@ final class LibraryModel: ObservableObject {
     }
 
     /// `mediaJSON` nil leaves the note's media as it is, so a caller that
-    /// only edits text cannot take the pictures off it.
+    /// only edits text cannot take the pictures off it. Returns the note as
+    /// stored, or nil when the save was empty and removed it.
+    @discardableResult
     func savePersonalNote(
         reference: Int,
         moduleID: String = LampPersonalModule.notes.id,
@@ -1633,7 +1635,7 @@ final class LibraryModel: ObservableObject {
         verseReferences: [Int],
         footnotes: [LampVerseFootnote],
         mediaJSON: String? = nil
-    ) async throws {
+    ) async throws -> LampVerseNote? {
         let note = try await library.setPersonalVerseNote(
             reference: reference,
             moduleID: moduleID,
@@ -1646,6 +1648,7 @@ final class LibraryModel: ObservableObject {
         recordNote(note, reference: reference, moduleID: moduleID)
         await publishNotesAndHighlightsIfChanged()
         await refreshHeldItemCaptions()
+        return note
     }
 
     func recoverNote(_ draft: LampVerseNote) async throws -> (saved: Bool, appended: Bool, droppedPictures: Bool) {

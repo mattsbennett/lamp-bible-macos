@@ -260,7 +260,8 @@ struct LibraryRootView: View {
             workspace.adoptIfUnplaced()
         }
         // A kept tab out of sight may be reading a translation just removed:
-        // let them go, and each opens afresh when chosen.
+        // let them go, and each opens afresh when chosen. One holding unsaved
+        // notes stays, and is read again when chosen (`showReaderTab`).
         .onChange(of: model.translations.map(\.id)) { _, _ in
             readerPool.releaseHidden()
         }
