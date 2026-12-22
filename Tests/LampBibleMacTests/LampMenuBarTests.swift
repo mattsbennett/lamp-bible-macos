@@ -320,6 +320,7 @@ struct LampMenuBarTests {
         #expect(LampMenuBar.stepPair(.chapter, both).map(\.tooltip) == ["Previous Chapter (⌥⌘←)", "Next Chapter (⌥⌘→)"])
         #expect(LampMenuBar.stepPair(.planReading, both).map(\.tooltip)
             == ["Previous Plan Reading (⌥⌘←)", "Next Plan Reading (⌥⌘→)"])
+        #expect(LampMenuBar.bibleBookPair(both).map(\.tooltip) == ["Previous Bible Book (⌥⇧⌘←)", "Next Bible Book (⌥⇧⌘→)"])
         #expect(try Self.row("go.exitPlanMode", in: Self.planMode).tooltip == "Exit Plan Mode")
     }
 
@@ -673,9 +674,7 @@ struct LampMenuBarTests {
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
             #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
             #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .option])"#,
-            #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .shift])"#,
             #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .option])"#,
-            #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .shift])"#,
             #"LibraryRootView.swift .keyboardShortcut("i", modifiers: [.command, .shift])"#,
             #"LibraryRootView.swift .keyboardShortcut("j", modifiers: [.command, .shift])"#,
             "LibraryTabStrip.swift .keyboardShortcut(.tab, modifiers: .control)",

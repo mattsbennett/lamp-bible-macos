@@ -293,13 +293,24 @@ final class ReaderWorkspace: ObservableObject {
             || index < books.index(before: books.endIndex)
     }
 
+    /// The book before the one open, or after it, among the translation's.
+    private func book(forward: Bool) -> LampTranslationBook? {
+        guard let index = books.firstIndex(where: { $0.id == selectedBookNumber }) else { return nil }
+        let next = index + (forward ? 1 : -1)
+        return books.indices.contains(next) ? books[next] : nil
+    }
+
     /// What Go's step pair and the toolbar's buttons move the reader by: its
-    /// chapters, or the readings of a plan that is open. Off while a passage
-    /// is being read in, whose book may not be settled yet.
+    /// chapters, and past them its books, or the readings of a plan that is
+    /// open. Off while a passage is being read in, whose book may not be
+    /// settled yet.
     func steps(in plan: PlanReadingMode?) -> CommandPaletteWindows.Host.Steps {
         guard !isLoadingChapter, !isLoadingPlanReading else { return .init(plan == nil ? .chapter : .planReading, .init()) }
         guard let plan else {
-            return .init(.chapter, .init(previous: canNavigateBackward, next: canNavigateForward))
+            return .init(
+                .chapter, .init(previous: canNavigateBackward, next: canNavigateForward),
+                bibleBooks: .init(previous: book(forward: false) != nil, next: book(forward: true) != nil)
+            )
         }
         return .init(.planReading, .init(
             previous: plan.reading(forward: false) != nil, next: plan.reading(forward: true) != nil
@@ -315,6 +326,14 @@ final class ReaderWorkspace: ObservableObject {
         }
         plan.wrappedValue?.activeReadingID = reading.id
         openReference(reading.startReference)
+    }
+
+    /// Opens the first chapter of the next book, or of the one before, where
+    /// `steps(in:)` offers it.
+    func stepBook(forward: Bool, in plan: PlanReadingMode?) {
+        let books = steps(in: plan).bibleBooks
+        guard forward ? books.next : books.previous, let book = book(forward: forward) else { return }
+        selectBook(book.id)
     }
 
     var canGoBackInHistory: Bool { history.canGoBack }

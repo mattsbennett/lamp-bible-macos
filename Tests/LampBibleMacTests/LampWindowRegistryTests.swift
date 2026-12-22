@@ -570,11 +570,11 @@ struct LampWindowRegistryTests {
 
         desk.bringForward(bookWindow)
         #expect(desk.registry.steps == book.steps)
-        desk.registry.step(forward: true)
+        desk.registry.step(.pair(forward: true))
         #expect((book.asked, writing.asked) == ([true], []))
         desk.bringForward(writingWindow)
         #expect(desk.registry.steps == writing.steps)
-        desk.registry.step(forward: false)
+        desk.registry.step(.pair(forward: false))
         #expect((book.asked, writing.asked, silent.asked) == ([true], [false], []))
 
         // The ends as they become, and the view that offers next takes over.
@@ -584,7 +584,7 @@ struct LampWindowRegistryTests {
         silent.steps = .init(.entry, .init(next: true))
         await turns(writingView)
         #expect(desk.registry.steps == silent.steps)
-        desk.registry.step(forward: true)
+        desk.registry.step(.pair(forward: true))
         #expect((writing.asked, silent.asked) == ([false], [true]))
         // The one it took over from leaves it alone as it goes.
         writing.isThere = false
@@ -616,7 +616,7 @@ struct LampWindowRegistryTests {
             #expect(desk.registry.front === host)
             #expect(desk.registry.steps == (isOn ? steps : nil))
             asked = 0
-            desk.registry.step(forward: true)
+            desk.registry.step(.pair(forward: true))
             #expect(asked == (isOn ? 1 : 0))
         }
         // Behind another app nothing is key, and the bar reads as it did.
@@ -627,8 +627,10 @@ struct LampWindowRegistryTests {
     @Test func theStepPairIsNamedForWhatItMovesByAndDrawnOnlyWhenThatChanges() async throws {
         guard #available(macOS 15, *) else { return }
         let desk = Desk()
-        var asked: [Bool?] = []
-        let watch = desk.notifications.publisher(for: .lampStep).sink { asked.append($0.userInfo?["forward"] as? Bool) }
+        var asked: [CommandPaletteWindows.Host.Step?] = []
+        let watch = desk.notifications.publisher(for: .lampStep).sink {
+            asked.append($0.userInfo?["step"] as? CommandPaletteWindows.Host.Step)
+        }
         defer { watch.cancel() }
         let (first, firstHost) = desk.open(.library)
         let (second, _) = desk.open(.library)
@@ -647,24 +649,92 @@ struct LampWindowRegistryTests {
             }
             return desk.registry.menuRedraws["Go’s steps", default: 0] - before
         }
-        func shown() -> [String] { rows(menu).map { $0.title + ($0.isEnabled ? "" : ", off") } }
+        func shown() -> [String] { rows(menu).prefix(2).map { $0.title + ($0.isEnabled ? "" : ", off") } }
         #expect(shown() == ["Previous Section, off", "Next Section"])
-        let keys = rows(menu).map { ($0.keyEquivalent, $0.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask)) }
+        let keys = rows(menu).prefix(2).map { ($0.keyEquivalent, $0.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask)) }
         #expect(keys.map(\.0) == [NSLeftArrowFunctionKey, NSRightArrowFunctionKey].map { String(UnicodeScalar($0)!) })
         #expect(keys.allSatisfy { $0.1.subtracting([.function, .numericPad]) == [.option, .command] })
         menu.performActionForItem(at: 1)
-        #expect(asked == [true])
+        #expect(asked == [.pair(forward: true)])
 
         #expect(await drawn { firstHost.publish(.init(.section, .init(next: true)), by: view) } == 0)
         #expect(await drawn { firstHost.place = .books } == 0)
         #expect(await drawn { firstHost.publish(.init(.writing, .init(previous: true)), by: view) } == 1)
         #expect(shown() == ["Previous Writing", "Next Writing, off"])
         menu.performActionForItem(at: 0)
-        #expect(asked == [true, false])
+        #expect(asked == [.pair(forward: true), .pair(forward: false)])
         #expect(await drawn { firstHost.publish(.init(.entry, .init()), by: view) } == 1)
         #expect(shown() == ["Previous Entry, off", "Next Entry, off"])
         #expect(await drawn { desk.bringForward(second) } == 1)
         #expect(shown() == ["Previous Section, off", "Next Section, off"])
+    }
+
+    /// The Bible Book rows and Exit Plan Mode, under the pair: each on only
+    /// where it does something, and doing it by the view that takes the steps.
+    @Test func theBibleBooksAndExitPlanModeFollowTheStepPair() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk(notifications: NotificationCenter.default)
+        let (window, host) = desk.open(.library)
+        var asked: [String] = []
+        func show(_ steps: CommandPaletteWindows.Host.Steps?) async {
+            let view = NSHostingView(rootView: Text("John 11").modifier(TakesSteps(
+                steps: steps, stepBook: { asked.append("book \($0)") }, exitPlan: { asked.append("exit") },
+                step: { asked.append("pair \($0)") }
+            )).environment(\.commandHost, host))
+            window.contentView = view
+            await turns(view)
+        }
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        let menu = NSHostingMenu(rootView: GoSteps(windows: desk.registry))
+        /// The rows that are on, by the model for `context` and in the menu, and what choosing each did.
+        func check(_ steps: CommandPaletteWindows.Host.Steps?, _ on: [String], _ outcomes: [String]) async throws {
+            await show(steps)
+            for _ in 0..<5 {
+                menu.update()
+                await turns(NSView())
+            }
+            var context = LampMenuContext()
+            context.window = .library
+            context.place = .reader
+            context.step = steps?.kind ?? .none
+            context.steps = steps?.ends ?? .init()
+            context.bibleBooks = steps?.bibleBooks ?? .init()
+            let go = try #require(LampMenuBar.menus(context).first { $0.title == "Go" }).items
+            let model = Array(go.drop { $0.id != "go.previousStep" }.prefix(6))
+            let live = rows(menu).map(LampMeasure.MenuRow.init)
+            #expect(live.map(\.isSeparator) == model.map { $0.kind == .separator })
+            #expect(live.filter { !$0.isSeparator }.map(\.title) == model.filter { $0.kind != .separator }.map(\.title))
+            #expect(live.map(\.shortcut) == model.map(\.shortcut))
+            #expect(live.filter(\.isEnabled).filter { !$0.isSeparator }.map(\.title) == on)
+            #expect(model.filter { $0.isEnabled && $0.kind != .separator }.map(\.title) == on)
+            asked = []
+            for (index, row) in live.enumerated() where row.isEnabled && !row.isSeparator { menu.performActionForItem(at: index) }
+            #expect(asked == outcomes)
+        }
+        try await check(
+            .init(.chapter, .init(previous: true, next: true), bibleBooks: .init(next: true)),
+            ["Previous Chapter", "Next Chapter", "Next Bible Book"], ["pair false", "pair true", "book true"]
+        )
+        try await check(
+            .init(.chapter, .init(), bibleBooks: .init(previous: true)), ["Previous Bible Book"], ["book false"]
+        )
+        try await check(
+            .init(.planReading, .init(next: true)), ["Next Plan Reading", "Exit Plan Mode"], ["pair true", "exit"]
+        )
+        try await check(nil, [], [])
+
+        // A step asked for behind a sheet goes nowhere.
+        await show(.init(.planReading, .init()))
+        let sheet = FakeWindow()
+        sheet.sheetOf = window
+        desk.bringForward(sheet)
+        asked = []
+        desk.registry.step(.exitPlan)
+        #expect(asked == [])
+        desk.bringForward(window)
+        desk.registry.step(.exitPlan)
+        #expect(asked == ["exit"])
     }
 
     /// A reader of John, two chapters, and Acts, one, at `chapter` of John.
@@ -696,7 +766,7 @@ struct LampWindowRegistryTests {
             let none = Binding<PlanReadingMode?>.constant(nil)
             #expect(reader.steps(in: nil) == .init(.chapter, .init()))
             await isRead(reader)
-            #expect(reader.steps(in: nil) == .init(.chapter, .init(next: true)))
+            #expect(reader.steps(in: nil) == .init(.chapter, .init(next: true), bibleBooks: .init(next: true)))
             reader.step(forward: false, in: none)
             #expect(place(reader) == [43, 1])
             reader.step(forward: true, in: none)
@@ -706,13 +776,39 @@ struct LampWindowRegistryTests {
             reader.step(forward: true, in: none)
             #expect(place(reader) == [43, 2])
             await isRead(reader)
-            #expect(reader.steps(in: nil) == .init(.chapter, .init(previous: true, next: true)))
+            #expect(reader.steps(in: nil) == .init(.chapter, .init(previous: true, next: true), bibleBooks: .init(next: true)))
             reader.step(forward: true, in: none)
             await isRead(reader)
             #expect(place(reader) == [44, 1])
-            #expect(reader.steps(in: nil) == .init(.chapter, .init(previous: true)))
+            #expect(reader.steps(in: nil) == .init(.chapter, .init(previous: true), bibleBooks: .init(previous: true)))
             reader.step(forward: false, in: none)
             #expect(place(reader) == [43, 2])
+        }
+    }
+
+    /// Each book opens at its first chapter, from wherever in the other the
+    /// reader is, and none in a plan, which has its own order.
+    @Test func theReaderStepsItsBibleBooks() async throws {
+        try await withReader(at: 2) { reader in
+            reader.stepBook(forward: true, in: nil)
+            #expect(place(reader) == [43, 2])
+            await isRead(reader)
+            let plan = PlanReadingMode(planID: "gospel", planName: "Gospel", day: 1, year: 2026,
+                                       readings: [.init(id: 0, startReference: 43_002_001, endReference: 43_002_001)], activeReadingID: 0)
+            #expect(reader.steps(in: plan) == .init(.planReading, .init()))
+            reader.stepBook(forward: true, in: plan)
+            reader.stepBook(forward: false, in: nil)
+            #expect(place(reader) == [43, 2])
+            reader.stepBook(forward: true, in: nil)
+            #expect(place(reader) == [44, 1])
+            // A second press before the book is in goes nowhere.
+            reader.stepBook(forward: false, in: nil)
+            #expect(place(reader) == [44, 1])
+            await isRead(reader)
+            reader.stepBook(forward: true, in: nil)
+            #expect(place(reader) == [44, 1])
+            reader.stepBook(forward: false, in: nil)
+            #expect(place(reader) == [43, 1])
         }
     }
 
@@ -895,7 +991,7 @@ struct LampWindowRegistryTests {
         }
         func isLoaded(_ id: String) -> Bool { WritingChatTurns.askStored(id).open.count == 1 }
         func step(forward: Bool) {
-            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["forward": forward])
+            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["step": CommandPaletteWindows.Host.Step.pair(forward: forward)])
         }
         try await until { isLoaded(waited) }
         let host = try #require(CommandPaletteWindows.registry.host(of: window))
@@ -1134,8 +1230,14 @@ struct LampWindowRegistryTests {
         }
         let detail = try declaration("private var detail: some View {")
         let place = try #require(detail.range(of: "sectionDetail")).upperBound
-        #expect(detail[place...].contains(".modifier(TakesSteps(steps: showsReader ? workspace.steps(in: planReadingMode) : nil, step: stepReader))"))
-        #expect(try declaration("private func readerStepButton(").contains(".help(row.tooltip)"))
+        let steps = try #require(detail[place...].range(of: ".modifier(TakesSteps(")).upperBound
+        let offered = detail[steps...].components(separatedBy: "\n        ))\n")[0]
+        #expect(offered.contains("steps: showsReader ? workspace.steps(in: planReadingMode) : nil"))
+        #expect(offered.contains("stepBook: stepReaderBook, exitPlan: { planReadingMode = nil }, step: stepReader"))
+        #expect(try declaration("private func goButton(").contains(".help(row.tooltip)"))
+        for button in ["readerStepButton", "bookStepButton"] {
+            #expect(try declaration("private func \(button)(").contains("goButton("))
+        }
     }
 
     /// The palette names its commands from the menus' rows, and each row it

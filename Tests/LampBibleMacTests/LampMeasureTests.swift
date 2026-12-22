@@ -593,7 +593,7 @@ struct LampMeasureTests {
                 default: return
                 }
                 #expect(registry.steps?.kind == .writing)
-                registry.step(forward: true)
+                registry.step(.pair(forward: true))
             })
         ).environmentObject(model).environment(\.commandHost, host).defaultAppStorage(temporary.defaults)
         window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })

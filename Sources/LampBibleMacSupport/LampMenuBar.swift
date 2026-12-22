@@ -321,6 +321,22 @@ public enum LampMenuBar {
         ]
     }
 
+    /// Go's Bible book pair, previous then next. The Reader's alone, and
+    /// none in a plan.
+    public static func bibleBookPair(_ ends: LampMenuContext.Ends) -> [LampMenuItem] {
+        [
+            item("go.previousBibleBook", "Previous Bible Book", previousBibleBook,
+                 enabled: ends.previous, former: ["Previous Book"], built: true),
+            item("go.nextBibleBook", "Next Bible Book", nextBibleBook,
+                 enabled: ends.next, former: ["Next Book"], built: true),
+        ]
+    }
+
+    /// Off where the Reader isn't in front with a plan open.
+    public static func exitPlanMode(_ step: LampMenuContext.Step) -> LampMenuItem {
+        item("go.exitPlanMode", "Exit Plan Mode", enabled: step == .planReading, built: true)
+    }
+
     // MARK: - Chords
 
     /// Chords no row of Lamp's may take, with what has each: the text
@@ -671,13 +687,7 @@ private extension LampMenuBar {
                 item("go.anything", "Go to Anything…", .init("k"), built: true),
             ],
             stepPair(context.step, context.steps),
-            [
-                item("go.previousBibleBook", "Previous Bible Book", previousBibleBook,
-                     enabled: context.isReaderInFront && context.bibleBooks.previous, former: ["Previous Book"]),
-                item("go.nextBibleBook", "Next Bible Book", nextBibleBook,
-                     enabled: context.isReaderInFront && context.bibleBooks.next, former: ["Next Book"]),
-                item("go.exitPlanMode", "Exit Plan Mode", enabled: context.step == .planReading),
-            ],
+            bibleBookPair(context.isReaderInFront ? context.bibleBooks : .init()) + [exitPlanMode(context.step)],
             [item("go.todaysReadings", "Today’s Readings", kind: .list, enabled: !readings.isEmpty, items: readings)],
         ] + places
     }

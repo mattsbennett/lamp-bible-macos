@@ -86,7 +86,7 @@ extension Notification.Name {
     /// `CommandPaletteWindows.send`.
     static let lampLibraryCommand = Notification.Name("lampLibraryCommand")
 
-    /// A step for the window it names (`object`), sent by
+    /// A step (`Host.Step`) for the window it names (`object`), sent by
     /// `CommandPaletteWindows.Registry.step`.
     static let lampStep = Notification.Name("lampStep")
 }
@@ -248,18 +248,35 @@ func menuDrawn(_ name: String, reading windows: CommandPaletteWindows.Registry? 
 
 /// Previous and next in the window in front: the Reader's chapters or a
 /// plan's readings, a book's sections, its writings, or the entries of the
-/// headword Dictionaries shows.
+/// headword Dictionaries shows. Then the Reader's Bible books, and the way
+/// out of a plan. One view for them all, which read one value.
 struct GoSteps: View {
     var windows = CommandPaletteWindows.registry
 
     var body: some View {
         let _ = menuDrawn("Go’s steps", reading: windows)
         let steps = windows.steps
-        ForEach(LampMenuBar.stepPair(steps?.kind ?? .none, steps?.ends ?? .init())) { row in
-            Button(row.title) { windows.step(forward: row.id == "go.nextStep") }
-                .keyboardShortcut(row.shortcut.map(KeyboardShortcut.init))
-                .disabled(!row.isEnabled)
+        let kind = steps?.kind ?? .none
+        ForEach(LampMenuBar.stepPair(kind, steps?.ends ?? .init())) { row in
+            GoRow(row: row) { windows.step(.pair(forward: row.id == "go.nextStep")) }
         }
+        Divider()
+        ForEach(LampMenuBar.bibleBookPair(steps?.bibleBooks ?? .init())) { row in
+            GoRow(row: row) { windows.step(.bibleBook(forward: row.id == "go.nextBibleBook")) }
+        }
+        GoRow(row: LampMenuBar.exitPlanMode(kind)) { windows.step(.exitPlan) }
+    }
+}
+
+/// A command of Go's as the model has it: its title, its key, and whether it is on.
+private struct GoRow: View {
+    let row: LampMenuItem
+    let perform: () -> Void
+
+    var body: some View {
+        Button(row.title, action: perform)
+            .keyboardShortcut(row.shortcut.map(KeyboardShortcut.init))
+            .disabled(!row.isEnabled)
     }
 }
 

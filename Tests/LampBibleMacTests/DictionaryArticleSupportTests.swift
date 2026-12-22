@@ -1060,7 +1060,9 @@ extension DictionaryArticleSupportTests {
         // Of three entries under one headword, the first and the last.
         let first = try await pin("example-articles", "synagogue"), last = try await pin("smith", "two")
         typealias Steps = CommandPaletteWindows.Host.Steps
-        let onward = Steps(.chapter, .init(next: true)), back = Steps(.chapter, .init(previous: true))
+        let onward = Steps(.chapter, .init(next: true), bibleBooks: .init(next: true))
+        let back = Steps(.chapter, .init(previous: true), bibleBooks: .init(previous: true))
+        let between = Steps(.chapter, .init(previous: true, next: true), bibleBooks: .init(next: true))
 
         for other in [nil, last] {
             let tabs = ReaderTabPool()
@@ -1116,12 +1118,12 @@ extension DictionaryArticleSupportTests {
             #expect(LampMeasure.showsPinnedEntries(in: paneA))
             await settle { host.steps == onward }
             #expect(host.steps == onward, "the first tab again")
-            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["forward": true])
+            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["step": CommandPaletteWindows.Host.Step.pair(forward: true)])
             try await isRead(readerA)
-            await settle { host.steps == Steps(.chapter, .init(previous: true, next: true)) }
+            await settle { host.steps == between }
             #expect([readerA.selectedBookNumber, readerA.selectedChapterNumber] == [43, 2])
             #expect([readerB.selectedBookNumber, readerB.selectedChapterNumber] == [44, 1])
-            #expect(host.steps == Steps(.chapter, .init(previous: true, next: true)))
+            #expect(host.steps == between)
             #expect(paneA.study.showing == .pinned(first))
         }
     }

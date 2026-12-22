@@ -1701,6 +1701,7 @@ extension LampMeasure {
         context.place = .reader
         context.step = .chapter
         context.steps = .init(previous: true, next: true)
+        context.bibleBooks = .init(previous: true, next: true)
         select(.reader)
         try await read(john11, in: model)
         try audit("reader", context)
@@ -1822,13 +1823,15 @@ extension LampMeasure {
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] { menu.delegate?.menuNeedsUpdate?(menu) }
     }
 
-    /// Presses the key of the row of Go named `title`, which the bar takes
+    /// Presses the key of the row of Go's steps named `title`, which the bar takes
     /// with its menus as they were left, and waits for `isDone`.
     private static func pressStep(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
         let forward = title.hasPrefix("Next")
         let arrow = String(UnicodeScalar(forward ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey)!)
+        var modifiers: NSEvent.ModifierFlags = [.command, .option, .function, .numericPad]
+        if title.hasSuffix("Bible Book") { modifiers.insert(.shift) }
         guard let bar = NSApp.mainMenu, let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [.command, .option, .function, .numericPad], timestamp: 0,
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: 0, context: nil, characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false,
             keyCode: forward ? 124 : 123
         ) else { throw MeasureError("the app has no menu bar, or no key to press") }
@@ -1857,16 +1860,21 @@ extension LampMeasure {
     /// Steps there and back by Go's pair in each place of the library window
     /// that has one: the Reader, alone, beside a pinned headword's chips and
     /// in plan mode; a book's sections; and Writing. Then a place with none.
+    /// In the Reader also a Bible book on and back, and out of the plan.
     private static func stepPlaces(
         model: LibraryModel, entries: [LampDictionaryIndex.Entry], context: LampMenuContext,
         select: @MainActor (LibrarySection) -> Void, plan: Binding<PlanReadingMode?>,
         audit: (String, LampMenuContext) throws -> Void
     ) async throws {
         var context = context
-        func show(_ place: LampLibraryPlace, _ step: LampMenuContext.Step, _ ends: LampMenuContext.Ends = .init()) {
+        func show(
+            _ place: LampLibraryPlace, _ step: LampMenuContext.Step, _ ends: LampMenuContext.Ends = .init(),
+            books: LampMenuContext.Ends = .init()
+        ) {
             context.place = place
             context.step = step
             context.steps = ends
+            context.bibleBooks = books
         }
         let onward = LampMenuContext.Ends(next: true), both = LampMenuContext.Ends(previous: true, next: true)
         let john12 = john11 + 1_000
@@ -1874,14 +1882,16 @@ extension LampMeasure {
         try await read(john11, in: model)
         try await pressStep("Next Chapter", "John 12") { isReading(john12, in: model) }
         try await pressStep("Previous Chapter", "John 11 again") { isReading(john11, in: model) }
+        try await pressStep("Next Bible Book", "Acts 1") { isReading(44_001_001, in: model) }
+        try await pressStep("Previous Bible Book", "John 1") { isReading(43_001_001, in: model) }
         guard let books = model.activeReader?.books, let first = books.first, let last = books.last else {
             throw MeasureError("the reader has no books")
         }
         try await read(first.id * 1_000_000 + 1_001, in: model)
-        show(.reader, .chapter, onward)
+        show(.reader, .chapter, onward, books: onward)
         try audit("the Bible's first chapter", context)
         try await read(last.id * 1_000_000 + last.chapterCount * 1_000 + 1, in: model)
-        show(.reader, .chapter, .init(previous: true))
+        show(.reader, .chapter, .init(previous: true), books: .init(previous: true))
         try audit("the Bible's last chapter", context)
         try await read(john11, in: model)
 
@@ -1921,7 +1931,7 @@ extension LampMeasure {
         pane.pinBesideReader(page.dictionaryPin)
         try await waitFor("the pin's chips showing") { showsPinnedEntries(in: pane) }
         try await pause(.milliseconds(500))
-        show(.reader, .chapter, both)
+        show(.reader, .chapter, both, books: both)
         try audit("reader with a pin's chips", context)
         var isPinned: Bool { pane.study.showing == .pinned(page.dictionaryPin) }
         try await pressStep("Next Chapter", "John 12, the pin as it was") { isReading(john12, in: model) && isPinned }
@@ -1950,8 +1960,15 @@ extension LampMeasure {
         show(.reader, .planReading, .init(previous: true))
         try audit("a plan's last reading", context)
         try await pressStep("Previous Plan Reading", "the second again") { isOnReading(1) }
-        plan.wrappedValue = nil
-        try await waitFor("chapters again out of the plan") { CommandPaletteWindows.registry.steps?.kind == .chapter }
+        guard let go = NSApp.mainMenu?.items.first(where: { $0.title == "Go" })?.submenu,
+              let exit = go.items.firstIndex(where: { $0.title == "Exit Plan Mode" }) else {
+            throw MeasureError("Go has no Exit Plan Mode")
+        }
+        go.performActionForItem(at: exit)
+        try await waitFor("chapters again out of the plan") {
+            plan.wrappedValue == nil && CommandPaletteWindows.registry.steps?.kind == .chapter
+        }
+        recorder?.note(["chosen from Go": ["Exit Plan Mode: chapters again"]])
 
         select(.today)
         try await waitFor("Today, with nothing to step by") {

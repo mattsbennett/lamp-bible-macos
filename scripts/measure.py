@@ -45,8 +45,9 @@ n, median, p90, min and max, in milliseconds.
   where a row of File that stands in for one of the system's opens no window,
   where another reader tab draws any of the bar but Go's step pair, or a
   setting no row reads draws any of it, or where a row of Go doesn't get to its
-  place or a step of its pair doesn't move the reader, a plan's readings, a
-  book, Writing or a writing's window and move it back.
+  place, a step of its pair doesn't move the reader, a plan's readings, a
+  book, Writing or a writing's window and move it back, its Bible Book pair
+  doesn't move the reader, or Exit Plan Mode doesn't leave the plan.
   The copy has no key window, so what the rows that follow the focus do, and
   what draws them, isn't checked.
 

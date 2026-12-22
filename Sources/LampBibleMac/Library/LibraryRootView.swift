@@ -1044,7 +1044,10 @@ struct LibraryRootView: View {
         }
         // Here, not in the reader, which takes no updates out of sight and
         // so couldn't say that it no longer steps.
-        .modifier(TakesSteps(steps: showsReader ? workspace.steps(in: planReadingMode) : nil, step: stepReader))
+        .modifier(TakesSteps(
+            steps: showsReader ? workspace.steps(in: planReadingMode) : nil,
+            stepBook: stepReaderBook, exitPlan: { planReadingMode = nil }, step: stepReader
+        ))
         // The separators inside the content run from here to the bottom of the
         // window and, with nothing across the top, stopped in mid-air under
         // the toolbar. This closes them off, in the same colour they are.
@@ -1063,37 +1066,36 @@ struct LibraryRootView: View {
         Binding(get: { workspace.isChoosingPassage }, set: { workspace.isChoosingPassage = $0 })
     }
 
-    private var canNavigateBookBackward: Bool {
-        guard planReadingMode == nil,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return false }
-        return index > workspace.books.startIndex
-    }
-
-    private var canNavigateBookForward: Bool {
-        guard planReadingMode == nil,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return false }
-        return index < workspace.books.index(before: workspace.books.endIndex)
-    }
-
     private func stepReader(forward: Bool) {
         workspace.step(forward: forward, in: $planReadingMode)
     }
 
-    /// The toolbar's button for one of Go's step pair: its name, whether it
-    /// is on, and the key its tooltip gives are the menu row's.
+    private func stepReaderBook(forward: Bool) {
+        workspace.stepBook(forward: forward, in: planReadingMode)
+    }
+
+    /// The toolbar's button for a row of Go: its name, whether it is on, and
+    /// the key its tooltip gives are the row's.
+    private func goButton(_ row: LampMenuItem, systemImage: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) { Image(systemName: systemImage) }
+            .disabled(!row.isEnabled)
+            .help(row.tooltip)
+            .accessibilityLabel(row.title)
+    }
+
     private func readerStepButton(forward: Bool) -> some View {
         let steps = workspace.steps(in: planReadingMode)
-        let row = LampMenuBar.stepPair(steps.kind, steps.ends)[forward ? 1 : 0]
-        return Button {
-            stepReader(forward: forward)
-        } label: {
-            Image(systemName: forward ? "chevron.right" : "chevron.left")
-        }
-        .disabled(!row.isEnabled)
-        .help(row.tooltip)
-        .accessibilityLabel(row.title)
+        return goButton(
+            LampMenuBar.stepPair(steps.kind, steps.ends)[forward ? 1 : 0],
+            systemImage: forward ? "chevron.right" : "chevron.left"
+        ) { stepReader(forward: forward) }
+    }
+
+    private func bookStepButton(forward: Bool) -> some View {
+        goButton(
+            LampMenuBar.bibleBookPair(workspace.steps(in: planReadingMode).bibleBooks)[forward ? 1 : 0],
+            systemImage: forward ? "chevron.right.2" : "chevron.left.2"
+        ) { stepReaderBook(forward: forward) }
     }
 
     /// Goes where the passage picker was pointed. A reference that named a
@@ -1109,20 +1111,6 @@ struct LibraryRootView: View {
                 chapterNumber: location.chapterNumber
             )
         }
-    }
-
-    private func navigateBookBackward() {
-        guard canNavigateBookBackward,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return }
-        workspace.selectBook(workspace.books[workspace.books.index(before: index)].id)
-    }
-
-    private func navigateBookForward() {
-        guard canNavigateBookForward,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return }
-        workspace.selectBook(workspace.books[workspace.books.index(after: index)].id)
     }
 
     private var readerLocationTitle: String {
@@ -1294,15 +1282,7 @@ struct LibraryRootView: View {
         // away; the book steps beside them are quieter.
         ToolbarItem(placement: .principal) {
             HStack(spacing: 0) {
-                Button {
-                    navigateBookBackward()
-                } label: {
-                    Image(systemName: "chevron.left.2")
-                }
-                .disabled(!canNavigateBookBackward || workspace.isLoadingChapter || workspace.isLoadingPlanReading)
-                .keyboardShortcut("[", modifiers: [.command, .shift])
-                .help("Previous Book")
-                .accessibilityLabel("Previous Book")
+                bookStepButton(forward: false)
 
                 readerStepButton(forward: false)
 
@@ -1336,15 +1316,7 @@ struct LibraryRootView: View {
 
                 readerStepButton(forward: true)
 
-                Button {
-                    navigateBookForward()
-                } label: {
-                    Image(systemName: "chevron.right.2")
-                }
-                .disabled(!canNavigateBookForward || workspace.isLoadingChapter || workspace.isLoadingPlanReading)
-                .keyboardShortcut("]", modifiers: [.command, .shift])
-                .help("Next Book")
-                .accessibilityLabel("Next Book")
+                bookStepButton(forward: true)
             }
             .buttonStyle(.accessoryBar)
             .controlSize(.regular)
@@ -2668,16 +2640,26 @@ enum CommandPaletteWindows {
         var place: LampLibraryPlace?
 
         /// What Go's step pair moves by in the window, and whether it can
-        /// each way.
+        /// each way. Then the same of its Bible books, where it has any.
         struct Steps: Equatable {
             let kind: LampMenuContext.Step
             let ends: LampMenuContext.Ends
+            let bibleBooks: LampMenuContext.Ends
 
-            init(_ kind: LampMenuContext.Step, _ ends: LampMenuContext.Ends) {
+            init(_ kind: LampMenuContext.Step, _ ends: LampMenuContext.Ends, bibleBooks: LampMenuContext.Ends = .init()) {
                 self.kind = kind
                 self.ends = ends
+                self.bibleBooks = bibleBooks
             }
         }
+
+        /// What Go asks of the view that takes the steps.
+        enum Step: Equatable {
+            case pair(forward: Bool)
+            case bibleBook(forward: Bool)
+            case exitPlan
+        }
+
         /// As the view that takes the steps last said (`TakesSteps`).
         private(set) var steps: Steps?
         /// That view. As one place gives way to another, the new one can say
@@ -2830,13 +2812,13 @@ enum CommandPaletteWindows {
             return nil
         }
 
-        /// What Go's step pair does now.
+        /// What Go's steps do now.
         var steps: Host.Steps? { isCovered ? nil : front?.steps }
 
         /// Steps the window in front, by the view that said it could.
-        func step(forward: Bool) {
+        func step(_ step: Host.Step) {
             guard !isCovered, let window = front?.window else { return }
-            notifications.post(name: .lampStep, object: window, userInfo: ["forward": forward])
+            notifications.post(name: .lampStep, object: window, userInfo: ["step": step])
         }
 
         fileprivate func update(closing: NSWindow? = nil) {
@@ -2907,6 +2889,8 @@ extension EnvironmentValues {
 struct TakesSteps: ViewModifier {
     /// Nil while the view shows nothing to step through.
     let steps: CommandPaletteWindows.Host.Steps?
+    var stepBook: (_ forward: Bool) -> Void = { _ in }
+    var exitPlan: () -> Void = {}
     let step: (_ forward: Bool) -> Void
     @Environment(\.commandHost) private var host
     @State private var id = UUID()
@@ -2918,8 +2902,12 @@ struct TakesSteps: ViewModifier {
             .onDisappear { host?.publish(nil, by: id) }
             .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.isStepped(by: id),
-                      let forward = note.userInfo?["forward"] as? Bool else { return }
-                step(forward)
+                      let asked = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
+                switch asked {
+                case .pair(let forward): step(forward)
+                case .bibleBook(let forward): stepBook(forward)
+                case .exitPlan: exitPlan()
+                }
             }
     }
 }
