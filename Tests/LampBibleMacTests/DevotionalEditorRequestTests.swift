@@ -18,8 +18,8 @@ struct DevotionalEditorRequestTests {
         #expect(writing == DevotionalEditorRequest(devotionalID: "gideon"), "a writing asked for again is the same request")
     }
 
-    /// The same, of a book reader's window: asked for twice with no book, the
-    /// second brought the first forward.
+    /// A window with the same value is brought forward rather than opened, so
+    /// each blank book reader has a value of its own.
     @Test func eachBlankBookReaderIsAWindowOfItsOwn() throws {
         let blank = BookReaderRequest()
         #expect(blank != BookReaderRequest())

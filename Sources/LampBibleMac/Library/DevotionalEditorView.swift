@@ -2240,7 +2240,7 @@ struct DevotionalEditorView: View, Equatable {
         // ⌘S lives in the File menu now, not on a toolbar button: see
         // `WritingSaveKey`. What it saves is whatever is open here — the
         // writing, or the workspace file in front of it.
-        .focusedSceneValue(\.writingSave, WritingSave(save: saveActiveDocument))
+        .modifier(OffersMenuAction(key: \.writingSave, ofScene: true, perform: saveActiveDocument))
         // What is selected when the agent pane opens, or another document is
         // shown, has had no change of selection to report it.
         .onChange(of: showingAgentWorkspace) { _, _ in
@@ -2643,12 +2643,6 @@ struct DevotionalEditorView: View, Equatable {
     /// they reach the whole workspace, which is seldom what is wanted.
     private var workspaceFilesMenuItems: some View {
         WritingWorkspaceFilesMenuItems(state: workspaceMenuState) { toolbarActions }
-    }
-
-    /// What ⌘W does here, while more than one tab is shown.
-    private var closeTabCommand: WritingCloseTab? {
-        guard shownTabs.count > 1 else { return nil }
-        return WritingCloseTab { closeTab(selectedWorkspaceDocumentID) }
     }
 
     /// The tabs the rank draws (`WritingWorkspaceTabs.shown`).
@@ -3129,7 +3123,9 @@ struct DevotionalEditorView: View, Equatable {
             WritingClosedTabs().setClosed(closed, inWriting: identifier)
         }
         // ⌘W: see `WritingCloseTabKey`.
-        .focusedSceneValue(\.writingCloseTab, closeTabCommand)
+        .modifier(OffersMenuAction(key: \.writingCloseTab, ofScene: true, isOffered: shownTabs.count > 1) {
+            closeTab(selectedWorkspaceDocumentID)
+        })
         .confirmationDialog(
             "Move “\(trashRequest.map(tabTitle) ?? "")” to the Trash?",
             isPresented: Binding(

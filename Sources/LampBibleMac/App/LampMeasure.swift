@@ -1219,10 +1219,6 @@ extension LampMeasure {
     /// window from each row of File that stands in for one of the system's.
     static let menusMeasure = "menus"
 
-    /// How often the bar, and each view in it that follows something, was
-    /// drawn, by name (`menuDrawn`).
-    static var menuRedraws: [String: Int] = [:]
-
     /// A row of the bar as AppKit holds it.
     struct MenuRow {
         let title: String
@@ -1352,10 +1348,11 @@ extension LampMeasure {
     )
 
     /// The rows AppKit shows in another's place while Option is held, by
-    /// place, each with its key.
-    static let systemAlternates: Set<String> = [
-        "Lamp Bible › Quit and Keep Windows ⌥⌘Q", "File › Close All ⌥⌘W", "Window › Minimize All ⌥⌘M",
-        "Window › Zoom All", "Window › Arrange in Front",
+    /// place, each with its key. Quit's keeps the windows or closes them, by
+    /// whichever Quit itself doesn't do (Desktop & Dock settings).
+    static let systemAlternates: [Set<String>] = [
+        ["Lamp Bible › Quit and Keep Windows ⌥⌘Q", "Lamp Bible › Quit and Close All Windows ⌥⌘Q"],
+        ["File › Close All ⌥⌘W"], ["Window › Minimize All ⌥⌘M"], ["Window › Zoom All"], ["Window › Arrange in Front"],
     ]
     /// The hidden copies AppKit gives its own rows for another key, likewise.
     static let systemHiddenCopies: Set<String> = [
@@ -1403,6 +1400,7 @@ extension LampMeasure {
         var moves = owed.moves
         var separators = owed.separators
         var doubled = owed.doubled
+        var alternates: [String] = []
         func compare(_ all: [MenuRow], with items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
             let rows = all.filter { !$0.isHidden && !$0.isAlternate && !$0.isWindow }
             var matched: [Int: LampMenuItem] = [:]
@@ -1469,7 +1467,9 @@ extension LampMeasure {
                     if row.takesKey, let key, !systemHiddenCopies.contains(known) {
                         audit.differences.append("\(path)\(row.title): hidden, and takes \(key)")
                     }
-                } else if !systemAlternates.contains(known) {
+                } else if systemAlternates.contains(where: { $0.contains(known) }) {
+                    alternates.append(known)
+                } else {
                     audit.differences.append("\(path)\(row.title): shown while Option is held, with \(key ?? "no key")")
                 }
             }
@@ -1546,6 +1546,14 @@ extension LampMeasure {
                 audit.differences.append("\(menu.title): in the bar, and none of its rows marked built")
             }
             compare(row?.items ?? [], with: menu.items, under: menu.title + " › ")
+        }
+        for spellings in systemAlternates
+        where live.contains(where: { menu in spellings.contains { $0.hasPrefix(menu.title + " › ") } }) {
+            let count = alternates.filter(spellings.contains).count
+            if count != 1 {
+                audit.differences.append("\(spellings.sorted().joined(separator: " or ")): "
+                    + "shown \(count == 0 ? "nowhere" : "\(count) times") while Option is held")
+            }
         }
         audit.differences += rest.map { "\($0.title): \(titles.contains($0.title) ? "in the bar twice" : "not in the model")" }
         if Set(order).count == order.count, order != titles.filter(order.contains) {
@@ -1727,18 +1735,18 @@ extension LampMeasure {
     }
 
     /// Counts what is drawn of the bar as the library window goes to another
-    /// place, and as its reader opens another tab: nothing in the bar reads
-    /// the tabs of a window without the focus. The rows that read a focused
-    /// value are given none here, so they show nothing of what one would do.
+    /// place, as its reader opens another tab, and as a setting that no row
+    /// reads is written. It says nothing of what a focused value draws: with
+    /// no key window the rows that read one have none.
     private static func countMenuRedraws(
         model: LibraryModel, select: @MainActor (LibrarySection) -> Void, settled: () async throws -> Void
     ) async throws {
         func redraws(_ change: () -> Void) async throws -> [String: Int] {
             try await settled()
-            let before = menuRedraws
+            let before = CommandPaletteWindows.registry.menuRedraws
             change()
             try await settled()
-            return menuRedraws.merging(before) { $0 - $1 }.filter { $0.value != 0 }
+            return CommandPaletteWindows.registry.menuRedraws.merging(before) { $0 - $1 }.filter { $0.value != 0 }
         }
         let place = try await redraws { select(.books) }
         select(.reader)
@@ -1748,10 +1756,16 @@ extension LampMeasure {
         }
         let john11 = ReaderLocation.typed(reference: 43_011_001, through: 43_011_001, in: translation)
         let tab = try await redraws { CommandPaletteWindows.send(.route(.location(john11, placement: .newTab))) {} }
-        recorder?.note(["menu redraws": ["place": place, "reader tab": tab], "drawn since launch": menuRedraws])
+        let setting = "lamp.measure.unread"
+        let stored = try await redraws { UserDefaults.standard.set(true, forKey: setting) }
+        UserDefaults.standard.removeObject(forKey: setting)
+        recorder?.note([
+            "menu redraws": ["place": place, "reader tab": tab, "setting": stored],
+            "drawn since launch": CommandPaletteWindows.registry.menuRedraws,
+        ])
         guard model.activeReader !== reader else { throw MeasureError("the reader opened no tab") }
-        guard place == ["Go’s places": 1], tab.isEmpty else {
-            throw MeasureError("the menu bar drew \(place) for a place and \(tab) for a tab")
+        guard place == ["Go’s places": 1], tab.isEmpty, stored.isEmpty else {
+            throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
 
@@ -1798,6 +1812,9 @@ extension LampMeasure {
         var chosen: [String] = []
         try await choose("Books", "Books in front") { place == .books && NSApp.orderedWindows.first === libraries.first }
         try await choose("Go to Passage or Search…", "the field open in the Reader") { place == .reader && hasPassageField }
+        try await choose("Go to Anything…", "the palette open and the field gone") { hasPalette && !hasPassageField }
+        try await choose("Go to Anything…", "the palette gone") { !hasPalette }
+        try await choose("Go to Passage or Search…", "the field open again") { place == .reader && hasPassageField }
         try await choose("Books", "Books with no field") { place == .books && !hasPassageField }
         try await choose("Reader", "the Reader with no field") { place == .reader && !hasPassageField }
         for (title, outcome, isDone) in [

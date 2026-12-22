@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LampCore
 import SwiftUI
 import Testing
@@ -15,6 +16,9 @@ struct LampWindowRegistryTests {
         var minimised = false
         var sheetOf: NSWindow?
         var popoverOf: NSWindow?
+        var attached: NSWindow?
+        /// What it was asked for, in order.
+        var asked: [String] = []
 
         init() {
             super.init(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
@@ -26,6 +30,12 @@ struct LampWindowRegistryTests {
         override var isMiniaturized: Bool { minimised }
         override var sheetParent: NSWindow? { sheetOf }
         override var parent: NSWindow? { get { popoverOf } set { popoverOf = newValue } }
+        override var attachedSheet: NSWindow? { attached }
+        override func makeKeyAndOrderFront(_ sender: Any?) { asked.append("key") }
+        override func deminiaturize(_ sender: Any?) {
+            asked.append("restore")
+            minimised = false
+        }
     }
 
     /// A registry of windows held front to back, one of them key or none.
@@ -35,9 +45,28 @@ struct LampWindowRegistryTests {
         /// Kept here as a window's contents keep theirs.
         var hosts: [CommandPaletteWindows.Host] = []
         let notifications = NotificationCenter()
+        var now = Date(timeIntervalSinceReferenceDate: 0)
+        /// Work left for the next turn.
+        var later: [@MainActor () -> Void] = []
         lazy var registry = CommandPaletteWindows.Registry(
-            keyWindow: { [unowned self] in key }, windows: { [unowned self] in windows }, notifications: notifications
+            keyWindow: { [unowned self] in key }, windows: { [unowned self] in windows }, notifications: notifications,
+            now: { [unowned self] in now }, nextTurn: { [unowned self] in later.append($0) }
         )
+        /// Each command posted, with the window it named.
+        var posted: [(command: PendingLibraryCommands.Command?, window: NSWindow?)] = []
+        private var watch: AnyCancellable?
+
+        init() {
+            watch = notifications.publisher(for: .lampLibraryCommand).sink { [unowned self] note in
+                posted.append((note.userInfo?["command"] as? PendingLibraryCommands.Command, note.object as? NSWindow))
+            }
+        }
+
+        func turn() {
+            let work = later
+            later = []
+            work.forEach { $0() }
+        }
 
         func open(_ kind: LampMenuContext.Window) -> (FakeWindow, CommandPaletteWindows.Host) {
             let window = FakeWindow(), host = CommandPaletteWindows.Host(kind: kind)
@@ -172,6 +201,169 @@ struct LampWindowRegistryTests {
         #expect(host == nil)
     }
 
+    @Test func aWindowFreedWithItsContentsStillInItIsLetGo() async {
+        weak var gone: NSWindow?
+        autoreleasepool {
+            let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
+                                  styleMask: .titled, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: Text("John 11").modifier(RegistersWindow(.bookReader)))
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(CommandPaletteWindows.registry.host(of: window) != nil)
+            gone = window
+            window.close()
+        }
+        for _ in 0..<3 { await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } } }
+        #expect(gone == nil)
+    }
+
+    // MARK: - Sending a command to the library
+
+    @Test func aCommandBringsTheLibraryForwardUnlessItHasTheKeys() {
+        let desk = Desk()
+        let (library, host) = desk.open(.library)
+        let (writing, writingHost) = desk.open(.writing)
+        desk.bringForward(library)
+        desk.registry.send(.palette) { Issue.record("a window was opened") }
+        #expect(library.asked == [])
+
+        desk.bringForward(writing)
+        #expect(desk.registry.front === writingHost)
+        // Come forward without becoming key, which nothing announces.
+        desk.windows = [library, writing]
+        desk.key = nil
+        desk.registry.send(.route(.section(.books))) { Issue.record("a window was opened") }
+        #expect(library.asked == ["key"])
+        #expect(desk.registry.front === host)
+
+        library.asked = []
+        library.minimised = true
+        desk.registry.send(.palette) { Issue.record("a window was opened") }
+        #expect(library.asked == ["restore", "key"])
+        #expect(desk.posted.map(\.command) == [.palette, .route(.section(.books)), .palette])
+        #expect(desk.posted.allSatisfy { $0.window === library })
+    }
+
+    /// Typed at a popover left with the keys, the palette's words would go
+    /// into it.
+    @Test func thePaletteTakesTheKeysFromAPopoverAndNotFromASheet() {
+        let desk = Desk()
+        let (library, _) = desk.open(.library)
+        let popover = FakeWindow()
+        popover.popoverOf = library
+        desk.key = popover
+        desk.registry.send(.route(.passageField)) {}
+        #expect(library.asked == [])
+        desk.registry.send(.palette) {}
+        #expect(library.asked == ["key"])
+        desk.registry.send(.route(.section(.books))) {}
+        #expect(library.asked == ["key", "key"])
+
+        library.asked = []
+        let sheet = FakeWindow()
+        sheet.sheetOf = library
+        library.attached = sheet
+        desk.key = sheet
+        desk.registry.send(.palette) {}
+        desk.registry.send(.route(.section(.books))) {}
+        #expect(library.asked == [])
+        #expect(desk.posted.count == 5)
+    }
+
+    @Test func commandsWithNoLibraryOpenOneWindowWhichTakesTheLast() {
+        let desk = Desk()
+        var opened = 0
+        func send(_ command: PendingLibraryCommands.Command) { desk.registry.send(command) { opened += 1 } }
+        send(.route(.passageField))
+        desk.now += 4
+        send(.palette)
+        #expect(opened == 1)
+        // Another kind of window leaves it for the library's.
+        _ = desk.open(.writing)
+        let (library, _) = desk.open(.library)
+        #expect(desk.posted.isEmpty, "said before its receiver was listening")
+        desk.turn()
+        #expect(desk.posted.map(\.command) == [.palette])
+        #expect(desk.posted.first?.window === library)
+        // Taken once.
+        _ = desk.open(.library)
+        desk.turn()
+        #expect(desk.posted.count == 1)
+    }
+
+    @Test func aCommandNoWindowCameForGoesStale() {
+        let desk = Desk()
+        var opened = 0
+        desk.registry.send(.palette) { opened += 1 }
+        desk.now += 5
+        desk.registry.send(.palette) { opened += 1 }
+        #expect(opened == 2)
+        desk.now += 5
+        _ = desk.open(.library)
+        desk.turn()
+        #expect(desk.posted.isEmpty)
+    }
+
+    /// The window a library's contents are in, its interface mounted or not.
+    @Observable fileprivate final class Library {
+        var isMounted = false
+        var isPalettePresented = false
+        var went: [LibraryRoute] = []
+        var fieldsClosed = 0
+    }
+
+    private struct LibraryContents: View {
+        let library: Library
+        let pane: StudyPaneState
+
+        var body: some View {
+            @Bindable var library = library
+            Text("John 11").modifier(LibraryCommandReceiver(
+                interfaceMounted: library.isMounted, showingRecoveryCopies: .constant(false), pane: pane,
+                tabsReady: false, pin: { _ in }, isPalettePresented: $library.isPalettePresented, place: .reader,
+                go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 }
+            ))
+        }
+    }
+
+    @Test func aLibraryWindowFollowsTheCommandsThatNameIt() async throws {
+        let temporary = TemporaryDefaults("lamp.menu.receiver.")
+        defer { temporary.remove() }
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        func open() -> (NSWindow, Library) {
+            let library = Library()
+            let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: LibraryContents(library: library, pane: pane))
+            window.contentView?.layoutSubtreeIfNeeded()
+            return (window, library)
+        }
+        let (window, library) = open()
+        let (other, another) = open()
+        defer { for window in [window, other] { window.contentView = nil; window.close() } }
+        func post(_ command: PendingLibraryCommands.Command) {
+            NotificationCenter.default.post(name: .lampLibraryCommand, object: window, userInfo: ["command": command])
+        }
+        #expect(CommandPaletteWindows.registry.host(of: window)?.place == .reader)
+        post(.route(.section(.books)))
+        #expect(library.went == [])
+        library.isMounted = true
+        another.isMounted = true
+        for _ in 0..<3 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
+        #expect(library.went == [.section(.books)])
+        // The passage field is a popover, and would keep the palette's keys.
+        post(.palette)
+        #expect(library.isPalettePresented && library.fieldsClosed == 1)
+        post(.route(.passageField))
+        #expect(!library.isPalettePresented && library.fieldsClosed == 1)
+        #expect(library.went == [.section(.books), .passageField])
+        #expect(another.went == [] && !another.isPalettePresented)
+    }
+
     // MARK: - What the library is asked for
 
     @Test func theLastOfSeveralRoutesIsFollowedInItsTurn() {
@@ -184,15 +376,23 @@ struct LampWindowRegistryTests {
         #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
     }
 
-    /// Going elsewhere would take the sheet away with what is typed in it.
-    @Test func aRouteWaitsBehindASheetAndSaysSo() {
+    /// Going elsewhere would take the sheet away with what is typed in it,
+    /// and going once it has closed could be minutes later.
+    @Test func aRouteBehindASheetBeepsAndIsDropped() {
         var commands = PendingLibraryCommands()
         var beeps = 0
         commands.request(.route(.section(.search)), sheetAttached: true) { beeps += 1 }
         #expect(beeps == 1)
-        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: true).isEmpty)
-        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) == [.route(.section(.search))])
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) { beeps += 1 }.isEmpty)
         #expect(beeps == 1)
+
+        // Asked for before the interface was there, and a sheet came with it.
+        commands.request(.route(.section(.search))) { beeps += 1 }
+        #expect(commands.takeReady(interfaceMounted: false, sheetAttached: true) { beeps += 1 }.isEmpty)
+        #expect(beeps == 1)
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: true) { beeps += 1 }.isEmpty)
+        #expect(beeps == 2)
+        #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false).isEmpty)
     }
 
     // MARK: - Go's places
@@ -254,10 +454,10 @@ struct LampWindowRegistryTests {
                 }
             }
             await settle()
-            let before = LampMeasure.menuRedraws["Go’s places", default: 0]
+            let before = desk.registry.menuRedraws["Go’s places", default: 0]
             change()
             await settle()
-            return LampMeasure.menuRedraws["Go’s places", default: 0] - before
+            return desk.registry.menuRedraws["Go’s places", default: 0] - before
         }
         // A reader tab brings its own study pane, which the list doesn't read.
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
@@ -274,6 +474,120 @@ struct LampWindowRegistryTests {
         #expect(marked() == [])
     }
 
+    // MARK: - Rows that follow the focus
+
+    @Observable fileprivate final class Typing {
+        var words = 0
+        var hasTabs = true
+        var done: [String] = []
+    }
+
+    /// As the library and the writing editor offer the menus what they do,
+    /// drawn again for each word typed.
+    private struct Offering: View {
+        let typing: Typing
+
+        var body: some View {
+            let words = typing.words
+            func offer(_ key: WritableKeyPath<FocusedValues, MenuAction?>, _ name: String, isOffered: Bool = true) -> OffersMenuAction {
+                OffersMenuAction(key: key, ofScene: true, isOffered: isOffered) { typing.done.append("\(name) \(words)") }
+            }
+            return Text("\(words)")
+                .modifier(offer(\.installModuleAction, "install"))
+                .modifier(offer(\.importStudyDataAction, "import"))
+                .modifier(offer(\.newTabAction, "tab", isOffered: typing.hasTabs))
+                .modifier(offer(\.newWritingAction, "writing"))
+                .modifier(offer(\.writingSave, "save"))
+                .modifier(offer(\.writingCloseTab, "close", isOffered: typing.hasTabs))
+        }
+    }
+
+    private static let focusedRows = [
+        "Install Module", "Import Personal Study Data", "New Tab", "New Writing", "Save", "Close Tab", "Find",
+        "Link Study Tool Scrolling",
+    ]
+
+    /// The rows are put in the window whose focused values they read: a menu
+    /// is given them only by a window that has the keys.
+    @Test func typingDrawsNoRowThatFollowsTheFocus() async throws {
+        let typing = Typing()
+        let link = ReaderScrollLink()
+        let find = WritingFindController()
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 300, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: VStack {
+            Offering(typing: typing).focusedSceneValue(\.writingFind, find).focusedSceneObject(link)
+            InstallModuleRow()
+            ImportStudyDataRow()
+            NewTabRow()
+            NewWritingRow()
+            SaveRow()
+            CloseTabRow()
+            FindMenu()
+            LinkStudyScrollingRow()
+        })
+        func settle() async {
+            for _ in 0..<5 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+            }
+        }
+        // Only this test draws these rows, in the bar's own registry.
+        func drawn() -> [String: Int] {
+            CommandPaletteWindows.registry.menuRedraws.filter { Self.focusedRows.contains($0.key) }
+        }
+        func buttons(_ view: NSView?) -> [NSButton] {
+            guard let view else { return [] }
+            return (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+        }
+        await settle()
+        let before = drawn()
+        #expect(Set(before.keys) == Set(Self.focusedRows))
+        for _ in 0..<3 {
+            typing.words += 1
+            await settle()
+        }
+        #expect(drawn() == before)
+
+        // Offered no more, a row is drawn again, and only it.
+        typing.hasTabs = false
+        await settle()
+        let after = drawn().merging(before) { $0 - $1 }.filter { $0.value != 0 }
+        #expect(Set(after.keys) == ["New Tab", "Close Tab"])
+    }
+
+    /// Chosen, the row does what the view would now, not when it first offered.
+    @Test func anOfferedActionIsTheViewsAsItStands() async throws {
+        let typing = Typing()
+        final class Seen { var save: MenuAction? }
+        struct Reads: View {
+            let seen: Seen
+            @FocusedValue(\.writingSave) private var save
+            var body: some View {
+                let _ = seen.save = save
+                Text("Save")
+            }
+        }
+        let seen = Seen()
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: VStack { Offering(typing: typing); Reads(seen: seen) })
+        for _ in 0..<2 {
+            typing.words += 1
+            for _ in 0..<5 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+            }
+            let save = try #require(seen.save)
+            save()
+        }
+        #expect(typing.done == ["save 1", "save 2"])
+    }
+
     // MARK: - The source
 
     private func source(_ file: String) throws -> String {
@@ -287,9 +601,35 @@ struct LampWindowRegistryTests {
         let commands = try source("App/LampBibleCommands.swift")
         let start = try #require(commands.range(of: "struct LampBibleCommands: Commands {")).upperBound
         let bar = commands[start...].components(separatedBy: "\n}\n")[0]
-        let wrappers = bar.matches(of: #/@\w+(?:\(\\\.\w+\))? private var/#).map { String($0.output) }
-        #expect(wrappers == [#"@Environment(\.openWindow) private var"#])
+        let wrapper = #/@\w+(?:\.\w+)*(?:<[^>\n]*>)?(?:\([^\n]*?\))?\s+(?:\w+(?:\(set\))?\s+)*var \w+/#
+        #expect(bar.matches(of: wrapper).map { String($0.output) } == [#"@Environment(\.openWindow) private var openWindow"#])
         #expect(!bar.contains("CommandPaletteWindows.registry"))
+        // Each way of writing one is seen.
+        for each in ["@AppStorage(AIFeatures.key) private var ai", "@State var n", "@FocusedValue(\\.save) var save",
+                     #"@AppStorage("ai.enabled") private(set) var ai"#, "@StateObject\n    private var link",
+                     "@Query<Row>(sort: \\.title) fileprivate var rows"] {
+            #expect(each.wholeMatch(of: wrapper) != nil, "\(each)")
+        }
+    }
+
+    /// A closure given as a focused value is another at each drawing, and
+    /// draws its row again. Objects are given, or an action by `OffersMenuAction`.
+    @Test func everyFocusedValueAMenuRowReadsIsAnObjectKept() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources", isDirectory: true)
+        let commands = try String(
+            contentsOf: sources.appendingPathComponent("LampBibleMac/App/LampBibleCommands.swift"), encoding: .utf8
+        )
+        var given: [String] = []
+        for case let file as URL in try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            given += text.matches(of: #/\.focused(?:Scene)?Value\(\s*([^\s,]+),\s*([^)\n]+)/#).filter { match in
+                match.output.1 == "key" || commands.contains("@FocusedValue(\(match.output.1))")
+            }.map { "\($0.output.1), \($0.output.2)" }
+        }
+        #expect(given.sorted() == [#"\.writingFind, find"#, #"\.writingFind, previewFind"#, "key, offered", "key, offered"].sorted())
     }
 
     @Test func everyWindowWithCommandsRegisters() throws {

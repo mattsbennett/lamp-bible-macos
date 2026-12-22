@@ -295,10 +295,3 @@ struct PresentationsLibraryView: View {
         hasLoaded = true
     }
 }
-
-
-extension Notification.Name {
-    /// Shows the library window's Decks section: Slide Studio's way
-    /// back to every deck.
-    static let lampShowPresentations = Notification.Name("lampShowPresentations")
-}

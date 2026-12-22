@@ -43,8 +43,9 @@ n, median, p90, min and max, in milliseconds.
 - `menus` times nothing. It writes the menu bar in four states, and fails
   where the bar isn't the built rows of the app's model and the extras it lists,
   where a row of File that stands in for one of the system's opens no window,
-  where another reader tab draws any of the bar, or where a row of Go doesn't
-  get to its place.
+  where another reader tab or a setting no row reads draws any of the bar, or
+  where a row of Go doesn't get to its place. The copy has no key window, so
+  what the rows that follow the focus do, and what draws them, isn't checked.
 
 Adding a measure: an entry in `LampMeasure.measures` (or its writing, open or browse
 lists) and a line in MEASURES.

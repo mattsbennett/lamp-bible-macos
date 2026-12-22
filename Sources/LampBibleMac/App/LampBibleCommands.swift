@@ -1,39 +1,61 @@
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
+import Combine
 import LampCore
 import SwiftUI
 
+/// What a menu row does in the window with the focus, kept by the view that
+/// offers it (`OffersMenuAction`). An object rather than a closure: a closure
+/// is new each time that view is drawn, and draws the row again with it.
+@MainActor
+final class MenuAction {
+    fileprivate let chosen = PassthroughSubject<Void, Never>()
+
+    func callAsFunction() { chosen.send() }
+}
+
+/// Offers the menus something to do here, for as long as `isOffered`.
+struct OffersMenuAction: ViewModifier {
+    let key: WritableKeyPath<FocusedValues, MenuAction?>
+    /// Offered whatever in the window has the focus, not only this view.
+    var ofScene = false
+    var isOffered = true
+    let perform: () -> Void
+    @State private var action = MenuAction()
+
+    func body(content: Content) -> some View {
+        let offered = isOffered ? action : nil
+        Group {
+            if ofScene { content.focusedSceneValue(key, offered) } else { content.focusedValue(key, offered) }
+        }
+        .onReceive(action.chosen) { perform() }
+    }
+}
+
 private struct InstallModuleActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = MenuAction
 }
 
 private struct WritingFindKey: FocusedValueKey {
     typealias Value = WritingFindController
 }
 
-/// ⌘S in the writing editor.
+/// ⌘S in the writing editor, always safe to press.
 ///
 /// The writing saves itself — 1.5 seconds after a change, 900ms for a
 /// workspace file, and everything on the way out — so this is not how a
 /// writing is kept. It is here because ⌘S is a reflex, and a shortcut that
 /// beeps reads as a writing that was not saved. The editor's status bar is
 /// what actually answers the question.
-struct WritingSaveKey: FocusedValueKey {
-    typealias Value = WritingSave
-}
-
-/// What ⌘S does in the editor.
 ///
-/// Always safe to press. Where something is waiting to be written it is
-/// written now; where nothing is — which is most of the time, the writing
-/// having saved itself a second and a half ago — pressing it does nothing,
-/// and doing nothing is the point. An item disabled for having nothing to
-/// save leaves ⌘S unclaimed, and AppKit answers an unclaimed shortcut with
-/// the system error sound: that is how a writing that was safely saved came
-/// to beep at the writer for asking.
-struct WritingSave {
-    let save: () -> Void
+/// Where something is waiting to be written it is written now; where nothing
+/// is — which is most of the time — pressing it does nothing, and doing
+/// nothing is the point. An item disabled for having nothing to save leaves
+/// ⌘S unclaimed, and AppKit answers an unclaimed shortcut with the system
+/// error sound.
+struct WritingSaveKey: FocusedValueKey {
+    typealias Value = MenuAction
 }
 
 /// ⌘W in the writing editor, while it shows more than one tab: the tab in
@@ -41,26 +63,22 @@ struct WritingSave {
 /// tab left the editor publishes none, and ⌘W is the system's Close again,
 /// so the last tab closes the window and the editor never shows nothing.
 struct WritingCloseTabKey: FocusedValueKey {
-    typealias Value = WritingCloseTab
-}
-
-struct WritingCloseTab {
-    let close: () -> Void
+    typealias Value = MenuAction
 }
 
 private struct ImportStudyDataActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = MenuAction
 }
 
 struct NewTabActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = MenuAction
 }
 
 /// ⇧⌘N in a library window: a new writing, edited in place in its Writing
 /// section. Where no library window is in front, the writing gets a window
 /// of its own.
 struct NewWritingActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = MenuAction
 }
 
 extension Notification.Name {
@@ -72,13 +90,12 @@ extension Notification.Name {
 }
 
 extension FocusedValues {
-    var installModuleAction: (() -> Void)? {
+    var installModuleAction: MenuAction? {
         get { self[InstallModuleActionKey.self] }
         set { self[InstallModuleActionKey.self] = newValue }
     }
 
-
-    var importStudyDataAction: (() -> Void)? {
+    var importStudyDataAction: MenuAction? {
         get { self[ImportStudyDataActionKey.self] }
         set { self[ImportStudyDataActionKey.self] = newValue }
     }
@@ -87,12 +104,12 @@ extension FocusedValues {
     /// passage, Search opens an empty search — and nil in a section that has
     /// no tabs, which greys the item rather than acting on a pane out of
     /// sight.
-    var newTabAction: (() -> Void)? {
+    var newTabAction: MenuAction? {
         get { self[NewTabActionKey.self] }
         set { self[NewTabActionKey.self] = newValue }
     }
 
-    var newWritingAction: (() -> Void)? {
+    var newWritingAction: MenuAction? {
         get { self[NewWritingActionKey.self] }
         set { self[NewWritingActionKey.self] = newValue }
     }
@@ -102,12 +119,12 @@ extension FocusedValues {
         set { self[WritingFindKey.self] = newValue }
     }
 
-    var writingSave: WritingSave? {
+    var writingSave: MenuAction? {
         get { self[WritingSaveKey.self] }
         set { self[WritingSaveKey.self] = newValue }
     }
 
-    var writingCloseTab: WritingCloseTab? {
+    var writingCloseTab: MenuAction? {
         get { self[WritingCloseTabKey.self] }
         set { self[WritingCloseTabKey.self] = newValue }
     }
@@ -222,9 +239,9 @@ struct LampBibleCommands: Commands {
 
 /// Counts a redraw of the bar, or of a view in it, for tests and measuring.
 @MainActor
-func menuDrawn(_ name: String) {
+func menuDrawn(_ name: String, reading windows: CommandPaletteWindows.Registry? = nil) {
     #if DEBUG || LAMP_MEASURE
-    LampMeasure.menuRedraws[name, default: 0] += 1
+    (windows ?? CommandPaletteWindows.registry).menuRedraws[name, default: 0] += 1
     #endif
 }
 
@@ -247,7 +264,7 @@ private struct GoPlaceRows: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let _ = menuDrawn("Go’s places")
+        let _ = menuDrawn("Go’s places", reading: windows)
         let shown = windows.front?.place
         ForEach(LibrarySection.groups(aiEnabled: aiEnabled)) { group in
             if let title = group.title {
@@ -283,41 +300,45 @@ struct MenuHeading: View {
 
 // MARK: - Rows that follow the focus
 
-private struct InstallModuleRow: View {
+struct InstallModuleRow: View {
     @FocusedValue(\.installModuleAction) private var installModule
 
     var body: some View {
+        let _ = menuDrawn("Install Module")
         Button("Install Module…") { installModule?() }
             .keyboardShortcut("o", modifiers: .command)
             .disabled(installModule == nil)
     }
 }
 
-private struct ImportStudyDataRow: View {
+struct ImportStudyDataRow: View {
     @FocusedValue(\.importStudyDataAction) private var importStudyData
 
     var body: some View {
+        let _ = menuDrawn("Import Personal Study Data")
         Button("Import Personal Study Data…") { importStudyData?() }
             .keyboardShortcut("o", modifiers: [.command, .option])
             .disabled(importStudyData == nil)
     }
 }
 
-private struct NewTabRow: View {
+struct NewTabRow: View {
     @FocusedValue(\.newTabAction) private var newTab
 
     var body: some View {
+        let _ = menuDrawn("New Tab")
         Button("New Tab") { newTab?() }
             .keyboardShortcut("t", modifiers: .command)
             .disabled(newTab == nil)
     }
 }
 
-private struct NewWritingRow: View {
+struct NewWritingRow: View {
     @FocusedValue(\.newWritingAction) private var newWriting
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        let _ = menuDrawn("New Writing")
         Button("New Writing") {
             if let newWriting {
                 newWriting()
@@ -341,11 +362,12 @@ private struct NewWritingRow: View {
 /// Enabled whenever a writing editor is in front, whether or not anything is
 /// waiting to be written, so that the shortcut is always claimed and never
 /// beeps; greyed out elsewhere in Lamp, where there is nothing for ⌘S to mean.
-private struct SaveRow: View {
+struct SaveRow: View {
     @FocusedValue(\.writingSave) private var writingSave
 
     var body: some View {
-        Button("Save") { writingSave?.save() }
+        let _ = menuDrawn("Save")
+        Button("Save") { writingSave?() }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(writingSave == nil)
     }
@@ -354,22 +376,24 @@ private struct SaveRow: View {
 /// Only while a writing editor shows more than one tab, and then ahead of the
 /// system's Close in this menu, so it takes ⌘W. Gone otherwise rather than
 /// disabled, which would leave ⌘W claimed by an item that does nothing.
-private struct CloseTabRow: View {
+struct CloseTabRow: View {
     @FocusedValue(\.writingCloseTab) private var writingCloseTab
 
     var body: some View {
+        let _ = menuDrawn("Close Tab")
         if let writingCloseTab {
-            Button("Close Tab") { writingCloseTab.close() }
+            Button("Close Tab") { writingCloseTab() }
                 .keyboardShortcut("w", modifiers: .command)
         }
     }
 }
 
 /// Only a writing window has a find bar, so elsewhere its rows stay off.
-private struct FindMenu: View {
+struct FindMenu: View {
     @FocusedValue(\.writingFind) private var writingFind
 
     var body: some View {
+        let _ = menuDrawn("Find")
         Menu("Find") {
             Button("Find…") { writingFind?.show(replacing: false) }
                 .keyboardShortcut("f", modifiers: .command)
@@ -385,10 +409,11 @@ private struct FindMenu: View {
     }
 }
 
-private struct LinkStudyScrollingRow: View {
+struct LinkStudyScrollingRow: View {
     @FocusedObject private var scrollLink: ReaderScrollLink?
 
     var body: some View {
+        let _ = menuDrawn("Link Study Tool Scrolling")
         Toggle("Link Study Tool Scrolling", isOn: Binding(
             get: { scrollLink?.isLinked ?? false },
             set: { newValue in scrollLink?.isLinked = newValue }

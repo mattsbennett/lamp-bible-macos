@@ -1053,8 +1053,25 @@ struct LampMeasureTests {
         #expect(errors.isEmpty, "\(errors)")
     }
 
+    private typealias Alternate = (menu: String, title: String, key: String, modifiers: NSEvent.ModifierFlags)
+
+    private static let systemsAlternates: [Alternate] = [
+        ("Lamp Bible", "Quit and Keep Windows", "q", [.option, .command]), ("File", "Close All", "w", [.option, .command]),
+        ("Window", "Minimize All", "m", [.option, .command]), ("Window", "Zoom All", "", .option),
+        ("Window", "Arrange in Front", "", .option),
+    ]
+
+    private func addAlternate(_ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags, to menu: NSMenu) {
+        let row = menu.addItem(withTitle: title, action: nil, keyEquivalent: key)
+        row.keyEquivalentModifierMask = modifiers
+        row.isAlternate = true
+    }
+
     /// The bar the model describes, as far as it is built, as AppKit holds one.
-    private func menuBar(_ context: LampMenuContext, _ change: (LampMenuItem, NSMenuItem) -> Void = { _, _ in }) -> NSMenu {
+    private func menuBar(
+        _ context: LampMenuContext, alternates: [Alternate] = systemsAlternates,
+        _ change: (LampMenuItem, NSMenuItem) -> Void = { _, _ in }
+    ) -> NSMenu {
         func menu(_ title: String, _ items: [LampMenuItem], isEnabled: Bool = true) -> NSMenu {
             let made = NSMenu(title: title)
             made.autoenablesItems = false
@@ -1090,7 +1107,11 @@ struct LampMeasureTests {
         // SwiftUI draws no menu with nothing in it.
         for each in LampMenuBar.menus(context) where each.items.contains(where: \.isBuilt) {
             let row = NSMenuItem(title: each.title, action: nil, keyEquivalent: "")
-            row.submenu = menu(each.title, each.items)
+            let submenu = menu(each.title, each.items)
+            for (menu, title, key, modifiers) in alternates where menu == each.title {
+                addAlternate(title, key, modifiers, to: submenu)
+            }
+            row.submenu = submenu
             bar.addItem(row)
         }
         return bar
@@ -1367,19 +1388,28 @@ struct LampMeasureTests {
 
     @Test func anAlternateRowTheSystemHasNotGotIsReported() throws {
         let bar = menuBar(libraryContext())
-        func alternate(_ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags, in menu: String) throws {
-            let row = try submenu(menu, of: bar).addItem(withTitle: title, action: nil, keyEquivalent: key)
-            row.keyEquivalentModifierMask = modifiers
-            row.isAlternate = true
-        }
-        try alternate("Quit and Keep Windows", "q", [.option, .command], in: "Lamp Bible")
-        try alternate("Zoom All", "", .option, in: "Window")
         #expect(audit(bar).differences == [])
-        try alternate("Close All", "x", [.option, .command], in: "File")
-        try alternate("New Presenter Window", "", .option, in: "File")
+        let file = try submenu("File", of: bar)
+        addAlternate("Close All", "x", [.option, .command], to: file)
+        addAlternate("New Presenter Window", "", .option, to: file)
         #expect(audit(bar).differences == [
             "File › Close All: shown while Option is held, with ⌥⌘X",
             "File › New Presenter Window: shown while Option is held, with no key",
+        ])
+    }
+
+    /// Quit's alternate is named by whichever Quit itself doesn't do.
+    @Test func eachOfTheSystemsAlternateRowsIsThereOnceByEitherName() throws {
+        var alternates = Self.systemsAlternates
+        alternates[0].title = "Quit and Close All Windows"
+        #expect(audit(menuBar(libraryContext(), alternates: alternates)).differences == [])
+        alternates.append(Self.systemsAlternates[0])
+        alternates.removeAll { $0.title == "Zoom All" }
+        #expect(audit(menuBar(libraryContext(), alternates: alternates)).differences == [
+            "Lamp Bible › Quit and Keep Windows: ⌥⌘Q, which Lamp Bible › Quit and Close All Windows has",
+            "Lamp Bible › Quit and Close All Windows ⌥⌘Q or Lamp Bible › Quit and Keep Windows ⌥⌘Q: "
+                + "shown 2 times while Option is held",
+            "Window › Zoom All: shown nowhere while Option is held",
         ])
     }
 

@@ -619,15 +619,7 @@ struct SlideStudioView: View {
     /// Brings the library window forward on Decks, opening one if
     /// none is open.
     private func showAllPresentations() {
-        if let library = CommandPaletteWindows.frontmostLibrary() {
-            if library.isMiniaturized { library.deminiaturize(nil) }
-            library.makeKeyAndOrderFront(nil)
-            NotificationCenter.default.post(name: .lampShowPresentations, object: library)
-        } else {
-            // None open: the one opened now takes it, as it registers.
-            CommandPaletteWindows.presentationsRequestedForNextWindow = Date()
-            openWindow(id: "reader")
-        }
+        CommandPaletteWindows.send(.route(.section(.presentations))) { openWindow(id: "reader") }
     }
 
     /// The remembered width, held to the range the handle allows, so a stored
