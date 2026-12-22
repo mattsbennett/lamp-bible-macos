@@ -662,9 +662,6 @@ struct DevotionalsView: View {
     private func takeRequestedNewWriting() {
         guard opening.frame.stage != .ground, let request = requestedNewWriting else { return }
         requestedNewWriting = nil
-        // Over the writing handed back when Writing was left: asked for, a
-        // new one comes first.
-        requestedWriting = nil
         startDraft(request)
     }
 
@@ -672,10 +669,14 @@ struct DevotionalsView: View {
     ///
     /// Taken rather than left standing: without clearing it, returning to
     /// this section days later would jump back to the same writing.
+    ///
+    /// Held until the writings are read, as the window can open from a link
+    /// before they are, unless the writing is listed already: a save lists
+    /// its own writing before the first read, and after a failed one.
     private func takeRequestedDevotional() {
         guard opening.frame.stage != .ground, let destination = requestedWriting else { return }
-        // The window can open from a link before the first writings read finishes.
-        guard model.writings.readState == .ready || !model.devotionals.isEmpty else { return }
+        guard model.writings.readState == .ready
+            || model.devotionals.contains(where: { LampExactID($0.id) == destination.id }) else { return }
         let bodies = matchingBodies
         filters.reveal(destination, in: model.devotionals, bodyMatches: bodies, precedes: devotionalPrecedes)
         choose(destination.id.string)
@@ -1943,6 +1944,9 @@ struct DevotionalsView: View {
     /// leaving a discarded callback with no replacement.
     private func choose(_ chosen: String?) {
         guard opening.frame.stage != .ground, !LampExactID.same(selection, chosen) else { return }
+        // What was chosen last is what opens: a request still held would
+        // take the pane from it once the writings are read.
+        if chosen != nil, requestedWriting != nil { requestedWriting = nil }
         openingWriting = chosen.map { WritingActivity([$0]) }
         selection = chosen
         if opening.frame.stage == .editor, let chosen, LampExactID.same(chosen, paneWritingID),
@@ -1964,6 +1968,9 @@ struct DevotionalsView: View {
     }
 
     private func startDraft(_ request: DevotionalEditorRequest) {
+        // Over a request still held, and over the writing handed back when
+        // Writing was left: a new one comes first.
+        requestedWriting = nil
         editorFocus.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
@@ -2331,7 +2338,8 @@ struct DevotionalsView: View {
     private func selectFirstIfNeeded() {
         // Not while an editor is open: a save that takes the writing out of the
         // filter would otherwise move the editor to another, or to a draft.
-        guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil else { return }
+        // Nor while a request is held, whose writing is the one to open.
+        guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil, requestedWriting == nil else { return }
         if !filteredDevotionals.contains(where: { LampExactID.same($0.id, selection) }) {
             choose(filteredDevotionals.first?.id)
         }

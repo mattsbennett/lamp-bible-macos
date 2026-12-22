@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Foundation
 import LampCore
+import SwiftUI
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -433,5 +434,28 @@ enum SpeechVoices {
         )
         return chosen.flatMap { AVSpeechSynthesisVoice(identifier: $0.identifier) }
             ?? AVSpeechSynthesisVoice(language: language)
+    }
+}
+
+/// Where to start reading from, in the Read Aloud button's menu. While a
+/// voice is reading, that menu opens even with no verses on screen or no
+/// voice for them, for Pause and Stop. Starting again then would do nothing,
+/// or only stop the reading, so these rows have a condition of their own.
+struct ReadAloudStartRows: View {
+    let beginning: String
+    let selectedVerse: Int?
+    let canStart: Bool
+    let start: (Int?) -> Void
+
+    var body: some View {
+        Group {
+            Button(beginning, systemImage: "text.book.closed") { start(nil) }
+            if let selectedVerse {
+                Button("Read from Selected Verse", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                    start(selectedVerse)
+                }
+            }
+        }
+        .disabled(!canStart)
     }
 }

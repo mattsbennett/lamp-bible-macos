@@ -2068,6 +2068,38 @@ struct LampWindowRegistryTests {
         #expect(root.contains(".disabled(!workspace.readAloud.state.menuEnabled(hasVerses: !readAloudVerses.isEmpty, hasVoice: readAloudHasVoice))"))
     }
 
+    @Test func aVoiceIsStartedOnlyWhereItCanRead() throws {
+        // A menu's rows send their actions through the application.
+        _ = NSApplication.shared
+        var started: [Int?] = []
+        func rows(canStart: Bool, verse: Int? = 43_003_016) -> NSMenu {
+            let menu = NSHostingMenu(rootView: ReadAloudStartRows(
+                beginning: "Read Chapter from Beginning", selectedVerse: verse, canStart: canStart
+            ) { started.append($0) })
+            menu.update()
+            return menu
+        }
+        let titles = ["Read Chapter from Beginning", "Read from Selected Verse"]
+        let open = rows(canStart: true)
+        #expect(open.items.map(\.title) == titles)
+        #expect(open.items.map(\.isEnabled) == [true, true])
+        for index in open.items.indices { open.performActionForItem(at: index) }
+        #expect(started == [nil, 43_003_016])
+        let shut = rows(canStart: false)
+        #expect(shut.items.map(\.title) == titles)
+        #expect(shut.items.map(\.isEnabled) == [false, false])
+        #expect(rows(canStart: true, verse: nil).items.map(\.title) == [titles[0]])
+
+        // Their own condition, whatever the voice is doing. Pause and Stop
+        // follow the voice alone.
+        let root = try source("Library/LibraryRootView.swift")
+        let menu = try #require(root.range(of: "ReadAloudStartRows(")).upperBound
+        let content = root[menu...].components(separatedBy: "} label: {")[0]
+        #expect(content.contains("canStart: !readAloudVerses.isEmpty && readAloudHasVoice,"))
+        #expect(content.components(separatedBy: ".disabled(").count == 2)
+        #expect(content.contains(".disabled(workspace.readAloud.state == .stopped)"))
+    }
+
     @Test func onlyNaturallyFinishingReadAloudCompletesItsReading() async throws {
         var voice: [AVSpeechUtterance] = []
         let reader = ReadAloudController { voice.append($0) }

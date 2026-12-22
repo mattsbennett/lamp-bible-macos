@@ -1423,17 +1423,12 @@ struct LibraryRootView: View {
             // One control, as Music's play button is: a click plays or pauses,
             // and the arrow beside it holds where to start from and stop.
             Menu {
-                Button(
-                    planReadingMode == nil ? "Read Chapter from Beginning" : "Read Reading from Beginning",
-                    systemImage: "text.book.closed"
-                ) {
-                    startReadAloud(at: nil)
-                }
-                if workspace.selectedVerseReference != nil {
-                    Button("Read from Selected Verse", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                        startReadAloud(at: workspace.selectedVerseReference)
-                    }
-                }
+                ReadAloudStartRows(
+                    beginning: planReadingMode == nil ? "Read Chapter from Beginning" : "Read Reading from Beginning",
+                    selectedVerse: workspace.selectedVerseReference,
+                    canStart: !readAloudVerses.isEmpty && readAloudHasVoice,
+                    start: startReadAloud(at:)
+                )
                 if workspace.readAloud.state == .playing {
                     Button("Pause", systemImage: "pause") { workspace.readAloud.pause() }
                 } else if workspace.readAloud.state == .paused {
