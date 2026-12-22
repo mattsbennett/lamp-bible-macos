@@ -1,5 +1,6 @@
 import AppKit
 import LampCore
+import LampModuleKit
 import LampBibleMacSupport
 import SwiftUI
 import Testing
@@ -32,7 +33,7 @@ struct CommandPaletteScopeTests {
             (.everything, ["recent", "s"], ["w", "search"]),
         ] {
             let palette = CommandPaletteView(
-                scope: scope, typedItems: { _ in [search] }, namedItems: Self.items, recentItems: [recent],
+                scope: scope, typedItems: { _ in [search] }, namedItems: Self.items, writingsState: .ready, recentItems: [recent],
                 searchLibrary: { _, _ in [] }, close: {}
             )
             #expect(palette.layout(trimmed: "").rows.map(\.id) == initial)
@@ -46,7 +47,7 @@ struct CommandPaletteScopeTests {
         for scope in [CommandPaletteScope.writings, .translations, .everything] {
             var calls = 0
             let palette = CommandPaletteView(
-                scope: scope, typedItems: { _ in [] }, namedItems: [], recentItems: [],
+                scope: scope, typedItems: { _ in [] }, namedItems: [], writingsState: .ready, recentItems: [],
                 searchLibrary: { _, _ in calls += 1; return [] }, close: {}
             )
             _ = await palette.search(words: "morning", level: nil, pause: {})
@@ -61,7 +62,7 @@ struct CommandPaletteScopeTests {
                 scope: .writings, typedItems: { _ in [] }, namedItems: [], writingsState: writings.readState, recentItems: [],
                 searchLibrary: { _, _ in [] }, close: {}
             )
-            #expect(palette.emptyMessage == message)
+            #expect(palette.emptyMessage(trimmed: "") == message)
         }
         check("Reading your writings…")
         do {
@@ -70,6 +71,72 @@ struct CommandPaletteScopeTests {
         check("Couldn’t read your writings.")
         try await writings.read(quiet: true) { [] }
         check("No writings.")
+    }
+
+    @Test func availableWritingsReportAMissEvenDuringAFailedRefresh() {
+        for state in [LibraryWritings.ReadState.reading, .failed] {
+            let palette = CommandPaletteView(
+                scope: .writings, typedItems: { _ in [] }, namedItems: Self.items, writingsState: state,
+                recentItems: [], searchLibrary: { _, _ in [] }, close: {}
+            )
+            #expect(palette.layout(trimmed: "absent").rows.isEmpty)
+            #expect(palette.emptyMessage(trimmed: "absent") == "No writings match “absent”.")
+        }
+    }
+
+    @Test func searchKeepsTheModuleAndLinksPreferTheEditableCopy() {
+        let rows = ["installed", "mine"].map {
+            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: "Morning",
+                           content: $0, isEditable: $0 == "mine")
+        }
+        let hit = LampModuleSearchResult(id: "devotional:installed:shared", kind: .devotional,
+                                         moduleID: "installed", moduleName: "Book", title: "Morning", snippet: "")
+        guard case .writing(let id, let module) = LibraryRootView.libraryRoute(for: hit, placement: .here) else {
+            Issue.record("Expected a writing route")
+            return
+        }
+        let destination = WritingDestination(id: LampExactID(id), module: module)
+        #expect(module == LampExactID("installed"))
+        var filters = WritingFilters()
+        filters.reveal(destination, in: rows, bodyMatches: nil)
+        #expect(filters.module == "installed")
+        filters.reveal(WritingDestination(id: LampExactID("shared")), in: rows, bodyMatches: nil)
+        #expect(filters.module == "mine")
+    }
+
+    @Test func movingAWritingLeavesTheOldModulesOtherRowsAlone() {
+        let rows = [
+            LampDevotional(id: "other", moduleID: "old", moduleName: "Old", title: "Other", content: ""),
+            LampDevotional(id: "moved", moduleID: "new", moduleName: "New", title: "Moved", content: ""),
+        ]
+        let destination = WritingDestination(id: LampExactID("moved"), module: LampExactID("old"))
+        var filters = WritingFilters(module: "old")
+        filters.reveal(destination, in: rows, bodyMatches: nil)
+        #expect(filters.module == nil)
+        #expect(filters.includes(rows[1], needle: "", bodies: nil))
+    }
+
+    @Test func requestsClearOnlyFiltersHidingTheTarget() {
+        let rows = [
+            LampDevotional(id: "one", moduleID: "a", moduleName: "A", title: "Morning",
+                           category: "Prayer", seriesName: "Week", content: ""),
+            LampDevotional(id: "two", moduleID: "b", moduleName: "B", title: "Evening",
+                           category: "Notes", seriesName: "Week", content: "Morning"),
+        ]
+        var filters = WritingFilters(query: " morning ", category: "prayer", series: "week", module: "a")
+        let original = filters
+        filters.reveal(WritingDestination(id: LampExactID("one"), module: LampExactID("a")), in: rows, bodyMatches: nil)
+        #expect(filters == original)
+        filters.reveal(WritingDestination(id: LampExactID("two")), in: rows, bodyMatches: [WritingRowSummaries.Key(rows[1])])
+        #expect(filters == WritingFilters(query: " morning ", series: "week"))
+        filters = WritingFilters(query: "evening", category: "Prayer", series: "Other", module: "b")
+        filters.reveal(WritingDestination(id: LampExactID("one"), module: LampExactID("a")), in: rows, bodyMatches: nil)
+        #expect(filters == WritingFilters(category: "Prayer"))
+
+        let other = LampDevotional(id: "one", moduleID: "b", moduleName: "B", title: "Other", content: "")
+        filters = WritingFilters(module: "b")
+        filters.reveal(WritingDestination(id: LampExactID("one")), in: rows + [other], bodyMatches: nil)
+        #expect(filters.module == "b")
     }
 
     @Test func choosingTheSecondWritingOpensItsModule() async throws {
@@ -92,7 +159,7 @@ struct CommandPaletteScopeTests {
         window.ignoresMouseEvents = true
         defer { window.contentView = nil; window.close() }
         let palette = NSHostingView(rootView: CommandPaletteView(
-            scope: .writings, typedItems: { _ in [] }, namedItems: items, recentItems: [],
+            scope: .writings, typedItems: { _ in [] }, namedItems: items, writingsState: .ready, recentItems: [],
             searchLibrary: { _, _ in [] }, close: {}
         ))
         window.contentView = palette
@@ -109,20 +176,35 @@ struct CommandPaletteScopeTests {
         await key(#selector(NSResponder.insertNewline(_:)))
         let destination = try #require(opened)
         #expect(destination.module?.string == "second")
-        var requested: String? = destination.id.string
+        var requested: WritingDestination? = destination
         var selected: LampDevotional?
         let pane = DevotionalsView(
-            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }), initialModule: destination.module,
+            requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
             paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { _, _ in },
                              selected: { selected = $0 }, choiceTime: .now - WritingChoiceSettle.quietPeriod)
         ).environmentObject(model).defaultAppStorage(temporary.defaults)
-        window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })
+        func section(_ section: LibrarySection) -> some View {
+            Group {
+                if section == .reader { EmptyView() } else { pane }
+            }.transaction { $0.disablesAnimations = true }
+        }
+        let host = NSHostingView(rootView: section(.devotionals))
+        window.contentView = host
         window.orderBack(nil)
-        for _ in 0..<20 where selected == nil {
-            window.contentView?.layoutSubtreeIfNeeded()
+        func commit() async {
+            host.layoutSubtreeIfNeeded()
             await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
         }
+        for _ in 0..<20 where selected == nil { await commit() }
+        try #require(selected?.content == "second")
+        try #require(requested == nil)
+        host.rootView = section(.reader)
+        await commit()
+        #expect(requested == destination)
+        selected = nil
+        host.rootView = section(.devotionals)
+        for _ in 0..<20 where selected == nil { await commit() }
         #expect(selected?.content == "second")
     }
 
@@ -166,7 +248,7 @@ struct CommandPaletteScopeTests {
 
     static func host(scope: CommandPaletteScope, appearance: NSAppearance.Name) -> NSWindow {
         let host = NSHostingView(rootView: CommandPaletteView(
-            scope: scope, typedItems: { _ in [] }, namedItems: items, recentItems: [],
+            scope: scope, typedItems: { _ in [] }, namedItems: items, writingsState: .ready, recentItems: [],
             searchLibrary: { _, _ in [] }, close: {}
         ))
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 640, height: 520),

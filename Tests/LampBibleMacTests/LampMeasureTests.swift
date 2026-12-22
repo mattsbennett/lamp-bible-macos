@@ -172,7 +172,7 @@ struct LampMeasureTests {
         var drawn = 0
         func list() -> some View {
             DevotionalsView(
-                initialDevotionalID: .constant(nil), requestedNewWriting: .constant(nil),
+                requestedWriting: .constant(nil), requestedNewWriting: .constant(nil),
                 showImporter: {}, openReference: { _ in }, listOnly: true, rowDrawn: { _, _ in drawn += 1 }
             ).environmentObject(model).defaultAppStorage(defaults)
         }
@@ -236,12 +236,12 @@ struct LampMeasureTests {
         var frames: [WritingPaneOpening.Stage] = []
         var bodies: [Int] = []
         var draft = startDraft ? DevotionalEditorRequest() : nil
-        var requested: String? = id
+        var requested: WritingDestination? = WritingDestination(id: LampExactID(id))
         var shown: [String?] = []
         var identities = Set<String>()
         var shownBy: [(ids: [String?], identities: Set<String>)] = []
         let pane = DevotionalsView(
-            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: Binding(get: { draft }, set: { draft = $0 }),
             showImporter: {}, openReference: { _ in },
             rowDrawn: { id, _ in hostedIDs.insert(id) },
@@ -334,13 +334,13 @@ struct LampMeasureTests {
         let writing = try LampMeasure.OpenFixture.small.writing(root: root)
         _ = try await model.library.savePersonalDevotional(writing)
         await model.refreshNow()
-        var requested: String?
+        var requested: WritingDestination?
         var frames: [WritingPaneOpening.Stage] = []
         var mounted: String?
         var warm = false
         let watch = LampMeasure.TurnWatch()
         let pane = DevotionalsView(
-            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
             paneProbe: .init(editor: { request in
                 // End the warm observation at construction, before another
@@ -383,8 +383,8 @@ struct LampMeasureTests {
             warm = visit == 1
             host.rootView = section(.books)
             await commit()
-            if warm { #expect(requested == writing.id) }
-            requested = writing.id
+            if warm { #expect(requested?.id.string == writing.id) }
+            requested = WritingDestination(id: LampExactID(writing.id))
             mounted = nil
             frames = []
             let recording = WritingOpenTally.Recording()
@@ -455,7 +455,7 @@ struct LampMeasureTests {
         // Put the whole burst in the past so the real run loop needn't
         // wait. Check the deadline on the actual frame it commits.
         let instant = ContinuousClock.now - .seconds(1)
-        var requested: String? = ids[0]
+        var requested: WritingDestination? = WritingDestination(id: LampExactID(ids[0]))
         var mounted: [String?] = []
         var field: NSView?
         var editors = 0
@@ -475,7 +475,7 @@ struct LampMeasureTests {
         }
         var table: NSTableView?
         let pane = DevotionalsView(
-            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
             paneProbe: .init(editor: { request in
                 let surface = choice == .details
@@ -584,12 +584,12 @@ struct LampMeasureTests {
         let host = CommandPaletteWindows.Host(kind: .library)
         let registry = CommandPaletteWindows.Registry(keyWindow: { window }, windows: { [window] })
         registry.register(host, in: window)
-        var requested: String? = ids[0]
+        var requested: WritingDestination? = WritingDestination(id: LampExactID(ids[0]))
         var opened: [String?] = []
         var highlights: [String?] = []
         let instant = ContinuousClock.now - .seconds(1)
         let pane = DevotionalsView(
-            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }),
+            requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
             paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { _, _ in },
                              choiceTime: instant, commands: { frame, _, _, selection, _ in
@@ -740,7 +740,7 @@ struct LampMeasureTests {
         var pending = Set<String>()
         var filled = [String: WritingRowSummaries.Entry]()
         let list = DevotionalsView(
-            initialDevotionalID: .constant(nil), requestedNewWriting: .constant(nil),
+            requestedWriting: .constant(nil), requestedNewWriting: .constant(nil),
             showImporter: {}, openReference: { _ in }, listOnly: true,
             rowDrawn: { id, entry in
                 if let entry { filled[id] = entry } else { pending.insert(id) }

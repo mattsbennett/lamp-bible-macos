@@ -341,7 +341,7 @@ private struct BodyMatches: Equatable {
     /// The list this was found in, so a stale answer can be told apart from a
     /// current one even when the query is unchanged.
     let revision: Int
-    let ids: Set<String>
+    let rows: Set<WritingRowSummaries.Key>
 }
 
 /// What a body search is for. A change to either starts it again.
@@ -504,14 +504,61 @@ struct NewWritingControl: View {
 struct WritingDestination: Equatable {
     let id: LampExactID
     var module: LampExactID?
+}
 
-    /// The list selects by id within the visible modules. Narrow it only
-    /// when two modules could answer the same request.
-    func moduleFilter(in writings: [LampDevotional]) -> String? {
-        guard let module, writings.contains(where: {
-            LampExactID($0.id) == id && LampExactID($0.moduleID) != module
-        }) else { return nil }
-        return module.string
+@MainActor
+struct WritingFilters: Equatable {
+    var query = ""
+    var category: String?
+    var series: String?
+    var module: String?
+
+    private func includesCategory(of row: LampDevotional) -> Bool {
+        category == nil || LampWritingCategory.foldedKey(row.category) == LampWritingCategory.foldedKey(category)
+    }
+
+    private func includesSeries(of row: LampDevotional) -> Bool {
+        series == nil || LampWritingSeries.foldedKey(row.seriesName) == LampWritingSeries.foldedKey(series)
+    }
+
+    private func matchesSearch(
+        _ row: LampDevotional, needle: String, bodies: Set<WritingRowSummaries.Key>?
+    ) -> Bool {
+        needle.isEmpty || DevotionalsView.matchesWhatTheRowShows(row, needle)
+            || bodies?.contains(WritingRowSummaries.Key(row)) == true
+    }
+
+    func includes(_ row: LampDevotional, needle: String, bodies: Set<WritingRowSummaries.Key>?) -> Bool {
+        (module == nil || LampExactID.same(row.moduleID, module))
+            && includesCategory(of: row) && includesSeries(of: row)
+            && matchesSearch(row, needle: needle, bodies: bodies)
+    }
+
+    mutating func reveal(
+        _ destination: WritingDestination, in writings: [LampDevotional],
+        bodyMatches: Set<WritingRowSummaries.Key>?
+    ) {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let copies = writings.filter { LampExactID($0.id) == destination.id }
+        // A moved writing, like a link with only an id, prefers the writer's
+        // own copy. Otherwise keep a copy already in the list.
+        let exact = copies.first { LampExactID($0.moduleID) == destination.module }
+        guard let row = exact ?? copies.first(where: { $0.isEditable })
+            ?? copies.first(where: { includes($0, needle: needle, bodies: bodyMatches) })
+            ?? copies.first else { return }
+        if !includesCategory(of: row) { category = nil }
+        if !includesSeries(of: row) { series = nil }
+        if !matchesSearch(row, needle: needle, bodies: bodyMatches) { query = "" }
+        if !LampExactID.same(module, row.moduleID) { module = nil }
+        // The list selects by id. Narrow it only if another copy is visible.
+        if copies.count > 1 {
+            let remaining = query.isEmpty ? "" : needle
+            if copies.contains(where: {
+                !LampExactID.same($0.moduleID, row.moduleID) && includes($0, needle: remaining, bodies: bodyMatches)
+            }) {
+                module = row.moduleID
+            }
+        }
     }
 }
 
@@ -578,11 +625,7 @@ struct DevotionalsView: View {
     @State private var listFitsBesideAnEditor = true
     /// The list's width, as the reader dragged it.
     @State private var preferredWritingListWidth = 340.0
-    @State private var query = ""
-    @State private var categoryFilter: String?
-    @State private var moduleFilter: String?
-    /// The series shown, by its name as the list groups by it.
-    @State private var seriesFilter: String?
+    @State private var filters = WritingFilters()
     @AppStorage(LampReadingMode.defaultsKey) private var readingModeRawValue = LampReadingMode.silent.rawValue
     @AppStorage(LampReadingMode.silent.wordsPerMinuteKey)
     private var silentWordsPerMinute = LampReadingMode.silent.defaultWordsPerMinute
@@ -609,8 +652,7 @@ struct DevotionalsView: View {
 
     /// A writing a search result asked for. Cleared once taken, so coming
     /// back to this section later does not jump to it again.
-    @Binding var initialDevotionalID: String?
-    var initialModule: LampExactID? = nil
+    @Binding var requestedWriting: WritingDestination?
     /// A new writing asked for from the menu or the palette. Taken and
     /// cleared, as a requested writing is.
     @Binding var requestedNewWriting: DevotionalEditorRequest?
@@ -623,7 +665,7 @@ struct DevotionalsView: View {
         requestedNewWriting = nil
         // Over the writing handed back when Writing was left: asked for, a
         // new one comes first.
-        initialDevotionalID = nil
+        requestedWriting = nil
         startDraft(request)
     }
 
@@ -632,20 +674,19 @@ struct DevotionalsView: View {
     /// Taken rather than left standing: without clearing it, returning to
     /// this section days later would jump back to the same writing.
     private func takeRequestedDevotional() {
-        guard opening.frame.stage != .ground, let id = initialDevotionalID else { return }
-        if let initialModule {
-            let destination = WritingDestination(id: LampExactID(id), module: initialModule)
-            moduleFilter = destination.moduleFilter(in: model.devotionals)
-            categoryFilter = nil
-            seriesFilter = nil
-            query = ""
-        }
-        choose(id)
-        initialDevotionalID = nil
+        guard opening.frame.stage != .ground, let destination = requestedWriting else { return }
+        let bodies = matchingBodies
+        filters.reveal(destination, in: model.devotionals, bodyMatches: bodies)
+        choose(destination.id.string)
+        requestedWriting = nil
     }
 
     private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
+        filters.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var matchingBodies: Set<WritingRowSummaries.Key>? {
+        bodyMatches.flatMap { $0.query == trimmedQuery ? $0.rows : nil }
     }
 
     /// The list as it is shown.
@@ -662,20 +703,9 @@ struct DevotionalsView: View {
     /// as soon as the query changes, since they answer the old one.
     private var filteredDevotionals: [LampDevotional] {
         let needle = trimmedQuery
-        let bodies = bodyMatches.flatMap { $0.query == needle ? $0.ids : nil }
-        return model.devotionals.filter { devotional in
-            guard categoryFilter == nil
-                    || LampWritingCategory.foldedKey(devotional.category)
-                        == LampWritingCategory.foldedKey(categoryFilter),
-                  moduleFilter == nil || LampExactID.same(devotional.moduleID, moduleFilter),
-                  seriesFilter == nil
-                    || LampWritingSeries.foldedKey(devotional.seriesName)
-                        == LampWritingSeries.foldedKey(seriesFilter) else { return false }
-            guard !needle.isEmpty else { return true }
-            return Self.matchesWhatTheRowShows(devotional, needle)
-                || bodies?.contains(devotional.id) == true
-        }
-        .sorted(by: devotionalPrecedes)
+        let bodies = matchingBodies
+        return model.devotionals.filter { filters.includes($0, needle: needle, bodies: bodies) }
+            .sorted(by: devotionalPrecedes)
     }
 
     /// Reads every body for the query, away from the keystrokes, after the
@@ -691,10 +721,10 @@ struct DevotionalsView: View {
         let writings = model.devotionals
         let revision = model.devotionalsRevision
         let found = await Task.detached(priority: .userInitiated) {
-            Set(writings.lazy.filter { $0.content.localizedCaseInsensitiveContains(needle) }.map(\.id))
+            Set(writings.lazy.filter { $0.content.localizedCaseInsensitiveContains(needle) }.map(WritingRowSummaries.Key.init))
         }.value
         guard !Task.isCancelled else { return }
-        bodyMatches = BodyMatches(query: needle, revision: revision, ids: found)
+        bodyMatches = BodyMatches(query: needle, revision: revision, rows: found)
     }
 
     #if DEBUG
@@ -910,16 +940,15 @@ struct DevotionalsView: View {
             ))
         }
         #endif
-        .onChange(of: initialModule) { _, _ in takeRequestedDevotional() }
-        .onChange(of: initialDevotionalID) { _, _ in takeRequestedDevotional() }
+        .onChange(of: requestedWriting) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
         .onChange(of: model.devotionals) { _, _ in selectFirstIfNeeded() }
         .onChange(of: model.writingModuleIDs) { _, ids in
-            if let moduleFilter, !ids.contains(LampExactID(moduleFilter)) {
-                self.moduleFilter = nil
+            if let moduleFilter = filters.module, !ids.contains(LampExactID(moduleFilter)) {
+                self.filters.module = nil
             }
         }
-        .onChange(of: query) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: filters.query) { _, _ in selectFirstIfNeeded() }
         // And again when the bodies have been read: a query that matches no
         // title finds nothing at first, so the selection was cleared and the
         // rows then arrived with the preview still saying nothing was chosen.
@@ -942,14 +971,14 @@ struct DevotionalsView: View {
             }
         }
         .onDisappear {
-            // Coming back to Writing chooses it again, and so opens it
-            // again (`takeRequestedDevotional`). Handed back whether or not
-            // it is listed yet: a new writing's first save can be the one
-            // its way out makes. One never saved is not listed when Writing
-            // comes back, and the first row is chosen instead.
+            // Keep the displayed copy. A draft may first save as the editor
+            // leaves, before there is a row to supply its module.
             let chosen = opening.frame.stage == .highlight ? selection : nil
-            if let id = chosen ?? lastPaneWritingID ?? selection, initialDevotionalID == nil {
-                initialDevotionalID = id
+            if let id = chosen ?? lastPaneWritingID ?? selection, requestedWriting == nil {
+                let module = selectedDevotional.flatMap { row in
+                    LampExactID.same(row.id, id) ? LampExactID(row.moduleID) : nil
+                }
+                requestedWriting = WritingDestination(id: LampExactID(id), module: module)
             }
             quietTimer?.invalidate()
             openingWriting = nil
@@ -985,17 +1014,17 @@ struct DevotionalsView: View {
             editorFocus.resignFirstResponderInside()
             opening.request()
         }
-        .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }
-        .onChange(of: moduleFilter) { _, _ in selectFirstIfNeeded() }
-        .onChange(of: seriesFilter) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: filters.category) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: filters.module) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: filters.series) { _, _ in selectFirstIfNeeded() }
         // A series renamed or emptied away takes its filter with it, or the
         // list would stand empty under a menu with nothing to untick.
         .onChange(of: ground ? [] : devotionalSeries) { _, series in
             // Kept, under the spelling now shown, where the series is still
             // there in another case.
-            guard let key = LampWritingSeries.foldedKey(seriesFilter) else { return }
+            guard let key = LampWritingSeries.foldedKey(filters.series) else { return }
             let held = series.first { LampWritingSeries.foldedKey($0) == key }
-            if held != seriesFilter { self.seriesFilter = held }
+            if held != filters.series { self.filters.series = held }
         }
         .task(id: ground) {
             if !ground { await monitorLinkedPresentationDecks() }
@@ -1050,8 +1079,8 @@ struct DevotionalsView: View {
         collections: [(id: String, name: String)], series: [String]
     ) -> some View {
         Menu {
-            if collections.count > 1 || moduleFilter != nil {
-                Picker(Self.moduleFilterTitle, selection: $moduleFilter) {
+            if collections.count > 1 || filters.module != nil {
+                Picker(Self.moduleFilterTitle, selection: $filters.module) {
                     Text("All Modules").tag(String?.none)
                     ForEach(collections, id: \.id) { collection in
                         Text(collection.name).tag(Optional(collection.id))
@@ -1061,7 +1090,7 @@ struct DevotionalsView: View {
                 .accessibilityLabel("Filter writing by module")
             }
             if !series.isEmpty {
-                Picker("Series", selection: $seriesFilter) {
+                Picker("Series", selection: $filters.series) {
                     Text("All Series").tag(String?.none)
                     ForEach(series, id: \.self) { name in
                         Text(name).tag(Optional(name))
@@ -1073,7 +1102,7 @@ struct DevotionalsView: View {
         } label: {
             Label(
                 "Filter",
-                systemImage: moduleFilter == nil && seriesFilter == nil
+                systemImage: filters.module == nil && filters.series == nil
                     ? "line.3.horizontal.decrease.circle"
                     : "line.3.horizontal.decrease.circle.fill"
             )
@@ -1090,10 +1119,10 @@ struct DevotionalsView: View {
     /// shows everything.
     private func filterSummary(collections: [(id: String, name: String)]) -> String? {
         var parts: [String] = []
-        if let moduleFilter, let collection = collections.first(where: { $0.id == moduleFilter }) {
+        if let moduleFilter = filters.module, let collection = collections.first(where: { $0.id == moduleFilter }) {
             parts.append(collection.name)
         }
-        if let seriesFilter { parts.append(seriesFilter) }
+        if let seriesFilter = filters.series { parts.append(seriesFilter) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -1224,7 +1253,7 @@ struct DevotionalsView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                if collections.count > 1 || moduleFilter != nil || !series.isEmpty {
+                if collections.count > 1 || filters.module != nil || !series.isEmpty {
                     filterMenu(collections: collections, series: series)
                         .labelStyle(.iconOnly)
                         .menuStyle(.borderlessButton)
@@ -1262,10 +1291,10 @@ struct DevotionalsView: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search writing", text: $query)
+            TextField("Search writing", text: $filters.query)
                 .textFieldStyle(.plain)
-            if !query.isEmpty {
-                Button("Clear Search", systemImage: "xmark.circle.fill") { query = "" }
+            if !filters.query.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") { filters.query = "" }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
@@ -1279,10 +1308,10 @@ struct DevotionalsView: View {
     }
 
     private func categoryChip(title: String, count: Int, category: String?) -> some View {
-        let isChosen = LampWritingCategory.foldedKey(categoryFilter) == LampWritingCategory.foldedKey(category)
-            || (category == nil && categoryFilter == nil)
+        let isChosen = LampWritingCategory.foldedKey(filters.category) == LampWritingCategory.foldedKey(category)
+            || (category == nil && filters.category == nil)
         return Button {
-            categoryFilter = category
+            filters.category = category
         } label: {
             Text("\(title) \(Text("\(count)").foregroundStyle(Color.lampSecondaryText))")
                 .lampFilterChip(isChosen: isChosen, compact: true)
@@ -1295,7 +1324,7 @@ struct DevotionalsView: View {
     private func writingListRows(_ listSections: [WritingListSection]) -> some View {
         if listSections.allSatisfy({ $0.devotionals.isEmpty }) {
             // Under the search that found nothing, which stays to be changed.
-            ContentUnavailableView.search(text: query)
+            ContentUnavailableView.search(text: filters.query)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             writingListTable(listSections)
@@ -2191,7 +2220,7 @@ struct DevotionalsView: View {
         var names = Dictionary(grouping: model.devotionals, by: \.moduleID)
             .mapValues { $0.first.map(collectionName) ?? "" }
         // Keep the selection visible and clearable after its last row goes.
-        if let moduleFilter, names[moduleFilter] == nil {
+        if let moduleFilter = filters.module, names[moduleFilter] == nil {
             names[moduleFilter] = model.writingModuleName(moduleFilter)
         }
         return names.map { (id: $0.key, name: $0.value) }

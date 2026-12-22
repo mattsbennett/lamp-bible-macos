@@ -264,10 +264,10 @@ struct WritingEditorRedrawTests {
         // Leaving Writing hands the open writing back, so coming back opens
         // it again (always-edit plan, item 6).
         let leaving = try #require(section.range(of: ".onDisappear {"))
-        #expect(section[leaving.upperBound...].prefix(600).contains("initialDevotionalID = id"))
+        #expect(section[leaving.upperBound...].prefix(800).contains("requestedWriting = WritingDestination("))
         // A new writing asked for comes first.
         let taking = try #require(section.range(of: "private func takeRequestedNewWriting() {"))
-        #expect(section[taking.upperBound...].prefix(400).contains("initialDevotionalID = nil"))
+        #expect(section[taking.upperBound...].prefix(400).contains("requestedWriting = nil"))
     }
 
     /// SwiftUI makes every toolbar item declared inside an editor again with

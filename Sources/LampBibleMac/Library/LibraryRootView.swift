@@ -86,10 +86,6 @@ struct LibraryRootView: View {
     /// it. Cleared by that view once taken, so returning later does not jump
     /// back to it.
     @State private var requestedWriting: WritingDestination?
-    private var requestedDevotionalID: String? {
-        get { requestedWriting?.id.string }
-        nonmutating set { requestedWriting = newValue.map { WritingDestination(id: LampExactID($0)) } }
-    }
     @State private var requestedPlanID: String?
     @State private var isMakingPlan = false
     @State private var requestedQuizModuleID: String?
@@ -161,8 +157,7 @@ struct LibraryRootView: View {
                                 readerSidebar = .study
                             },
                             showWriting: { id in
-                                requestedDevotionalID = id
-                                select(.devotionals)
+                                go(to: .writing(id))
                             })
                     }
             } else {
@@ -221,7 +216,7 @@ struct LibraryRootView: View {
             #if DEBUG || LAMP_MEASURE
             LampMeasure.libraryLoaded(
                 model: model, openWindow: openWindow,
-                select: select, requestWriting: { requestedDevotionalID = $0 }, plan: $planReadingMode
+                select: select, requestWriting: { requestedWriting = WritingDestination(id: LampExactID($0)) }, plan: $planReadingMode
             )
             #endif
         }
@@ -582,8 +577,7 @@ struct LibraryRootView: View {
             go(to: .commentary(.link(link)))
         case .writing(let id):
             // A link from one imported writing to another.
-            requestedDevotionalID = id
-            select(.devotionals)
+            go(to: .writing(id))
         case .section(let section):
             select(LibrarySection(link: section))
         case .moduleFile(let url):
@@ -1744,7 +1738,7 @@ struct LibraryRootView: View {
             EmptyView()
         case .section(.today):
             TodayView(
-                readerPlace: todayReaderPlace,
+                isMakingPlan: $isMakingPlan, readerPlace: todayReaderPlace,
                 showImporter: { showingImporter = true },
                 showPlans: { select(.plans) },
                 openReading: openPlanReading,
@@ -1755,8 +1749,7 @@ struct LibraryRootView: View {
                     select(.quizzes)
                 },
                 openWriting: { id in
-                    requestedDevotionalID = id
-                    select(.devotionals)
+                    go(to: .writing(id))
                 }
             )
         case .section(.plans):
@@ -1779,8 +1772,7 @@ struct LibraryRootView: View {
             )
         case .section(.devotionals):
             DevotionalsView(
-                initialDevotionalID: Binding(get: { requestedDevotionalID }, set: { requestedDevotionalID = $0 }),
-                initialModule: requestedWriting?.module,
+                requestedWriting: $requestedWriting,
                 requestedNewWriting: $requestedNewWriting,
                 showImporter: { showingImporter = true },
                 openReference: { reference in
@@ -1790,8 +1782,7 @@ struct LibraryRootView: View {
             )
         case .section(.presentations):
             PresentationsLibraryView(openWriting: { id in
-                requestedDevotionalID = id
-                select(.devotionals)
+                go(to: .writing(id))
             })
         case .section(.quizzes):
             QuizzesView(
@@ -2069,7 +2060,7 @@ enum LibraryRoute: Equatable {
     /// The reader, one passage back in its history or forward.
     case history(forward: Bool)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
-    case writing(String)
+    case writing(String, module: LampExactID? = nil)
     case plan(String)
     case quiz(String)
     case deck(String)
@@ -2196,9 +2187,8 @@ extension LibraryRootView {
                 requestedBookID = moduleID
                 requestedBookSectionID = sectionID
             }
-        case .writing(let id):
-            requestedDevotionalID = id
-            select(.devotionals)
+        case .writing(let id, let module):
+            openWriting(WritingDestination(id: LampExactID(id), module: module))
         case .plan(let id):
             requestedPlanID = id
             select(.plans)
@@ -2283,7 +2273,7 @@ extension LibraryRootView {
             guard let id = LampSearchResultIdentity.entryID(
                 in: result.id, kind: "devotional", moduleID: result.moduleID
             ) else { return .section(.devotionals) }
-            return .writing(id)
+            return .writing(id, module: LampExactID(result.moduleID))
         case .plan:
             return .plan(result.moduleID)
         case .quiz:
@@ -2314,7 +2304,7 @@ extension LibraryRootView {
 
     // MARK: Palette rows
 
-    private func openPaletteWriting(_ destination: WritingDestination) {
+    private func openWriting(_ destination: WritingDestination) {
         requestedWriting = destination
         select(.devotionals)
     }
@@ -2448,7 +2438,7 @@ extension LibraryRootView {
             ))
         }
         items += model.devotionals.map { writing in
-            Self.writingItem(writing, open: openPaletteWriting)
+            Self.writingItem(writing, open: openWriting)
         }
         for deck in decks {
             items.append(CommandPaletteItem(
@@ -2621,7 +2611,7 @@ extension LibraryRootView {
             .filter(\.isEditable)
             .sorted { ($0.lastModified ?? .distantPast) > ($1.lastModified ?? .distantPast) }
             .prefix(2)
-        items += writings.map { Self.writingItem($0, recent: true, open: openPaletteWriting) }
+        items += writings.map { Self.writingItem($0, recent: true, open: openWriting) }
         return items
     }
 

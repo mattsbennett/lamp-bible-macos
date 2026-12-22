@@ -410,6 +410,10 @@ struct LampWindowRegistryTests {
 
     @Test func planSheetSurvivesAPinAndALink() async throws {
         let root = try source("Library/LibraryRootView.swift")
+        let today = try source("Library/TodayView.swift")
+        #expect(root.contains("TodayView(\n                isMakingPlan: $isMakingPlan"))
+        #expect(today.contains("@Binding var isMakingPlan: Bool"))
+        #expect(!today.contains("NewReadingPlanSheet("))
         #expect(root.contains(".newReadingPlanSheet(isPresented: $isMakingPlan)\n        .sheet(isPresented: $showingRecoveryCopies)"))
         let temporary = TemporaryDefaults("lamp.planSheet.")
         defer { temporary.remove() }

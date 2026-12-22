@@ -166,7 +166,7 @@ struct CommandPaletteView: View {
     let typedItems: (String) -> [CommandPaletteItem]
     /// Things to open, commands, sections and settings, filtered as you type.
     let namedItems: [CommandPaletteItem]
-    var writingsState: LibraryWritings.ReadState = .ready
+    let writingsState: LibraryWritings.ReadState
     /// Before anything is typed.
     let recentItems: [CommandPaletteItem]
     /// Matches in the library for what is typed, worked out as typing
@@ -288,13 +288,14 @@ struct CommandPaletteView: View {
             field(rows)
             Divider()
             if rows.isEmpty {
-                Text(emptyMessage)
+                Text(emptyMessage(trimmed: trimmed))
                     .font(.callout)
                     .foregroundStyle(Color.lampSecondaryText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
                 list(rows, showsAll: layout.showsAll)
+                    .id(scope)
             }
             footer(rows)
         }
@@ -344,13 +345,15 @@ struct CommandPaletteView: View {
         return await searchLibrary(words, level)
     }
 
-    var emptyMessage: String {
+    func emptyMessage(trimmed: String) -> String {
         switch scope {
         case .writings:
-            switch writingsState {
-            case .reading: return "Reading your writings…"
-            case .failed: return "Couldn’t read your writings."
-            case .ready: break
+            if !namedItems.contains(where: { $0.scope == .writings }) {
+                switch writingsState {
+                case .reading: return "Reading your writings…"
+                case .failed: return "Couldn’t read your writings."
+                case .ready: break
+                }
             }
             return trimmed.isEmpty ? "No writings." : "No writings match “\(trimmed)”."
         case .translations: return trimmed.isEmpty ? "No translations." : "No translations match “\(trimmed)”."

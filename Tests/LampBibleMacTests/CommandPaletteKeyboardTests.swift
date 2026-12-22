@@ -8,7 +8,7 @@ import Testing
 struct CommandPaletteKeyboardTests {
     private func palette() -> NSView {
         NSHostingView(rootView: CommandPaletteView(
-            typedItems: { _ in [] }, namedItems: [], recentItems: [], searchLibrary: { _, _ in [] }, close: {}
+            typedItems: { _ in [] }, namedItems: [], writingsState: .ready, recentItems: [], searchLibrary: { _, _ in [] }, close: {}
         ))
     }
 
@@ -43,7 +43,7 @@ struct CommandPaletteKeyboardTests {
         defer { window.close() }
         func view(_ scope: CommandPaletteScope) -> some View {
             OwnObservationScope {
-                CommandPaletteView(scope: scope, typedItems: { _ in [] }, namedItems: [], recentItems: [],
+                CommandPaletteView(scope: scope, typedItems: { _ in [] }, namedItems: [], writingsState: .ready, recentItems: [],
                                    searchLibrary: { _, _ in [] }, close: {})
             }
         }
@@ -64,6 +64,40 @@ struct CommandPaletteKeyboardTests {
         palette.removeFromSuperview()
         await turn()
         #expect(window.firstResponder === text)
+    }
+
+    @Test func switchingFromLongWritingListStartsAtTop() async throws {
+        let (window, _) = try window()
+        defer { window.close() }
+        let rows = (0..<80).map { index in
+            CommandPaletteItem(id: String(index), group: .open, title: "Writing \(index)",
+                               systemImage: "pencil", scope: .writings)
+        }
+        let sections = (0..<24).map { index in
+            CommandPaletteItem(id: "section-\(index)", group: .sections, title: "Section \(index)", systemImage: "book")
+        }
+        func view(_ scope: CommandPaletteScope) -> CommandPaletteView {
+            CommandPaletteView(scope: scope, typedItems: { _ in [] }, namedItems: rows + sections,
+                               writingsState: .ready, recentItems: [], searchLibrary: { _, _ in [] }, close: {})
+        }
+        func list(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.documentVisibleRect.height > 200 { return scroll }
+            return view.subviews.compactMap { list(in: $0) }.first
+        }
+        let host = NSHostingView(rootView: view(.writings))
+        try open(host, in: window)
+        await turn()
+        let scroll = try #require(list(in: host))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 900))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await turn()
+        try #require(scroll.documentVisibleRect.minY > 600)
+        host.rootView = view(.everything)
+        host.layoutSubtreeIfNeeded()
+        await turn()
+        host.layoutSubtreeIfNeeded()
+        let everything = try #require(list(in: host))
+        #expect(everything.documentVisibleRect.minY == 0)
     }
 
     @Test func whatHadTheKeyboardGetsItBack() async throws {
