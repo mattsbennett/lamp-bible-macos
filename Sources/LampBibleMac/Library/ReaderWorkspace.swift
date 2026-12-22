@@ -76,7 +76,7 @@ final class ReaderWorkspace: ObservableObject {
     /// What was read for this window's chapter. Its highlights and notes are
     /// handed to the library, which keeps them for every window; what stays
     /// here is the chapter itself.
-    @Published private(set) var contents = ReaderChapterContents.empty
+    @Published private(set) var contents: ReaderChapterContents
     @Published private(set) var isLoadingChapter = false
     /// A book this tab was sent to that its translation doesn't have:
     /// Matthew in a Septuagint, Genesis in a New Testament. The reader says
@@ -101,7 +101,8 @@ final class ReaderWorkspace: ObservableObject {
 
     /// `recentChapters` is shared by the window's tabs (`ReaderTabPool`), so
     /// a tab opened again after it was let go still finds its chapter read.
-    init(recentChapters: ReaderRecentChapters? = nil) {
+    init(recentChapters: ReaderRecentChapters? = nil, contents: ReaderChapterContents = .empty) {
+        self.contents = contents
         self.recentChapters = recentChapters ?? ReaderRecentChapters()
         readAloudChanges = readAloud.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

@@ -888,7 +888,7 @@ private enum NoteEditorField: Hashable {
     case footnote(UUID)
 }
 
-private struct NotesInspectorView: View {
+struct NotesInspectorView: View {
     /// The commentary pane's commentary, which says whether a verse chosen
     /// here takes that pane back from front matter.
     @AppStorage("studyInspector.commentaryModuleID") private var preferredCommentaryID = ""
@@ -970,8 +970,13 @@ private struct NotesInspectorView: View {
                             relayout: isReadingNotes ? 1 : 0
                         ) {
                             ForEach(groups) { group in
-                                noteCard(group)
-                                    .id(group.id)
+                                // Give the lazy stack one stable scroll target per verse.
+                                // Swapping a preview for an editor directly in the stack
+                                // can leave the previous editor mounted instead.
+                                VStack(alignment: .leading, spacing: 0) {
+                                    noteCard(group)
+                                }
+                                .id(group.id)
                             }
                             if !isReadingNotes {
                                 chapterHighlights
@@ -2097,17 +2102,21 @@ struct PersonalNoteEditor: View {
 
     private func load() async {
         draft.isLoading = true
+        // A cancelled load has been replaced by one still running, which would
+        // write over anything typed before it finished.
+        defer { if !Task.isCancelled { draft.isLoading = false } }
         draft.errorMessage = nil
         do {
             let note = try await model.personalNote(for: reference, moduleID: moduleID)
-            guard !Task.isCancelled, reader.selectedVerseReference == reference else { return }
+            // This draft belongs to the verse and module. Selection can leave
+            // and return without SwiftUI starting another load for it.
+            guard !Task.isCancelled else { return }
             draft.load(note, verse: verseNumber)
             takeQuote()
         } catch {
             guard !Task.isCancelled else { return }
             draft.errorMessage = target.message(for: error)
         }
-        draft.isLoading = false
     }
 
     /// Begins a new, untouched note with the words the reader chose, quoted.
