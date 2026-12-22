@@ -220,7 +220,7 @@ struct TipTapReviewMarksPageTests {
         defer { hold.release() }
         let warm = NSHostingController(rootView: editor())
         window.contentViewController = warm
-        window.orderBack(nil)
+        window.showOffScreen()
         while WritingChatTurns.waitingToOpen(id) == 0 { try await idle() }
         var compared = false
         for _ in 0..<2000 where !compared {
@@ -239,7 +239,7 @@ struct TipTapReviewMarksPageTests {
         recording.tally = WritingOpenTally()
         let host = NSHostingController(rootView: editor())
         window.contentViewController = host
-        window.orderBack(nil)
+        window.showOffScreen()
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
         func bodyText() -> MeasuredTextView? {
             views(host.view).compactMap { $0 as? MeasuredTextView }.first { $0.measure != nil }
@@ -434,7 +434,7 @@ struct TipTapReviewMarksPageTests {
         let editor = DevotionalEditorView(request: request, model: model, windowStarted: .now - .seconds(1))
         let host = NSHostingController(rootView: editor.environmentObject(model).defaultAppStorage(temporary.defaults))
         window.contentViewController = host
-        window.orderBack(nil)
+        window.showOffScreen()
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
         func bodyText() -> MeasuredTextView? {
             views(host.view).compactMap { $0 as? MeasuredTextView }.first { $0.measure != nil }
@@ -546,7 +546,7 @@ struct TipTapReviewMarksPageTests {
         defer { window.contentView = nil; window.close() }
         window.contentView = NSHostingView(rootView: WritingEditor(request: .init(devotionalID: id))
             .environmentObject(model).defaultAppStorage(temporary.defaults))
-        window.orderBack(nil)
+        window.showOffScreen()
         try await waitUntil("the writing's read-back") {
             guard let owner = page.owner else { return false }
             return owner.hasLoadedContent && !owner.awaitingReadBack && owner.lastKnownMarkdown == text

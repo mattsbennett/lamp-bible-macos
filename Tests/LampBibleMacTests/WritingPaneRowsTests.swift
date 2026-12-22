@@ -21,7 +21,7 @@ struct WritingPaneRowsTests {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.contentView = NSHostingView(rootView: view)
-        window.orderBack(nil)
+        window.showOffScreen()
         return window
     }
 

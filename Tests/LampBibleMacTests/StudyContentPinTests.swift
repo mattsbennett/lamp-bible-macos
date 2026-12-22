@@ -328,7 +328,7 @@ extension TipTapReviewMarksPageTests {
         let host = NSHostingView(rootView: content())
         host.sizingOptions = []
         window.contentView = host
-        window.orderBack(nil)
+        window.showOffScreen()
         defer {
             pane.scrollMemory.forget(tab: tab)
             for page in pages(in: host) { page.page?.markUnfitForReuse() }

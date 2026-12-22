@@ -36,7 +36,7 @@ struct OpenNoteEditorsTests {
         let host = NSHostingView(rootView: editor(first))
         host.sizingOptions = []
         window.contentView = host
-        window.orderBack(nil)
+        window.showOffScreen()
         host.layoutSubtreeIfNeeded()
         #expect(!window.isKeyWindow)
         #expect(OpenNoteEditors.verses.contains(first))

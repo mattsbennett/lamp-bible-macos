@@ -23,7 +23,7 @@ struct LibraryTabBarKeysTests {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = NSHostingView(rootView: bar)
-        window.orderBack(nil)
+        window.showOffScreen()
         window.contentView?.layoutSubtreeIfNeeded()
 
         for (characters, modifiers, expected) in [

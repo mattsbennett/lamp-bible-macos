@@ -28,7 +28,7 @@ struct WritingEditorRedrawTests {
         )
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
-        window.orderBack(nil)
+        window.showOffScreen()
         return window
     }
 

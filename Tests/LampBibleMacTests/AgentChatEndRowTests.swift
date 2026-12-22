@@ -228,7 +228,7 @@ struct AgentChatSendStaysInViewTests {
         window.contentView = NSHostingView(rootView: NativeAgentChatView(provider: provider, workspace: workspace)
             .identityShownByHost()
             .frame(width: 420, height: 640))
-        window.orderBack(nil)
+        window.showOffScreen()
         defer { window.close() }
         // At the conversation's end, the last reply's prose in view: the
         // first reply's is prose too, at the top.
