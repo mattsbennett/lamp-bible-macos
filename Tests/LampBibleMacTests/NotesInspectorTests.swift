@@ -44,7 +44,10 @@ struct NotesInspectorTests {
 
     /// Answers its own text's read-back at once, and any later read when told to.
     private final class SlowPage: WKWebView {
-        var answers: [(String) -> Void] = []
+        /// None is a page that can't say.
+        var answers: [(String?) -> Void] = []
+        /// Kept here for a test, as its editor would keep it.
+        var coordinator: TipTapEditorCoordinator?
         override func evaluateJavaScript(
             _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
         ) {
@@ -107,15 +110,26 @@ struct NotesInspectorTests {
             registry?.register(host, in: window)
         }
 
-        func pressCommandW() { registry?.closeTab() }
+        /// Its waits end only where the test runs what this returns.
+        @discardableResult
+        func pressCommandW() -> [() -> Void] {
+            TipTapReviewMarksPageTests().holdingGiveUps { registry?.closeTab() }
+        }
+
+        /// Whether the window has the one tab, and closes with it.
+        var hasOneTab = false
 
         func closeInFront(_ chosen: UUID?) -> Bool {
             let id = chosen ?? pool.currentID
-            pool.closeKeepingNotes(id) { self.closed.append(id) } keep: { pane, note in
+            let keep = { (pane: StudyPaneState, note: NoteDraftKey) in
                 pane.bringIntoView(note)
                 self.kept.append(note)
             }
-            return true
+            guard hasOneTab else {
+                pool.closeKeepingNotes(id, close: { self.closed.append(id) }, keep: keep)
+                return true
+            }
+            return !pool.canCloseWindow(with: id, closeLater: { self.windowsClosed += 1 }, keep: keep)
         }
     }
 
@@ -361,7 +375,7 @@ struct NotesInspectorTests {
     private func holdNow(_ library: LampLibrary, until release: DispatchSemaphore) {
         let reached = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) { await library.hold(until: release) { reached.signal() } }
-        reached.wait()
+        #expect(reached.wait(timeout: .now() + 60) == .success, "The library was never held")
     }
 
     /// Lets the main queue run what is already waiting on it.
@@ -1120,11 +1134,9 @@ struct NotesInspectorTests {
         defer { saving.signal() }
         try await withPane(tabs: tabs) { shown in
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
-            let giveUps = pages.holdingGiveUps {
-                holdNow(shown.model.library, until: saving)
-                draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
-                tabs.pressCommandW()
-            }
+            holdNow(shown.model.library, until: saving)
+            draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+            let giveUps = tabs.pressCommandW()
             await turn()
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
             saving.signal()
@@ -1139,25 +1151,104 @@ struct NotesInspectorTests {
     @Test func closingByKeysKeepsATabWhosePageNeverAnswers() async throws {
         let tabs = Tabs()
         try await withPane(tabs: tabs) { shown in
-            let draft = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model)), web = SlowPage()
-            draft.load(LampVerseNote(reference: eight, content: "As loaded"))
-            let page = TipTapEditorCoordinator(mediaScopeID: "note")
-            let text = draft.editorContent(for: draft.editorID)
-            page.webView = web
-            page.currentText = { text.wrappedValue }
-            page.onContentChanged = { text.wrappedValue = $0 }
-            page.setContent("As loaded")
-            page.becomeReady()
-            draft.pageOpened(page)
-            for giveUp in pages.holdingGiveUps({ tabs.pressCommandW() }) { giveUp() }
+            let (_, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            // Pressed again while the first waits, it asks nothing more.
+            let giveUps = tabs.pressCommandW() + tabs.pressCommandW()
+            #expect(web.answers.count == 1)
+            for giveUp in giveUps { giveUp() }
             #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
             web.answers = []
-            _ = pages.holdingGiveUps { tabs.pressCommandW() }
+            tabs.pressCommandW()
             for reply in web.answers { reply("As loaded") }
             try await wait(shown.host) { !tabs.closed.isEmpty || tabs.kept.count > 1 }
             #expect(tabs.closed == [tabs.ids[0]])
             web.answers = []
         }
+    }
+
+    /// A page that answers without its words may hold some: the tab stays.
+    @Test func closingByKeysKeepsATabWhosePageCantSayWhatItHolds() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            let (_, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            tabs.pressCommandW()
+            for reply in web.answers { reply(nil) }
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
+            web.answers = []
+            tabs.pressCommandW()
+            for reply in web.answers { reply("As loaded") }
+            try await wait(shown.host) { !tabs.closed.isEmpty || tabs.kept.count > 1 }
+            #expect(tabs.closed == [tabs.ids[0]])
+            web.answers = []
+        }
+    }
+
+    /// The page takes typing while ⌘W waits for the note's save.
+    @Test(arguments: [true, false])
+    func closingByKeysReadsThePageAgainAfterASave(typesOn: Bool) async throws {
+        let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
+        defer { saving.signal() }
+        try await withPane(tabs: tabs) { shown in
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            draft.current.title = "Typed"
+            holdNow(shown.model.library, until: saving)
+            draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+            tabs.pressCommandW()
+            for reply in web.answers { reply("As loaded") }
+            web.answers = []
+            saving.signal()
+            try await wait(shown.host) { !web.answers.isEmpty || !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
+            for reply in web.answers { reply(typesOn ? "Typed on" : "As loaded") }
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed == (typesOn ? [] : [tabs.ids[0]]))
+            #expect(tabs.kept == (typesOn ? [NoteDraftKey(eight, mine)] : []))
+            #expect(draft.current.content == (typesOn ? "Typed on" : "As loaded"))
+            web.answers = []
+        }
+    }
+
+    /// The only tab goes with its window, which waits for its notes too.
+    @Test(arguments: ["no note", "nothing typed", "typed"])
+    func closingTheOnlyTabByKeysKeepsItsWindowForANote(_ note: String) async throws {
+        let tabs = Tabs()
+        tabs.hasOneTab = true
+        try await withPane(tabs: tabs) { shown in
+            guard note != "no note" else {
+                tabs.pressCommandW()
+                #expect(tabs.windowsClosed == 1 && tabs.kept.isEmpty)
+                return
+            }
+            let (_, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            tabs.pressCommandW()
+            #expect(tabs.windowsClosed == 0 && tabs.kept.isEmpty)
+            for reply in web.answers { reply(note == "typed" ? "Typed on" : "As loaded") }
+            try await wait(shown.host) { tabs.windowsClosed > 0 || !tabs.kept.isEmpty }
+            #expect(tabs.windowsClosed == (note == "typed" ? 0 : 1))
+            #expect(tabs.kept == (note == "typed" ? [NoteDraftKey(eight, mine)] : []))
+            web.answers = []
+        }
+    }
+
+    /// A stored note open in a page that answers when the test has it.
+    private func openSlowPage(on verse: Int, _ shown: Shown) -> (draft: PersonalNoteDraft, page: SlowPage) {
+        let draft = shown.pane.openNoteDraft(on: verse, in: NoteTarget(mine, in: shown.model)), web = SlowPage()
+        draft.load(LampVerseNote(reference: verse, content: "As loaded"))
+        let page = TipTapEditorCoordinator(mediaScopeID: "note")
+        let text = draft.editorContent(for: draft.editorID)
+        page.webView = web
+        page.currentText = { text.wrappedValue }
+        page.onContentChanged = { text.wrappedValue = $0 }
+        page.setContent("As loaded")
+        page.becomeReady()
+        draft.pageOpened(page)
+        web.coordinator = page
+        return (draft, web)
     }
 
     /// Closing would lose the word of a failure only until it has been in sight.

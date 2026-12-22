@@ -672,11 +672,15 @@ struct DevotionalsView: View {
     ///
     /// Held until the writings are read, as the window can open from a link
     /// before they are, unless the writing is listed already: a save lists
-    /// its own writing before the first read, and after a failed one.
+    /// its own writing before the first read, and after a failed one. Another
+    /// module's copy with the same id isn't the one asked for.
     private func takeRequestedDevotional() {
         guard opening.frame.stage != .ground, let destination = requestedWriting else { return }
         guard model.writings.readState == .ready
-            || model.devotionals.contains(where: { LampExactID($0.id) == destination.id }) else { return }
+            || model.devotionals.contains(where: {
+                LampExactID($0.id) == destination.id
+                    && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
+            }) else { return }
         let bodies = matchingBodies
         filters.reveal(destination, in: model.devotionals, bodyMatches: bodies, precedes: devotionalPrecedes)
         choose(destination.id.string)

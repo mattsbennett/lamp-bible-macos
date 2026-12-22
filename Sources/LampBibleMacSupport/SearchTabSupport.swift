@@ -201,6 +201,29 @@ public struct SearchTab: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// A library window's searches. One asked for before the window's own are
+/// back, as by a link that opens it, waits for them: they would replace it.
+public struct WindowSearches {
+    public var tabs = SearchTabCollection()
+    /// Asked for so far, in order, until the window's own are back.
+    private var held: [SearchTab]? = []
+
+    public init() {}
+
+    public var areRestored: Bool { held == nil }
+
+    public mutating func show(_ tab: SearchTab) {
+        if held == nil { tabs.show(tab) } else { held?.append(tab) }
+    }
+
+    public mutating func restore(_ saved: SearchTabCollection) {
+        guard let held else { return }
+        tabs = saved
+        for tab in held { tabs.show(tab) }
+        self.held = nil
+    }
+}
+
 /// The searches one window is keeping, and which of them is shown.
 public struct SearchTabCollection: Codable, Equatable, Sendable {
     public private(set) var tabs: [SearchTab]

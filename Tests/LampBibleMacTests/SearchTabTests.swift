@@ -391,4 +391,20 @@ struct SearchTabTests {
         #expect(tabs.tabs.map(\.id) == [third, second, first])
         #expect(tabs.selectedID == third)
     }
+
+    /// A link that opens the window asks before its searches are back.
+    @Test func searchesAskedForEarlyFollowTheWindowsOwn() {
+        var searches = WindowSearches()
+        for words in ["love", "agape"] { searches.show(SearchTab(query: words)) }
+        #expect(!searches.areRestored)
+        searches.restore(SearchTabCollection(tabs: [SearchTab(query: "faith")]))
+        #expect(searches.areRestored)
+        #expect(searches.tabs.tabs.map(\.query) == ["faith", "love", "agape"])
+        #expect(searches.tabs.selected.query == "agape")
+        searches.show(SearchTab(query: "hope"))
+        #expect(searches.tabs.selected.query == "hope")
+        // Only once: what has been searched for since stays.
+        searches.restore(SearchTabCollection())
+        #expect(searches.tabs.tabs.count == 4)
+    }
 }

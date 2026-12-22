@@ -17,7 +17,7 @@ struct HeldWritingRequestTests {
     @MainActor
     private final class Pane {
         let model: LibraryModel
-        let asked = WritingDestination(id: LampExactID("asked"))
+        let asked: WritingDestination
         var requested: WritingDestination?
         /// The writing of each editor mounted, nil for a draft.
         var mounted: [String?] = []
@@ -29,7 +29,8 @@ struct HeldWritingRequestTests {
 
         /// - Parameter startsDraft: starts a new writing as soon as the pane
         ///   has first opened, with the request held.
-        init(startsDraft: Bool) {
+        init(startsDraft: Bool, module: String?) {
+            asked = WritingDestination(id: LampExactID("asked"), module: module.map { LampExactID($0) })
             var startsDraft = startsDraft
             root = FileManager.default.temporaryDirectory.appendingPathComponent("held-\(UUID().uuidString)")
             model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
@@ -103,8 +104,8 @@ struct HeldWritingRequestTests {
         }
     }
 
-    private func withPane(startsDraft: Bool = false, _ body: (Pane) async throws -> Void) async throws {
-        let pane = Pane(startsDraft: startsDraft)
+    private func withPane(startsDraft: Bool = false, module: String? = nil, _ body: (Pane) async throws -> Void) async throws {
+        let pane = Pane(startsDraft: startsDraft, module: module)
         defer { pane.close() }
         await pane.settle()
         try #require(pane.stage == .editor && pane.mounted == (startsDraft ? [nil] : []))
@@ -177,6 +178,25 @@ struct HeldWritingRequestTests {
             try await pane.read("another", "asked")
             #expect(pane.requested == nil)
             #expect(pane.mounted == ["asked"])
+        }
+    }
+
+    /// The writer's own with the same id is saved, in another window, before
+    /// the installed one asked for has been read.
+    @Test func aRequestWaitsForItsOwnModulesCopy() async throws {
+        try await withPane(module: "installed") { pane in
+            try await pane.save("asked")
+            try #require(pane.model.writings.readState == .reading)
+            #expect(pane.requested == pane.asked)
+            #expect(pane.mounted.isEmpty)
+            let installed = LampDevotional(id: "asked", moduleID: "installed", moduleName: "Installed",
+                                           title: "asked", content: "Another's words", isEditable: false)
+            let own = pane.writing("asked")
+            try await pane.model.writings.read(quiet: false) { [own, installed] }
+            await pane.settle()
+            #expect(pane.requested == nil)
+            // Read and not edited: it isn't the writer's.
+            #expect(pane.mounted.isEmpty)
         }
     }
 

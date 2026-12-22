@@ -365,7 +365,9 @@ final class StudyPaneState {
     // MARK: Closing by ⌘W
 
     /// What closing has asked and still waits to hear.
-    @ObservationIgnored private var closing: (id: UUID, preferred: Int?, answer: (NoteDraftKey?) -> Void)?
+    @ObservationIgnored private var closing: (
+        id: UUID, preferred: Int?, waitedForSave: Bool, answer: (NoteDraftKey?) -> Void
+    )?
 
     /// Finds a note that closing this pane's tab would lose, `verse`'s first,
     /// once every page has handed over its words and every save has ended:
@@ -380,12 +382,22 @@ final class StudyPaneState {
             if self?.closing?.id == id { self?.answerClosing(isLate: true) }
         }
         readNotePages()
-        closing = (id, verse, answer)
+        closing = (id, verse, false, answer)
         answerClosing()
     }
 
     private func answerClosing(isLate: Bool = false) {
-        guard let closing, isLate || !noteDrafts.values.contains(where: { $0.draft.isSettling }) else { return }
+        guard let closing else { return }
+        if !isLate {
+            if noteDrafts.values.contains(where: { $0.draft.isSaving }) { self.closing?.waitedForSave = true }
+            guard !noteDrafts.values.contains(where: { $0.draft.isSettling }) else { return }
+            // A page takes typing while its note is saved, so it is read again.
+            if closing.waitedForSave {
+                self.closing?.waitedForSave = false
+                readNotePages()
+                return answerClosing()
+            }
+        }
         self.closing = nil
         let lost = noteDrafts.filter { $0.value.draft.isLostByClosing }.keys.sorted()
         let onVerse = lost.filter { $0.reference == closing.preferred }
@@ -2065,6 +2077,8 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var isShown = false
     /// The times a page going out of sight with its tab has been asked for its words and hasn't answered.
     @ObservationIgnored private var pageReads = 0
+    /// Whether its page, last asked for its words, didn't give them.
+    @ObservationIgnored private var pageIsUnread = false
     /// The stored note has changed since these words were begun, and Save would replace that change.
     private(set) var changedElsewhere = false
     /// False until the stored note is first read. Nothing may be typed before then.
@@ -2118,7 +2132,7 @@ final class PersonalNoteDraft {
     fileprivate var isSettling: Bool { isSaving || pageReads > 0 || PageReleaseReads.shared.isOwed(pageKey) }
     /// As `wouldLoseWork`, but a failure that is in sight has been told.
     fileprivate var isLostByClosing: Bool {
-        hasUnsavedEdits || isAttaching || isSettling || (hasUnseenError && !isShown)
+        hasUnsavedEdits || isAttaching || isSettling || (pageIsUnread && isOnAPage) || (hasUnseenError && !isShown)
     }
     /// Whether a page may still hold words it hasn't reported. SwiftUI can
     /// close the editor before it takes the page down, so that alone doesn't tell.
@@ -2152,10 +2166,11 @@ final class PersonalNoteDraft {
     fileprivate func readPage() {
         guard let page, isOnAPage else { return }
         pageReads += 1
-        page.flush { [weak self] in
+        page.flush(answered: { [weak self] isKnown in
             self?.pageReads -= 1
+            self?.pageIsUnread = !isKnown
             self?.changed()
-        }
+        })
     }
 
     /// Returns once a page let go has handed over its last words, or has been given up on.

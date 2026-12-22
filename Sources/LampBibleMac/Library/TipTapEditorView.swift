@@ -1127,19 +1127,25 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// after newer text went to the page is about the text before it, and is
     /// not delivered.
     func flush(then: @escaping () -> Void) {
+        flush { _ in then() }
+    }
+
+    /// As above, and says whether the page's text is known: false from a page
+    /// that didn't answer, or answered without it.
+    func flush(answered: @escaping (Bool) -> Void) {
         guard webView != nil, isReady, hasLoadedContent else {
-            then()
+            answered(true)
             return
         }
         // Once, whichever comes first: the answer, or a page that has stopped
         // answering, which must not hold Done, a save or quitting for ever.
         var waiting = true
-        let proceed = {
+        let proceed = { (isKnown: Bool) in
             guard waiting else { return }
             waiting = false
-            then()
+            answered(isKnown)
         }
-        PageReleaseReads.shared.afterPatience(proceed)
+        PageReleaseReads.shared.afterPatience { proceed(false) }
         let generation = loadGeneration
         // Only this read's answer is the page's last read: one given up on
         // leaves none, rather than an older one standing in for it.
@@ -1154,7 +1160,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                !self.hostHasUnseenText {
                 self.deliver(pageMarkdown: editorMarkdown)
             }
-            proceed()
+            proceed(result is String)
         }
     }
 

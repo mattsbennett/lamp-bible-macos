@@ -1320,8 +1320,8 @@ final class ReaderTabPool: ObservableObject {
     deinit { pressure?.cancel() }
 }
 
-/// ⌘W keeps a tab whose study notes would lose something. Closing doesn't
-/// save them: if `close(_:)` comes to, this isn't needed.
+/// ⌘W keeps a tab whose study notes would lose something, as closing doesn't
+/// save them.
 extension ReaderTabPool {
     /// Runs `close`, or `keep` with the tab's pane and a note that closing
     /// would lose. At once, unless a note's page has yet to hand over its
@@ -1335,6 +1335,20 @@ extension ReaderTabPool {
             guard self?.studyPane(for: tab) === pane else { return }
             if let note { keep(pane, note) } else { close() }
         }
+    }
+
+    /// For the only tab, which goes with its window: whether nothing in it
+    /// would be lost, as far as is known at once. `closeLater` runs where that
+    /// is found out only later, and `keep` where something would be.
+    func canCloseWindow(
+        with tab: UUID, closeLater: @escaping () -> Void, keep: @escaping (StudyPaneState, NoteDraftKey) -> Void
+    ) -> Bool {
+        var isAsking = true, isClear = false
+        closeKeepingNotes(tab) {
+            if isAsking { isClear = true } else { closeLater() }
+        } keep: { keep($0, $1) }
+        isAsking = false
+        return isClear
     }
 }
 

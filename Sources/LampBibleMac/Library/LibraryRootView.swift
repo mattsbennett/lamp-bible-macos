@@ -54,8 +54,7 @@ struct LibraryRootView: View {
     /// The window's searches, kept under the same session as its reader tabs
     /// (`SearchTabSessionStore`). Not `@SceneStorage`, which a clean quit
     /// wipes — remembering them past a relaunch is most of the point.
-    @State private var searchTabs = SearchTabCollection()
-    @State private var hasRestoredSearchTabs = false
+    @State private var searches = WindowSearches()
     /// Whether this window is picking up where the app left off, which decides
     /// whether it opens on the last tabs any window saved or on a fresh one.
     @State private var isResumingReaderSession = false
@@ -231,8 +230,8 @@ struct LibraryRootView: View {
             guard hasRestoredReaderTabs, let readerSession else { return }
             ReaderTabSessionStore.save(tabs, session: readerSession, defaults: ReaderTabSessionStore.store)
         }
-        .onChange(of: searchTabs) { _, tabs in
-            guard hasRestoredSearchTabs, let readerSession else { return }
+        .onChange(of: searches.tabs) { _, tabs in
+            guard searches.areRestored, let readerSession else { return }
             SearchTabSessionStore.save(tabs, session: readerSession)
         }
         .onChange(of: readerSidebar) { _, _ in ensureSelectedTabHasChat() }
@@ -585,7 +584,7 @@ struct LibraryRootView: View {
     /// writes went nowhere and every search asked for from the reader was
     /// silently dropped — found by a Codex review of the tabs, 2026-11-11.
     private func showSearch(_ tab: SearchTab) {
-        searchTabs.show(tab)
+        searches.show(tab)
         select(.search)
     }
 
@@ -610,7 +609,7 @@ struct LibraryRootView: View {
     private var newTabAction: (() -> Void)? {
         switch selection {
         case .section(.search):
-            return { searchTabs.open() }
+            return { searches.tabs.open() }
         case .section(.reader), .none:
             return { presentNewReaderTabChooser() }
         default:
@@ -626,12 +625,11 @@ struct LibraryRootView: View {
     /// a place in a translation that has to still exist; a search names
     /// nothing that needs checking, so this only needs the session.
     private func restoreSearchTabs() {
-        guard !hasRestoredSearchTabs, let readerSession else { return }
-        searchTabs = SearchTabSessionStore.load(
+        guard !searches.areRestored, let readerSession else { return }
+        searches.restore(SearchTabSessionStore.load(
             session: readerSession,
             resumingLastSession: isResumingReaderSession
-        )
-        hasRestoredSearchTabs = true
+        ))
     }
 
     /// Opens this window's tabs, and its reader at the tab chosen in them,
@@ -826,17 +824,26 @@ struct LibraryRootView: View {
         readerPool.close(id)
     }
 
-    /// Closes the tab just `chosen`, or the open one, where there are others.
-    /// One with a note that would be lost stays, and shows the note.
+    /// Closes the tab just `chosen`, or the open one, or says that it is the
+    /// only one and its window can close. One with a note that would be lost
+    /// stays, and shows the note.
     private func closeReaderTabInFront(_ chosen: UUID?) -> Bool {
-        guard planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
+        guard planReadingMode == nil else { return false }
         let id = chosen ?? readerTabs.selectedID
-        readerPool.closeKeepingNotes(id) { closeReaderTab(id) } keep: { pane, note in
+        let keep = { (pane: StudyPaneState, note: NoteDraftKey) in
             selectReaderTab(id)
             pane.bringIntoView(note)
             CommandPaletteWindows.registry.beep()
         }
-        return true
+        guard readerTabs.tabs.count == 1 else {
+            readerPool.closeKeepingNotes(id, close: { closeReaderTab(id) }, keep: keep)
+            return true
+        }
+        // This window, which may not have the keys by the time its page answers.
+        let window = NSApp.keyWindow
+        return !readerPool.canCloseWindow(with: id, closeLater: {
+            if readerTabs.tabs.count > 1 { closeReaderTab(id) } else { window?.performClose(nil) }
+        }, keep: keep)
     }
 
     /// Frees a closed tab's conversation, and takes the workspace with it
@@ -1797,7 +1804,7 @@ struct LibraryRootView: View {
             )
         case .section(.search):
             UnifiedSearchView(
-                tabs: $searchTabs,
+                tabs: $searches.tabs,
                 showImporter: { showingImporter = true },
                 openReference: { reference, translationID in
                     workspace.openReference(reference, translationID: translationID)
