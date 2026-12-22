@@ -66,6 +66,8 @@ struct KeyboardShortcutsView: View {
         // The menu has the current headword, or "No Pinned Item".
         case "study.pinned": return "Show Pinned Item"
         case "file.closeTab": return "Close Tab or Window"
+        // Under Window in the menu bar, the app's name is enough.
+        case "window.library": return "Show Lamp Bible Window"
         case "view.sidebar", "view.studyTools", "view.readerChat":
             return "Show or Hide " + item.title.split(separator: " ").dropFirst().joined(separator: " ")
         case "go.previousStep", "go.nextStep":

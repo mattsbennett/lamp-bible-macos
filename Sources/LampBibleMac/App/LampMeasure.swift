@@ -1855,7 +1855,7 @@ extension LampMeasure {
 
     /// Has `window` say that it has the keys for as long as `work` runs: no
     /// window of the copy's ever does, and what closes acts on the one that has.
-    private static func withKeys<T>(in window: NSWindow?, _ work: () throws -> T) rethrows -> T {
+    static func withKeys<T>(in window: NSWindow?, _ work: () throws -> T) rethrows -> T {
         let app = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.keyWindow))!
         let own = class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isKeyWindow))!
         let key: @convention(block) (NSApplication) -> NSWindow? = { [weak window] _ in window }
@@ -1886,7 +1886,7 @@ extension LampMeasure {
     }
 
     /// Closes the reader's tabs and then its window by ⌘W, once with the
-    /// second tab only just open. Then ⌘0 with no library window, and with
+    /// second tab only just open, and once with the palette over it. Then ⌘0 with no library window, and with
     /// one behind a writing's, and ⇧⌘W in a window with two tabs.
     private static func closeByKeys(model: LibraryModel, openWindow: OpenWindowAction) async throws {
         var front: CommandPaletteWindows.Host? { CommandPaletteWindows.registry.front }
@@ -1911,6 +1911,10 @@ extension LampMeasure {
         try openTab()
         try await waitFor("a second tab") { hasTabs(2) }
         try await keepUnsavedNote(model: model, isKept: { hasTabs(2) && libraries.count == 1 })
+        // The palette first, and the tab by the ⌘W after it.
+        CommandPaletteWindows.send(.palette) {}
+        try await pause(.milliseconds(500))
+        try await pressClosing("⌘W", "the palette gone, and both tabs still there") { hasTabs(2) && libraries.count == 1 }
         try await pressClosing("⌘W", "the tab just opened gone, and its window still there") { hasTabs(1) && libraries.count == 1 }
         // On the turn it opens.
         try openTab()

@@ -33,7 +33,13 @@ struct LampWindowRegistryTests {
         override var parent: NSWindow? { get { popoverOf } set { popoverOf = newValue } }
         override var attachedSheet: NSWindow? { attached }
         override func makeKeyAndOrderFront(_ sender: Any?) { asked.append("key") }
+        // Not the window's own: it runs the main loop for as long as the button
+        // shows pressed, under the tests running beside this one.
         override func performClose(_ sender: Any?) { asked.append("close") }
+        override func close() {
+            asked.append("closed outright")
+            super.close()
+        }
         override func deminiaturize(_ sender: Any?) {
             asked.append("restore")
             minimised = false
@@ -50,6 +56,8 @@ struct LampWindowRegistryTests {
         var now = Date(timeIntervalSinceReferenceDate: 0)
         /// Work left for the next turn.
         var later: [@MainActor () -> Void] = []
+        /// The key press being answered.
+        var event: NSEvent?
         lazy var registry = CommandPaletteWindows.Registry(
             keyWindow: { [unowned self] in key }, windows: { [unowned self] in windows }, notifications: notifications,
             now: { [unowned self] in now }, nextTurn: { [unowned self] in later.append($0) },
@@ -57,6 +65,7 @@ struct LampWindowRegistryTests {
                 closes += 1
                 return canClose
             },
+            event: { [unowned self] in event },
             beep: { [unowned self] in beeps += 1 }
         )
         /// How often the window that has the keys was to close, and whether it could.
@@ -376,6 +385,7 @@ struct LampWindowRegistryTests {
         var showsChanges = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
+        var isChoosingPassage = false
         var historiesCleared = 0
         var beeps = 0
     }
@@ -383,18 +393,24 @@ struct LampWindowRegistryTests {
     private struct LibraryContents: View {
         let library: Library
         let pane: StudyPaneState
+        var tabs: TabbedPlaces?
 
         var body: some View {
             @Bindable var library = library
             ZStack {
                 if library.place == .plans { Text("Plans") } else { Text(library.place.rawValue) }
+                tabs
             }
             .newReadingPlanSheet(isPresented: $library.makingPlan)
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
                 tabsReady: true, pin: { _ in library.place = .reader },
                 paletteScope: $library.paletteScope, place: library.place,
-                go: library.go, closePassageField: { library.fieldsClosed += 1 },
+                go: library.go, closePassageField: {
+                    library.fieldsClosed += 1
+                    defer { library.isChoosingPassage = false }
+                    return library.isChoosingPassage
+                },
                 clearHistory: { library.historiesCleared += 1 },
                 isMakingPlan: $library.makingPlan, showingImporter: $library.importer,
                 showingStudyDataImporter: $library.studyImporter, beep: { library.beeps += 1 }
@@ -1168,13 +1184,16 @@ struct LampWindowRegistryTests {
             desk.registry.closeTab()
             #expect(asked.isEmpty && desk.closes == 1)
         }
-        for key in [window, nil] {
-            desk.key = key
-            asked = []
-            desk.closes = 0
-            desk.registry.closeTab()
-            #expect(asked == [window] && desk.closes == 0)
-        }
+        desk.key = window
+        desk.closes = 0
+        desk.registry.closeTab()
+        #expect(asked == [window] && desk.closes == 0)
+        // No window has them: the frontmost can be in another Space.
+        desk.key = nil
+        #expect(desk.registry.front?.window === window)
+        desk.registry.closeTab()
+        #expect(asked == [window] && desk.closes == 0 && desk.beeps == 1)
+        desk.beeps = 0
 
         // Close Window closes the window that a popover belongs to.
         for (key, closes, own) in [(window, 1, 0), (sheet, 1, 0), (settings, 1, 0), (popover, 0, 1)] {
@@ -1191,6 +1210,100 @@ struct LampWindowRegistryTests {
         desk.registry.closeTab()
         desk.registry.closeWindow()
         #expect(desk.beeps == 2)
+    }
+
+    private static func pressing(_ key: String, isARepeat: Bool) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
+            characters: key, charactersIgnoringModifiers: key, isARepeat: isARepeat, keyCode: 13
+        ))
+    }
+
+    /// One tab, or one window, however long the key is held.
+    @Test func aKeyHeldDownClosesOnce() async throws {
+        let desk = Desk(notifications: NotificationCenter.default)
+        let (window, host) = desk.open(.library)
+        let reader = Bar(.reader, 4)
+        let view = NSHostingView(rootView: TabbedPlaces(shown: Shown(), reader: reader, search: Bar(.search, 1))
+            .frame(width: 600, height: 60).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        await turns(view)
+        func hold(_ close: () -> Void) throws {
+            for isARepeat in [false, true, true] {
+                desk.event = try Self.pressing("w", isARepeat: isARepeat)
+                close()
+            }
+        }
+        try hold { desk.registry.closeTab() }
+        #expect(reader.ids.count == 3 && desk.closes == 0)
+        reader.ids = [reader.selected]
+        try hold { desk.registry.closeTab() }
+        #expect(reader.ids.count == 1 && desk.closes == 1)
+        try hold { desk.registry.closeWindow() }
+        #expect(desk.closes == 2 && desk.beeps == 0)
+    }
+
+    /// Over a place with tabs and one without, with another window's palette open too.
+    @Test(arguments: [LampLibraryPlace.reader, .books])
+    func thePaletteOrPassageFieldClosesBeforeWhatIsBehindIt(_ place: LampLibraryPlace) async throws {
+        let temporary = TemporaryDefaults("lamp.menu.closeField.")
+        defer { temporary.remove() }
+        let desk = Desk(notifications: NotificationCenter.default)
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let shown = Shown(), reader = Bar(.reader, 2)
+        shown.place = place
+        func open(_ tabs: TabbedPlaces?) async throws -> (FakeWindow, Library) {
+            let window = FakeWindow(), library = Library()
+            library.isMounted = true
+            library.place = place
+            let view = NSHostingView(rootView: LibraryContents(library: library, pane: pane, tabs: tabs)
+                .frame(width: 600, height: 60))
+            window.contentView = view
+            await turns(view)
+            desk.registry.register(try #require(CommandPaletteWindows.registry.host(of: window)), in: window)
+            return (window, library)
+        }
+        let (other, another) = try await open(nil)
+        let (window, library) = try await open(TabbedPlaces(shown: shown, reader: reader, search: Bar(.search, 1)))
+        defer { for window in [window, other] { window.contentView = nil; window.close() } }
+        another.paletteScope = .everything
+        let popover = FakeWindow()
+        popover.popoverOf = window
+        library.paletteScope = .writings
+        desk.bringForward(window)
+        desk.registry.closeTab()
+        #expect(library.paletteScope == nil)
+        // The field has the keys, or its popover is still on its way.
+        for key in [popover, window] {
+            library.isChoosingPassage = true
+            desk.key = key
+            desk.registry.closeTab()
+            #expect(!library.isChoosingPassage)
+        }
+        #expect(reader.ids.count == 2 && desk.closes == 0)
+        #expect(another.paletteScope == .everything && another.fieldsClosed == 0)
+        desk.registry.closeTab()
+        #expect((reader.ids.count, desk.closes) == (place == .reader ? (1, 0) : (2, 1)))
+        #expect(desk.beeps == 0)
+    }
+
+    /// The system's own Close, which asks a window whether it should: never
+    /// `close()`, and nothing at all of a window with no close button.
+    @Test func theKeyWindowIsClosedAsItsCloseButtonWould() {
+        for canClose in [true, false] {
+            let window = FakeWindow()
+            window.styleMask = canClose ? [.titled, .closable] : .titled
+            defer { window.close() }
+            #expect(LampMeasure.withKeys(in: window) { CommandPaletteWindows.closeKeyWindow() } == canClose)
+            #expect(window.asked == (canClose ? ["close"] : []))
+        }
+    }
+
+    /// Not sent: it would close the windows of the tests running beside this one.
+    @Test func closeAllHasSomeoneToAnswerIt() {
+        #expect(NSApplication.shared.target(forAction: CloseRows.closeAllAction, to: nil, from: nil) != nil)
     }
 
     @Test func lampBibleBringsTheLibraryForwardOrOpensIt() {
@@ -2664,19 +2777,28 @@ struct LampWindowRegistryTests {
             }
         }
         // Close Tab, each time the document in front, until there is one.
-        func close() -> Bool {
-            let asked = CommandPaletteWindows.Host.CloseTab()
-            NotificationCenter.default.post(name: .lampCloseTab, object: window, userInfo: ["asked": asked])
-            return asked.isDone
+        // The key is held down each time, and closes only one.
+        var press: NSEvent?, windowsClosed = 0
+        let registry = CommandPaletteWindows.Registry(
+            keyWindow: { window }, windows: { [window] }, closeKeyWindow: { windowsClosed += 1; return true },
+            event: { press }, beep: {}
+        )
+        registry.register(host, in: window)
+        func close() throws {
+            for isARepeat in [false, true, true] {
+                press = try Self.pressing("w", isARepeat: isARepeat)
+                registry.closeTab()
+            }
         }
         for left in (1...last).reversed() {
             let front = editor.tabs().front
-            #expect(close())
-            try await until { editor.tabs().shown.count == left }
+            try close()
+            try await until { editor.tabs().shown.count <= left }
+            #expect(editor.tabs().shown.count == left && windowsClosed == 0)
             #expect(!editor.tabs().shown.contains(front) && editor.tabs().shown.contains(editor.tabs().front))
         }
-        #expect(!close())
-        #expect(editor.tabs().shown.count == 1)
+        try close()
+        #expect(editor.tabs().shown.count == 1 && windowsClosed == 1)
         window.contentView = nil
         window.close()
         try await wait(NSView()) { !OpenWritingEditors.isOpen(id) && WritingChatTurns.askStored(id).leaving.isEmpty }

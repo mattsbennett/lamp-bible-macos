@@ -173,7 +173,11 @@ struct LibraryRootView: View {
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
             pane: studyPane, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
             paletteScope: $paletteScope, place: place, go: go,
-            closePassageField: { if workspace.isChoosingPassage { workspace.isChoosingPassage = false } },
+            closePassageField: {
+                guard workspace.isChoosingPassage else { return false }
+                workspace.isChoosingPassage = false
+                return true
+            },
             clearHistory: { workspace.clearHistory() },
             isMakingPlan: $isMakingPlan, showingImporter: $showingImporter, showingStudyDataImporter: $showingStudyDataImporter
         ))
@@ -2700,7 +2704,8 @@ enum CommandPaletteWindows {
             case tab(forward: Bool)
         }
 
-        /// Asks a window to close its tab in front, and has the answer.
+        /// Asks a window to close its tab in front, or its palette or passage
+        /// field, and has the answer.
         @MainActor final class CloseTab {
             var isDone = false
         }
@@ -2778,6 +2783,8 @@ enum CommandPaletteWindows {
         @ObservationIgnored private let nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
         /// Closes the window that has the keys, or says that it can't.
         @ObservationIgnored private let closeKeyWindow: @MainActor () -> Bool
+        /// The key press or click being answered.
+        @ObservationIgnored private let event: @MainActor () -> NSEvent?
         @ObservationIgnored var beep: @MainActor () -> Void
         @ObservationIgnored private var watches: Set<AnyCancellable> = []
         /// Commands that, finding no library window, had one opened, which
@@ -2801,9 +2808,11 @@ enum CommandPaletteWindows {
                 DispatchQueue.main.async { MainActor.assumeIsolated(work) }
             },
             closeKeyWindow: @escaping @MainActor () -> Bool = { CommandPaletteWindows.closeKeyWindow() },
+            event: @escaping @MainActor () -> NSEvent? = { NSApp?.currentEvent },
             beep: @escaping @MainActor () -> Void = { NSSound.beep() }
         ) {
             self.closeKeyWindow = closeKeyWindow
+            self.event = event
             self.beep = beep
             self.keyWindow = keyWindow
             self.windows = windows
@@ -2948,20 +2957,36 @@ enum CommandPaletteWindows {
             notifications.post(name: .lampStep, object: window, userInfo: ["step": step])
         }
 
-        /// Closes the tab in front in the window that has the keys, where it
-        /// has several, by its bar as it stands now. Otherwise the window
-        /// closes, as from a sheet, a panel or Settings.
+        /// Closes one thing in the window that has the keys: its palette or
+        /// passage field, or else the tab in front where it has several, by
+        /// its bar as it stands now. Otherwise the window closes, as from a
+        /// sheet, a panel or Settings. With no such window nothing does: the
+        /// frontmost can be out of sight, in another Space.
         func closeTab() {
-            if let window = keyWindow() ?? front?.window, hosts.object(forKey: window) != nil {
-                let asked = Host.CloseTab()
-                notifications.post(name: .lampCloseTab, object: window, userInfo: ["asked": asked])
-                if asked.isDone { return }
-            }
+            guard !isHeldDown else { return }
+            guard let key = keyWindow() else { return beep() }
+            // The passage field is a popover, with the keys or about to have them.
+            if let owner = owner(of: key), !owner.bySheet, closes(.lampCloseField, in: owner.host.window) { return }
+            if hosts.object(forKey: key) != nil, closes(.lampCloseTab, in: key) { return }
             if !closeKeyWindow() { beep() }
+        }
+
+        private func closes(_ asking: Notification.Name, in window: NSWindow?) -> Bool {
+            let asked = Host.CloseTab()
+            notifications.post(name: asking, object: window, userInfo: ["asked": asked])
+            return asked.isDone
+        }
+
+        /// Whether the key is only being held down, which closes one thing
+        /// and not one after another.
+        private var isHeldDown: Bool {
+            guard let event = event(), event.type == .keyDown else { return false }
+            return event.isARepeat
         }
 
         /// Closes the window that has the keys, or whose popover has them.
         func closeWindow() {
+            guard !isHeldDown else { return }
             let key = keyWindow()
             if let owner = owner(of: key), !owner.bySheet, let window = owner.host.window, window !== key {
                 window.performClose(nil)
@@ -3202,7 +3227,8 @@ struct LibraryCommandReceiver: ViewModifier {
     @Binding var paletteScope: CommandPaletteScope?
     let place: LampLibraryPlace?
     let go: (LibraryRoute) -> Void
-    let closePassageField: () -> Void
+    /// Says whether it was open.
+    let closePassageField: () -> Bool
     let clearHistory: () -> Void
     @Binding var isMakingPlan: Bool
     @Binding var showingImporter: Bool
@@ -3246,6 +3272,16 @@ struct LibraryCommandReceiver: ViewModifier {
                 guard let command = note.userInfo?["command"] as? PendingLibraryCommands.Command else { return }
                 receive(command, from: note)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .lampCloseField)) { note in
+                guard let window = note.object as? NSWindow, window === host.window,
+                      let asked = note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab else { return }
+                if paletteScope != nil {
+                    paletteScope = nil
+                    asked.isDone = true
+                } else {
+                    asked.isDone = closePassageField()
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { note in
                 guard let window = note.object as? NSWindow, window === host.window else { return }
                 // Let AppKit detach the old sheet before checking for another.
@@ -3278,7 +3314,7 @@ struct LibraryCommandReceiver: ViewModifier {
             switch command {
             case .showPalette(let scope):
                 // A popover, which would keep the keys from the palette.
-                closePassageField()
+                _ = closePassageField()
                 paletteScope = scope == .everything && paletteScope == scope ? nil : scope
             case .recovery: showingRecoveryCopies = true
             case .clearHistory: clearHistory()

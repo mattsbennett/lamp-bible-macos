@@ -77,6 +77,10 @@ extension Notification.Name {
     /// Asks the window it names (`object`) to close the tab in front, where
     /// it has several (`Host.CloseTab`). Sent by `Registry.closeTab`.
     static let lampCloseTab = Notification.Name("lampCloseTab")
+
+    /// Asks the library window it names (`object`) to close its palette or
+    /// passage field, where one is open. Sent by `Registry.closeTab` first.
+    static let lampCloseField = Notification.Name("lampCloseField")
 }
 
 extension FocusedValues {
@@ -527,9 +531,11 @@ struct CloseRows: View {
         }
     }
 
+    static let closeAllAction = Selector(("closeAll:"))
+
     /// As the system's, which comes and goes with its Close.
     private var closeAll: some View {
-        Button("Close All") { NSApp.sendAction(Selector(("closeAll:")), to: nil, from: nil) }
+        Button("Close All") { NSApp.sendAction(Self.closeAllAction, to: nil, from: nil) }
             .keyboardShortcut("w", modifiers: [.command, .option])
     }
 }
