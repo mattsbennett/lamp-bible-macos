@@ -288,7 +288,7 @@ final class ReaderWorkspace: ObservableObject {
     /// Chooses the verse being read aloud, unless a note has the keyboard: the
     /// words being typed belong to the verse already chosen.
     func followSpokenVerse(_ reference: Int?, link: ReaderScrollLink) {
-        guard let reference, !link.isSuspended else { return }
+        guard let reference, reference != selectedVerseReference, !link.isSuspended else { return }
         focusVerse(reference)
     }
 

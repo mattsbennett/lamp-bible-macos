@@ -1557,7 +1557,7 @@ struct LampWindowRegistryTests {
         })
         host.sizingOptions = []
         panel.contentView = host
-        panel.orderBack(nil)
+        panel.showOffScreen()
         func settle(until ready: () -> Bool) async {
             for _ in 0..<500 {
                 if ready() { break }
@@ -1615,7 +1615,7 @@ struct LampWindowRegistryTests {
         #expect(view.contains("proxy.scrollTo(target, anchor: .center)"))
         #expect(view.contains("proxy.scrollTo(scrollTarget(for: reference, in: chapters), anchor: UnitPoint("))
         let follow = try #require(view.range(of: ".onChange(of: readAloud.currentReference)")).upperBound
-        #expect(view[follow...].components(separatedBy: "\n        }")[0].contains("workspace.focusVerse(reference)"))
+        #expect(view[follow...].components(separatedBy: "\n        }")[0].contains("if followReadAloud { workspace.followSpokenVerse(reference, link: scrollLink) }"))
     }
 
     @Test func theToolbarCompletesOnlyTheReadingItQueued() throws {
@@ -1629,6 +1629,53 @@ struct LampWindowRegistryTests {
         let chapters = try #require(root.range(of: "private var readAloudChapters:")).upperBound
         #expect(root[chapters...].components(separatedBy: "\n    }")[0]
             .contains("guard planReadingMode == nil else { return [] }"))
+    }
+
+    @Test func hearingTheLastVerseWhileWritingCompletesTheReadingWithoutMovingTheNote() async throws {
+        try await withReader(at: 1) { reader, model in
+            await isRead(reader)
+            let temporary = TemporaryDefaults("lamp.spoken.note.")
+            defer { temporary.remove() }
+            let link = ReaderScrollLink(defaults: temporary.defaults)
+            let reading = LampPlanReading(id: 0, startReference: 43_001_001, endReference: 43_001_002)
+            let mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: model.planProgressYear,
+                                       readings: [reading], activeReadingID: 0)
+            reader.focusVerse(reading.startReference)
+            var selections: [Int?] = []
+            let selection = reader.$selectedVerseReference.dropFirst().sink { selections.append($0) }
+            defer { selection.cancel() }
+            reader.followSpokenVerse(reading.startReference, link: link)
+            #expect(selections.isEmpty)
+
+            link.isSuspended = true
+            var voice: [AVSpeechUtterance] = []
+            let speech = ReadAloudController { voice.append($0) }
+            let sender = AVSpeechSynthesizer()
+            var finished = false
+            speech.play(items: [.init(reference: reading.endReference, verseNumber: 2, text: "Verse")],
+                        startingAt: nil, language: "en", rate: 0.5) {
+                finished = true
+                mode.completeActiveReading(in: model)
+            }
+            let last = try #require(voice.first)
+            speech.speechSynthesizer(sender, didStart: last)
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            try #require(speech.currentReference == reading.endReference)
+            reader.followSpokenVerse(speech.currentReference, link: link)
+            speech.speechSynthesizer(sender, didFinish: last)
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            try #require(finished)
+            let id = reading.completionID(planID: mode.planID, day: mode.day, year: mode.year)
+            for await (marks, error) in model.$completedReadingIDs.combineLatest(model.$errorMessage).values {
+                try #require(error == nil)
+                if !marks.isEmpty {
+                    #expect(marks == [id])
+                    break
+                }
+            }
+            #expect(reader.selectedVerseReference == reading.startReference)
+            #expect(selections.isEmpty)
+        }
     }
 
     @Test func onlyNaturallyFinishingReadAloudCompletesItsReading() async throws {
@@ -2138,7 +2185,7 @@ struct LampWindowRegistryTests {
         window.ignoresMouseEvents = true
         window.contentView = NSHostingView(rootView: EditorWindow(request: request)
             .environmentObject(model).defaultAppStorage(temporary.defaults))
-        window.orderBack(nil)
+        window.showOffScreen()
         func until(_ isDone: () -> Bool) async throws {
             while !isDone() {
                 try Task.checkCancellation()
@@ -2234,7 +2281,7 @@ struct LampWindowRegistryTests {
         let view = NSHostingView(rootView: EditorWindow(request: Request(DevotionalEditorRequest(devotionalID: id)))
             .environmentObject(model).defaultAppStorage(temporary.defaults))
         window.contentView = view
-        window.orderBack(nil)
+        window.showOffScreen()
         func until(_ isDone: () -> Bool) async throws {
             while !isDone() {
                 try Task.checkCancellation()

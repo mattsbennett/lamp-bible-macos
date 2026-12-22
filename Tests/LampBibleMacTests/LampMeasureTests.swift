@@ -1413,8 +1413,8 @@ struct LampMeasureTests {
         ])
 
         let rows = try submenu("Help", of: bar).items.map { LampMeasure.MenuRow($0).fields }
-        #expect(rows.map { $0["hidden"] as? Bool } == [false, true, true])
-        #expect(rows.map { $0["takes key"] as? Bool } == [true, true, false])
+        #expect(rows.map { $0["hidden"] as? Bool } == [false, false, true, true])
+        #expect(rows.map { $0["takes key"] as? Bool } == [true, true, true, false])
         #expect(LampMeasure.MenuRow(.separator()).fields["hidden"] as? Bool == false)
     }
 

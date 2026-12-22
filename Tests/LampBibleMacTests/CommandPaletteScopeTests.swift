@@ -202,7 +202,7 @@ struct CommandPaletteScopeTests {
         }
         let host = NSHostingView(rootView: section(.devotionals))
         window.contentView = host
-        window.orderBack(nil)
+        window.showOffScreen()
         func commit() async {
             host.layoutSubtreeIfNeeded()
             await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }

@@ -1079,7 +1079,7 @@ extension DictionaryArticleSupportTests {
             let view = NSHostingView(rootView: PinnedTabs(tabs: tabs)
                 .environmentObject(model).defaultAppStorage(temporary.defaults))
             window.contentView = view
-            window.orderBack(nil)
+            window.showOffScreen()
             view.layoutSubtreeIfNeeded()
             let host = try #require(CommandPaletteWindows.registry.host(of: window))
             /// Until the tab's chapter is read in.
