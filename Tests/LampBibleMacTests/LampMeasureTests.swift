@@ -1346,14 +1346,46 @@ struct LampMeasureTests {
         }
         try hide("Toggle Sidebar", "s", in: "Help", takesKey: true)
         try hide("Toggle Inspector", "i", in: "Help", takesKey: false)
-        // The system's other key for a row of its own.
+        // The system's other key for a row of its own, and one it hasn't got.
+        try hide("Emoji & Symbols", " ", in: "Edit", takesKey: true)
+        try submenu("Edit", of: bar).items.last?.keyEquivalentModifierMask = [.control, .command]
         try hide("Emoji & Symbols", "e", in: "Edit", takesKey: true)
-        #expect(audit(bar).differences == ["Help › Toggle Sidebar: hidden, and takes ⌥⌘S"])
+        #expect(audit(bar).differences == [
+            "Edit › Emoji & Symbols: hidden, and takes ⌥⌘E", "Help › Toggle Sidebar: hidden, and takes ⌥⌘S",
+        ])
 
         let rows = try submenu("Help", of: bar).items.map { LampMeasure.MenuRow($0).fields }
         #expect(rows.map { $0["hidden"] as? Bool } == [false, true, true])
         #expect(rows.map { $0["takes key"] as? Bool } == [true, true, false])
         #expect(LampMeasure.MenuRow(.separator()).fields["hidden"] as? Bool == false)
+    }
+
+    @Test func anAlternateRowTheSystemHasNotGotIsReported() throws {
+        let bar = menuBar(libraryContext())
+        func alternate(_ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags, in menu: String) throws {
+            let row = try submenu(menu, of: bar).addItem(withTitle: title, action: nil, keyEquivalent: key)
+            row.keyEquivalentModifierMask = modifiers
+            row.isAlternate = true
+        }
+        try alternate("Quit and Keep Windows", "q", [.option, .command], in: "Lamp Bible")
+        try alternate("Zoom All", "", .option, in: "Window")
+        #expect(audit(bar).differences == [])
+        try alternate("Close All", "x", [.option, .command], in: "File")
+        try alternate("New Presenter Window", "", .option, in: "File")
+        #expect(audit(bar).differences == [
+            "File › Close All: shown while Option is held, with ⌥⌘X",
+            "File › New Presenter Window: shown while Option is held, with no key",
+        ])
+    }
+
+    @Test func anOwedRowIsHeldToItsEnabledState() throws {
+        let bar = menuBar(libraryContext())
+        try submenu("View", of: bar).addItem(withTitle: "Show Inspector", action: nil, keyEquivalent: "").isEnabled = false
+        func owed(_ isEnabled: Bool) -> LampMeasure.MenusOwed {
+            .init(extras: ["View › Show Inspector": .init("item 2", isEnabled: isEnabled)])
+        }
+        #expect(audit(bar, owed: owed(false)).differences == [])
+        #expect(audit(bar, owed: owed(true)).differences == ["View › Show Inspector: disabled"])
     }
 
     @Test func theMenuBarsEndIsARangeWithNoGapAfterTheLastTitle() {

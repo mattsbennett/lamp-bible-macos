@@ -116,6 +116,21 @@ struct SystemMenuRowsTests {
         for placement in [".newItem", ".help"] {
             #expect(commands.contains("CommandGroup(replacing: \(placement))"), "\(placement)")
         }
+        // Each File row's key, by its title.
+        let file = commands.components(separatedBy: "CommandGroup(replacing: .newItem)")[1]
+            .components(separatedBy: "CommandGroup(")[0]
+        let keys = Dictionary(uniqueKeysWithValues: file.components(separatedBy: "Button(\"").dropFirst().map { row in
+            (
+                String(row.prefix { $0 != "\"" }),
+                row.firstMatch(of: #/\.keyboardShortcut\((.+)\)/#).map { String($0.output.1) }
+            )
+        })
+        #expect(keys["New Window"] == #""n", modifiers: .command"#)
+        #expect(keys["New Writing Window"] == .some(nil))
+        // New Deck's ⌥⇧⌘N is another chord.
+        for (title, key) in keys {
+            #expect(key?.contains(#/^"n", modifiers: \[\.(command, \.option|option, \.command)\]$/#) != true, "\(title)")
+        }
         // Lamp's study column isn't SwiftUI's inspector, which these rows show.
         #expect(!commands.contains("InspectorCommands()"))
     }

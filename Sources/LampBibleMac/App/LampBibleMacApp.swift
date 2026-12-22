@@ -319,10 +319,12 @@ struct LampBibleMacApp: App {
         .defaultSize(width: 1_180, height: 780)
 
         WindowGroup("Slide Studio", id: "slide-studio", for: SlideStudioRequest.self) { $request in
-            SlideStudioView(request: request ?? SlideStudioRequest())
-                .environmentObject(libraryModel)
-                .environmentObject(presentationRemoteHost)
-                .lampWritingToolsGate()
+            if let request {
+                SlideStudioView(request: request)
+                    .environmentObject(libraryModel)
+                    .environmentObject(presentationRemoteHost)
+                    .lampWritingToolsGate()
+            }
         }
         .restorationBehavior(.disabled)
         .defaultSize(width: 1_360, height: 860)

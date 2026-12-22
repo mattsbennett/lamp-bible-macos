@@ -1307,12 +1307,15 @@ extension LampMeasure {
     /// its planner. An entry the bar doesn't bear out fails the audit.
     struct MenusOwed {
         struct Extra {
-            var shortcut: LampMenuShortcut?
             let settledBy: String
+            let shortcut: LampMenuShortcut?
+            /// As the bar has it with no key window.
+            let isEnabled: Bool
 
-            init(_ settledBy: String, _ shortcut: LampMenuShortcut? = nil) {
+            init(_ settledBy: String, _ shortcut: LampMenuShortcut? = nil, isEnabled: Bool = true) {
                 self.settledBy = settledBy
                 self.shortcut = shortcut
+                self.isEnabled = isEnabled
             }
         }
 
@@ -1331,10 +1334,10 @@ extension LampMeasure {
 
     static let menusOwed = MenusOwed(
         extras: [
-            "File › Install Module…": .init("item 19", .init("o")),
+            "File › Install Module…": .init("item 19", .init("o"), isEnabled: false),
             "View › Go to Anything…": .init("item 3", .init("k")),
-            "View › Go to Passage or Search…": .init("item 3", .init("l")),
-            "View › Link Study Tool Scrolling": .init("item 11", .init("l", [.shift, .command])),
+            "View › Go to Passage or Search…": .init("item 3", .init("l"), isEnabled: false),
+            "View › Link Study Tool Scrolling": .init("item 11", .init("l", [.shift, .command]), isEnabled: false),
         ],
         enabling: ["file.importStudyData": "item 19", "file.save": "item 20"],
         moves: ["file.importStudyData": "item 19", "file.recoveryCopies": "item 20"],
@@ -1342,6 +1345,17 @@ extension LampMeasure {
         // SwiftUI draws the two above Close in any app.
         doubled: ["File › Save": "item 21"]
     )
+
+    /// The rows AppKit shows in another's place while Option is held, by
+    /// place, each with its key.
+    static let systemAlternates: Set<String> = [
+        "Lamp Bible › Quit and Keep Windows ⌥⌘Q", "File › Close All ⌥⌘W", "Window › Minimize All ⌥⌘M",
+        "Window › Zoom All", "Window › Arrange in Front",
+    ]
+    /// The hidden copies AppKit gives its own rows for another key, likewise.
+    static let systemHiddenCopies: Set<String> = [
+        "Edit › Start Dictation… Globe-d", "Edit › Emoji & Symbols ⌃⌘Space", "Edit › Emoji & Symbols Globe-e",
+    ]
 
     /// What holding the bar against the model found, each row by its place.
     struct MenuAudit {
@@ -1385,7 +1399,6 @@ extension LampMeasure {
         var separators = owed.separators
         var doubled = owed.doubled
         func compare(_ all: [MenuRow], with items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
-            // An alternate shows in another row's place while Option is held.
             let rows = all.filter { !$0.isHidden && !$0.isAlternate && !$0.isWindow }
             var matched: [Int: LampMenuItem] = [:]
             for item in items where item.isBuilt && item.kind != .heading {
@@ -1432,6 +1445,9 @@ extension LampMeasure {
                         audit.differences.append("\(place): \(row.shortcut?.description ?? "no key"), "
                             + "not \(extra.shortcut?.description ?? "no key")")
                     }
+                    if row.isEnabled != extra.isEnabled {
+                        audit.differences.append("\(place): \(row.isEnabled ? "enabled" : "disabled")")
+                    }
                 } else if matched.values.contains(where: { $0.title == row.title }) {
                     audit.differences.append("\(place): in the bar twice")
                 } else if items.contains(where: { $0.title == row.title && $0.shortcut == row.shortcut }) {
@@ -1441,11 +1457,15 @@ extension LampMeasure {
                 }
             }
 
-            for row in all where row.isHidden && row.takesKey {
-                // The system gives some rows a hidden copy, for another key.
-                let isCopy = items.contains { $0.origin == .system && $0.title == row.title }
-                if let key = row.shortcut?.description ?? row.globeKey.map({ "Globe-\($0)" }), !isCopy {
-                    audit.differences.append("\(path)\(row.title): hidden, and takes \(key)")
+            for row in all where row.isHidden || row.isAlternate {
+                let key = row.shortcut?.description ?? row.globeKey.map { "Globe-\($0)" }
+                let known = ([path + row.title, key].compactMap { $0 }).joined(separator: " ")
+                if row.isHidden {
+                    if row.takesKey, let key, !systemHiddenCopies.contains(known) {
+                        audit.differences.append("\(path)\(row.title): hidden, and takes \(key)")
+                    }
+                } else if !systemAlternates.contains(known) {
+                    audit.differences.append("\(path)\(row.title): shown while Option is held, with \(key ?? "no key")")
                 }
             }
 
@@ -1714,6 +1734,7 @@ extension LampMeasure {
         var opened: [String: Int] = [:]
         for (title, scene, more) in [
             ("New Window", "reader", 1), ("New Writing Window", "devotional-editor", 1),
+            ("New Book Reader Window", "book-reader", 1), ("New Book Reader Window", "book-reader", 1),
             ("Import or Create Content…", "add-to-library", 1), ("Import or Create Content…", "add-to-library", 0),
         ] {
             let before = windows(scene).count

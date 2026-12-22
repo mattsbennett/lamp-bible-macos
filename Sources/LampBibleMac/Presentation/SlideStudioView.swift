@@ -1897,15 +1897,13 @@ struct SlideStudioView: View {
                 isLoading = false
                 return
             }
-            let requestedDeck: LampPresentationDeck?
+            var requestedDeck: LampPresentationDeck?
             if let deckID = request.deckID {
                 requestedDeck = decks.first { $0.id == deckID }
             } else if let devotionalID = request.devotionalID {
                 requestedDeck = decks.first {
                     $0.writingID == devotionalID
                 }
-            } else {
-                requestedDeck = decks.first
             }
 
             if let requestedDeck {

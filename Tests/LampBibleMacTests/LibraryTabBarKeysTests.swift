@@ -9,10 +9,10 @@ import Testing
 struct LibraryTabBarKeysTests {
     @Test func controlTabStepsThroughTheTabsBothWays() async throws {
         let ids = [UUID(), UUID(), UUID()]
-        var chosen: CheckedContinuation<UUID, Never>?
+        var chosen: UUID?
         let bar = LibraryTabBar(
             items: ids.map { LibraryTabStripItem(id: $0, title: "John 11", isNamed: false) }, selectedID: ids[0],
-            select: { chosen?.resume(returning: $0); chosen = nil },
+            select: { chosen = $0 },
             close: { _ in }, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
             clearNameTitle: "", newTabHelp: "", newTab: {}
         )
@@ -34,14 +34,13 @@ struct LibraryTabBarKeysTests {
                 windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 48
             ))
-            var isTaken = false
-            let opened = await withCheckedContinuation { continuation in
-                chosen = continuation
-                isTaken = window.performKeyEquivalent(with: press)
-                if !isTaken { chosen = nil; continuation.resume(returning: ids[0]) }
+            chosen = nil
+            #expect(window.performKeyEquivalent(with: press))
+            // SwiftUI may run the button on a later turn: turns are counted, not timed.
+            for _ in 0..<200 where chosen == nil {
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
             }
-            #expect(isTaken)
-            #expect(opened == expected)
+            #expect(chosen == expected)
         }
     }
 }

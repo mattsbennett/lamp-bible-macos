@@ -25,10 +25,14 @@ enum BookGrouping: String, CaseIterable, Identifiable {
 struct BookReaderRequest: Codable, Hashable {
     var bookID: String?
     var sectionID: String?
+    /// Tells one window asked for with no book from the next, which would
+    /// otherwise be the same request and bring the first forward.
+    var draftID: UUID?
 
     init(bookID: String? = nil, sectionID: String? = nil) {
         self.bookID = bookID
         self.sectionID = sectionID
+        draftID = bookID == nil ? UUID() : nil
     }
 }
 

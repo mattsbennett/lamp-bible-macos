@@ -18,6 +18,18 @@ struct DevotionalEditorRequestTests {
         #expect(writing == DevotionalEditorRequest(devotionalID: "gideon"), "a writing asked for again is the same request")
     }
 
+    /// The same, of a book reader's window: asked for twice with no book, the
+    /// second brought the first forward.
+    @Test func eachBlankBookReaderIsAWindowOfItsOwn() throws {
+        let blank = BookReaderRequest()
+        #expect(blank != BookReaderRequest())
+        #expect(try JSONDecoder().decode(BookReaderRequest.self, from: JSONEncoder().encode(blank)) == blank)
+        let section = BookReaderRequest(bookID: "atlas", sectionID: "judea")
+        #expect(section == BookReaderRequest(bookID: "atlas", sectionID: "judea"), "a book asked for again is the same request")
+        let old = #"{"bookID":"atlas","sectionID":"judea"}"#
+        #expect(try JSONDecoder().decode(BookReaderRequest.self, from: Data(old.utf8)) == section)
+    }
+
     @Test func aWindowKeptBeforeDraftsComesBack() throws {
         let old = #"{"devotionalID":"gideon","opensAgentPane":true}"#
         let request = try JSONDecoder().decode(DevotionalEditorRequest.self, from: Data(old.utf8))
