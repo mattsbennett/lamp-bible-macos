@@ -1638,10 +1638,15 @@ extension LampMeasure {
     }
 
     private static var articleWaiter: CheckedContinuation<Void, Never>?
-    private static var hasPinnedEntries = false
+    private static let panesWithEntries = NSHashTable<StudyPaneState>.weakObjects()
 
-    /// Called by the Reader's pin as the chips of its headword's entries show.
-    static func pinnedEntriesAppeared() { hasPinnedEntries = true }
+    /// Called by the pin of a reader tab's `pane` as the chips of its
+    /// headword's entries appear, and as they go.
+    static func pinnedEntries(shown: Bool, in pane: StudyPaneState) {
+        if shown { panesWithEntries.add(pane) } else { panesWithEntries.remove(pane) }
+    }
+
+    static func showsPinnedEntries(in pane: StudyPaneState) -> Bool { panesWithEntries.contains(pane) }
 
     /// Called by Dictionaries & Lexicons as it shows an entry.
     static func dictionaryArticleAppeared() {
@@ -1914,7 +1919,7 @@ extension LampMeasure {
         select(.reader)
         guard let pane = CommandPaletteWindows.registry.front?.pane else { throw MeasureError("no study pane in front") }
         pane.pinBesideReader(page.dictionaryPin)
-        try await waitFor("the pin's chips showing") { hasPinnedEntries }
+        try await waitFor("the pin's chips showing") { showsPinnedEntries(in: pane) }
         try await pause(.milliseconds(500))
         show(.reader, .chapter, both)
         try audit("reader with a pin's chips", context)

@@ -2984,6 +2984,7 @@ struct LibraryCommandReceiver: ViewModifier {
     let place: LampLibraryPlace?
     let go: (LibraryRoute) -> Void
     let closePassageField: () -> Void
+    var beep: () -> Void = { NSSound.beep() }
     @State private var host = CommandPaletteWindows.Host(kind: .library)
     @State private var pending = PendingLibraryCommands()
 
@@ -3027,7 +3028,7 @@ struct LibraryCommandReceiver: ViewModifier {
     private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {
         guard let target = note.object as? NSWindow, target === host.window else { return }
         if command == .recovery && showingRecoveryCopies { return }
-        pending.request(command, sheetAttached: hasSheet(target)) { NSSound.beep() }
+        pending.request(command, sheetAttached: hasSheet(target), beep: beep)
         presentReadyCommands()
     }
 
@@ -3038,7 +3039,7 @@ struct LibraryCommandReceiver: ViewModifier {
     private func presentReadyCommands() {
         guard let window = host.window else { return }
         for command in pending.takeReady(
-            interfaceMounted: interfaceMounted, sheetAttached: hasSheet(window), beep: { NSSound.beep() }
+            interfaceMounted: interfaceMounted, sheetAttached: hasSheet(window), beep: beep
         ) {
             switch command {
             case .palette:

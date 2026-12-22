@@ -1037,14 +1037,14 @@ extension DictionaryArticleSupportTests {
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: true, showingRecoveryCopies: .constant(false), pane: tabs.currentStudyPane,
                 tabsReady: true, pin: { _ in }, isPalettePresented: .constant(false), place: .reader,
-                go: { _ in }, closePassageField: {}
+                go: { _ in }, closePassageField: {}, beep: { Issue.record("A sound") }
             ))
         }
     }
 
     /// Whether or not a pinned headword's chips show beside it, which a click
     /// alone chooses between.
-    @MainActor @Test func theStepPairIsTheChaptersOfTheTabOnScreen() async throws {
+    @MainActor @Test(.timeLimit(.minutes(1))) func theStepPairIsTheChaptersOfTheTabOnScreen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try await installChipExamples(at: root)
@@ -1078,37 +1078,46 @@ extension DictionaryArticleSupportTests {
             window.orderBack(nil)
             view.layoutSubtreeIfNeeded()
             let host = try #require(CommandPaletteWindows.registry.host(of: window))
-            /// Only the three wrapped chips make this article taller than the window.
-            func showsChips() -> Bool {
-                func scroll(_ view: NSView) -> NSScrollView? {
-                    view.isHidden ? nil : (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scroll($0) }.first
+            /// Until the tab's chapter is read in.
+            func isRead(_ reader: ReaderWorkspace) async throws {
+                for await loading in reader.$isLoadingChapter.values where !loading { break }
+                try Task.checkCancellation()
+            }
+            /// Until the tab's pin has read its article and the index, and says its chips show.
+            func showsChips(_ pane: StudyPaneState) async throws {
+                while !LampMeasure.showsPinnedEntries(in: pane) {
+                    try Task.checkCancellation()
+                    await turn()
                 }
-                guard let scroll = scroll(view), let document = scroll.documentView else { return false }
-                return document.frame.height > scroll.contentSize.height
             }
             func turn() async {
                 view.layoutSubtreeIfNeeded()
                 await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
             }
-            /// Long enough for a tab's view to be handed over and drawn.
+            /// Long enough for what is read to be handed over and drawn.
             func settle(until isDone: () -> Bool = { true }) async {
                 for _ in 0..<500 where !isDone() { await turn() }
                 for _ in 0..<10 { await turn() }
             }
-            await settle { host.steps == onward && showsChips() }
-            try #require(showsChips())
+            try await isRead(readerA)
+            try await showsChips(paneA)
+            await settle { host.steps == onward }
             #expect(host.steps == onward)
 
             let readerB = tabs.show(b).workspace
             readerB.start(model: model, at: ReaderLocation(translationID: "BSB", bookNumber: 44, chapterNumber: 1))
             if let other { tabs.currentStudyPane.pinBesideReader(other) }
-            await settle { host.steps == back && (other == nil || showsChips()) }
+            try await isRead(readerB)
+            if other != nil { try await showsChips(tabs.currentStudyPane) }
+            await settle { host.steps == back }
             #expect(host.steps == back, "the other tab")
 
             tabs.show(a)
+            #expect(LampMeasure.showsPinnedEntries(in: paneA))
             await settle { host.steps == onward }
             #expect(host.steps == onward, "the first tab again")
             NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["forward": true])
+            try await isRead(readerA)
             await settle { host.steps == Steps(.chapter, .init(previous: true, next: true)) }
             #expect([readerA.selectedBookNumber, readerA.selectedChapterNumber] == [43, 2])
             #expect([readerB.selectedBookNumber, readerB.selectedChapterNumber] == [44, 1])

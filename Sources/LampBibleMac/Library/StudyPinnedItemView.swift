@@ -438,7 +438,8 @@ struct StudyPinnedItemView: View {
                         // step pair moves its chapters.
                         dictionary.chips(entries, pane: pane, model: model)
                             #if DEBUG || LAMP_MEASURE
-                            .onAppear { LampMeasure.pinnedEntriesAppeared() }
+                            .onAppear { LampMeasure.pinnedEntries(shown: true, in: pane) }
+                            .onDisappear { LampMeasure.pinnedEntries(shown: false, in: pane) }
                             #endif
                     }
                     DictionaryArticleView(page: page)

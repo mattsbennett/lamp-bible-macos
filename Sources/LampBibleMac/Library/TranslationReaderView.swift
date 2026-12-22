@@ -599,66 +599,6 @@ struct TranslationReaderView: View, Equatable {
         workspace.openReference(reading.startReference)
     }
 
-    private var activePlanReadingIndex: Int? {
-        guard let mode = planReadingMode else { return nil }
-        return mode.readings.firstIndex { $0.id == mode.activeReadingID }
-    }
-
-    private var canNavigateReaderBackward: Bool {
-        if planReadingMode != nil {
-            return activePlanReadingIndex.map { $0 > 0 } ?? false
-        }
-        return workspace.canNavigateBackward
-    }
-
-    private var canNavigateReaderForward: Bool {
-        if let mode = planReadingMode {
-            return activePlanReadingIndex.map { $0 < mode.readings.index(before: mode.readings.endIndex) } ?? false
-        }
-        return workspace.canNavigateForward
-    }
-
-    private var canNavigateBookBackward: Bool {
-        guard planReadingMode == nil,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return false }
-        return index > workspace.books.startIndex
-    }
-
-    private var canNavigateBookForward: Bool {
-        guard planReadingMode == nil,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return false }
-        return index < workspace.books.index(before: workspace.books.endIndex)
-    }
-
-    private var backwardNavigationTitle: String {
-        planReadingMode == nil ? "Previous Chapter" : "Previous Plan Reading"
-    }
-
-    private var forwardNavigationTitle: String {
-        planReadingMode == nil ? "Next Chapter" : "Next Plan Reading"
-    }
-
-    private func navigateReaderBackward() {
-        guard let mode = planReadingMode else {
-            workspace.navigateBackward()
-            return
-        }
-        guard let index = activePlanReadingIndex, index > mode.readings.startIndex else { return }
-        openPlanReading(mode.readings[mode.readings.index(before: index)])
-    }
-
-    private func navigateReaderForward() {
-        guard let mode = planReadingMode else {
-            workspace.navigateForward()
-            return
-        }
-        guard let index = activePlanReadingIndex,
-              index < mode.readings.index(before: mode.readings.endIndex) else { return }
-        openPlanReading(mode.readings[mode.readings.index(after: index)])
-    }
-
     /// Goes where the passage picker was pointed. A reference that named a
     /// verse is opened as a reference, so the reader lands on the verse; a
     /// chapter is a passage, which the history records as one move.
@@ -672,20 +612,6 @@ struct TranslationReaderView: View, Equatable {
                 chapterNumber: location.chapterNumber
             )
         }
-    }
-
-    private func navigateBookBackward() {
-        guard canNavigateBookBackward,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return }
-        workspace.selectBook(workspace.books[workspace.books.index(before: index)].id)
-    }
-
-    private func navigateBookForward() {
-        guard canNavigateBookForward,
-              let bookNumber = workspace.selectedBookNumber,
-              let index = workspace.books.firstIndex(where: { $0.id == bookNumber }) else { return }
-        workspace.selectBook(workspace.books[workspace.books.index(after: index)].id)
     }
 
     private func passageView(_ chapters: [LampChapter]) -> some View {

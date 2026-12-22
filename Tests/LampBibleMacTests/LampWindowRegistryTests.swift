@@ -334,6 +334,7 @@ struct LampWindowRegistryTests {
         var showsRecovery = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
+        var beeps = 0
     }
 
     private struct LibraryContents: View {
@@ -345,7 +346,8 @@ struct LampWindowRegistryTests {
             Text("John 11").modifier(LibraryCommandReceiver(
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
                 tabsReady: false, pin: { _ in }, isPalettePresented: $library.isPalettePresented, place: .reader,
-                go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 }
+                go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 },
+                beep: { library.beeps += 1 }
             ))
         }
     }
@@ -386,11 +388,13 @@ struct LampWindowRegistryTests {
         #expect(!library.isPalettePresented && library.fieldsClosed == 1)
         #expect(library.went == [.section(.books), .passageField])
         #expect(another.went == [] && !another.isPalettePresented)
+        #expect(library.beeps == 0)
         // Asked for in one turn, before Recovery Copies' sheet is attached.
         post(.recovery)
         post(.palette)
         #expect(library.showsRecovery && !library.isPalettePresented)
         #expect(!another.showsRecovery)
+        #expect((library.beeps, another.beeps) == (1, 0))
     }
 
     // MARK: - What the library is asked for
@@ -838,6 +842,98 @@ struct LampWindowRegistryTests {
         #expect(OpenWritingEditors.isOpen(id, otherThanIn: nil))
     }
 
+    @Observable fileprivate final class Request {
+        var value: DevotionalEditorRequest?
+        init(_ value: DevotionalEditorRequest) { self.value = value }
+    }
+
+    private struct EditorWindow: View {
+        @Bindable var request: Request
+        var body: some View { WritingEditorWindow(request: $request.value).modifier(RegistersWindow(.writing)) }
+    }
+
+    /// Stepped on and back in one turn, a writing window's editor is still
+    /// there, whatever it was opened as: it goes on, or a second one on its
+    /// writing would be turned away and close the window.
+    @Test(.timeLimit(.minutes(1))) func aWindowSteppedBackBeforeItIsDrawnKeepsItsEditor() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let temporary = TemporaryDefaults("lamp.writing.steps.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        // A file where the visual editor's page would go: the writing opens as Markdown, with no web page.
+        try Data().write(to: root.appendingPathComponent(".TipTapEditor"))
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let waited = "waited-\(UUID().uuidString)", wept = "wept-\(UUID().uuidString)"
+        for (id, title) in [(waited, "Why Jesus Waited"), (wept, "Jesus Wept")] {
+            _ = try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: LampPersonalModule.writing.id, moduleName: LampPersonalModule.writing.name,
+                title: title, content: "Two days", isEditable: true))
+        }
+        await model.refreshNow()
+
+        // Known by its draft, as a new writing's window goes on being once saved.
+        let opened = DevotionalEditorRequest(opening: waited, replacing: .init(devotionalID: waited))
+        try #require(opened.editorIdentity != waited)
+        let request = Request(opened)
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 1100, height: 740),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: EditorWindow(request: request)
+            .environmentObject(model).defaultAppStorage(temporary.defaults))
+        window.orderBack(nil)
+        func until(_ isDone: () -> Bool) async throws {
+            while !isDone() {
+                try Task.checkCancellation()
+                await turns(window.contentView!)
+            }
+            await turns(window.contentView!)
+        }
+        func isLoaded(_ id: String) -> Bool { WritingChatTurns.askStored(id).open.count == 1 }
+        func step(forward: Bool) {
+            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["forward": forward])
+        }
+        try await until { isLoaded(waited) }
+        let host = try #require(CommandPaletteWindows.registry.host(of: window))
+        #expect(host.steps == .init(.writing, .init(previous: true)))
+        step(forward: false)
+        #expect(request.value?.devotionalID == wept)
+        step(forward: true)
+        #expect(request.value == opened)
+        await turns(window.contentView!)
+        #expect(OpenWritingEditors.window(showing: waited) === window)
+        #expect(isLoaded(waited) && !OpenWritingEditors.isOpen(wept))
+
+        // Drawn, the other's editor takes over.
+        step(forward: false)
+        try await until { isLoaded(wept) && !OpenWritingEditors.isOpen(waited) }
+        #expect(request.value == DevotionalEditorRequest(devotionalID: wept))
+        window.contentView = nil
+        window.close()
+        while OpenWritingEditors.isOpen(wept) || !WritingChatTurns.askStored(wept).leaving.isEmpty {
+            try Task.checkCancellation()
+            await turns(NSView())
+        }
+    }
+
+    @Test func anEditorIsShownAgainByTheRequestItWasMadeFor() {
+        func shown(_ request: DevotionalEditorRequest, _ loadedID: String?) -> DevotionalEditorRequest {
+            let value = WritingEditorLocation(request: request, loadedID: loadedID).windowValue
+            return value.continued?.editor(forWindow: value.request) ?? value.request
+        }
+        let draft = DevotionalEditorRequest(), mine = DevotionalEditorRequest(devotionalID: "mine")
+        for (request, id) in [(draft, "saved"), (mine, "mine"), (mine, "copy")] {
+            #expect(shown(request, id) == request)
+        }
+        // Recovered into a copy, the window goes by the copy, so that asking for the original doesn't find it.
+        #expect(WritingEditorLocation(request: mine, loadedID: "copy").windowValue.request == .init(devotionalID: "copy"))
+        #expect(WritingEditorLocation(request: mine, loadedID: "mine").windowValue.continued == nil)
+    }
+
     @Test func aBookStepsOnlyFromASectionOfItsOwn() {
         func section(_ id: String, _ order: Int, under parent: String? = nil) -> LampBookSection {
             LampBookSection(id: "atlas/\(id)", moduleID: "atlas", sectionID: id, parentID: parent.map { "atlas/\($0)" },
@@ -1025,6 +1121,21 @@ struct LampWindowRegistryTests {
             let made = try #require(app.components(separatedBy: view).dropFirst().first)
             #expect(made.components(separatedBy: ".environmentObject")[0].contains(".modifier(RegistersWindow(\(kind)))"), "\(view)")
         }
+    }
+
+    /// The library window is too much to host, so its source is read: it
+    /// offers the Reader's steps from around every place, and its buttons
+    /// for them say the menu's key.
+    @Test func theLibraryWindowOffersTheReadersSteps() throws {
+        let root = try source("Library/LibraryRootView.swift")
+        func declaration(_ start: String) throws -> String {
+            let start = try #require(root.range(of: start)).upperBound
+            return root[start...].components(separatedBy: "\n    }\n")[0]
+        }
+        let detail = try declaration("private var detail: some View {")
+        let place = try #require(detail.range(of: "sectionDetail")).upperBound
+        #expect(detail[place...].contains(".modifier(TakesSteps(steps: showsReader ? workspace.steps(in: planReadingMode) : nil, step: stepReader))"))
+        #expect(try declaration("private func readerStepButton(").contains(".help(row.tooltip)"))
     }
 
     /// The palette names its commands from the menus' rows, and each row it

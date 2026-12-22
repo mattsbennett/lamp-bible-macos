@@ -970,9 +970,13 @@ struct WritingEditorWindow: View {
     }
 
     private var selection: Binding<DevotionalEditorRequest?> {
-        Binding(get: { shown }, set: {
-            continued = nil
-            request = $0
+        Binding(get: { shown }, set: { next in
+            // The writing just left, chosen before the window has drawn
+            // another: its editor is still here, and goes on. A second one
+            // would find the writing taken, and close the window.
+            let kept = chrome.editor(holding: next?.devotionalID)?.windowValue
+            continued = kept?.continued
+            request = kept?.request ?? next
         })
     }
 
@@ -1216,8 +1220,8 @@ enum WritingEditorStep: Equatable {
     /// The step to take, of the writings `ahead`, nearest first. One open in
     /// another window, or that no editor may open now, would close this one
     /// (`OpenWritingEditors.claim`), and is passed over; with no other, the
-    /// nearest's window comes forward. A held key steps again only once the
-    /// writing it asked for is open (`isHeld`).
+    /// nearest's window comes forward. A held key steps again only once an
+    /// editor holds the writing it asked for.
     static func next(
         ahead: [String], isHeld: Bool, isRepeating: Bool,
         isOpenElsewhere: (String) -> Bool, isBarred: (String) -> Bool, hasWindow: (String) -> Bool
@@ -7119,6 +7123,13 @@ struct WritingEditorLocation: Equatable {
         guard LampExactID.same(request.editorIdentity, editing.editorIdentity) else { return editing.devotionalID }
         return loadedID ?? editing.devotionalID
     }
+
+    /// What a window holds to show this editor: the request it was made
+    /// for, or, with its writing recovered into a new copy, the copy's.
+    var windowValue: (request: DevotionalEditorRequest, continued: Self?) {
+        guard let loadedID, let opened = request.devotionalID, !LampExactID.same(opened, loadedID) else { return (request, nil) }
+        return (DevotionalEditorRequest(devotionalID: loadedID), self)
+    }
 }
 
 // MARK: - The toolbar, kept across writings
@@ -7253,6 +7264,12 @@ final class WritingEditorChrome {
 
     func writingID(for request: DevotionalEditorRequest) -> String? {
         location?.writingID(for: request) ?? request.devotionalID
+    }
+
+    /// The editor in front, where the writing it has open is `writingID`.
+    func editor(holding writingID: String?) -> WritingEditorLocation? {
+        guard let writingID, let location, LampExactID.same(location.loadedID, writingID) else { return nil }
+        return location
     }
 
     @ObservationIgnored fileprivate private(set) var actions = WritingEditorToolbarActions()
