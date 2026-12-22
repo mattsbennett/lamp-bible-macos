@@ -61,7 +61,7 @@ struct DeletedWritingFolders {
     }
 
     init(checked: Date, inventory: Inventory.Report, gate: Gate.Result?,
-         broughtDown: [String] = [], names: [LampExactID: String] = [:]) {
+         inStep: [String] = [], names: [LampExactID: String] = [:]) {
         self.checked = checked
         deleted = inventory.folders.filter { $0.kind == .leftover }
         unrecorded = inventory.folders.filter { $0.kind == .unrecorded }
@@ -78,7 +78,8 @@ struct DeletedWritingFolders {
             }
             return Self.problem(gap, names: names)
         }
-        let arrivals = Set(broughtDown.map(LampExactID.init))
+        // Files the pass brought down, or found already the same as the server's.
+        let matched = Set(inStep.map(LampExactID.init))
         var resolved = false
         var seenPaths = Set<LampExactID>()
         // The inventory sees the end of the pass. The count saw its start.
@@ -98,7 +99,7 @@ struct DeletedWritingFolders {
             case .revision(let path), .missingModule(let path):
                 let key = LampExactID(path)
                 guard seenPaths.insert(key).inserted else { continue }
-                if arrivals.contains(key) {
+                if matched.contains(key) {
                     resolved = true
                     continue
                 }

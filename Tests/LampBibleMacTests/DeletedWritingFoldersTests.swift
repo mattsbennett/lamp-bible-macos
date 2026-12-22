@@ -179,6 +179,29 @@ extension LibrarySyncControllerPassTests {
         }
     }
 
+    /// Without records of the server's files, a pass finds them the same but
+    /// too late for its own count. That isn't a missing version.
+    @Test func deletedWritingFilesFoundTheSameReopenOnce() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
+        h.controller.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
+        let module = LampPersonalModule.writing
+        try await h.library.savePersonalDevotional(LampDevotional(
+            id: "kept", moduleID: module.id, moduleName: module.name, title: "Kept", content: "Notes"))
+        try await deletedFolders(h, ids: ["gone"])
+        try FileManager.default.removeItem(at: LampSyncFileRecords.url(inLibraryAt: h.library.rootURL))
+        let c = relaunched(h)
+        c.checkTime = { Date(timeIntervalSince1970: 101 * 86_400) }
+        try #require(await c.sync(library: h.library))
+        try #require(!c.tookInLastPass.contains("Writing/writing.lamp"))
+        let report = try #require(c.writingFolders)
+        #expect(report.problems.isEmpty && report.days.isEmpty)
+        #expect(await c.syncRemoteChangesIfAny(library: h.library))
+        #expect(c.writingFolders?.days[h.workspace("gone").lastPathComponent] == 0)
+        #expect(await c.syncRemoteChangesIfAny(library: h.library) == false)
+    }
+
     @Test func deletedWritingRepeatedUntaggedDownload() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
@@ -393,12 +416,12 @@ struct DeletedWritingFoldersTests {
         #expect(!missing.retryAfterPass)
         let known = Report(checked: date, inventory: inventory, gate: problems, names: [LampExactID("Notes"): "Field notes"])
         #expect(known.problems == ["This Mac doesn’t have the server’s version of “Field notes” yet."])
-        let arrived = Report(checked: date, inventory: inventory, gate: problems, broughtDown: [path])
+        let arrived = Report(checked: date, inventory: inventory, gate: problems, inStep: [path])
         #expect(arrived.problems.isEmpty && arrived.retryAfterPass)
         let mixed = Report(checked: date, inventory: inventory, gate: .init(gaps: [.holds, .revision(path)]),
-                           broughtDown: [path])
+                           inStep: [path])
         #expect(mixed.problems.count == 1 && !mixed.retryAfterPass)
-        let unrelated = Report(checked: date, inventory: inventory, gate: problems, broughtDown: ["Writing/Other.lamp"])
+        let unrelated = Report(checked: date, inventory: inventory, gate: problems, inStep: ["Writing/Other.lamp"])
         #expect(!unrelated.retryAfterPass && !unrelated.problems.isEmpty)
     }
 
