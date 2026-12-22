@@ -1680,9 +1680,14 @@ public enum AgentChatWireParser {
             case "agent_thought_chunk":
                 return [.activity(.thinking(estimatedTokens: nil))]
             case "tool_call":
-                let name = update.string("name") ?? update.string("title") ?? "tool"
-                let summary = update.dictionary("rawInput")?.string("toolSummary")
-                    ?? AgentChatToolDescription.summary(of: update.dictionary("rawInput"))
+                // From agy 1.6, an MCP tool is one generic call naming the
+                // server and the tool in its input, and the tool's own
+                // arguments one level down (`AgentACPRun.mcpCall`).
+                let mcp = AgentACPRun.mcpCall(update)
+                let name = mcp.map { $0.server == "lamp" ? $0.tool : "\($0.server)/\($0.tool)" }
+                    ?? update.string("name") ?? update.string("title") ?? "tool"
+                let input = mcp?.arguments ?? update.dictionary("rawInput")
+                let summary = input?.string("toolSummary") ?? AgentChatToolDescription.summary(of: input)
                 return [.activity(.tool(name: name, summary: summary))]
             case "tool_call_update":
                 if ["completed", "failed"].contains(update.string("status") ?? "") {
@@ -2540,10 +2545,40 @@ public enum AgentACPRun {
         "write_writing_draft", "writing_changes", "writing_import_status",
     ]
 
+    /// An MCP tool call as agy 1.6 asks for it: one generic tool,
+    /// `call_mcp_tool`, with the server and the tool named in its input
+    /// (`ServerName`, `ToolName`) and the tool's own arguments in
+    /// `Arguments`, as `agy acp` 1.6.1 sends it (recorded 2026-12-22).
+    /// Before 1.6 each tool was its own name, `mcp_<server>_<tool>`. Nil
+    /// for any other call, or for one whose two copies of its input
+    /// (`rawInput`, `args`) name different servers or tools.
+    public static func mcpCall(_ call: [String: Any]) -> (server: String, tool: String, arguments: [String: Any]?)? {
+        guard call["name"] as? String == "call_mcp_tool",
+              let input = call["rawInput"] as? [String: Any],
+              let server = input["ServerName"] as? String, !server.isEmpty,
+              let tool = input["ToolName"] as? String, !tool.isEmpty
+        else { return nil }
+        if let args = call["args"] as? [String: Any],
+           args["ServerName"] as? String != server || args["ToolName"] as? String != tool {
+            return nil
+        }
+        return (server, tool, input["Arguments"] as? [String: Any])
+    }
+
+    /// Whether a call is one of Lamp's own tools, by the exact name of the
+    /// server Lamp gives the session and of one of Lamp's tools: another
+    /// server called `lamp_admin` would flatten to the same prefix, and one
+    /// called `Lamp` is not this one.
+    static func isLampTool(_ call: [String: Any]) -> Bool {
+        if let mcp = mcpCall(call) { return mcp.server == "lamp" && lampToolNames.contains(mcp.tool) }
+        let name = call["name"] as? String ?? ""
+        return name.hasPrefix("mcp_lamp_") && lampToolNames.contains(String(name.dropFirst("mcp_lamp_".count)))
+    }
+
     /// The answer to an agent's `session/request_permission`, as the option
     /// to pick. Nothing is ever allowed always: each call is judged.
     ///
-    /// - Lamp's own tools (`mcp_lamp_…`) are allowed: they are read-only but
+    /// - Lamp's own tools (`isLampTool`) are allowed: they are read-only but
     ///   for the writes each answers to its own setting.
     /// - A read is allowed inside the workspace, or inside Antigravity's own
     ///   folder for the session, where it puts a long tool result and then
@@ -2570,7 +2605,6 @@ public enum AgentACPRun {
         guard let call = params["toolCall"] as? [String: Any] else { return reject }
         if (call["toolCallId"] as? String)?.hasPrefix("interaction_") == true { return reject }
         if access == .full, !readOnly { return option("allow_once") ?? reject }
-        let name = call["name"] as? String ?? ""
         let kind = call["kind"] as? String ?? ""
         let paths = (call["locations"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
         // Only this session's own folder: never another session's.
@@ -2584,9 +2618,7 @@ public enum AgentACPRun {
             return !paths.isEmpty && paths.allSatisfy { confined($0, to: root) }
         }
         let allowed: Bool
-        if name.hasPrefix("mcp_lamp_"), lampToolNames.contains(String(name.dropFirst("mcp_lamp_".count))) {
-            // By the exact name of one of Lamp's tools: another server
-            // called `lamp_admin` would flatten to the same prefix.
+        if isLampTool(call) {
             allowed = true
         } else if kind == "read" {
             allowed = inside(workspace) || inside(agentFolder)

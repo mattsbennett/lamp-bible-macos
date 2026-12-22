@@ -531,6 +531,11 @@ struct AgentACPTests {
         #expect(AgentChatWireParser.parse(tool, provider: .antigravity)
             == [.activity(.tool(name: "mcp_lamp_read_passage", summary: "Read John 11:35 in KJVs"))])
         #expect(AgentChatToolDescription.label(for: "mcp_lamp_read_passage") == "read_passage")
+        // agy 1.6.1's generic MCP call names the tool in its input, and its
+        // arguments one level down.
+        let generic = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"call_mcp_tool","args":{"Arguments":{"reference":"John 5:39"},"ServerName":"lamp","ToolName":"read_passage"},"status":"in_progress","kind":"execute","title":"MCP Tool read_passage","rawInput":{"Arguments":{"reference":"John 5:39"},"ServerName":"lamp","ToolName":"read_passage"}}}}"#
+        #expect(AgentChatWireParser.parse(generic, provider: .antigravity)
+            == [.activity(.tool(name: "read_passage", summary: "John 5:39"))])
         let opened = #"{"jsonrpc":"2.0","result":{"sessionId":"3b0eea46-e7e7-4475-8692-a9cca85f6d07","models":{}},"id":2}"#
         #expect(AgentChatWireParser.parse(opened, provider: .antigravity)
             == [.sessionStarted("3b0eea46-e7e7-4475-8692-a9cca85f6d07")])
@@ -692,6 +697,23 @@ struct AgentACPTests {
         #expect(decide(["toolCallId": "c", "name": "mcp_lamp_read_passage", "kind": "other"]) == "allow")
         // Another server that flattens to the same prefix is not Lamp's.
         #expect(decide(["toolCallId": "c", "name": "mcp_lamp_admin_delete_record", "kind": "other"]) == "deny")
+        // From agy 1.6.1 every MCP tool is one generic call, its server and
+        // tool named in its input, as recorded from `agy acp` 1.6.1.
+        func generic(server: String, tool: String, args: [String: Any]? = nil) -> [String: Any] {
+            let input: [String: Any] = ["Arguments": [:] as [String: Any], "ServerName": server, "ToolName": tool]
+            return ["sessionUpdate": "tool_call", "toolCallId": "call_10829037784702283526", "name": "call_mcp_tool",
+                    "args": args ?? input, "status": "pending", "kind": "execute",
+                    "title": "MCP Tool \(tool)", "rawInput": input]
+        }
+        #expect(decide(generic(server: "lamp", tool: "list_writings")) == "allow")
+        #expect(decide(generic(server: "lamp", tool: "list_writings"), readOnly: false) == "allow")
+        #expect(decide(generic(server: "lamp_admin", tool: "list_writings")) == "deny")
+        #expect(decide(generic(server: "Lamp", tool: "list_writings")) == "deny")
+        #expect(decide(generic(server: "lamp", tool: "delete_everything")) == "deny")
+        // Its two copies of the input must name the same tool.
+        #expect(decide(generic(server: "lamp", tool: "list_writings",
+                               args: ["ServerName": "other", "ToolName": "wipe"])) == "deny")
+        #expect(decide(["toolCallId": "c", "name": "call_mcp_tool", "kind": "execute"]) == "deny")
         // Its own long result, saved in its folder and read back.
         #expect(decide(["toolCallId": "c", "name": "view_file", "kind": "read",
                         "locations": [["path": "/Users/someone/.gemini/antigravity-cli/brain/s/.system_generated/steps/2/output.txt"]]]) == "allow")
