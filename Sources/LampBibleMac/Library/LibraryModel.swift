@@ -456,7 +456,7 @@ final class LibraryModel: ObservableObject {
     }
 
     /// `agentApplicationSupportURL` is where the helper's descriptor is
-    /// published. A test's model passes nil: given the real one, a model
+    /// published, and where what outside apps ask for waits. A test's model passes nil: given the real one, a model
     /// over a throwaway library withdrew the reader's own descriptor on every
     /// test run, pointing it at that library with outside apps turned off.
     init(
@@ -1092,13 +1092,13 @@ final class LibraryModel: ObservableObject {
                         requestID: pending.requestID ?? "", result: result, libraryRoot: libraryRoot
                     )
                 }.value
-                decideWritingImportRequest(pending, outcome: outcome, applicationSupportURL: agentApplicationSupportURL)
+                decideWritingImportRequest(pending, outcome: outcome)
                 if let applicationSupportURL = agentApplicationSupportURL {
                     try? LampWritingImportUndoHistory.record(
                         result.undo, sourceName: pending.sourceName,
                         inApplicationSupport: applicationSupportURL
                     )
-                    refreshWritingImportUndo(applicationSupportURL: applicationSupportURL)
+                    refreshWritingImportUndo()
                 }
                 await refreshLibrary()
                 // After the review sheet has gone, so the two are not shown
@@ -1124,20 +1124,17 @@ final class LibraryModel: ObservableObject {
     /// The import Undo Last Import would undo, if any.
     @Published private(set) var lastWritingImport: LampWritingImportUndoHistory.Entry?
 
-    func refreshWritingImportUndo(
-        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
-    ) {
-        lastWritingImport = applicationSupportURL.flatMap {
+    func refreshWritingImportUndo() {
+        lastWritingImport = agentApplicationSupportURL.flatMap {
             LampWritingImportUndoHistory.entries(inApplicationSupport: $0).first
         }
     }
 
     /// Undoes the most recent writing import: what it made goes, what it
     /// changed is put back, and anything changed since is left and named.
-    func undoLastWritingImport(
-        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
-    ) {
-        guard let applicationSupportURL, let entry = lastWritingImport, !isImportingStudyData else { return }
+    func undoLastWritingImport() {
+        guard let applicationSupportURL = agentApplicationSupportURL,
+              let entry = lastWritingImport, !isImportingStudyData else { return }
         // Not while an editor has any of its writings: the undo weighs only
         // what is on disk, which an open editor's typing, recordings and
         // companion documents are not yet. Asked again once they are closed.
@@ -1168,7 +1165,7 @@ final class LibraryModel: ObservableObject {
                 try? LampWritingImportUndoHistory.carry(
                     restored: result.restored, inApplicationSupport: applicationSupportURL
                 )
-                refreshWritingImportUndo(applicationSupportURL: applicationSupportURL)
+                refreshWritingImportUndo()
                 await refreshLibrary()
                 var message = "Undid the import from \(entry.sourceName): \(result.undone.count) taken away or put back as before."
                 if !result.kept.isEmpty {
@@ -1206,16 +1203,15 @@ final class LibraryModel: ObservableObject {
     /// one is presented.
     private func showNextWritingImport() async {
         try? await Task.sleep(for: .milliseconds(400))
-        await takeInRequestedWritingImport(applicationSupportURL: agentApplicationSupportURL)
+        await takeInRequestedWritingImport()
     }
 
     /// Leaves what the person chose for the agent that asked.
     private func decideWritingImportRequest(
         _ pending: PendingWritingImport,
-        outcome: LampWritingImportRequests.Outcome,
-        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
+        outcome: LampWritingImportRequests.Outcome
     ) {
-        guard pending.requestID != nil, let applicationSupportURL else { return }
+        guard pending.requestID != nil, let applicationSupportURL = agentApplicationSupportURL else { return }
         do {
             try LampWritingImportRequests.decide(outcome, inApplicationSupport: applicationSupportURL)
         } catch {
@@ -1227,10 +1223,8 @@ final class LibraryModel: ObservableObject {
     /// One at a time, and never over an import the person is choosing.
     /// Behind the AI switch: an agent's import is an AI feature; the Import
     /// window's own files are not.
-    func takeInRequestedWritingImport(
-        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
-    ) async {
-        guard settleAIFeatures(), let applicationSupportURL,
+    func takeInRequestedWritingImport() async {
+        guard settleAIFeatures(), let applicationSupportURL = agentApplicationSupportURL,
               pendingWritingImport == nil, writingImportReceipt == nil, !isImportingStudyData,
               !isTakingInWritingImport,
               let request = LampWritingImportRequests.pending(
@@ -1877,12 +1871,10 @@ final class LibraryModel: ObservableObject {
     /// not be laid out today will not lay out tomorrow, and a plan nobody can
     /// use should not greet every launch with the same complaint. Any other
     /// failure — the install itself — is left to be tried again.
-    func takeInRequestedReadingPlans(
-        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
-    ) async {
+    func takeInRequestedReadingPlans() async {
         // Plans asked for by an agent in another app wait while AI features
         // are off, and arrive once they are on again.
-        guard settleAIFeatures(), let applicationSupportURL else { return }
+        guard settleAIFeatures(), let applicationSupportURL = agentApplicationSupportURL else { return }
         let waiting = LampReadingPlanAdditions.pending(
             inApplicationSupport: applicationSupportURL
         )
@@ -2020,9 +2012,7 @@ final class LibraryModel: ObservableObject {
     /// A request from a reader chat waits until the reply that made it is on
     /// disk; see `ReaderChatWritingCopy.isReady`. One take-in runs at a time,
     /// and one asked for while another runs is run after it.
-    func takeInRequestedWritings(
-        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
-    ) async {
+    func takeInRequestedWritings() async {
         guard !isTakingInWritings else {
             takeInWritingsAgain = true
             return
@@ -2031,13 +2021,13 @@ final class LibraryModel: ObservableObject {
         defer { isTakingInWritings = false }
         repeat {
             takeInWritingsAgain = false
-            await takeInRequestedWritingsOnce(applicationSupportURL: applicationSupportURL)
+            await takeInRequestedWritingsOnce()
         } while takeInWritingsAgain
     }
 
-    private func takeInRequestedWritingsOnce(applicationSupportURL: URL?) async {
-        guard settleAIFeatures(), let applicationSupportURL else { return }
-        await takeInRequestedWritingImport(applicationSupportURL: applicationSupportURL)
+    private func takeInRequestedWritingsOnce() async {
+        guard settleAIFeatures(), let applicationSupportURL = agentApplicationSupportURL else { return }
+        await takeInRequestedWritingImport()
         let waiting = LampWritingStarts.pending(inApplicationSupport: applicationSupportURL)
         guard !waiting.isEmpty else { return }
         var started: [String] = []

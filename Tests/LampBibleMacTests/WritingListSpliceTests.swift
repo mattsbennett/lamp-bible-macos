@@ -18,7 +18,7 @@ struct WritingListSpliceTests {
     /// `ai` turns the AI features on, which the take-in of a requested
     /// writing is gated behind: without it that path returns before it does
     /// anything, and a test of it would pass for the wrong reason.
-    private func model(ai: Bool = false) throws -> (model: LibraryModel, root: URL, temporary: TemporaryDefaults) {
+    private func model(ai: Bool = false, support: String? = nil) throws -> (model: LibraryModel, root: URL, temporary: TemporaryDefaults) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-splice-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -26,7 +26,7 @@ struct WritingListSpliceTests {
         let temporary = TemporaryDefaults("lamp.splice.")
         let defaults = temporary.defaults
         if ai { defaults.set(true, forKey: LampPreferenceDefaults.aiFeaturesKey) }
-        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil), root, temporary)
+        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: support.map { root.appendingPathComponent($0) }), root, temporary)
     }
 
     /// A model publishes the helper's descriptor only where it is told to.
@@ -131,7 +131,7 @@ struct WritingListSpliceTests {
     /// library, a pending request naming an existing writing overwrote its
     /// title and body with the ones the request carried.
     @Test func aPendingStartDoesNotOverwriteAWritingThatExists() async throws {
-        let (model, root, temporary) = try model(ai: true)
+        let (model, root, temporary) = try model(ai: true, support: "ApplicationSupport")
         defer { temporary.remove() }
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appendingPathComponent("ApplicationSupport", isDirectory: true)
@@ -158,7 +158,7 @@ struct WritingListSpliceTests {
             inApplicationSupport: support
         )
 
-        await model.takeInRequestedWritings(applicationSupportURL: support)
+        await model.takeInRequestedWritings()
 
         let held = try await model.library.personalDevotional(id: "already-here")
         #expect(held?.title == "What the writer called it")
