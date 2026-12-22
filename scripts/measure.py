@@ -41,7 +41,7 @@ n, median, p90, min and max, in milliseconds.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
 - `menus` times nothing. It writes the menu bar in four states, and fails
-  where a row the app's model of the bar calls built is missing or differs.
+  where the bar isn't the built rows of the app's model and the extras it lists.
 
 Adding a measure: an entry in `LampMeasure.measures` (or its writing, open or browse
 lists) and a line in MEASURES.
@@ -510,16 +510,21 @@ def menu_report(line):
     if "menu titles" in line:
         report = [f"{title}: {line['menu titles'][title]:.1f}" for title in line["order"]]
         report = ["titles, in points: " + ", ".join(report),
-                  f"{len(line['order'])} titles, {line['text width']:.1f} of text, ending at {line['ends at']:.1f}"]
+                  f"{len(line['order'])} titles, {line['text width']:.1f} of text; the last one's text ends "
+                  f"between {line['text ends at'][0]:.1f} and {line['text ends at'][1]:.1f}"]
         for screen in line["screens"]:
             left = screen["left of the notch"]
             room = f"{left:.1f} left of the notch" if left is not None else "no notch"
             report.append(f"{screen['name']}: {screen['width']:.0f} wide, {room}")
         return report
+    if "menus not reached" in line:
+        return [f"{line['menus not reached']}: not reached without a key window",
+                "  unchecked: " + "; ".join(line["unchecked"])]
     report = [f"{line['menus']}: {len(line['differences'])} differences"]
     report += [f"  {difference}" for difference in line["differences"]]
-    if line["not in the model"]:
-        report.append("  not in the model: " + "; ".join(line["not in the model"]))
+    for name in ("extras", "layout owed", "enabled unchecked, no key window", "enabled by another rule"):
+        if line[name]:
+            report.append(f"  {name}: " + "; ".join(line[name]))
     return report
 
 
@@ -618,7 +623,7 @@ def main():
                     failures.append(f"{measure} {number}: {problem}")
                     print(f"  failed: {problem}", flush=True)
                 for line in read_lines(output):
-                    if "menus" in line or "menu titles" in line:
+                    if "menus" in line or "menu titles" in line or "menus not reached" in line:
                         menu_notes += menu_report(line)
                     elif not problem and line.get("kind") == "sample":
                         samples.append(line)

@@ -1058,7 +1058,10 @@ struct LampMeasureTests {
         func menu(_ title: String, _ items: [LampMenuItem], isEnabled: Bool = true) -> NSMenu {
             let made = NSMenu(title: title)
             made.autoenablesItems = false
-            for item in items where item.isBuilt {
+            for item in items {
+                // A separator goes between two rows, as `sections` puts one.
+                if item.kind == .separator, made.items.last.map({ !$0.isSeparatorItem }) == true { made.addItem(.separator()) }
+                guard item.isBuilt else { continue }
                 let row = NSMenuItem(title: item.title, action: nil, keyEquivalent: item.shortcut.map { String($0.key) } ?? "")
                 row.keyEquivalentModifierMask = item.shortcut.map { shortcut in
                     var mask: NSEvent.ModifierFlags = []
@@ -1087,18 +1090,31 @@ struct LampMeasureTests {
         return bar
     }
 
-    @Test func theMenuAuditNamesEveryRowThatDiffers() throws {
+    private func libraryContext() -> LampMenuContext {
         var context = LampMenuContext()
         context.window = .library
         context.place = .reader
-        func audit(_ bar: NSMenu) -> (differences: [String], unmodelled: [String]) {
-            LampMeasure.compareMenus(LampMeasure.MenuRow.rows(of: bar), with: LampMenuBar.menus(context))
-        }
-        let same = audit(menuBar(context))
-        #expect(same.differences == [])
-        #expect(same.unmodelled == [])
+        return context
+    }
 
-        let bar = menuBar(context) { item, row in
+    private func audit(
+        _ bar: NSMenu, owed: LampMeasure.MenusOwed = .init(), unfocused: Set<String> = []
+    ) -> LampMeasure.MenuAudit {
+        LampMeasure.compareMenus(
+            LampMeasure.MenuRow.rows(of: bar), with: LampMenuBar.menus(libraryContext()), owed: owed, unfocused: unfocused
+        )
+    }
+
+    private func submenu(_ title: String, of bar: NSMenu) throws -> NSMenu {
+        try #require(bar.items.first { $0.title == title }?.submenu)
+    }
+
+    @Test func theMenuAuditNamesEveryRowThatDiffers() throws {
+        let same = audit(menuBar(libraryContext()))
+        #expect(same.differences == [])
+        #expect(same.otherRule == ["File › Import Personal Study Data…", "File › Save"])
+
+        let bar = menuBar(libraryContext()) { item, row in
             switch item.id {
             case "file.newTab": row.isEnabled = false
             case "file.newWriting": row.keyEquivalent = "N" // ⇧⌘N, as AppKit may hold it
@@ -1111,32 +1127,106 @@ struct LampMeasureTests {
             case "window.moveAndResize":
                 row.submenu = NSMenu(title: row.title)
                 row.submenu?.addItem(withTitle: "Left", action: nil, keyEquivalent: "")
-            case "file.save": row.isEnabled = true
+            case "file.save": row.isEnabled = true // by another rule than the model's
             default: break
             }
         }
-        let go = try #require(bar.items.first { $0.title == "Go" }?.submenu)
-        go.addItem(withTitle: "Go to Anything…", action: nil, keyEquivalent: "k")
-        let result = audit(bar)
-        #expect(result.differences == [
+        try submenu("Go", of: bar).addItem(withTitle: "Go to Anything…", action: nil, keyEquivalent: "k")
+        #expect(audit(bar).differences == [
             "File › New Tab: disabled",
             "File › New Deck: ⌥⇧⌘D, not ⌥⇧⌘N",
             "File › Import or Create Content…: not in the bar",
-            "File › Save: enabled",
+            "File › Add…: not in the model",
             "Edit › Find › Find Next: mixed, not off",
             "Edit › Find › Find Previous: enabled",
             "Go › Go to Anything…: in the bar, and not marked built",
         ])
-        #expect(result.unmodelled == ["File › Add…"])
-        // What the copy can't see is left out, by row.
-        #expect(LampMeasure.compareMenus(
-            LampMeasure.MenuRow.rows(of: bar), with: LampMenuBar.menus(context), unfocused: LampMeasure.focusedMenuRows
-        ).differences == [
-            "File › New Deck: ⌥⇧⌘D, not ⌥⇧⌘N",
-            "File › Import or Create Content…: not in the bar",
-            "Edit › Find › Find Next: mixed, not off",
-            "Go › Go to Anything…: in the bar, and not marked built",
+        // With no key window, a row fed by focus reads disabled or isn't one.
+        let unfocused = audit(bar, unfocused: LampMeasure.focusedMenuRows)
+        #expect(unfocused.unfocused.sorted() == [
+            "Edit › Find › Find Next", "Edit › Find › Find Previous", "Edit › Find › Find and Replace…",
+            "Edit › Find › Find…", "File › New Tab",
         ])
+        #expect(!unfocused.differences.contains("File › New Tab: disabled"))
+        #expect(unfocused.differences.contains("Edit › Find › Find Previous: enabled, with nothing in focus"))
+    }
+
+    @Test func theMenuAuditFailsOnARowLeftBehindOrThereTwice() throws {
+        let bar = menuBar(libraryContext())
+        let view = try submenu("View", of: bar)
+        let inspector = view.addItem(withTitle: "Show Inspector", action: nil, keyEquivalent: "i")
+        inspector.keyEquivalentModifierMask = [.control, .command]
+        let window = try submenu("Window", of: bar)
+        for _ in 0..<2 {
+            window.addItem(withTitle: "Show Previous Tab", action: nil, keyEquivalent: "[")
+                .keyEquivalentModifierMask = [.control, .command]
+        }
+        try submenu("File", of: bar).addItem(withTitle: "Save", action: nil, keyEquivalent: "")
+        window.addItem(withTitle: "Why Jesus Waited", action: #selector(NSWindow.makeKeyAndOrderFront(_:)), keyEquivalent: "")
+        let twice = "Window › Show Previous Tab: ⌃⌘[, which Window › Show Previous Tab has"
+        #expect(audit(bar).differences == [
+            twice,
+            "File › Save: in the bar twice",
+            "View › Show Inspector: not in the model",
+            "Window › Show Previous Tab: not in the model",
+            "Window › Show Previous Tab: not in the model",
+        ])
+
+        // One of each is owed, and so is a row that isn't there.
+        let owed = LampMeasure.MenusOwed(extras: [
+            "View › Show Inspector": "item 2", "Window › Show Previous Tab": "item 2", "Help › Lamp Bible Help": "item 2",
+        ])
+        let result = audit(bar, owed: owed)
+        #expect(result.extras == ["View › Show Inspector (item 2)", "Window › Show Previous Tab (item 2)"])
+        #expect(result.differences == [
+            twice,
+            "File › Save: in the bar twice",
+            "Window › Show Previous Tab: not in the model",
+            "Help › Lamp Bible Help: not in the bar, and still owed to item 2",
+        ])
+    }
+
+    @Test func theMenuAuditHoldsTheOrderAndWhatStandsBetweenRows() throws {
+        func moved(_ title: String, in menu: String, to index: (NSMenu) -> Int, _ bar: NSMenu) throws {
+            let menu = try submenu(menu, of: bar)
+            let row = try #require(menu.items.first { $0.title == title })
+            menu.removeItem(row)
+            menu.insertItem(row, at: index(menu))
+        }
+        let swapped = menuBar(libraryContext())
+        try moved("New Deck", in: "File", to: { $0.indexOfItem(withTitle: "New Writing") }, swapped)
+        #expect(audit(swapped).differences == [
+            "File: in the order New Tab, New Book Reader Window, New Deck, New Writing, Import Personal Study Data…, "
+                + "Import or Create Content…, Save, Recovery Copies…, Close",
+        ])
+        let owed = LampMeasure.MenusOwed(moves: ["file.newDeck": "item 19"])
+        #expect(audit(swapped, owed: owed).differences == [])
+        #expect(audit(swapped, owed: owed).layout == ["File › New Deck: out of the model's order (item 19)"])
+        #expect(audit(menuBar(libraryContext()), owed: owed).differences == [
+            "File › New Deck: out of the model's order (item 19), and it isn't",
+        ])
+
+        let run = menuBar(libraryContext())
+        let file = try submenu("File", of: run)
+        file.removeItem(at: file.indexOfItem(withTitle: "New Writing") - 1)
+        file.insertItem(.sectionHeader(title: "Keep"), at: file.indexOfItem(withTitle: "Recovery Copies…"))
+        #expect(audit(run).differences == [
+            "File › Keep: a heading not in the model",
+            "File › New Writing: after no separator, not a separator",
+            "File › Recovery Copies…: after “Keep”, not no separator",
+        ])
+        #expect(audit(run, owed: .init(separators: ["file.newWriting": "item 19"])).layout
+            == ["File › New Writing: without the model's separator (item 19)"])
+        let separators = LampMeasure.MenusOwed(separators: ["file.newWriting": "item 19", "file.save": "item 20"])
+        #expect(audit(run, owed: separators).differences == [
+            "File › Keep: a heading not in the model",
+            "File › Save: without the model's separator (item 20), and it isn't",
+            "File › Recovery Copies…: after “Keep”, not no separator",
+        ])
+    }
+
+    @Test func theMenuBarsEndIsARangeWithNoGapAfterTheLastTitle() {
+        #expect(LampMeasure.menuBarEnd([50, 30, 20]) == 183...203)
     }
 
     @Test func theScriptLaunchesEveryMeasureTheAppHasAndNoOther() throws {

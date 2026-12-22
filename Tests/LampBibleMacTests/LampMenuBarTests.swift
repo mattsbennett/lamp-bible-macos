@@ -30,7 +30,7 @@ struct LampMenuBarTests {
         context.readingHistory = [.init(id: "john10", title: "John 10 (BSB)")]
         context.todaysReadings = [.init(title: "Bible in a Year", rows: [.init(id: "john11", title: "John 11")])]
         context.translations = LampMenuBar.translations(
-            [.init(id: "bsb", name: "Berean Standard Bible", language: "English")], current: "bsb", recent: []
+            [.init(id: "bsb", name: "Berean Standard Bible", abbreviation: "BSB", language: "English")], current: "bsb", recent: []
         )
         context.canAddCompanion = true
         context.canSwapCompanion = true
@@ -165,53 +165,124 @@ struct LampMenuBarTests {
         }
     }
 
-    /// Each chord Lamp had before the menus were laid out by place, and its row now.
-    private static let before: [(chord: String, id: String)] = [
-        ("⌘N", "file.newWindow"), ("⌘T", "file.newTab"), ("⇧⌘N", "file.newWriting"), ("⌥⇧⌘N", "file.newDeck"),
-        ("⌘O", "file.installModule"), ("⌥⌘O", "file.importStudyData"), ("⇧⌘M", "file.importOrCreate"),
-        ("⌘S", "file.save"), ("⌘W", "file.closeTab"), ("⌘W", "file.closeWindow"),
-        ("⌘F", "edit.find.find"), ("⌥⌘F", "edit.find.replace"), ("⌘G", "edit.find.next"), ("⇧⌘G", "edit.find.previous"),
-        ("⌘K", "go.anything"), ("⌘L", "go.passage"), ("⇧⌘L", "study.linkScrolling"),
+    /// Every chord in the model, by row, as decided: the judged shortcuts.md,
+    /// with the build order's changes and the owner's answers of 2026-12-21.
+    /// The system prints Emoji & Symbols' and Enter Full Screen's itself.
+    private static let decided: [String: String] = [
+        "app.settings": "⌘,", "app.hide": "⌘H", "app.hideOthers": "⌥⌘H", "app.quit": "⌘Q",
+        "file.newWindow": "⌘N", "file.newTab": "⌘T", "file.newWriting": "⇧⌘N", "file.newDeck": "⌥⇧⌘N",
+        "file.openWriting": "⌘O", "file.importStudyData": "⌥⌘O", "file.importOrCreate": "⇧⌘M", "file.save": "⌘S",
+        "file.closeTab": "⌘W", "file.closeWindow": "⇧⌘W", "file.close": "⌘W",
+        "edit.undo": "⌘Z", "edit.redo": "⇧⌘Z", "edit.cut": "⌘X", "edit.copy": "⌘C", "edit.paste": "⌘V",
+        "edit.pasteAndMatchStyle": "⌥⇧⌘V", "edit.selectAll": "⌘A",
+        "edit.find.find": "⌘F", "edit.find.replace": "⌥⌘F", "edit.find.next": "⌘G", "edit.find.previous": "⇧⌘G",
+        "format.bold": "⌘B", "format.italic": "⌘I", "format.underline": "⌘U", "format.strikethrough": "⇧⌘X",
+        "format.heading1": "⌥⌘1", "format.heading2": "⌥⌘2", "format.heading3": "⌥⌘3",
+        "format.quote": "⇧⌘B", "format.bulletedList": "⇧⌘8", "format.numberedList": "⇧⌘7",
+        "view.sidebar": "⌃⌘S", "view.studyTools": "⇧⌘I", "view.readerChat": "⇧⌘J",
+        "view.larger": "⌘+", "view.smaller": "⌘−",
+        "go.back": "⌘[", "go.forward": "⌘]", "go.passage": "⌘L", "go.anything": "⌘K",
+        "go.previousStep": "⌥⌘←", "go.nextStep": "⌥⌘→",
+        "go.previousBibleBook": "⌥⇧⌘←", "go.nextBibleBook": "⌥⇧⌘→", "go.place.search": "⇧⌘F",
+        "passage.readAloud": "⌃⌘R",
+        "study.tool.commentary": "⌘1", "study.tool.verse": "⌘2", "study.tool.notes": "⌘3",
+        "study.tool.dictionary": "⌘4", "study.pinned": "⌘5",
+        "study.pin": "⌃⌘P", "study.note": "⌃⌘N", "study.linkScrolling": "⇧⌘L",
+        "writing.done": "⇧⌘E",
+        "window.minimize": "⌘M", "window.previousTab": "⇧⌘[", "window.nextTab": "⇧⌘]", "window.library": "⌘0",
+    ]
+
+    @Test func everyRowHasTheChordDecidedForIt() {
+        var chords: [String: Set<String>] = [:]
+        for row in Self.everything.flatMap(Self.rows) {
+            if let shortcut = row.shortcut { chords[row.id, default: []].insert(shortcut.description) }
+        }
+        #expect(chords == Self.decided.mapValues { [$0] })
+    }
+
+    /// Lamp's rows in the menus as they were before this model, by hand from
+    /// `LampBibleCommands`, and each one's row here; nil where it is retired.
+    private static let rowsBefore: [(menu: String, title: String, chord: String?, id: String?)] = [
+        ("Lamp Bible", "Check for Updates…", nil, "app.checkForUpdates"),
+        ("File", "Install Module…", "⌘O", "file.installModule"),
+        ("File", "Import Personal Study Data…", "⌥⌘O", "file.importStudyData"),
+        ("File", "New Tab", "⌘T", "file.newTab"),
+        ("File", "New Reader Window", "⌥⌘N", nil),
+        ("File", "New Book Reader Window", nil, "file.newBookReaderWindow"),
+        ("File", "New Writing", "⇧⌘N", "file.newWriting"),
+        ("File", "New Deck", "⌥⇧⌘N", "file.newDeck"),
+        ("File", "Import or Create Content…", "⇧⌘M", "file.importOrCreate"),
+        ("File", "Recovery Copies…", nil, "file.recoveryCopies"),
+        ("File", "Save", "⌘S", "file.save"),
+        ("File", "Close Tab", "⌘W", "file.closeTab"),
+        ("Edit", "Find", nil, "edit.find"),
+        ("Edit", "Find…", "⌘F", "edit.find.find"),
+        ("Edit", "Find and Replace…", "⌥⌘F", "edit.find.replace"),
+        ("Edit", "Find Next", "⌘G", "edit.find.next"),
+        ("Edit", "Find Previous", "⇧⌘G", "edit.find.previous"),
+        ("View", "Go to Anything…", "⌘K", "go.anything"),
+        ("View", "Go to Passage or Search…", "⌘L", "go.passage"),
+        ("View", "Link Study Tool Scrolling", "⇧⌘L", "study.linkScrolling"),
+        ("View", "Show Sidebar", "⌃⌘S", "view.sidebar"),
+        ("View", "Show Inspector", "⌃⌘I", nil),
+        ("Help", "Third-Party Notices", nil, "help.notices"),
+    ]
+
+    /// The chords that were the system's rows' or a view's own, likewise.
+    private static let chordsBefore: [(chord: String, id: String)] = [
+        ("⌘N", "file.newWindow"), ("⌘W", "file.closeWindow"),
         ("⌘[", "go.previousStep"), ("⌘]", "go.nextStep"),
         ("⇧⌘[", "go.previousBibleBook"), ("⇧⌘]", "go.nextBibleBook"),
         ("⌥⌘[", "go.back"), ("⌥⌘]", "go.forward"),
         ("⇧⌘I", "view.studyTools"), ("⇧⌘J", "view.readerChat"), ("⌘+", "view.larger"), ("⌘−", "view.smaller"),
         ("⌃⇧⇥", "window.previousTab"), ("⌃⇥", "window.nextTab"),
         ("⌥⌘←", "go.previousStep"), ("⌥⌘→", "go.nextStep"),
-        ("⇧⌘E", "writing.done"), ("⌃⌘S", "view.sidebar"),
+        ("⇧⌘E", "writing.done"),
     ]
 
-    @Test func everyFormerChordKeepsItsCommandOrIsADeclaredMove() throws {
+    @Test func everyFormerRowAndChordKeepsItsCommandOrIsADeclaredChange() throws {
+        let context = Self.reader { $0.isSidebarShown = false }
         let moved = LampMenuBar.keyboardChanges.flatMap { change in
             zip(change.itemIDs, change.former).map { "\($1) \($0)" }
         }
-        #expect(Set(moved).isSubset(of: Self.before.map { "\($0.chord) \($0.id)" }))
-        for (chord, id) in Self.before {
-            let row = try Self.row(id, in: Self.reader())
-            let declared = moved.contains("\(chord) \(id)")
-            #expect((row.shortcut?.description == chord) != declared, "\(id) had \(chord)")
+        var before = Self.chordsBefore.map { (chord: Optional($0.chord), id: $0.id) }
+        for former in Self.rowsBefore {
+            if let id = former.id {
+                #expect(try Self.row(id, in: context).title == former.title, "\(former.menu) › \(former.title)")
+                before.append((former.chord, id))
+            } else {
+                for row in Self.everything.flatMap(Self.rows) {
+                    #expect(row.title != former.title)
+                    #expect(!Self.chords(row).contains { $0.description == former.chord }, "\(former.title)")
+                }
+            }
         }
-        // The second New Window, and an inspector Lamp doesn't have.
-        for retired in ["⌥⌘N", "⌃⌘I"] {
-            #expect(!Self.everything.flatMap(Self.rows).flatMap(Self.chords).contains { $0.description == retired })
+        #expect(Set(moved).isSubset(of: before.map { "\($0.chord ?? "") \($0.id)" }))
+        for (chord, id) in before {
+            let row = try Self.row(id, in: context)
+            let declared = moved.contains("\(chord ?? "") \(id)")
+            #expect((row.shortcut?.description == chord) != declared, "\(id) had \(chord ?? "no key")")
         }
-        #expect(try Self.row("file.newWindow", in: Self.reader()).formerNames.contains("New Reader Window"))
+        #expect(try Self.row("file.newWindow", in: context).formerNames.contains("New Reader Window"))
     }
 
     @Test func theSixKeyboardChangesReadAsTheRowsDo() throws {
-        #expect(LampMenuBar.keyboardChanges.map(\.title) == [
-            "Previous and Next Chapter", "Previous and Next Bible Book", "Back and Forward in Reading History",
-            "Previous and Next Tab", "Close Window", "Install Module…",
+        func keys(_ chords: [LampMenuShortcut]) -> String { chords.map(\.description).joined(separator: " ") }
+        #expect(LampMenuBar.keyboardChanges.map { "\($0.title): \(keys($0.former)) to \(keys($0.current))" } == [
+            "Previous and Next Chapter: ⌘[ ⌘] to ⌥⌘← ⌥⌘→",
+            "Previous and Next Bible Book: ⇧⌘[ ⇧⌘] to ⌥⇧⌘← ⌥⇧⌘→",
+            "Back and Forward in Reading History: ⌥⌘[ ⌥⌘] to ⌘[ ⌘]",
+            "Previous and Next Tab: ⌃⇧⇥ ⌃⇥ to ⇧⌘[ ⇧⌘]",
+            "Close Window: ⌘W to ⇧⌘W",
+            "Install Module…: ⌘O to ",
         ])
         for change in LampMenuBar.keyboardChanges {
             let rows = try change.itemIDs.map { try Self.row($0, in: Self.reader()) }
             #expect(rows.compactMap(\.shortcut) == change.current, "\(change.title)")
-            #expect(change.former.count == change.itemIDs.count)
         }
         // The former keys that still work are the tabs' alternates.
         #expect(try Self.row("window.previousTab", in: Self.reader()).alternates.map(\.description) == ["⌃⇧⇥"])
         #expect(try Self.row("window.nextTab", in: Self.reader()).alternates.map(\.description) == ["⌃⇥"])
-        #expect(try Self.row("file.openWriting", in: Self.reader()).shortcut?.description == "⌘O")
         #expect(LampMenuBar.keyboardChanges.compactMap(\.note) == [
             "⌃⇧⇥ and ⌃⇥ still work.", "With more than one tab open, ⌘W closes the tab in front.", "⌘O opens a writing.",
         ])
@@ -239,6 +310,8 @@ struct LampMenuBarTests {
         #expect(LampMenuShortcut(LampMenuShortcut.backTab, [.shift, .control]).description == "⌃⇧⇥")
         #expect(LampMenuShortcut("-").description == "⌘−")
         #expect(LampMenuShortcut(" ", [.control, .command]).description == "⌃⌘Space")
+        let reserved = Set(LampMenuBar.reserved.keys.map(\.description))
+        #expect(reserved.isSuperset(of: ["⌥⌘Q", "⌃⌘Q", "⇧⌘Q", "⌃⌘D", "⌘⌫", "⌘⌦", "⌘←", "⌘→"]))
     }
 
     // MARK: - Titles
@@ -322,6 +395,10 @@ struct LampMenuBarTests {
             ] {
                 #expect(names.contains(old), "\(old)")
             }
+            for (id, name) in [("view.studyTools", "Study Tools"), ("view.writingDetails", "Writing Details")] {
+                let row = rows.first { $0.id == id }
+                #expect(Set((row?.formerNames ?? []) + [row?.title ?? ""]) == ["Show \(name)", "Hide \(name)"])
+            }
             let step = rows.first { $0.id == "go.nextStep" }
             #expect(Set((step?.formerNames ?? []) + [step?.title ?? ""]) == [
                 "Next Chapter", "Next Plan Reading", "Next Section", "Next Writing", "Next Entry",
@@ -390,6 +467,52 @@ struct LampMenuBarTests {
     }
 
     // MARK: - State
+
+    @Test func aRowIsEnabledWhereItsCommandHasSomethingToActOn() throws {
+        func enabled(_ id: String, _ context: LampMenuContext) throws -> Bool { try Self.row(id, in: context).isEnabled }
+        let writingPlace = Self.writing { $0.window = .library; $0.place = .writing }
+        let textSize = ["view.larger", "view.smaller", "view.lineSpacing", "view.typeface", "view.resetText"]
+        for (context, hasText) in [
+            (Self.reader(), true), (Self.place(.books), true), (Self.window(.bookReader), true),
+            (Self.writing(), true), (writingPlace, true),
+            (Self.article, false), (Self.place(.search), false), (Self.place(.today), false),
+            (Self.window(.slideStudio), false), (Self.window(.skill), false),
+        ] {
+            for id in textSize {
+                #expect(try enabled(id, context) == hasText, "\(id) in \(context.window), \(String(describing: context.place))")
+            }
+        }
+
+        #expect(try enabled("file.newTab", Self.reader()))
+        #expect(try enabled("file.newTab", Self.place(.search)))
+        #expect(try !enabled("file.newTab", Self.place(.books)))
+        #expect(try !enabled("file.newTab", Self.writing()))
+        #expect(try !enabled("file.duplicateTab", Self.place(.search)))
+
+        // A writing edited in the library is done with by leaving it.
+        #expect(try enabled("writing.done", Self.writing()))
+        #expect(try !enabled("writing.done", writingPlace))
+        #expect(try !enabled("writing.done", Self.reader()))
+        #expect(try enabled("writing.showEditor", Self.writing { $0.writing?.isEditedElsewhere = true }))
+        #expect(try !enabled("writing.showEditor", Self.writing()))
+        #expect(try !enabled("writing.showEditor", Self.reader()))
+
+        for (id, disable) in [
+            ("passage.addCompanion", { $0.canAddCompanion = false }),
+            ("passage.swapTranslations", { $0.canSwapCompanion = false }),
+        ] as [(String, (inout LampMenuContext) -> Void)] {
+            #expect(try enabled(id, Self.reader()))
+            #expect(try !enabled(id, Self.reader(disable)), "\(id)")
+            #expect(try !enabled(id, Self.place(.books)), "\(id)")
+        }
+    }
+
+    @Test func reviewStandsApartAfterFiles() throws {
+        let writing = try #require(LampMenuBar.menus(Self.writing()).first { $0.title == "Writing" }).items
+        #expect(writing.suffix(5).map(\.title) == ["Write in", "Revision History…", "Files", "", "Review"])
+        let off = Self.writing { $0.aiEnabled = false }
+        #expect(LampMenuBar.menus(off).first { $0.title == "Writing" }?.items.last?.title == "Files")
+    }
 
     @Test func showAndHideFollowTheColumn() throws {
         func titles(_ change: (inout LampMenuContext) -> Void) throws -> [String] {
@@ -493,7 +616,7 @@ struct LampMenuBarTests {
 
     // MARK: - Lists
 
-    @Test func translationsAreTheCurrentOneThenTheRecentThenTheLibrarys() {
+    @Test func translationsAreTheCurrentOneThenTheRecentThenTheLibrarys() throws {
         let library = [
             ("bsb", "English"), ("kjv", "English"), ("web", "English"), ("asv", "English"),
             ("sblgnt", "Greek"), ("wlc", "Hebrew"), ("vulgate", "Latin"), ("ylt", "English"),
@@ -502,6 +625,9 @@ struct LampMenuBarTests {
         #expect(groups.map(\.title) == ["English", "Hebrew", "Latin"])
         #expect(groups.map { $0.rows.map(\.id) } == [["bsb", "kjv", "web", "ylt"], ["wlc"], ["vulgate"]])
         #expect(groups.flatMap(\.rows).filter(\.isOn).map(\.id) == ["ylt"])
+        // The palette's name for choosing one, and the reader's own.
+        #expect(try Self.row("passage.translation.bsb", in: Self.reader()).formerNames
+            == ["Read in Berean Standard Bible", "Read in BSB"])
         #expect(LampMenuBar.translations(library, current: nil, recent: []).flatMap(\.rows).map(\.id)
             == ["bsb", "kjv", "web", "asv", "sblgnt", "wlc"])
     }
@@ -519,7 +645,7 @@ struct LampMenuBarTests {
     // MARK: - The source
 
     /// Every key a view takes for itself, outside `LampBibleCommands` and a
-    /// sheet's default and cancel buttons.
+    /// sheet's default and cancel buttons, however it takes it.
     @Test func viewsTakeOnlyTheKeysListedHere() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -529,37 +655,93 @@ struct LampMenuBarTests {
             .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "LampBibleCommands.swift" }
         var found: [String] = []
         for file in files {
-            for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") {
-                guard let call = line.range(of: ".keyboardShortcut(") else { continue }
-                let argument = line[call.upperBound...]
-                if argument.hasPrefix(".defaultAction") || argument.hasPrefix(".cancelAction") { continue }
-                found.append("\(file.lastPathComponent) \(argument.dropLast())")
-            }
+            found += Self.keysTaken(in: try String(contentsOf: file, encoding: .utf8)).map { "\(file.lastPathComponent) \($0)" }
         }
         #expect(found.sorted() == [
-            "BookModulesView.swift .leftArrow, modifiers: [.command, .option]",
-            "BookModulesView.swift .rightArrow, modifiers: [.command, .option]",
-            "DevotionalEditorView.swift \"e\", modifiers: [.command, .shift]",
-            "DevotionalsAndQuizzesView.swift .leftArrow, modifiers: [.command, .option]",
-            "DevotionalsAndQuizzesView.swift .leftArrow, modifiers: [.command, .option]",
-            "DevotionalsAndQuizzesView.swift .rightArrow, modifiers: [.command, .option]",
-            "DevotionalsAndQuizzesView.swift .rightArrow, modifiers: [.command, .option]",
-            "DictionariesView.swift shortcut(for: chip.word.place)",
-            "LibraryRootView.swift \"[\", modifiers: .command",
-            "LibraryRootView.swift \"[\", modifiers: [.command, .option]",
-            "LibraryRootView.swift \"[\", modifiers: [.command, .shift]",
-            "LibraryRootView.swift \"]\", modifiers: .command",
-            "LibraryRootView.swift \"]\", modifiers: [.command, .option]",
-            "LibraryRootView.swift \"]\", modifiers: [.command, .shift]",
-            "LibraryRootView.swift \"i\", modifiers: [.command, .shift]",
-            "LibraryRootView.swift \"j\", modifiers: [.command, .shift]",
-            "LibraryTabStrip.swift .tab, modifiers: .control",
-            "LibraryTabStrip.swift KeyEquivalent(\"\\u{19}\"), modifiers: [.control, .shift]",
-            "SkillEditorWindow.swift \"s\", modifiers: .command",
-            "SlideStudioView.swift \"s\", modifiers: .command",
-            "SlideStudioView.swift .delete, modifiers: []",
-            "StudyInspectorView.swift \"s\", modifiers: .command",
-            "TextSizeMenu.swift key, modifiers: .command",
+            "BookModulesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
+            "BookModulesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
+            "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
+            #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
+            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
+            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.leftArrow, modifiers: [.command, .option])",
+            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
+            "DevotionalsAndQuizzesView.swift .keyboardShortcut(.rightArrow, modifiers: [.command, .option])",
+            "DictionariesView.swift .keyboardShortcut(shortcut(for: chip.word.place))",
+            "DictionariesView.swift KeyboardShortcut(.leftArrow, modifiers: [.command, .option])",
+            "DictionariesView.swift KeyboardShortcut(.rightArrow, modifiers: [.command, .option])",
+            #"LibraryRootView.swift .keyboardShortcut("[", modifiers: .command)"#,
+            #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .option])"#,
+            #"LibraryRootView.swift .keyboardShortcut("[", modifiers: [.command, .shift])"#,
+            #"LibraryRootView.swift .keyboardShortcut("]", modifiers: .command)"#,
+            #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .option])"#,
+            #"LibraryRootView.swift .keyboardShortcut("]", modifiers: [.command, .shift])"#,
+            #"LibraryRootView.swift .keyboardShortcut("i", modifiers: [.command, .shift])"#,
+            #"LibraryRootView.swift .keyboardShortcut("j", modifiers: [.command, .shift])"#,
+            "LibraryTabStrip.swift .keyboardShortcut(.tab, modifiers: .control)",
+            #"LibraryTabStrip.swift .keyboardShortcut(KeyEquivalent("\u{19}"), modifiers: [.control, .shift])"#,
+            "MarkdownTextEditor.swift func performKeyEquivalent(with event: NSEvent)",
+            "PassagePicker.swift .onKeyPress(.escape)",
+            "PassagePicker.swift .onKeyPress(.return)",
+            "PassagePicker.swift .onKeyPress(.space)",
+            "PassagePicker.swift .onKeyPress(keys: [.tab, Self.backTab])",
+            "PassagePicker.swift .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow])",
+            "ReaderTextViews.swift addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown])",
+            #"SkillEditorWindow.swift .keyboardShortcut("s", modifiers: .command)"#,
+            "SlidePresentationView.swift addLocalMonitorForEvents(matching: .keyDown)",
+            #"SlideStudioView.swift .keyboardShortcut("s", modifiers: .command)"#,
+            "SlideStudioView.swift .keyboardShortcut(.delete, modifiers: [])",
+            #"StudyInspectorView.swift .keyboardShortcut("s", modifiers: .command)"#,
+            "TextSizeMenu.swift .keyboardShortcut(key, modifiers: .command)",
+            #"TextSizeMenu.swift TextSizeShortcut(key: "+", enabled: usesKeyboardShortcuts)"#,
+            #"TextSizeMenu.swift TextSizeShortcut(key: "-", enabled: usesKeyboardShortcuts)"#,
+            "UnifiedSearchView.swift .onKeyPress(.downArrow)",
+            "UnifiedSearchView.swift .onKeyPress(.upArrow)",
         ].sorted())
+    }
+
+    @Test func theScanSeesEveryWayAViewTakesAKey() {
+        #expect(Self.keysTaken(in: """
+        a.keyboardShortcut("a"); b.keyboardShortcut("b", modifiers: [.command, .shift])
+        // c.keyboardShortcut("c")
+        d.keyboardShortcut(.defaultAction).keyboardShortcut(.cancelAction)
+        e.keyboardShortcut(
+            KeyEquivalent("e"),
+            modifiers: .control
+        )
+        let f = KeyboardShortcut("f", modifiers: .command)
+        g.modifier(TextSizeShortcut(key: "g", enabled: true)).onKeyPress(.return) { act() }.onKeyPress { act($0) }
+        override func performKeyEquivalent(with event: NSEvent) -> Bool { super.performKeyEquivalent(with: event) }
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { $0 }
+        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { $0 }
+        """) == [
+            #".keyboardShortcut("a")"#, #".keyboardShortcut("b", modifiers: [.command, .shift])"#,
+            #".keyboardShortcut(KeyEquivalent("e"), modifiers: .control)"#,
+            #"KeyboardShortcut("f", modifiers: .command)"#, #"TextSizeShortcut(key: "g", enabled: true)"#,
+            ".onKeyPress(.return)", ".onKeyPress, any key", "func performKeyEquivalent(with event: NSEvent)",
+            "addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown])",
+        ])
+    }
+
+    /// Each call in Swift `source` that takes a key, with its arguments, in
+    /// the source's order; comments, sheets' default and cancel buttons and
+    /// monitors of the mouse alone left out.
+    private static func keysTaken(in source: String) -> [String] {
+        let code = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }.joined(separator: " ")
+        let calls = #/\.keyboardShortcut\(|\bKeyboardShortcut\(|\bTextSizeShortcut\(key:|\.onKeyPress\s*[({]|func performKeyEquivalent\(|add(?:Local|Global)MonitorForEvents\(/#
+        return code.matches(of: calls).compactMap { call in
+            if call.output.hasSuffix("{") { return ".onKeyPress, any key" }
+            var depth = 0
+            let open = code[call.range].firstIndex(of: "(")!
+            let close = code[open...].indices.first { index in
+                if code[index] == "(" { depth += 1 }
+                if code[index] == ")" { depth -= 1 }
+                return depth == 0
+            }
+            let arguments = code[code.index(after: open)..<(close ?? code.endIndex)].trimmingCharacters(in: .whitespaces)
+            if arguments == ".defaultAction" || arguments == ".cancelAction" { return nil }
+            if call.output.hasSuffix("MonitorForEvents("), !arguments.contains(#/key|flagsChanged|any/#.ignoresCase()) { return nil }
+            return "\(code[call.range.lowerBound..<open])(\(arguments))"
+        }
     }
 }
