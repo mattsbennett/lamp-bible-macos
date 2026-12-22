@@ -2738,7 +2738,7 @@ enum CommandPaletteWindows {
         @ObservationIgnored private var requested: (command: PendingLibraryCommands.Command, asked: Date)?
         #if DEBUG || LAMP_MEASURE
         /// How often the bar, and each view in it that follows something,
-        /// was drawn, by name (`menuDrawn`).
+        /// was drawn, by name.
         @ObservationIgnored var menuRedraws: [String: Int] = [:]
         #endif
 
