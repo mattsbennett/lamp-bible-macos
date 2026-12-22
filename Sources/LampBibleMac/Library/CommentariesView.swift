@@ -11,7 +11,7 @@ enum CommentaryOpen {
     @MainActor
     func open(
         _ row: LampCommentaryShelf.Row, in reader: ReaderWorkspace, pane: StudyPaneState,
-        model: LibraryModel, leavePlan: () -> Void, select: (LibrarySection) -> Void
+        model: LibraryModel, select: (LibrarySection) -> Void
     ) {
         let current = reader.selectedBookNumber ?? model.selectedBookNumber
         let book = row.openingBook(current: current, introduction: self == .introduction)
@@ -26,7 +26,6 @@ enum CommentaryOpen {
             )
             let id = translation?.coveredBooks[book] != nil ? preferred : replacement?.id ?? preferred
             if let id {
-                if book != current { leavePlan() }
                 reader.openHistoryLocation(ReaderLocation(
                     translationID: id, bookNumber: book,
                     chapterNumber: book == current ? model.selectedChapterNumber : 1,

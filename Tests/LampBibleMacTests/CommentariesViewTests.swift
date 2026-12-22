@@ -31,8 +31,7 @@ struct CommentariesViewTests {
         pane.column = .chat
         let pending = pane.beginLink()
         var selection = LibrarySection.commentaries
-        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model,
-                                    leavePlan: { Issue.record("Left the current reading") }, select: { selection = $0 })
+        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model, select: { selection = $0 })
         #expect(selection == .reader)
         #expect(reader.currentLocation == original)
         #expect(pane.column == .study)
@@ -42,7 +41,8 @@ struct CommentariesViewTests {
         #expect(defaults.defaults.string(forKey: preference) == "OLD_John")
     }
 
-    @Test func anUncoveredPassageOpensChapterOneInATranslationThatHasIt() async throws {
+    @Test(arguments: [true, false])
+    func anUncoveredPassageOpensChapterOneInATranslationThatHasIt(inPlan: Bool) async throws {
         let fixture = try await CommentaryFrontMatterTests.Fixture()
         let defaults = TemporaryDefaults("lamp.commentaries.")
         defer { defaults.remove() }
@@ -50,15 +50,21 @@ struct CommentariesViewTests {
         let model = LibraryModel(library: fixture.library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
         await model.refreshNow()
         let row = try #require(LampCommentaryShelf(model.commentaries).sections.first?.rows.first)
-        let reader = ReaderWorkspace()
+        let pool = ReaderTabPool()
+        var mode: PlanReadingMode?
+        pool.claimFirst(for: pool.currentID, plan: Binding(get: { mode }, set: { mode = $0 }))
+        let reader = pool.current
         reader.start(model: model, at: ReaderLocation(translationID: "OT", bookNumber: 19, chapterNumber: 23))
         let pane = StudyPaneState(defaults: defaults.defaults)
-        var left = false
-        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model,
-                                    leavePlan: { left = true }, select: { _ in })
+        let verses = inPlan ? [19_023_001, 43_001_001] : [19_023_001]
+        mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                               readings: verses.enumerated().map { .init(id: $0, startReference: $1, endReference: $1) },
+                               activeReadingID: 0)
+        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model, select: { _ in })
         for await loading in reader.$isLoadingChapter.values where !loading { break }
-        #expect(left)
-        #expect(reader.currentLocation == ReaderLocation(translationID: "JOHN", bookNumber: 43, chapterNumber: 1))
+        #expect(mode?.activeReadingID == (inPlan ? 1 : nil))
+        #expect(reader.currentLocation == ReaderLocation(translationID: "JOHN", bookNumber: 43, chapterNumber: 1,
+                                                         verseReference: inPlan ? 43_001_001 : nil))
         #expect(reader.chapter?.book.id == 43)
         #expect(pane.column == .study)
         #expect(defaults.defaults.string(forKey: preference) == "FMX_John")
@@ -77,8 +83,7 @@ struct CommentariesViewTests {
         let reader = ReaderWorkspace()
         reader.startBlank(model: model)
         let pane = StudyPaneState(defaults: defaults.defaults)
-        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model,
-                                    leavePlan: {}, select: { _ in })
+        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model, select: { _ in })
         #expect(!reader.isBlank)
         #expect(reader.currentLocation == ReaderLocation(translationID: "A", bookNumber: 43, chapterNumber: 3))
     }
@@ -96,8 +101,7 @@ struct CommentariesViewTests {
         reader.openReference(43_003_016, translationID: "A")
         let pane = StudyPaneState(defaults: defaults.defaults)
         var selection = LibrarySection.commentaries
-        CommentaryOpen.introduction.open(row, in: reader, pane: pane, model: model,
-                                         leavePlan: {}, select: { selection = $0 })
+        CommentaryOpen.introduction.open(row, in: reader, pane: pane, model: model, select: { selection = $0 })
         #expect(selection == .reader)
         #expect(pane.column == .study)
         #expect(pane.study.showing == .tool(.commentary))
@@ -185,7 +189,7 @@ struct CommentariesViewTests {
         let reader = ReaderWorkspace()
         reader.start(model: model, at: ReaderLocation(translationID: "OT", bookNumber: 19, chapterNumber: 23))
         let pane = StudyPaneState(defaults: defaults.defaults)
-        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model, leavePlan: {}, select: { _ in })
+        CommentaryOpen.passage.open(row, in: reader, pane: pane, model: model, select: { _ in })
         for await loading in reader.$isLoadingChapter.values where !loading { break }
         #expect(reader.currentLocation == ReaderLocation(translationID: "EXT", bookNumber: 67, chapterNumber: 1))
         #expect(reader.chapter?.book.id == 67)

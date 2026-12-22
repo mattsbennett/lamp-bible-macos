@@ -17,6 +17,12 @@ struct PlanReadingMode: Equatable {
         readings.first { $0.id == activeReadingID }
     }
 
+    /// Overlapping readings can share a verse. Keep the one the reader chose.
+    func reading(containing reference: Int) -> LampPlanReading? {
+        if let activeReading, range(of: activeReading).contains(reference) { return activeReading }
+        return readings.first { range(of: $0).contains(reference) }
+    }
+
     /// The reading after the active one, or before it.
     func reading(forward: Bool) -> LampPlanReading? {
         guard let active = readings.firstIndex(where: { $0.id == activeReadingID }) else { return nil }
@@ -27,7 +33,11 @@ struct PlanReadingMode: Equatable {
     /// Each reading's verses, for whether a verse opened from elsewhere is
     /// in the plan (`CommentaryReaderMove.opening(_:planReadings:)`).
     var readingRanges: [ClosedRange<Int>] {
-        readings.map { $0.startReference...max($0.startReference, $0.endReference) }
+        readings.map { range(of: $0) }
+    }
+
+    private func range(of reading: LampPlanReading) -> ClosedRange<Int> {
+        reading.startReference...max(reading.startReference, reading.endReference)
     }
 }
 

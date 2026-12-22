@@ -1281,15 +1281,238 @@ struct LampWindowRegistryTests {
         }
     }
 
-    @Test func onlyAReadersScrollCompletesAShortReading() {
-        // The text fits above the scroll tail even at the natural top.
+    @Test func aBlankTabOpensAnUntranslatedPassage() async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            _ = try await model.library.install(from: ModuleMediaFixture.translation(
+                id: "ALT", in: model.library.rootURL.deletingLastPathComponent()))
+            await model.refreshNow()
+            let first = try #require(model.translations.first?.id)
+            let preferred = try #require(model.translations.last?.id)
+            try #require(preferred != first)
+            let reading = LampPlanReading(id: 0, startReference: 43_001_001, endReference: 43_001_010)
+            let mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                                       readings: [reading], activeReadingID: 0)
+            enum Route: CaseIterable { case reading, linkInPlan, link }
+            for choice in [preferred, nil] {
+                for route in Route.allCases {
+                    model.adoptActiveReader(translationID: choice, book: nil, chapter: 1,
+                                            verse: nil, books: [], contents: .empty)
+                    let pool = ReaderTabPool()
+                    var open = route == .link ? nil : mode
+                    pool.claimFirst(for: pool.currentID, plan: Binding(get: { open }, set: { open = $0 }))
+                    let tab = pool.current
+                    tab.startBlank(model: model)
+                    tab.becomeActive(in: model)
+                    #expect(model.selectedTranslationID == choice)
+                    switch route {
+                    case .reading: tab.openPlanReading(reading)
+                    case .linkInPlan, .link: tab.openReference(reading.startReference)
+                    }
+                    await isRead(tab)
+                    #expect(tab.chapter?.translationID == (choice ?? first), "\(route)")
+                    #expect(tab.selectedVerseReference == reading.startReference)
+                    #expect(model.selectedTranslationID == (choice ?? first), "\(route)")
+                    #expect(!tab.isBlank && !tab.canGoBackInHistory)
+                }
+            }
+        }
+    }
+
+    @Test func anUnplacedTabCannotClearTheLibraryTranslation() async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let tab = ReaderWorkspace()
+            tab.startBlank(model: model)
+            tab.becomeActive(in: model)
+            tab.open(translationID: nil, book: 43, chapter: 1, verse: nil)
+            #expect(model.selectedTranslationID == "BSB")
+        }
+    }
+
+    @Test func overlappingReadingsKeepTheOneChosenByNext() async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let readings = [
+                LampPlanReading(id: 5, startReference: 43_001_001, endReference: 43_002_010),
+                LampPlanReading(id: 9, startReference: 43_002_001, endReference: 43_002_010)
+            ]
+            var open: PlanReadingMode? = PlanReadingMode(
+                planID: "plan", planName: "Plan", day: 1, year: 2026, readings: readings, activeReadingID: 5)
+            let plan = Binding(get: { open }, set: { open = $0 })
+            let pool = ReaderTabPool()
+            pool.claimFirst(for: pool.currentID, plan: plan)
+            let tab = pool.current
+            tab.start(model: model, at: initial.currentLocation)
+            await isRead(tab)
+            tab.step(forward: true, in: plan)
+            await isRead(tab)
+            #expect(tab.selectedVerseReference == 43_002_001)
+            #expect(open?.activeReadingID == 9)
+            // The window follows this same choice when the new location arrives.
+            let root = try source("Library/LibraryRootView.swift")
+            #expect(root.contains("let reading = mode.reading(containing: reference)"))
+            #expect(open?.reading(containing: 43_002_001)?.id == 9)
+            tab.openReference(43_002_004)
+            #expect(open?.activeReadingID == 9)
+            tab.openReference(43_001_001)
+            #expect(open?.activeReadingID == 5)
+            await isRead(tab)
+        }
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func returningToAChatTabResolvesItsPlaceInThePlan(kept: Bool, inside: Bool) async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let pool = ReaderTabPool()
+            var open: PlanReadingMode?
+            let chat = UUID()
+            pool.claimFirst(for: chat, plan: Binding(get: { open }, set: { open = $0 }))
+            let place = ReaderLocation(translationID: "BSB", bookNumber: inside ? 44 : 43, chapterNumber: 1)
+            pool.current.start(model: model, at: place)
+            await isRead(pool.current)
+            let other = pool.show(UUID()).workspace
+            other.start(model: model, at: initial.currentLocation)
+            if !kept { pool.releaseHidden() }
+            let readings = [43_002_001, 44_001_001].enumerated().map {
+                LampPlanReading(id: $0, startReference: $1, endReference: $1)
+            }
+            open = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                                   readings: readings, activeReadingID: 0)
+            other.openPlanReading(readings[0])
+            await isRead(other)
+            let (tab, isNew) = pool.show(chat)
+            #expect(isNew == !kept)
+            if isNew { tab.start(model: model, at: place) }
+            else { tab.refreshQuietly() }
+            await isRead(tab)
+            #expect(open?.activeReadingID == (inside ? 1 : nil))
+            #expect(tab.currentLocation?.startReference == place.startReference)
+            #expect(tab.selectedVerseReference == (inside ? place.startReference : nil))
+            #expect(!tab.canGoBackInHistory)
+            tab.selectPassage(translationID: place.translationID, bookNumber: place.bookNumber, chapterNumber: 1)
+            #expect(!tab.canGoBackInHistory)
+        }
+    }
+
+    @Test func choosingTheOpenPlanChapterDoesNotAddAStop() async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let pool = ReaderTabPool()
+            var open: PlanReadingMode?
+            let plan = Binding(get: { open }, set: { open = $0 })
+            pool.claimFirst(for: pool.currentID, plan: plan)
+            let tab = pool.current
+            tab.start(model: model, at: initial.currentLocation)
+            let reading = LampPlanReading(id: 0, startReference: 43_002_001, endReference: 43_002_010)
+            open = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                                   readings: [reading], activeReadingID: 0)
+            tab.openPlanReading(reading)
+            await isRead(tab)
+            tab.selectPassage(translationID: "BSB", bookNumber: 43, chapterNumber: 2)
+            tab.goThroughHistory(forward: false, in: plan) { _ in }
+            #expect(tab.currentLocation == initial.currentLocation)
+            #expect(!tab.canGoBackInHistory)
+            await isRead(tab)
+        }
+    }
+
+    @Test func backToAFocusedVerseUsesThatVersesBookAndChapter() async throws {
+        try await withReader(at: 2) { tab in
+            await isRead(tab)
+            tab.focusVerse(44_001_007)
+            tab.openPlanReading(.init(id: 0, startReference: 43_002_001, endReference: 44_001_010))
+            tab.goThroughHistory(forward: false, in: .constant(nil)) { _ in }
+            #expect(tab.currentLocation == ReaderLocation(
+                translationID: "BSB", bookNumber: 44, chapterNumber: 1, verseReference: 44_001_007))
+            await isRead(tab)
+        }
+    }
+
+    @Test func onlyTheOpeningScrollIsExcludedFromCompletion() {
+        // The whole text fits above the scroll tail even at the natural top.
         let top = ScrollGeometry(contentOffset: .zero, contentSize: CGSize(width: 500, height: 700),
                                  contentInsets: .init(), containerSize: CGSize(width: 500, height: 600))
-        for phase in [ScrollPhase.interacting, .decelerating] {
-            #expect(TranslationReaderView.finishesReading(from: phase, to: .idle, at: top))
+        let scroll = ReaderPassageScroll()
+        @discardableResult
+        func change(_ old: ScrollPhase, _ new: ScrollPhase) -> Bool {
+            scroll.finishesReading(from: old, to: new, at: top)
         }
-        #expect(!TranslationReaderView.finishesReading(from: .animating, to: .idle, at: top))
-        #expect(!TranslationReaderView.finishesReading(from: .interacting, to: .decelerating, at: top))
+
+        let removed = scroll.prepare(openingPassage: true)
+        #expect(!change(.idle, .animating))
+        removed()
+        #expect(!change(.animating, .idle))
+
+        // Read Aloud, keys and other animated scrolling can finish a reading.
+        let reader = ReaderWorkspace()
+        scroll.followReadAloud(43_002_005, in: reader)
+        #expect(reader.selectedVerseReference == 43_002_005)
+        let spoken = scroll.prepare(openingPassage: scroll.isOpening(reader.selectedVerseReference))
+        #expect(scroll.isOpening(43_002_005))
+        change(.idle, .animating)
+        #expect(change(.animating, .idle))
+        spoken()
+        for phase in [ScrollPhase.tracking, .interacting, .decelerating, .animating] {
+            change(.idle, phase)
+            #expect(change(phase, .idle))
+        }
+        #expect(!change(.interacting, .decelerating))
+        var long = top
+        long.contentSize.height = 2000
+        #expect(!scroll.finishesReading(from: .decelerating, to: .idle, at: long))
+        long.contentOffset.y = 1000
+        #expect(scroll.finishesReading(from: .animating, to: .idle, at: long))
+
+        // A jump that didn't move anything mustn't take the next animation.
+        let stayed = scroll.prepare(openingPassage: true)
+        stayed()
+        change(.idle, .animating)
+        #expect(change(.animating, .idle))
+
+        // Two animations can run together without another phase change.
+        change(.idle, .animating)
+        let redirected = scroll.prepare(openingPassage: true)
+        redirected()
+        #expect(!change(.animating, .idle))
+        let opening = scroll.prepare(openingPassage: true)
+        change(.idle, .animating)
+        let follow = scroll.prepare(openingPassage: false)
+        opening()
+        #expect(change(.animating, .idle))
+        follow()
+
+        // A second jump supersedes the first, then the reader takes over.
+        let first = scroll.prepare(openingPassage: true)
+        let second = scroll.prepare(openingPassage: true)
+        first()
+        change(.idle, .animating)
+        #expect(!change(.animating, .idle))
+        second()
+        let interrupted = scroll.prepare(openingPassage: true)
+        change(.idle, .animating)
+        change(.animating, .interacting)
+        #expect(change(.interacting, .idle))
+        interrupted()
+        change(.idle, .animating)
+        #expect(change(.animating, .idle))
+    }
+
+    /// The phase callback is owned by SwiftUI. Check the wiring on the reader
+    /// itself as well as the sequences of phases above.
+    @Test func theVisibleReaderChecksCompletionWhenItsScrollSettles() throws {
+        let view = try source("Library/TranslationReaderView.swift")
+        let start = try #require(view.range(of: ".onScrollPhaseChange {")).upperBound
+        let handler = view[start...].components(separatedBy: "\n                }")[0]
+        #expect(handler.contains("let finished = passageScroll.finishesReading(from: oldPhase, to: newPhase, at: context.geometry)"))
+        #expect(handler.contains("guard isActiveReader, isShown, finished else { return }"))
+        #expect(handler.contains("completeActivePlanReading()"))
+        #expect(view.contains("passageScroll.followReadAloud(reference, in: workspace)"))
+        #expect(view.contains("let opening = passageScroll.isOpening(reference)"))
+        #expect(view.contains(#"passageScroll.animate(openingPassage: opening) { proxy.scrollTo("passage-top""#))
+        #expect(view.contains("scrollToReaderLocation(proxy, chapters: chapters, openingPassage: opening)"))
+        #expect(view.contains("passageScroll.animate(openingPassage: openingPassage)"))
     }
 
     @Test func aPlanStartingAtTheOpenChapterIsOneStop() async throws {

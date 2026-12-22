@@ -28,7 +28,7 @@ struct BiblesViewTests {
         first.openReference(19_023_004, translationID: "A")
         let location = first.currentLocation
         var tabs = ReaderTabCollection(initialLocation: location)
-        pool.claimFirst(for: tabs.selectedID)
+        pool.claimFirst(for: tabs.selectedID, plan: .constant(nil))
         var selection = LibrarySection.bibles
         BibleOpen.newTab.open("B", from: first, addTab: {
             pool.show(tabs.addBlank()).workspace

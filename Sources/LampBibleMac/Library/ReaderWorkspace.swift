@@ -449,28 +449,31 @@ final class ReaderWorkspace: ObservableObject {
     /// Any passage chosen outside the page, including a link sent to the
     /// library's active reader.
     func openReference(_ reference: Int, translationID: String? = nil) {
-        let translation = translationID ?? selectedTranslationID
-            ?? (windowPlan.wrappedValue == nil ? nil : model?.selectedTranslationID)
         let target = planVerse(for: reference, in: windowPlan) ?? reference
-        moveToReference(target, translationID: translation)
+        moveToReference(target, translationID: translationID)
     }
 
     /// The plan itself chose the reading, even where two readings overlap.
     func openPlanReading(_ reading: LampPlanReading) {
-        // A chapter's opening and the verse the plan uses to show it are
-        // one stop. Keep the verse for Forward, and keep a different verse
-        // selected on the page as the place Back should return to.
-        if let current = history.current, current.verseReference == nil,
-           current.startReference == reading.startReference,
-           LampExactID.same(current.translationID, selectedTranslationID) {
-            let place = ReaderLocation(
-                translationID: current.translationID, bookNumber: current.bookNumber,
-                chapterNumber: current.chapterNumber, verseReference: selectedVerseReference ?? reading.startReference
-            )
-            history = ReaderNavigationHistory(backStack: history.backStack, current: place,
-                                              forwardStack: history.forwardStack, capacity: history.capacity)
-        }
+        resolveChapterStop(at: reading.startReference)
         moveToReference(reading.startReference)
+    }
+
+    /// A chapter's opening and the verse the plan uses to show it are one
+    /// stop. Keep the verse for Forward, and keep a different verse selected
+    /// on the page as the place Back should return to.
+    private func resolveChapterStop(at start: Int) {
+        guard let current = history.current, current.verseReference == nil,
+              current.startReference == start,
+              LampExactID.same(current.translationID, selectedTranslationID) else { return }
+        let verse = selectedVerseReference ?? start
+        let parts = LampBibleReferenceFormatter.components(of: verse)
+        let place = ReaderLocation(
+            translationID: current.translationID, bookNumber: parts.book,
+            chapterNumber: parts.chapter, verseReference: verse
+        )
+        history = ReaderNavigationHistory(backStack: history.backStack, current: place,
+                                          forwardStack: history.forwardStack, capacity: history.capacity)
     }
 
     /// `switchingTranslation`: the move changes which translation is read,
@@ -483,6 +486,7 @@ final class ReaderWorkspace: ObservableObject {
     ) {
         let parts = LampBibleReferenceFormatter.components(of: encodedReference)
         let translation = translationID ?? selectedTranslationID
+            ?? model?.selectedTranslationID ?? model?.translations.first?.id
         open(
             translationID: translation,
             book: parts.book,
@@ -548,14 +552,16 @@ final class ReaderWorkspace: ObservableObject {
     }
 
     func openHistoryLocation(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?>) {
-        history.visit(location)
         show(location, in: plan)
+        record()
     }
 
     private func show(_ location: ReaderLocation, in plan: Binding<PlanReadingMode?>) {
         let verse = planVerse(for: location.startReference, in: plan)
         open(translationID: location.translationID, book: location.bookNumber,
              chapter: location.chapterNumber, verse: verse ?? location.verseReference)
+        // A tab brought back into the plan may still hold a chapter-only stop.
+        if let verse { resolveChapterStop(at: verse) }
     }
 
     /// The window draws its active reading ahead of the tab's chapter.
@@ -563,14 +569,12 @@ final class ReaderWorkspace: ObservableObject {
     /// now and give the page a verse to scroll to even for a whole chapter.
     private func planVerse(for start: Int, in plan: Binding<PlanReadingMode?>) -> Int? {
         guard let mode = plan.wrappedValue else { return nil }
-        let readings = mode.readingRanges
-        if case .leavePlanAndOpen = CommentaryReaderMove.opening(start, planReadings: readings) {
+        guard let reading = mode.reading(containing: start) else {
             plan.wrappedValue = nil
             return nil
         }
-        if let index = readings.firstIndex(where: { $0.contains(start) }),
-           mode.readings[index].id != mode.activeReadingID {
-            plan.wrappedValue?.activeReadingID = mode.readings[index].id
+        if reading.id != mode.activeReadingID {
+            plan.wrappedValue?.activeReadingID = reading.id
         }
         return start
     }
@@ -614,7 +618,7 @@ final class ReaderWorkspace: ObservableObject {
     /// pane shows and what a highlight is written against.
     private func mirror() {
         // A new tab has no place to give: the library keeps the last one.
-        guard let model, model.activeReader === self, !isBlank else { return }
+        guard let model, model.activeReader === self, !isBlank, let selectedTranslationID else { return }
         model.adoptActiveReader(
             translationID: selectedTranslationID,
             book: selectedBookNumber,
@@ -643,8 +647,12 @@ final class ReaderWorkspace: ObservableObject {
     /// tells the library where it is: for a kept tab shown again, which may
     /// have missed a change while out of sight. Only a change is published.
     func refreshQuietly() {
-        // A new tab has nothing to read again.
         guard !isBlank else { return }
+        // A chat can bring this tab forward while another tab's plan is open.
+        if let location = currentLocation, let verse = planVerse(for: location.startReference, in: windowPlan),
+           selectedVerseReference != verse {
+            selectedVerseReference = verse
+        }
         loadBooksAndChapter()
     }
 
@@ -1192,7 +1200,7 @@ final class ReaderTabPool: ObservableObject {
 
     /// Names the workspace the window started with after the tab it turns
     /// out to be showing, once the window's tabs have been read.
-    func claimFirst(for tab: UUID, plan: Binding<PlanReadingMode?> = .constant(nil)) {
+    func claimFirst(for tab: UUID, plan: Binding<PlanReadingMode?>) {
         current.windowPlan = plan
         guard tab != currentID else { return }
         workspaces[tab] = workspaces.removeValue(forKey: currentID)

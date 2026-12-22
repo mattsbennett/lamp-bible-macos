@@ -1014,9 +1014,7 @@ struct LibraryRootView: View {
 
     private func updateActivePlanReading(for location: ReaderLocation?) {
         guard var mode = planReadingMode, let reference = location?.startReference else { return }
-        guard let reading = mode.readings.first(where: {
-            reference >= $0.startReference && reference <= $0.endReference
-        }), reading.id != mode.activeReadingID else { return }
+        guard let reading = mode.reading(containing: reference), reading.id != mode.activeReadingID else { return }
         mode.activeReadingID = reading.id
         planReadingMode = mode
     }
@@ -1838,8 +1836,7 @@ struct LibraryRootView: View {
         case .section(.commentaries):
             CommentariesView(shelf: model.commentaryShelf) { row, action in
                 _ = commentaryLinkArrivals.arrive()
-                action.open(row, in: workspace, pane: studyPane, model: model,
-                            leavePlan: { planReadingMode = nil }, select: select)
+                action.open(row, in: workspace, pane: studyPane, model: model, select: select)
             }
             .disabled(!hasRestoredReaderTabs)
         case .section(.dictionaries):
