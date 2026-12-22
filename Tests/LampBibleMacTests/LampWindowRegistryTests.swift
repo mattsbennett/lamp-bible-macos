@@ -625,6 +625,10 @@ struct LampWindowRegistryTests {
         let (window, host) = desk.open(.writing)
         let steps = CommandPaletteWindows.Host.Steps(.writing, .init(next: true))
         host.publish(steps, by: UUID())
+        let tabs = LampMenuContext.Tabs(kind: .document, count: 2)
+        host.publishTabs(tabs, by: UUID())
+        // A bar gone leaves the tabs of the one that took its place.
+        host.publishTabs(nil, by: UUID())
         let sheet = FakeWindow(), popover = FakeWindow(), onSheet = FakeWindow()
         sheet.sheetOf = window
         popover.popoverOf = window
@@ -635,6 +639,7 @@ struct LampWindowRegistryTests {
             desk.notifications.post(name: NSWindow.didBecomeKeyNotification, object: key)
             #expect(desk.registry.front === host)
             #expect(desk.registry.steps == (isOn ? steps : nil))
+            #expect(desk.registry.tabs == (isOn ? tabs : nil))
             asked = 0
             desk.registry.step(.pair(forward: true))
             #expect(asked == (isOn ? 1 : 0))
@@ -642,6 +647,104 @@ struct LampWindowRegistryTests {
         // Behind another app nothing is key, and the bar reads as it did.
         desk.bringForward(window, key: false)
         #expect(desk.registry.steps == steps)
+    }
+
+    @Observable fileprivate final class Bar {
+        let kind: LampMenuContext.Tabs.Kind
+        var ids: [UUID]
+        var selected: UUID
+        init(_ kind: LampMenuContext.Tabs.Kind, _ count: Int) {
+            self.kind = kind
+            let ids = (0..<count).map { _ in UUID() }
+            self.ids = ids
+            selected = ids[0]
+        }
+        var index: Int? { ids.firstIndex(of: selected) }
+    }
+    @Observable fileprivate final class Shown { var place: LampLibraryPlace = .reader; var inPlan = false }
+
+    /// The reader's bar stays behind Search's, held back and disabled, as in a library window.
+    private struct TabbedPlaces: View {
+        let shown: Shown
+        let reader: Bar
+        let search: Bar
+
+        private func bar(_ bar: Bar) -> some View {
+            LibraryTabBar(
+                kind: bar.kind, items: bar.ids.map { LibraryTabStripItem(id: $0, title: "John 11", isNamed: false) },
+                selectedID: bar.selected, select: { bar.selected = $0 },
+                close: { _ in }, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
+                clearNameTitle: "", newTabHelp: "", newTab: {}
+            )
+        }
+
+        var body: some View {
+            let isReader = shown.place == .reader, inPlan = shown.inPlan
+            ZStack {
+                OutOfSightUpdates(isShown: isReader) { if !inPlan { bar(reader) } }
+                    .equatable()
+                    .disabled(!isReader)
+                if shown.place == .search { bar(search) }
+            }
+        }
+    }
+
+    @Test func windowsPairStepsTheTabsOnScreen() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk(notifications: NotificationCenter.default)
+        let (window, host) = desk.open(.library)
+        let shown = Shown(), reader = Bar(.reader, 3), search = Bar(.search, 2)
+        let view = NSHostingView(rootView: TabbedPlaces(shown: shown, reader: reader, search: search)
+            .frame(width: 600, height: 60).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        let menu = NSHostingMenu(rootView: WindowTabs(windows: desk.registry))
+        /// Holds the rows against the model for `tabs`.
+        @MainActor func check(_ tabs: LampMenuContext.Tabs?, _ comment: Comment) async {
+            for _ in 0..<5 {
+                await turns(view)
+                menu.update()
+            }
+            #expect(desk.registry.tabs == tabs, comment)
+            let model = LampMenuBar.tabPair(areSeveral: (tabs?.count ?? 0) > 1), live = menu.items.map(LampMeasure.MenuRow.init)
+            #expect(live.map(\.title) == ["Show Previous Tab", "Show Next Tab"])
+            #expect(live.map(\.shortcut) == model.map(\.shortcut))
+            #expect(live.map(\.isEnabled) == model.map(\.isEnabled), comment)
+        }
+        /// Chooses each row in turn and says which tab is open after it.
+        @MainActor func step(_ rows: [Int], in bar: Bar) async -> [Int?] {
+            var opened: [Int?] = []
+            for row in rows {
+                menu.performActionForItem(at: row)
+                // The tab opens once its highlight has been drawn.
+                let before = bar.selected
+                for _ in 0..<50 where bar.selected == before { await turns(view) }
+                opened.append(bar.index)
+            }
+            return opened
+        }
+        await check(.init(kind: .reader, count: 3), "the reader")
+        #expect(await step([1, 1, 1, 0], in: reader) == [1, 2, 0, 2])
+
+        shown.place = .search
+        await check(.init(kind: .search, count: 2), "Search over the reader")
+        #expect(await step([1, 1, 0], in: search) == [1, 0, 1])
+        #expect(reader.index == 2, "the reader's stay as they were behind it")
+
+        shown.place = .books
+        await check(nil, "a place with none")
+        shown.place = .reader
+        await check(.init(kind: .reader, count: 3), "the reader again")
+        // As they are now, not as the bar was first drawn.
+        reader.ids.removeLast(2)
+        reader.selected = reader.ids[0]
+        await check(.init(kind: .reader, count: 1), "one tab")
+        reader.ids.append(UUID())
+        await check(.init(kind: .reader, count: 2), "another")
+        #expect(await step([1], in: reader) == [1])
+        shown.inPlan = true
+        await check(nil, "a plan, which has no bar")
     }
 
     @Test func theStepPairIsNamedForWhatItMovesByAndDrawnOnlyWhenThatChanges() async throws {
@@ -1261,6 +1364,77 @@ struct LampWindowRegistryTests {
         window.contentView = nil
         window.close()
         while OpenWritingEditors.isOpen(wept) || !WritingChatTurns.askStored(wept).leaving.isEmpty {
+            try Task.checkCancellation()
+            await turns(NSView())
+        }
+    }
+
+    /// By Window's pair and by the bar's own ⌃⇥ and ⌃⇧⇥, the prose among them.
+    @Test(.timeLimit(.minutes(5))) func aWritingsDocumentsAreSteppedInItsWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let temporary = TemporaryDefaults("lamp.writing.tabs.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try Data().write(to: root.appendingPathComponent(".TipTapEditor"))
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let id = "waited-\(UUID().uuidString)"
+        _ = try await model.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: LampPersonalModule.writing.id, moduleName: LampPersonalModule.writing.name,
+            title: "Why Jesus Waited", content: "Two days", isEditable: true))
+        let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        for name in ["Outline.md", "Sources.md"] { try Data("# Bethany\n".utf8).write(to: workspace.appendingPathComponent(name)) }
+        await model.refreshNow()
+        var controls: LampMeasure.EditorControls?
+        let recording = WritingOpenTally.Recording()
+        recording.editorAppeared = { controls = $0 }
+        model.writings.summaries.testRecording = recording
+
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 1100, height: 740),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        let view = NSHostingView(rootView: EditorWindow(request: Request(DevotionalEditorRequest(devotionalID: id)))
+            .environmentObject(model).defaultAppStorage(temporary.defaults))
+        window.contentView = view
+        window.orderBack(nil)
+        func until(_ isDone: () -> Bool) async throws {
+            while !isDone() {
+                try Task.checkCancellation()
+                await turns(view)
+            }
+        }
+        try await until { controls?.tabs().shown.count == 3 }
+        let editor = try #require(controls), host = try #require(CommandPaletteWindows.registry.host(of: window))
+        await turns(view)
+        #expect(host.tabs == .init(kind: .document, count: 3))
+        let tabs = editor.tabs().shown
+        #expect(tabs.first == .some(nil) && editor.tabs().front == nil)
+        for (forward, next) in [(true, 1), (true, 2), (true, 0), (false, 2), (false, 1)] {
+            NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["step": CommandPaletteWindows.Host.Step.tab(forward: forward)])
+            #expect(editor.tabs().front == tabs[next])
+            await turns(view)
+        }
+        for (characters, modifiers, next) in [
+            ("\t", NSEvent.ModifierFlags.control, 2), ("\t", .control, 0), ("\u{19}", [.control, .shift], 2),
+        ] {
+            let press = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 48
+            ))
+            #expect(window.performKeyEquivalent(with: press))
+            // SwiftUI may run the button on a later turn.
+            for _ in 0..<50 where editor.tabs().front != tabs[next] { await turns(view) }
+            #expect(editor.tabs().front == tabs[next])
+        }
+        window.contentView = nil
+        window.close()
+        while OpenWritingEditors.isOpen(id) || !WritingChatTurns.askStored(id).leaving.isEmpty {
             try Task.checkCancellation()
             await turns(NSView())
         }

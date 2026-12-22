@@ -1,3 +1,6 @@
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -40,6 +43,36 @@ enum LibraryTabStrip {
         guard count > 0 else { return minimumCellWidth }
         return max(minimumCellWidth, (available / CGFloat(count)).rounded(.down))
     }
+
+    /// The tab after `id` in `ids`, or before it, the ends meeting: nil with
+    /// no other, or where `id` isn't there.
+    static func neighbour<ID: Equatable>(of id: ID, in ids: [ID], forward: Bool) -> ID? {
+        guard ids.count > 1, let index = ids.firstIndex(of: id) else { return nil }
+        return ids[(index + (forward ? 1 : ids.count - 1)) % ids.count]
+    }
+}
+
+/// ⌃⇥ and ⌃⇧⇥, as in every Mac app with tabs.
+struct TabKeys: View {
+    /// A shortcut keeps the first of these it is given, so it reads the tabs
+    /// as they stand when it runs.
+    let step: (_ forward: Bool) -> Void
+
+    var body: some View {
+        Group {
+            Button("Show Next Tab") { step(true) }
+                .keyboardShortcut(.tab, modifiers: .control)
+            // As the back-tab character ⌃⇧Tab types, not as Tab with
+            // Shift: SwiftUI matches a Tab shortcut whatever the Shift
+            // key, so the two Tab shortcuts were one and the last
+            // declared took both directions.
+            Button("Show Previous Tab") { step(false) }
+                .keyboardShortcut(KeyEquivalent("\u{19}"), modifiers: [.control, .shift])
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 /// One tab as the bar draws it.
@@ -57,6 +90,7 @@ struct LibraryTabStripItem: Identifiable, Equatable {
 /// differs between them — what a new tab opens on, and what a name falls
 /// back to — comes in from the pane.
 struct LibraryTabBar: View {
+    let kind: LampMenuContext.Tabs.Kind
     let items: [LibraryTabStripItem]
     let selectedID: UUID
     let select: (UUID) -> Void
@@ -126,26 +160,14 @@ struct LibraryTabBar: View {
         // The bar a shade down from the content, so the open tab — the
         // content's own colour — reads as the page it opens on.
         .background { LibraryTabBarTrack() }
-        .background {
-            // ⌃Tab and ⌃⇧Tab, as in every Mac app with tabs.
-            Group {
-                Button("Show Next Tab") { step(by: 1) }
-                    .keyboardShortcut(.tab, modifiers: .control)
-                // As the back-tab character ⌃⇧Tab types, not as Tab with
-                // Shift: SwiftUI matches a Tab shortcut whatever the Shift
-                // key, so the two Tab shortcuts were one and the last
-                // declared took both directions.
-                Button("Show Previous Tab") { step(by: -1) }
-                    .keyboardShortcut(KeyEquivalent("\u{19}"), modifiers: [.control, .shift])
-            }
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
+        .modifier(StepsTabs(tabs: .init(kind: kind, count: items.count), step: step))
     }
 
-    private func step(by offset: Int) {
-        if let id = current.neighbour(offset, from: choosingID) { choose(id) }
+    private func step(forward: Bool) {
+        // From a tab chosen whose pane has not yet caught up, where there is one.
+        guard let shown = choosingID ?? current.selectedID,
+              let id = LibraryTabStrip.neighbour(of: shown, in: current.ids, forward: forward) else { return }
+        choose(id)
     }
 
     /// The tab drawn as the open one: the one just clicked, until the pane
@@ -331,20 +353,12 @@ func afterNextDraw(_ work: @escaping @MainActor () -> Void) {
 
 /// The tab order and open tab as last drawn, read by the ⌃Tab shortcuts.
 private final class CurrentTabs {
-    private var ids: [UUID] = []
+    private(set) var ids: [UUID] = []
     private(set) var selectedID: UUID?
 
     func update(ids: [UUID], selectedID: UUID) {
         self.ids = ids
         self.selectedID = selectedID
-    }
-
-    /// The tab `offset` along from the open one — or from `chosen`, a tab
-    /// clicked whose pane has not yet caught up — wrapping at either end.
-    func neighbour(_ offset: Int, from chosen: UUID? = nil) -> UUID? {
-        let start = chosen ?? selectedID
-        guard ids.count > 1, let index = ids.firstIndex(where: { $0 == start }) else { return nil }
-        return ids[((index + offset) % ids.count + ids.count) % ids.count]
     }
 }
 

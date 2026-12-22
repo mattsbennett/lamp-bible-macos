@@ -2365,6 +2365,7 @@ struct DevotionalEditorView: View, Equatable {
                 pageScope: pageScope,
                 writingID: request.devotionalID,
                 documentIDs: { workspaceDocuments.map(\.id) },
+                tabs: { (shownTabs, selectedWorkspaceDocumentID) },
                 select: { selectWorkspaceDocument($0) },
                 showMarkdown: { switchEditorMode(to: .markdown) }
             )
@@ -2695,6 +2696,11 @@ struct DevotionalEditorView: View, Equatable {
         // The `Divider()` under it draws the line, as the one under the
         // assistant's header does, so the two lines meet across the window.
         .background { LibraryTabBarTrack(drawsBottomLine: false) }
+        .modifier(StepsTabs(tabs: .init(kind: .document, count: shownTabs.count)) { forward in
+            guard let id = LibraryTabStrip.neighbour(of: selectedWorkspaceDocumentID, in: shownTabs, forward: forward)
+            else { return }
+            selectWorkspaceDocument(id)
+        })
     }
 
     /// The rows across the top of the page, from the top, each paired with
@@ -2724,25 +2730,33 @@ struct DevotionalEditorView: View, Equatable {
                 let width = LibraryTabStrip.cellWidth(
                     available: available, count: ids.count
                 )
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
-                            documentTab(
-                                id: id,
-                                // The next tab decides the hairline: one is
-                                // drawn only between two resting tabs, since
-                                // beside a raised or hovered one it would cut
-                                // into that tab's shape.
-                                nextID: index + 1 < ids.count ? ids[index + 1] : nil,
-                                isLast: index + 1 == ids.count,
-                                width: width
-                            )
+                ScrollViewReader { scroller in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
+                                documentTab(
+                                    id: id,
+                                    // The next tab decides the hairline: one is
+                                    // drawn only between two resting tabs, since
+                                    // beside a raised or hovered one it would cut
+                                    // into that tab's shape.
+                                    nextID: index + 1 < ids.count ? ids[index + 1] : nil,
+                                    isLast: index + 1 == ids.count,
+                                    width: width
+                                )
+                            }
                         }
+                        .padding(.leading, LibraryTabStrip.inset)
+                        .frame(height: LibraryTabStrip.height)
                     }
-                    .padding(.leading, LibraryTabStrip.inset)
-                    .frame(height: LibraryTabStrip.height)
+                    .scrollIndicators(.never)
+                    // One stepped to off the edge is brought into view, as
+                    // the reader's are.
+                    .onChange(of: selectedWorkspaceDocumentID) { _, id in
+                        guard let index = shownTabs.firstIndex(of: id) else { return }
+                        withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(index) }
+                    }
                 }
-                .scrollIndicators(.never)
             }
             // The button that adds to the rank stays at its trailing edge
             // rather than scrolling away with the tabs, as the reader's does.

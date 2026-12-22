@@ -2646,11 +2646,13 @@ enum CommandPaletteWindows {
             }
         }
 
-        /// What Go asks of the view that takes the steps.
+        /// What Go asks of the view that takes the steps, and Window of the
+        /// bar whose tabs are on screen.
         enum Step: Equatable {
             case pair(forward: Bool)
             case bibleBook(forward: Bool)
             case exitPlan
+            case tab(forward: Bool)
         }
 
         /// A passage the Reader has left, by its name in the history.
@@ -2670,6 +2672,11 @@ enum CommandPaletteWindows {
         /// its steps before the old one says it has none.
         @ObservationIgnored private var stepper: UUID?
 
+        /// The tabs on screen, as `StepsTabs` last said for their bar, and
+        /// which bar: as with the steps, one can come before another goes.
+        private(set) var tabs: LampMenuContext.Tabs?
+        @ObservationIgnored private var tabBar: UUID?
+
         init(kind: LampMenuContext.Window) { self.kind = kind }
 
         func publish(_ steps: Steps?, by view: UUID) {
@@ -2681,6 +2688,14 @@ enum CommandPaletteWindows {
         }
 
         func isStepped(by view: UUID) -> Bool { stepper == view }
+
+        func publishTabs(_ tabs: LampMenuContext.Tabs?, by bar: UUID) {
+            guard tabs != nil || tabBar == bar else { return }
+            tabBar = tabs == nil ? nil : bar
+            if self.tabs != tabs { self.tabs = tabs }
+        }
+
+        func hasTabs(of bar: UUID) -> Bool { tabBar == bar }
     }
 
     @MainActor @Observable final class Registry {
@@ -2841,6 +2856,9 @@ enum CommandPaletteWindows {
         /// What Go's steps do now.
         var steps: Host.Steps? { isCovered ? nil : front?.steps }
 
+        /// The tabs that Window's pair steps through now.
+        var tabs: LampMenuContext.Tabs? { isCovered ? nil : front?.tabs }
+
         /// Steps the window in front, by the view that said it could.
         func step(_ step: Host.Step) {
             guard !isCovered, let window = front?.window else { return }
@@ -2935,7 +2953,33 @@ struct TakesSteps: ViewModifier {
                 case .pair(let forward): step(forward)
                 case .bibleBook(let forward): stepBook(forward)
                 case .exitPlan: exitPlan()
+                case .tab: break
                 }
+            }
+    }
+}
+
+/// Has Window's tab pair, and ⌃⇥ and ⌃⇧⇥, step the tabs of the bar this is
+/// on, for as long as the bar is there and enabled: the Reader's stays, out
+/// of sight and disabled, behind the library's other places.
+struct StepsTabs: ViewModifier {
+    let tabs: LampMenuContext.Tabs
+    let step: (_ forward: Bool) -> Void
+    @Environment(\.commandHost) private var host
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        let shown = isEnabled ? tabs : nil
+        content
+            .background { TabKeys(step: step) }
+            .onAppear { host?.publishTabs(shown, by: id) }
+            .onChange(of: shown) { _, shown in host?.publishTabs(shown, by: id) }
+            .onDisappear { host?.publishTabs(nil, by: id) }
+            .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
+                guard let host, let window = note.object as? NSWindow, window === host.window, host.hasTabs(of: id),
+                      case .tab(let forward) = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
+                step(forward)
             }
     }
 }

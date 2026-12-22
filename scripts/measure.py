@@ -49,7 +49,9 @@ n, median, p90, min and max, in milliseconds.
   book, Writing or a writing's window and move it back, its Bible Book pair
   doesn't move the reader, Exit Plan Mode, or Back past the plan's readings, doesn't leave the plan, Back, Forward
   or a passage of Reading History doesn't show the Reader there from Books or a
-  writing's window, or Clear History leaves Books.
+  writing's window, or Clear History leaves Books,
+  or where Window's tab pair doesn't step the Reader's tabs, Search's and a
+  writing's documents, each past its end.
   The copy has no key window, so what the rows that follow the focus do, and
   what draws them, isn't checked.
 
@@ -527,14 +529,12 @@ def menu_report(line):
             room = f"{left:.1f} left of the notch" if left is not None else "no notch"
             report.append(f"{screen['name']}: {screen['width']:.0f} wide, {room}")
         return report
-    if "menus not reached" in line:
-        return [f"{line['menus not reached']}: not reached without a key window",
-                "  unchecked: " + "; ".join(line["unchecked"])]
     if "menu redraws" in line:
         return [f"drawn again for a {change}: " + (", ".join(f"{name} {times}" for name, times in drawn.items()) or "nothing")
                 for change, drawn in line["menu redraws"].items()]
-    if "chosen from Go" in line:
-        return ["chosen from Go:"] + [f"  {outcome}" for outcome in line["chosen from Go"]]
+    for chosen in ("chosen from Go", "chosen from Window"):
+        if chosen in line:
+            return [f"{chosen}:"] + [f"  {outcome}" for outcome in line[chosen]]
     report = [f"{line['menus']}: {len(line['differences'])} differences"]
     report += [f"  {difference}" for difference in line["differences"]]
     for name in ("extras", "layout owed", "enabled unchecked, no key window", "enabled by another rule"):
@@ -639,7 +639,8 @@ def main():
                     print(f"  failed: {problem}", flush=True)
                 for line in read_lines(output):
                     if any(name in line for name in (
-                            "menus", "menu titles", "menus not reached", "menu redraws", "chosen from Go")):
+                            "menus", "menu titles", "menu redraws", "chosen from Go",
+                            "chosen from Window")):
                         menu_notes += menu_report(line)
                     elif not problem and line.get("kind") == "sample":
                         samples.append(line)

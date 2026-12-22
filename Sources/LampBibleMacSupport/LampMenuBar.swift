@@ -166,6 +166,8 @@ public struct LampMenuContext: Equatable, Sendable {
             self.kind = kind
             self.count = count
         }
+
+        public var areSeveral: Bool { count > 1 }
     }
 
     public enum SelectedVerse: Sendable { case none, withoutNote, withNote }
@@ -266,7 +268,7 @@ public struct LampMenuContext: Equatable, Sendable {
     var isReaderInFront: Bool { window == .library && place == .reader }
     /// The tab bar is hidden while a reading plan is open in the Reader.
     var hasSeveralTabs: Bool {
-        guard let tabs, tabs.count > 1 else { return false }
+        guard let tabs, tabs.areSeveral else { return false }
         return !(tabs.kind == .reader && step == .planReading)
     }
 }
@@ -357,6 +359,16 @@ public enum LampMenuBar {
     /// Off where the Reader isn't in front with a plan open.
     public static func exitPlanMode(_ step: LampMenuContext.Step) -> LampMenuItem {
         item("go.exitPlanMode", "Exit Plan Mode", enabled: step == .planReading, built: true)
+    }
+
+    /// The tabs of the window in front, the first after the last. Their bar
+    /// has the alternates.
+    public static func tabPair(areSeveral: Bool) -> [LampMenuItem] {
+        [
+            item("window.previousTab", "Show Previous Tab", previousTab, enabled: areSeveral,
+                 alternates: [controlShiftTab], built: true),
+            item("window.nextTab", "Show Next Tab", nextTab, enabled: areSeveral, alternates: [controlTab], built: true),
+        ]
     }
 
     // MARK: - Chords
@@ -860,10 +872,7 @@ private extension LampMenuBar {
                 system("window.fullScreenTile", "Full Screen Tile", kind: .submenu),
             ],
             [
-                item("window.previousTab", "Show Previous Tab", previousTab, enabled: context.hasSeveralTabs,
-                     alternates: [controlShiftTab]),
-                item("window.nextTab", "Show Next Tab", nextTab, enabled: context.hasSeveralTabs,
-                     alternates: [controlTab]),
+            ] + tabPair(areSeveral: context.hasSeveralTabs) + [
                 item("window.library", "Lamp Bible", .init("0")),
             ],
             [

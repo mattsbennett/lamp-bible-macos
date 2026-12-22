@@ -237,6 +237,10 @@ struct LampBibleCommands: Commands {
             }
         }
 
+        CommandGroup(after: .windowSize) {
+            WindowTabs()
+        }
+
         SidebarCommands()
     }
 }
@@ -263,13 +267,13 @@ struct GoSteps: View {
         let steps = windows.steps
         let kind = steps?.kind ?? .none
         ForEach(LampMenuBar.stepPair(kind, steps?.ends ?? .init())) { row in
-            GoRow(row: row) { windows.step(.pair(forward: row.id == "go.nextStep")) }
+            CommandRow(row: row) { windows.step(.pair(forward: row.id == "go.nextStep")) }
         }
         Divider()
         ForEach(LampMenuBar.bibleBookPair(steps?.bibleBooks ?? .init())) { row in
-            GoRow(row: row) { windows.step(.bibleBook(forward: row.id == "go.nextBibleBook")) }
+            CommandRow(row: row) { windows.step(.bibleBook(forward: row.id == "go.nextBibleBook")) }
         }
-        GoRow(row: LampMenuBar.exitPlanMode(kind)) { windows.step(.exitPlan) }
+        CommandRow(row: LampMenuBar.exitPlanMode(kind)) { windows.step(.exitPlan) }
     }
 }
 
@@ -282,7 +286,7 @@ struct GoHistoryPair: View {
     var body: some View {
         let _ = menuDrawn("Go’s Back and Forward", reading: windows)
         ForEach(LampMenuBar.historyPair(windows.library?.history ?? .init())) { row in
-            GoRow(row: row) { windows.sendIfOpen(.route(.history(forward: row.id == "go.forward"))) }
+            CommandRow(row: row) { windows.sendIfOpen(.route(.history(forward: row.id == "go.forward"))) }
         }
     }
 }
@@ -301,7 +305,7 @@ struct ReadingHistoryMenu: View {
                 if row.kind == .separator {
                     Divider()
                 } else {
-                    GoRow(row: row) {
+                    CommandRow(row: row) {
                         if visits.indices.contains(index) {
                             windows.sendIfOpen(.route(.location(visits[index].location, placement: .here)))
                         } else {
@@ -314,8 +318,23 @@ struct ReadingHistoryMenu: View {
     }
 }
 
-/// A command of Go's as the model has it: its title, its key, and whether it is on.
-private struct GoRow: View {
+// MARK: - Window
+
+/// The previous and next tab of the window in front: the Reader's, Search's,
+/// or a writing's documents.
+struct WindowTabs: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Window’s tabs", reading: windows)
+        ForEach(LampMenuBar.tabPair(areSeveral: windows.tabs?.areSeveral ?? false)) { row in
+            CommandRow(row: row) { windows.step(.tab(forward: row.id == "window.nextTab")) }
+        }
+    }
+}
+
+/// A command as the model has it: its title, its key, and whether it is on.
+private struct CommandRow: View {
     let row: LampMenuItem
     let perform: () -> Void
 

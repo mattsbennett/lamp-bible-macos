@@ -433,6 +433,7 @@ struct UnifiedSearchView: View {
         // Above the filters, because the filters belong to the tab: the rank
         // reads as what each page of filters is for.
         LibraryTabBar(
+            kind: .search,
             items: tabs.tabs.map {
                 LibraryTabStripItem(id: $0.id, title: searchTabTitle($0), isNamed: $0.name != nil)
             },

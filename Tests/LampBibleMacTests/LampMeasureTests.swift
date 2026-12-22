@@ -1190,35 +1190,48 @@ struct LampMeasureTests {
         inspector.keyEquivalentModifierMask = [.control, .command]
         let window = try submenu("Window", of: bar)
         for _ in 0..<2 {
-            window.addItem(withTitle: "Show Previous Tab", action: nil, keyEquivalent: "[")
+            window.addItem(withTitle: "Show Tab Bar", action: nil, keyEquivalent: "[")
                 .keyEquivalentModifierMask = [.control, .command]
         }
         try submenu("File", of: bar).addItem(withTitle: "Save", action: nil, keyEquivalent: "")
         window.addItem(withTitle: "Why Jesus Waited", action: #selector(NSWindow.makeKeyAndOrderFront(_:)), keyEquivalent: "")
-        let twice = "Window › Show Previous Tab: ⌃⌘[, which Window › Show Previous Tab has"
+        let twice = "Window › Show Tab Bar: ⌃⌘[, which Window › Show Tab Bar has"
         #expect(audit(bar).differences == [
             twice,
             "File › Save: in the bar twice",
             "View › Show Inspector: not in the model",
-            "Window › Show Previous Tab: not in the model",
-            "Window › Show Previous Tab: not in the model",
+            "Window › Show Tab Bar: not in the model",
+            "Window › Show Tab Bar: not in the model",
         ])
 
         // One of each is owed, each with its chord, and so is a row that isn't there.
         let owed = LampMeasure.MenusOwed(extras: [
             "View › Show Inspector": .init("item 2", .init("i", [.control, .command])),
-            "Window › Show Previous Tab": .init("item 2", .init("[", [.shift, .command])),
+            "Window › Show Tab Bar": .init("item 2", .init("[", [.shift, .command])),
             "Help › Lamp Bible Help": .init("item 2"),
         ])
         let result = audit(bar, owed: owed)
-        #expect(result.extras == ["View › Show Inspector (item 2)", "Window › Show Previous Tab (item 2)"])
+        #expect(result.extras == ["View › Show Inspector (item 2)", "Window › Show Tab Bar (item 2)"])
         #expect(result.differences == [
             twice,
             "File › Save: in the bar twice",
-            "Window › Show Previous Tab: ⌃⌘[, not ⇧⌘[",
-            "Window › Show Previous Tab: not in the model",
+            "Window › Show Tab Bar: ⌃⌘[, not ⇧⌘[",
+            "Window › Show Tab Bar: not in the model",
             "Help › Lamp Bible Help: not in the bar, and still owed to item 2",
         ])
+    }
+
+    /// A row that a focused value draws is let go only while it isn't there.
+    @Test func theMenuAuditLetsAFocusedRowGoUndrawn() throws {
+        let bar = menuBar(libraryContext()), owed = LampMeasure.MenusOwed(undrawn: ["file.newWriting": "a focused value"])
+        #expect(audit(bar, owed: owed).differences == ["file.newWriting: drawn without a focused value"])
+
+        let file = try submenu("File", of: bar)
+        file.removeItem(try #require(file.items.first { $0.title == "New Writing" }))
+        #expect(audit(bar).differences.contains("File › New Writing: not in the bar"))
+        let result = audit(bar, owed: owed)
+        #expect(!result.differences.contains { $0.contains("New Writing") })
+        #expect(result.unfocused.contains("File › New Writing, not drawn"))
     }
 
     @Test func theMenuAuditHoldsTheOrderAndWhatStandsBetweenRows() throws {

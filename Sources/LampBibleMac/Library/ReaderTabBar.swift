@@ -89,6 +89,7 @@ struct ReaderTabBar: View {
 
     var body: some View {
         LibraryTabBar(
+            kind: .reader,
             items: tabs.map { LibraryTabStripItem(id: $0.id, title: tabTitle($0), isNamed: $0.name != nil) },
             selectedID: selectedID,
             select: select,

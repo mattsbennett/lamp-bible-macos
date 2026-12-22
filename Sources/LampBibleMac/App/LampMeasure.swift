@@ -1273,12 +1273,19 @@ extension LampMeasure {
         /// A menu's rows, brought up to date first as opening it does: asked
         /// for as accessibility elements, AppKit adds the rows it otherwise
         /// adds as a menu opens (Enter Full Screen, window tabs, tiling).
-        /// SwiftUI puts its own changes in only as the menu asks for them.
         @MainActor static func rows(of menu: NSMenu) -> [MenuRow] {
-            menu.delegate?.menuNeedsUpdate?(menu)
-            _ = menu.accessibilityChildren()
+            open(menu)
             menu.update()
             return menu.items.map(MenuRow.init)
+        }
+
+        /// Has a menu fill itself in as opening it does. SwiftUI is asked for
+        /// its changes first, since AppKit doesn't ask again for a menu it
+        /// has just filled in. Not for the Window menu: SwiftUI takes out
+        /// AppKit's rows with its own, and only AppKit's asking puts them back.
+        @MainActor static func open(_ menu: NSMenu) {
+            if menu !== NSApp?.windowsMenu { menu.delegate?.menuNeedsUpdate?(menu) }
+            _ = menu.accessibilityChildren()
         }
 
         var isCommand: Bool { !isSeparator && !isHeading }
@@ -1337,6 +1344,8 @@ extension LampMeasure {
         var separators: [String: String] = [:]
         /// Rows with two separators after them, by place.
         var doubled: [String: String] = [:]
+        /// Rows a focused value draws, by id: with no key window they aren't there.
+        var undrawn: [String: String] = [:]
     }
 
     static let menusOwed = MenusOwed(
@@ -1404,6 +1413,7 @@ extension LampMeasure {
         var moves = owed.moves
         var separators = owed.separators
         var doubled = owed.doubled
+        var undrawn = owed.undrawn
         var alternates: [String] = []
         func compare(_ all: [MenuRow], with items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
             let rows = all.filter { !$0.isHidden && !$0.isAlternate && !$0.isWindow }
@@ -1412,7 +1422,11 @@ extension LampMeasure {
                 let place = path + item.title
                 let found = rows.indices.filter { matched[$0] == nil && rows[$0].isCommand && rows[$0].title == item.title }
                 guard let index = found.first(where: { rows[$0].shortcut == item.shortcut }) ?? found.first else {
-                    audit.differences.append("\(place): not in the bar")
+                    if undrawn.removeValue(forKey: item.id) != nil {
+                        audit.unfocused.append("\(place), not drawn")
+                    } else {
+                        audit.differences.append("\(place): not in the bar")
+                    }
                     continue
                 }
                 matched[index] = item
@@ -1567,6 +1581,7 @@ extension LampMeasure {
         audit.differences += unused.sorted { $0.key < $1.key }.map { "\($0.key): not in the bar, and still owed to \($0.value)" }
         audit.differences += doubled.sorted { $0.key < $1.key }
             .map { "\($0.key): two separators after it (\($0.value)), and there aren't" }
+        audit.differences += undrawn.sorted { $0.key < $1.key }.map { "\($0.key): drawn without \($0.value)" }
         return audit
     }
 
@@ -1605,16 +1620,6 @@ extension LampMeasure {
             }
         }
         return found
-    }
-
-    /// The place of every built row Lamp draws.
-    private static func builtPlaces(_ menus: [LampMenu]) -> [String] {
-        func places(_ items: [LampMenuItem], under path: String) -> [String] {
-            items.filter { $0.isBuilt && $0.origin != .system }.flatMap { item in
-                [path + item.title] + places(item.items, under: path + item.title + " › ")
-            }
-        }
-        return menus.flatMap { places($0.items, under: $0.title + " › ") }
     }
 
     /// Each title's width in the menu bar's font, the app's own in bold.
@@ -1664,7 +1669,9 @@ extension LampMeasure {
             await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
         }
         var differing = 0
-        func audit(_ name: String, _ context: LampMenuContext) throws {
+        func audit(_ name: String, _ context: LampMenuContext) async throws {
+            // For a second after a menu fills itself in, AppKit gives it as it was.
+            try await pause(.milliseconds(1_100))
             var context = context
             if let reader = model.activeReader {
                 context.history = .init(previous: reader.canGoBackInHistory, next: reader.canGoForwardInHistory)
@@ -1676,7 +1683,12 @@ extension LampMeasure {
             openMenus()
             let live = MenuRow.rows(of: bar)
             let menus = LampMenuBar.menus(context)
-            let result = compareMenus(live, with: menus, owed: menusOwed, unfocused: focusedMenuRows)
+            var owed = menusOwed
+            if context.tabs?.areSeveral == true {
+                owed.extras["File › Close"] = .init("item 21", .init("w"), isEnabled: false)
+                if context.tabs?.kind == .document { owed.undrawn["file.closeTab"] = "a focused value" }
+            }
+            let result = compareMenus(live, with: menus, owed: owed, unfocused: focusedMenuRows)
             recorder.note([
                 "menus": name, "bar": live.map(\.fields), "differences": result.differences, "extras": result.extras,
                 "layout owed": result.layout,
@@ -1709,14 +1721,16 @@ extension LampMeasure {
         context.step = .chapter
         context.steps = .init(previous: true, next: true)
         context.bibleBooks = .init(previous: true, next: true)
+        context.tabs = .init(kind: .reader, count: 1)
         select(.reader)
         try await read(john11, in: model)
-        try audit("reader", context)
+        try await audit("reader", context)
 
         guard case .dictionaries(let index) = try await model.dictionaryCatalog(for: model.dictionaryInventory)
             .load(.allDictionaries) else { throw MeasureError("the clone has no dictionaries") }
         let entries = index.sections.flatMap(\.entries)
         context.place = .dictionaries
+        context.tabs = nil
         context.step = .entry
         context.steps = .init(next: (entries.first?.headwords.count ?? 0) > 1)
         await withCheckedContinuation { continuation in
@@ -1724,16 +1738,17 @@ extension LampMeasure {
             select(.dictionaries)
         }
         try await settled()
-        try audit("article", context)
+        try await audit("article", context)
 
         UserDefaults.standard.set(false, forKey: AIFeatures.key)
         context.aiEnabled = false
         context.place = .reader
         context.step = .chapter
         context.steps = .init(previous: true, next: true)
+        context.tabs = .init(kind: .reader, count: 1)
         select(.reader)
         try await settled()
-        try audit("reader with AI off", context)
+        try await audit("reader with AI off", context)
         UserDefaults.standard.set(true, forKey: AIFeatures.key)
         try await settled()
 
@@ -1746,22 +1761,14 @@ extension LampMeasure {
         context.window = .writing
         context.place = nil
         context.step = .writing
+        context.tabs = nil
         context.writing = .init(id: "measured")
         try await stepWritingWindow(
             root: model.library.rootURL, openWindow: openWindow, context: &context, audit: audit
         )
 
-        // The bar learns of several documents from a focused value, which
-        // the copy hasn't got.
-        let reached = builtPlaces(LampMenuBar.menus(context))
-        context.tabs = .init(kind: .document, count: 2)
-        recorder.note([
-            "menus not reached": "writing window with several documents",
-            "unchecked": builtPlaces(LampMenuBar.menus(context)).filter { !reached.contains($0) }
-                + ["File › Close, the system's, which stays beside Close Tab (item 21)"],
-        ])
-
         try await goThroughHistory(model: model, context: context, audit: audit)
+        try await stepDocumentTabs(root: model.library.rootURL, openWindow: openWindow, context: context, audit: audit)
 
         if differing > 0 { throw MeasureError("the menu bar differs from LampMenuBar in \(differing) rows") }
         try await openFromFileMenu(settled: settled)
@@ -1820,9 +1827,10 @@ extension LampMeasure {
         // The step pair reads the place, and the passage: each can take it
         // more than one drawing, off while a passage or a book is read in.
         // A new tab has a history of its own.
-        let steps = "Go’s steps", history = ["Go’s Back and Forward", "Reading History"]
-        guard place.filter({ $0.key != steps }) == ["Go’s places": 1], place[steps] != nil,
-              tab.allSatisfy({ $0.key == steps || history.contains($0.key) }), stored.isEmpty else {
+        // Books has no tabs, and the reader then has one more.
+        let steps = "Go’s steps", tabs = "Window’s tabs", history = ["Go’s Back and Forward", "Reading History"]
+        guard place.filter({ $0.key != steps }) == ["Go’s places": 1, tabs: 1], place[steps] != nil, tab[tabs] == 1,
+              tab.allSatisfy({ [steps, tabs].contains($0.key) || history.contains($0.key) }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
@@ -1831,35 +1839,118 @@ extension LampMeasure {
     /// a menu's rows as they were until then, or until a key is looked for.
     private static func openMenus() {
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
-            menu.delegate?.menuNeedsUpdate?(menu)
+            MenuRow.open(menu)
             guard menu.title == "Go" else { continue }
-            for list in menu.items.compactMap(\.submenu) { list.delegate?.menuNeedsUpdate?(list) }
+            for list in menu.items.compactMap(\.submenu) { MenuRow.open(list) }
         }
     }
 
-    /// Presses the key of the row of Go named `title`, one of its steps or
-    /// Back or Forward, which the bar takes with its menus as they were left,
-    /// and waits for `isDone`.
+    /// Presses the key of a row that steps: one of Go's pairs, Back or
+    /// Forward, or Window's pair for tabs. The bar takes it with its menus as
+    /// they were left. Then waits for `isDone`.
     private static func pressStep(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
-        let isHistory = ["Back", "Forward"].contains(title)
-        let forward = title.hasPrefix("Next") || title == "Forward"
-        let arrow = isHistory ? (forward ? "]" : "[")
+        let isTab = title.hasSuffix(" Tab"), menu = isTab ? "Window" : "Go"
+        let isBracket = isTab || ["Back", "Forward"].contains(title)
+        let forward = title.contains("Next ") || title == "Forward"
+        let arrow = isBracket ? (forward ? "]" : "[")
             : String(UnicodeScalar(forward ? NSRightArrowFunctionKey : NSLeftArrowFunctionKey)!)
-        var modifiers: NSEvent.ModifierFlags = isHistory ? .command : [.command, .option, .function, .numericPad]
+        var modifiers: NSEvent.ModifierFlags = isTab ? [.command, .shift] : isBracket ? .command
+            : [.command, .option, .function, .numericPad]
         if title.hasSuffix("Bible Book") { modifiers.insert(.shift) }
-        guard let bar = NSApp.mainMenu, let event = NSEvent.keyEvent(
+        let keyCode: UInt16 = isBracket ? (forward ? 30 : 33) : (forward ? 124 : 123)
+        // With Shift a key types one character and is known by another, which
+        // only an event of the system's own has right.
+        let typed = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
+        typed?.flags = [.maskCommand, .maskShift]
+        let event = isTab ? typed.flatMap(NSEvent.init(cgEvent:)) : NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: 0, context: nil, characters: arrow, charactersIgnoringModifiers: arrow, isARepeat: false,
-            keyCode: isHistory ? (forward ? 30 : 33) : (forward ? 124 : 123)
-        ) else { throw MeasureError("the app has no menu bar, or no key to press") }
-        guard bar.performKeyEquivalent(with: event) else { throw MeasureError("Go › \(title): the bar didn't take its key") }
-        try await waitFor("Go › \(title): \(outcome)", isDone)
+            keyCode: keyCode
+        )
+        guard let bar = NSApp.mainMenu, let event else { throw MeasureError("the app has no menu bar, or no key to press") }
+        guard bar.performKeyEquivalent(with: event) else { throw MeasureError("\(menu) › \(title): the bar didn't take its key") }
+        try await waitFor("\(menu) › \(title): \(outcome)", isDone)
         try await pause(.milliseconds(500))
-        guard isDone() else { throw MeasureError("Go › \(title): \(outcome), and then not") }
+        guard isDone() else { throw MeasureError("\(menu) › \(title): \(outcome), and then not") }
         openMenus()
-        let rows = bar.items.first { $0.title == "Go" }?.submenu?.items.map(\.title) ?? []
-        guard rows.contains(title) else { throw MeasureError("Go has no \(title)") }
-        recorder?.note(["chosen from Go": ["\(title), by its key: \(outcome)"]])
+        let rows = bar.items.first { $0.title == menu }?.submenu?.items.map(\.title) ?? []
+        guard rows.contains(title) else { throw MeasureError("\(menu) has no \(title)") }
+        recorder?.note(["chosen from \(menu)": ["\(title), by its key: \(outcome)"]])
+    }
+
+    /// Steps the reader's two tabs and then two of Search's, each way and
+    /// past the end, by Window's keys.
+    private static func stepTabs(
+        model: LibraryModel, context: LampMenuContext, audit: (String, LampMenuContext) async throws -> Void
+    ) async throws {
+        var context = context
+        guard let first = model.activeReader else { throw MeasureError("no reader in front") }
+        try await pressStep("Show Next Tab", "the reader's other tab") { model.activeReader !== first }
+        try await pressStep("Show Next Tab", "the first again, after the last") { model.activeReader === first }
+        try await pressStep("Show Previous Tab", "the last, before the first") { model.activeReader !== first }
+        try await pressStep("Show Previous Tab", "the first again") { model.activeReader === first }
+
+        // The window's searches, kept as they change.
+        func searches() -> SearchTabCollection? {
+            SearchTabSessionStore.sessions().first.map { SearchTabSessionStore.load(session: $0, resumingLastSession: false) }
+        }
+        for words in ["waited", "wept"] {
+            CommandPaletteWindows.send(.route(.search(words))) {}
+            try await waitFor("a search for \(words)") {
+                searches()?.selected.query == words && CommandPaletteWindows.registry.front?.place == .search
+            }
+        }
+        try await pause(.milliseconds(500))
+        context.place = .search
+        context.step = .none
+        context.steps = .init()
+        context.bibleBooks = .init()
+        context.tabs = .init(kind: .search, count: 2)
+        try await audit("two searches", context)
+        try await pressStep("Show Next Tab", "the first search, after the last") { searches()?.selected.query == "waited" }
+        try await pressStep("Show Previous Tab", "the last again") { searches()?.selected.query == "wept" }
+        guard model.activeReader === first else { throw MeasureError("the reader's tab changed behind Search") }
+    }
+
+    /// Steps the documents of a writing in a window of its own by Window's
+    /// keys, the prose among them.
+    private static func stepDocumentTabs(
+        root: URL, openWindow: OpenWindowAction, context: LampMenuContext, audit: (String, LampMenuContext) async throws -> Void
+    ) async throws {
+        for writing in try await LampLibrary(rootURL: root).personalDevotionals() {
+            guard let window = OpenWritingEditors.window(showing: writing.id),
+                  CommandPaletteWindows.registry.host(of: window)?.kind == .writing else { continue }
+            window.close()
+            try await waitFor("a writing's window closed") { !OpenWritingEditors.isOpen(writing.id) }
+        }
+        _ = try await openWriting(root: root, openWindow: openWindow, surface: .companion)
+        guard let editor = editorControls else { throw MeasureError("the editor gave the harness no way in") }
+        let tabs = editor.tabs()
+        guard tabs.shown.count > 2, let start = tabs.shown.firstIndex(of: tabs.front) else {
+            throw MeasureError("the writing has too few tabs: \(tabs)")
+        }
+        var context = context
+        context.tabs = try await documentTabs()
+        guard let steps = CommandPaletteWindows.registry.front?.steps else { throw MeasureError("the writing has no list to step through") }
+        context.steps = steps.ends
+        try await audit("writing window with several documents", context)
+        for (title, way) in [("Show Next Tab", 1), ("Show Previous Tab", tabs.shown.count - 1)] {
+            for step in 1...tabs.shown.count {
+                let next = tabs.shown[(start + step * way) % tabs.shown.count]
+                try await pressStep(title, next ?? "the prose") { editor.tabs().front == next }
+            }
+        }
+        NSApp.orderedWindows.first { CommandPaletteWindows.registry.front?.window === $0 }?.close()
+    }
+
+    /// The tabs of the writing in front, as its editor has them, once its
+    /// window has told the bar. One with no documents has no tab bar to tell.
+    private static func documentTabs() async throws -> LampMenuContext.Tabs {
+        guard let editor = editorControls else { throw MeasureError("the editor gave the harness no way in") }
+        var tabs: LampMenuContext.Tabs { .init(kind: .document, count: editor.tabs().shown.count) }
+        try await waitFor("the writing's window in front, with its tabs") { (CommandPaletteWindows.registry.tabs?.count ?? 1) == tabs.count }
+        try await pause(.milliseconds(500))
+        return tabs
     }
 
     private static func waitFor(_ outcome: String, _ isDone: () -> Bool) async throws {
@@ -1882,7 +1973,7 @@ extension LampMeasure {
     private static func stepPlaces(
         model: LibraryModel, entries: [LampDictionaryIndex.Entry], context: LampMenuContext,
         select: @MainActor (LibrarySection) -> Void, plan: Binding<PlanReadingMode?>,
-        audit: (String, LampMenuContext) throws -> Void
+        audit: (String, LampMenuContext) async throws -> Void
     ) async throws {
         var context = context
         func show(
@@ -1893,6 +1984,7 @@ extension LampMeasure {
             context.step = step
             context.steps = ends
             context.bibleBooks = books
+            context.tabs = place == .reader && step != .planReading ? .init(kind: .reader, count: 2) : nil
         }
         let onward = LampMenuContext.Ends(next: true), both = LampMenuContext.Ends(previous: true, next: true)
         let john12 = john11 + 1_000
@@ -1907,11 +1999,12 @@ extension LampMeasure {
         }
         try await read(first.id * 1_000_000 + 1_001, in: model)
         show(.reader, .chapter, onward, books: onward)
-        try audit("the Bible's first chapter", context)
+        try await audit("the Bible's first chapter", context)
         try await read(last.id * 1_000_000 + last.chapterCount * 1_000 + 1, in: model)
         show(.reader, .chapter, .init(previous: true), books: .init(previous: true))
-        try audit("the Bible's last chapter", context)
+        try await audit("the Bible's last chapter", context)
         try await read(john11, in: model)
+        try await stepTabs(model: model, context: context, audit: audit)
 
         var book: (id: String, first: LampBookSection)?
         for candidate in try await model.library.bookModules() where book == nil {
@@ -1925,7 +2018,7 @@ extension LampMeasure {
         try await waitFor("the book open") { library.subtitle == book.first.title }
         try await pause(.milliseconds(500))
         show(.books, .section, onward)
-        try audit("a book's first section", context)
+        try await audit("a book's first section", context)
         try await pressStep("Next Section", "another section") { library.subtitle != book.first.title }
         try await pressStep("Previous Section", "the first again") { library.subtitle == book.first.title }
 
@@ -1950,7 +2043,7 @@ extension LampMeasure {
         try await waitFor("the pin's chips showing") { showsPinnedEntries(in: pane) }
         try await pause(.milliseconds(500))
         show(.reader, .chapter, both, books: both)
-        try audit("reader with a pin's chips", context)
+        try await audit("reader with a pin's chips", context)
         var isPinned: Bool { pane.study.showing == .pinned(page.dictionaryPin) }
         try await pressStep("Next Chapter", "John 12, the pin as it was") { isReading(john12, in: model) && isPinned }
         try await pressStep("Previous Chapter", "John 11, the pin as it was") { isReading(john11, in: model) && isPinned }
@@ -1971,7 +2064,7 @@ extension LampMeasure {
         try await waitFor("the plan's first reading open") { isOnReading(0) }
         try await pause(.milliseconds(500))
         show(.reader, .planReading, onward)
-        try audit("a plan's first reading, a pin's chips beside it", context)
+        try await audit("a plan's first reading, a pin's chips beside it", context)
         // Within the reading, only the page's scrolling shows that Back did anything.
         guard let page = model.activeReader?.scrollMemory else { throw MeasureError("no reader") }
         try await read(john11 + 43, in: model)
@@ -1979,10 +2072,10 @@ extension LampMeasure {
         try await pressStep("Back", "the top of the reading") { page.offset == 0 && isOnReading(0) }
         try await pressStep("Next Plan Reading", "the second reading") { isOnReading(1) }
         show(.reader, .planReading, both)
-        try audit("a plan's second reading", context)
+        try await audit("a plan's second reading", context)
         try await pressStep("Next Plan Reading", "the last reading") { isOnReading(2) }
         show(.reader, .planReading, .init(previous: true))
-        try audit("a plan's last reading", context)
+        try await audit("a plan's last reading", context)
         try await pressStep("Previous Plan Reading", "the second again") { isOnReading(1) }
 
         // Back through the readings, and then to what was read before them.
@@ -1998,7 +2091,7 @@ extension LampMeasure {
         }
         guard isReading(john12, in: model) || isReading(john11, in: model) else { throw MeasureError("Back out of the plan went elsewhere") }
         show(.reader, .chapter, both, books: both)
-        try audit("back out of a plan", context)
+        try await audit("back out of a plan", context)
         plan.wrappedValue = opened
         try await read(john11, in: model)
         try await waitFor("the plan's first reading open again") { isOnReading(0) }
@@ -2020,7 +2113,7 @@ extension LampMeasure {
         }
         try await pause(.milliseconds(500))
         show(.today, .none)
-        try audit("today, a pin in the reader", context)
+        try await audit("today, a pin in the reader", context)
         select(.reader)
         try await pause(.milliseconds(500))
     }
@@ -2030,7 +2123,7 @@ extension LampMeasure {
     /// Books, each landing in the Reader. Then Clear History, which leaves
     /// Books where it is.
     private static func goThroughHistory(
-        model: LibraryModel, context: LampMenuContext, audit: (String, LampMenuContext) throws -> Void
+        model: LibraryModel, context: LampMenuContext, audit: (String, LampMenuContext) async throws -> Void
     ) async throws {
         var context = context
         var front: CommandPaletteWindows.Host? { CommandPaletteWindows.registry.front }
@@ -2076,7 +2169,7 @@ extension LampMeasure {
         context.step = .section
         guard let steps = front?.steps else { throw MeasureError("Books has no book to step through") }
         context.steps = steps.ends
-        try audit("books, the history cleared", context)
+        try await audit("books, the history cleared", context)
     }
 
     /// Steps the writing's window once and back, its list as the library has
@@ -2084,7 +2177,7 @@ extension LampMeasure {
     /// back towards the first's, which is passed over, or comes forward
     /// where nothing lies past it.
     private static func stepWritingWindow(
-        root: URL, openWindow: OpenWindowAction, context: inout LampMenuContext, audit: (String, LampMenuContext) throws -> Void
+        root: URL, openWindow: OpenWindowAction, context: inout LampMenuContext, audit: (String, LampMenuContext) async throws -> Void
     ) async throws {
         let ids = try await LampLibrary(rootURL: root).personalDevotionals()
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map(\.id)
@@ -2093,7 +2186,8 @@ extension LampMeasure {
         }
         func ends(_ index: Int) -> LampMenuContext.Ends { .init(previous: index > 0, next: index + 1 < ids.count) }
         context.steps = ends(index)
-        try audit("writing window", context)
+        context.tabs = try await documentTabs()
+        try await audit("writing window", context)
         let windows = NSApp.orderedWindows.filter(\.isVisible).count
         let forward = index + 1 < ids.count, other = index + (forward ? 1 : -1)
         func shows(_ index: Int, not left: Int) -> Bool {
@@ -2103,7 +2197,8 @@ extension LampMeasure {
         let names = ["Previous Writing", "Next Writing"]
         try await pressStep(names[forward ? 1 : 0], "the next in the window's list") { shows(other, not: index) }
         context.steps = ends(other)
-        try audit("writing window, stepped", context)
+        context.tabs = try await documentTabs()
+        try await audit("writing window, stepped", context)
         try await pressStep(names[forward ? 0 : 1], "the first again") { shows(index, not: other) }
         context.steps = ends(index)
 
@@ -2525,6 +2620,8 @@ extension LampMeasure {
         var writingID: String?
         /// The documents beside the writing the editor holds, by id.
         let documentIDs: @MainActor () -> [String]
+        /// Its tabs, and the one in front, the prose's as nil.
+        let tabs: @MainActor () -> (shown: [String?], front: String?)
         /// Brings a document to the front, as its tab does; nil is the
         /// writing's own prose.
         let select: @MainActor (String?) -> Void

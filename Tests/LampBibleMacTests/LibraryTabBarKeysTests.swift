@@ -11,6 +11,7 @@ struct LibraryTabBarKeysTests {
         let ids = [UUID(), UUID(), UUID()]
         var chosen: UUID?
         let bar = LibraryTabBar(
+            kind: .reader,
             items: ids.map { LibraryTabStripItem(id: $0, title: "John 11", isNamed: false) }, selectedID: ids[0],
             select: { chosen = $0 },
             close: { _ in }, duplicate: { _ in }, rename: { _, _ in }, move: { _, _ in },
