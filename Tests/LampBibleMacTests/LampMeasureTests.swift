@@ -460,6 +460,12 @@ struct LampMeasureTests {
         var field: NSView?
         var editors = 0
         var highlights = 0
+        let host = CommandPaletteWindows.Host(kind: .library)
+        let tabs = LampMenuContext.Tabs(kind: .document, count: 2)
+        var tabSteps = 0
+        let tab = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
         func down() {
             let key = String(UnicodeScalar(NSDownArrowFunctionKey)!)
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
@@ -475,13 +481,16 @@ struct LampMeasureTests {
                 let surface = choice == .details
                     ? AnyView(TextField("Title", text: .constant("Outgoing title")))
                     : AnyView(keyboardEditor)
-                return AnyView(surface.onAppear { mounted.append(request.devotionalID) })
+                return AnyView(surface.onAppear { mounted.append(request.devotionalID) }
+                    .modifier(StepsTabs(tabs: tabs) { _ in tabSteps += 1 }))
             }, committed: { _, _ in }, choiceTime: instant, commands: { frame, next, new, selection, toggle in
                 if floating, frame.stage == .toolbar, mounted.isEmpty {
                     toggle()
                 }
                 if frame.stage == .highlight {
                     highlights += 1
+                    #expect(host.tabs == nil)
+                    _ = window.performKeyEquivalent(with: tab)
                     #expect(window.firstResponder !== field)
                     #expect(mounted == [ids[0]])
                     #expect(frame.earliestCommit == (draft ? nil : instant + WritingChoiceSettle.quietPeriod))
@@ -492,6 +501,7 @@ struct LampMeasureTests {
                 }
                 guard frame.stage == .editor else { return }
                 editors += 1
+                #expect(host.tabs == tabs)
                 guard editors == 1 else { return }
                 if choice == .details {
                     guard let title = descendant(NSTextField.self, in: window.contentView,
@@ -527,7 +537,7 @@ struct LampMeasureTests {
                 if draft { new() } else { next() }
                 #expect(window.firstResponder !== outgoing)
             })
-        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        ).environmentObject(model).defaultAppStorage(temporary.defaults).environment(\.commandHost, host)
         window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })
         window.showOffScreen()
         for _ in 0..<20 where editors < 2 {
@@ -536,6 +546,7 @@ struct LampMeasureTests {
                 onNextIdle { _ in continuation.resume() }
             }
         }
+        #expect(tabSteps == 0)
         #expect(highlights == (draft ? 1 : floating ? 2 : 3))
         #expect(editors == 2)
         #expect(mounted == [ids[0], draft ? nil : ids[floating ? 2 : 3]])

@@ -112,9 +112,8 @@ struct LibraryTabBar: View {
     /// The tab just clicked, drawn as the open one at once: the pane behind
     /// it takes a moment to lay out, and the click should not wait on it.
     @State private var choosingID: UUID?
-    /// The tabs as last drawn, for the ⌃Tab shortcuts. A shortcut keeps the
-    /// action it was first given, which captured the tabs of that moment, so
-    /// ⌃Tab went from the first tab to the second and then stayed there.
+    /// Window's pair and the ⌃Tab shortcuts read the tabs as last drawn.
+    /// A shortcut keeps the action it was first given.
     @State private var current = CurrentTabs()
 
     var body: some View {
@@ -351,7 +350,7 @@ func afterNextDraw(_ work: @escaping @MainActor () -> Void) {
     CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
 }
 
-/// The tab order and open tab as last drawn, read by the ⌃Tab shortcuts.
+/// The tab order and open tab for Window's pair and the ⌃Tab shortcuts.
 private final class CurrentTabs {
     private(set) var ids: [UUID] = []
     private(set) var selectedID: UUID?

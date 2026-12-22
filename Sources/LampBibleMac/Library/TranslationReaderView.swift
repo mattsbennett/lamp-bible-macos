@@ -710,9 +710,8 @@ struct TranslationReaderView: View, Equatable {
                     // Where the open tab is, each time a scroll settles, so
                     // quitting keeps it.
                     if newPhase == .idle { workspace.scrollMemory.saveCurrent() }
-                    guard oldPhase.isScrolling,
-                          !newPhase.isScrolling,
-                          readerReachedBottom(context.geometry) else { return }
+                    guard isActiveReader, isShown,
+                          Self.finishesReading(from: oldPhase, to: newPhase, at: context.geometry) else { return }
                     completeActivePlanReading()
                 }
                 .onReceive(scrollLink.toolAnchors) { reference in
@@ -768,8 +767,8 @@ struct TranslationReaderView: View, Equatable {
                         isSelectingVerseFromReader = false
                         return
                     }
-                    // The opening of the plan reading on the page, gone back to
-                    // from further down it: its top, with the header.
+                    // Choosing this reading's first verse outside the page
+                    // brings its header into view too.
                     if let reference, planReadingMode?.activeReading?.startReference == reference {
                         withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo("passage-top", anchor: .top) }
                         return
@@ -1791,7 +1790,10 @@ struct TranslationReaderView: View, Equatable {
         )
     }
 
-    private func readerReachedBottom(_ geometry: ScrollGeometry) -> Bool {
+    /// A link or Back can animate to a position where the whole reading
+    /// fits. Only scrolling by hand can mark it read.
+    static func finishesReading(from old: ScrollPhase, to new: ScrollPhase, at geometry: ScrollGeometry) -> Bool {
+        guard old.isUserDriven, new == .idle else { return false }
         let scrollableHeight = geometry.contentSize.height
             + geometry.contentInsets.top
             + geometry.contentInsets.bottom

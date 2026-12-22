@@ -1136,6 +1136,93 @@ struct LampWindowRegistryTests {
         }
     }
 
+    @Test func onlyAReadersScrollCompletesAShortReading() {
+        // The text fits above the scroll tail even at the natural top.
+        let top = ScrollGeometry(contentOffset: .zero, contentSize: CGSize(width: 500, height: 700),
+                                 contentInsets: .init(), containerSize: CGSize(width: 500, height: 600))
+        for phase in [ScrollPhase.interacting, .decelerating] {
+            #expect(TranslationReaderView.finishesReading(from: phase, to: .idle, at: top))
+        }
+        #expect(!TranslationReaderView.finishesReading(from: .animating, to: .idle, at: top))
+        #expect(!TranslationReaderView.finishesReading(from: .interacting, to: .decelerating, at: top))
+    }
+
+    @Test func aPlanStartingAtTheOpenChapterIsOneStop() async throws {
+        try await withReader(at: 1) { reader in
+            await isRead(reader)
+            let first = reader.currentLocation
+            let chapter = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 2)
+            let reading = LampPlanReading(id: 0, startReference: 43_002_001, endReference: 43_002_010)
+            var mode: PlanReadingMode?
+            let plan = Binding(get: { mode }, set: { mode = $0 })
+            reader.openHistoryLocation(chapter)
+            await isRead(reader)
+            mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
+                                   readings: [reading], activeReadingID: 0)
+            reader.openPlanReading(reading)
+            #expect(reader.selectedVerseReference == reading.startReference)
+            reader.goThroughHistory(forward: false, in: plan) { _ in }
+            #expect(reader.currentLocation == first)
+            #expect(!reader.canGoBackInHistory)
+            await isRead(reader)
+            reader.goThroughHistory(forward: true, in: plan) { _ in }
+            #expect(reader.selectedVerseReference == reading.startReference)
+            await isRead(reader)
+
+            // A particular verse is a different place, even in this chapter.
+            reader.openReference(43_002_007)
+            reader.openPlanReading(reading)
+            reader.goThroughHistory(forward: false, in: plan) { _ in }
+            #expect(reader.selectedVerseReference == 43_002_007)
+
+            // Choosing a verse on the page changes focus without visiting a new place.
+            reader.openHistoryLocation(chapter)
+            reader.focusVerse(43_002_005)
+            reader.openPlanReading(reading)
+            reader.goThroughHistory(forward: false, in: plan) { _ in }
+            #expect(reader.selectedVerseReference == 43_002_005)
+        }
+    }
+
+    @Test func releasedTabsKeepTheirOwnBackAndForwardUntilClosed() async throws {
+        try await withReader(at: 1) { initial, model in
+            await isRead(initial)
+            let pool = ReaderTabPool()
+            let ids = [pool.currentID] + (0..<ReaderTabPool.capacity).map { _ in UUID() }
+            let middle = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 2)
+            for (index, id) in ids.enumerated() {
+                let tab = pool.show(id).workspace
+                tab.start(model: model, at: initial.currentLocation)
+                tab.openReference(43_001_001 + index)
+                tab.openHistoryLocation(middle)
+                tab.openReference(44_001_001)
+                tab.goThroughHistory(forward: false, in: .constant(nil)) { _ in }
+                await isRead(tab)
+            }
+            #expect(pool.keptIDs.count == ReaderTabPool.capacity)
+            for (index, id) in ids.enumerated() {
+                let (tab, fresh) = pool.show(id)
+                #expect(fresh)
+                tab.start(model: model, at: middle)
+                #expect(tab.canGoForwardInHistory)
+                tab.goThroughHistory(forward: false, in: .constant(nil)) { _ in }
+                #expect(tab.selectedVerseReference == 43_001_001 + index)
+                await isRead(tab)
+            }
+            pool.releaseHidden()
+            let restored = pool.show(ids[0]).workspace
+            restored.start(model: model, at: .init(translationID: "BSB", bookNumber: 43,
+                                                   chapterNumber: 1, verseReference: 43_001_001))
+            #expect(restored.canGoBackInHistory && restored.canGoForwardInHistory)
+            await isRead(restored)
+            pool.close(ids[1])
+            let reopened = pool.show(ids[1]).workspace
+            reopened.start(model: model, at: middle)
+            #expect(!reopened.canGoBackInHistory && !reopened.canGoForwardInHistory)
+            await isRead(reopened)
+        }
+    }
+
     enum PassageRoute: CaseIterable {
         // Books, Writing, Quizzes, links, the palette and the picker's verse row.
         case reference, translatedReference, chapter, palette, notes, chat, standaloneBook, newTab, blankTab
@@ -1549,6 +1636,26 @@ struct LampWindowRegistryTests {
         }
     }
 
+    @Test func holdingATabKeyStepsADocumentOnlyOnce() throws {
+        var selected: String?
+        var changes = 0
+        for (forward, expected) in [(true, "Outline.md" as String?), (false, nil)] {
+            for repeated in [false, true, true] {
+                let event = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: forward ? .control : [.control, .shift],
+                    timestamp: 0, windowNumber: 0, context: nil, characters: "\t",
+                    charactersIgnoringModifiers: "\t", isARepeat: repeated, keyCode: 48))
+                DevotionalEditorView.stepDocument(from: selected, in: [nil, "Outline.md", "Sources.md"],
+                                                  forward: forward, event: event) {
+                    changes += 1
+                    selected = $0
+                }
+                #expect(selected == expected)
+            }
+        }
+        #expect(changes == 2)
+    }
+
     /// By Window's pair and by the bar's own ⌃⇥ and ⌃⇧⇥, the prose among them.
     @Test(.timeLimit(.minutes(5))) func aWritingsDocumentsAreSteppedInItsWindow() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1566,7 +1673,10 @@ struct LampWindowRegistryTests {
             title: "Why Jesus Waited", content: "Two days", isEditable: true))
         let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        for name in ["Outline.md", "Sources.md"] { try Data("# Bethany\n".utf8).write(to: workspace.appendingPathComponent(name)) }
+        let last = 12
+        for number in 1...last {
+            try Data("# Bethany \(number)\n".utf8).write(to: workspace.appendingPathComponent("Notes \(number).md"))
+        }
         await model.refreshNow()
         var controls: LampMeasure.EditorControls?
         let recording = WritingOpenTally.Recording()
@@ -1588,19 +1698,43 @@ struct LampWindowRegistryTests {
                 await turns(view)
             }
         }
-        try await until { controls?.tabs().shown.count == 3 }
+        try await until { controls?.tabs().shown.count == last + 1 }
         let editor = try #require(controls), host = try #require(CommandPaletteWindows.registry.host(of: window))
         await turns(view)
-        #expect(host.tabs == .init(kind: .document, count: 3))
+        #expect(host.tabs == .init(kind: .document, count: last + 1))
         let tabs = editor.tabs().shown
         #expect(tabs.first == .some(nil) && editor.tabs().front == nil)
-        for (forward, next) in [(true, 1), (true, 2), (true, 0), (false, 2), (false, 1)] {
+        func find<T: NSView>(_ type: T.Type, in parent: NSView, where matches: (T) -> Bool) -> T? {
+            if let target = parent as? T, matches(target) { return target }
+            for child in parent.subviews {
+                if let target = find(type, in: child, where: matches) { return target }
+            }
+            return nil
+        }
+        let rank = try #require(find(NSScrollView.self, in: view) {
+            ($0.documentView?.frame.width ?? 0) >= CGFloat(tabs.count) * LibraryTabStrip.minimumCellWidth
+        })
+        let end = try #require(rank.documentView).bounds.maxX
+        #expect(rank.documentVisibleRect.maxX < end - LibraryTabStrip.minimumCellWidth)
+        for (forward, next) in [(false, last), (true, 0), (true, 1), (true, 2), (false, 1)] {
             NotificationCenter.default.post(name: .lampStep, object: window, userInfo: ["step": CommandPaletteWindows.Host.Step.tab(forward: forward)])
             #expect(editor.tabs().front == tabs[next])
             await turns(view)
+            if next == last || next == 0 {
+                let x = next == last ? end - 1 : LibraryTabStrip.inset + 1
+                func visible() -> Bool { rank.documentVisibleRect.minX <= x && x <= rank.documentVisibleRect.maxX }
+                for _ in 0..<20 where !visible() {
+                    view.needsLayout = true
+                    await turns(view)
+                }
+                #expect(visible(), "tab \(next), visible \(rank.documentVisibleRect)")
+            }
         }
+        let text = try #require(find(NSTextView.self, in: view) { $0.string.contains("Bethany") })
+        text.insertText("Unsaved ", replacementRange: NSRange(location: 0, length: 0))
         for (characters, modifiers, next) in [
-            ("\t", NSEvent.ModifierFlags.control, 2), ("\t", .control, 0), ("\u{19}", [.control, .shift], 2),
+            ("\t", NSEvent.ModifierFlags.control, 2), ("\u{19}", [.control, .shift], 1),
+            ("\u{19}", [.control, .shift], 0), ("\u{19}", [.control, .shift], last),
         ] {
             let press = try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
@@ -1611,6 +1745,10 @@ struct LampWindowRegistryTests {
             // SwiftUI may run the button on a later turn.
             for _ in 0..<50 where editor.tabs().front != tabs[next] { await turns(view) }
             #expect(editor.tabs().front == tabs[next])
+            await turns(view)
+            if next == 1 {
+                #expect(find(NSTextView.self, in: view) { $0.string.hasPrefix("Unsaved ") } != nil)
+            }
         }
         window.contentView = nil
         window.close()

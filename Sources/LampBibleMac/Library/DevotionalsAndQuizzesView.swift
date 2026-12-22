@@ -757,6 +757,7 @@ struct DevotionalsView: View {
                             // Show the window's own ground. Keeping the editor
                             // here keeps its toolbar and its page until handoff.
                             .opacity(covered ? 0 : 1)
+                            .disabled(covered)
                             .allowsHitTesting(!covered)
                             .accessibilityHidden(covered)
                             .environment(editorChrome)

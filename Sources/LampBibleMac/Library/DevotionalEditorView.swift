@@ -2697,10 +2697,18 @@ struct DevotionalEditorView: View, Equatable {
         // assistant's header does, so the two lines meet across the window.
         .background { LibraryTabBarTrack(drawsBottomLine: false) }
         .modifier(StepsTabs(tabs: .init(kind: .document, count: shownTabs.count)) { forward in
-            guard let id = LibraryTabStrip.neighbour(of: selectedWorkspaceDocumentID, in: shownTabs, forward: forward)
-            else { return }
-            selectWorkspaceDocument(id)
+            Self.stepDocument(from: selectedWorkspaceDocumentID, in: shownTabs, forward: forward,
+                              event: NSApp.currentEvent, select: selectWorkspaceDocument)
         })
+    }
+
+    /// One step per press. Use the same handoff as a click so the outgoing
+    /// page's final text goes to its own document.
+    static func stepDocument(from selected: String?, in tabs: [String?], forward: Bool,
+                             event: NSEvent?, select: (String?) -> Void) {
+        if event?.type == .keyDown, event?.isARepeat == true { return }
+        guard let id = LibraryTabStrip.neighbour(of: selected, in: tabs, forward: forward) else { return }
+        select(id)
     }
 
     /// The rows across the top of the page, from the top, each paired with
@@ -2723,7 +2731,10 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private var documentTabRank: some View {
-        HStack(spacing: 0) {
+        // Pass the selection into the scroll reader as a value. The order
+        // and width of the tabs can stay the same across a step.
+        let selected = selectedWorkspaceDocumentID
+        return HStack(spacing: 0) {
             GeometryReader { proxy in
                 let available = proxy.size.width - LibraryTabStrip.inset
                 let ids = shownTabs
@@ -2752,9 +2763,14 @@ struct DevotionalEditorView: View, Equatable {
                     .scrollIndicators(.never)
                     // One stepped to off the edge is brought into view, as
                     // the reader's are.
-                    .onChange(of: selectedWorkspaceDocumentID) { _, id in
-                        guard let index = shownTabs.firstIndex(of: id) else { return }
-                        withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(index) }
+                    .onChange(of: selected) { _, id in
+                        guard let index = ids.firstIndex(of: id) else { return }
+                        var animation: Animation? = .easeOut(duration: 0.15)
+                        #if DEBUG
+                        // Off-screen tests inspect the final layout without a display clock.
+                        if model.writings.summaries.testRecording != nil { animation = nil }
+                        #endif
+                        withAnimation(animation) { scroller.scrollTo(index) }
                     }
                 }
             }

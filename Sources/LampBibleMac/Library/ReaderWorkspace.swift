@@ -139,10 +139,9 @@ final class ReaderWorkspace: ObservableObject {
     @Published var loadedPlanReadingRequest: PlanReadingChapterRequest?
     @Published var isLoadingPlanReading = false
     @Published var planReadingError: String?
-    /// This window's own back and forward. Two windows each keep their own
-    /// trail: going back in one has nothing to do with where the other has
-    /// been.
-    private var history = ReaderNavigationHistory()
+    /// Back and Forward belong to the tab, even while its page is released.
+    fileprivate private(set) var history = ReaderNavigationHistory()
+    fileprivate var historyToRestore: ReaderNavigationHistory?
 
     var chapter: LampChapter? { contents.chapter }
 
@@ -161,16 +160,8 @@ final class ReaderWorkspace: ObservableObject {
         books.first { $0.id == selectedBookNumber }
     }
 
-    /// Hands the workspace the library, and opens the window's place: the one
-    /// given, or else the library's choice.
-    ///
-    /// Called once the library has been read rather than at init: a
-    /// `@StateObject` is made before the view has an environment, and a
-    /// chapter read before the library knows its note and highlight modules
-    /// would come without them.
     /// Starts a new tab's reader with nothing in it: no chapter read, and
-    /// not the library's place taken up as a window with nowhere of its own
-    /// would. Choosing a passage (`open`) reads it as any reader would.
+    /// no place taken from the library until a passage is chosen.
     func startBlank(model: LibraryModel) {
         guard self.model == nil else { return }
         self.model = model
@@ -180,8 +171,16 @@ final class ReaderWorkspace: ObservableObject {
         model.markInitialContentLoaded()
     }
 
-    /// Opens the tab where it starts, which is where its history starts too:
-    /// Back returns there from the first move, and is off until then.
+    /// Hands the workspace the library, and opens the window's place: the one
+    /// given, or else the library's choice.
+    ///
+    /// Called once the library has been read rather than at init: a
+    /// `@StateObject` is made before the view has an environment, and a
+    /// chapter read before the library knows its note and highlight modules
+    /// would come without them.
+    ///
+    /// A new tab starts its history here. A tab returning to the pool
+    /// resumes its own Back and Forward stacks.
     func start(model: LibraryModel, at location: ReaderLocation?) {
         guard self.model == nil else { return }
         self.model = model
@@ -194,6 +193,11 @@ final class ReaderWorkspace: ObservableObject {
                 chapter: location.chapterNumber,
                 verse: verse
             )
+            if let historyToRestore {
+                history = historyToRestore
+                self.historyToRestore = nil
+                return
+            }
             history.clear(keeping: ReaderLocation(
                 translationID: selectedTranslationID ?? location.translationID, bookNumber: location.bookNumber,
                 chapterNumber: selectedChapterNumber, verseReference: verse ?? location.verseReference
@@ -453,6 +457,19 @@ final class ReaderWorkspace: ObservableObject {
 
     /// The plan itself chose the reading, even where two readings overlap.
     func openPlanReading(_ reading: LampPlanReading) {
+        // A chapter's opening and the verse the plan uses to show it are
+        // one stop. Keep the verse for Forward, and keep a different verse
+        // selected on the page as the place Back should return to.
+        if let current = history.current, current.verseReference == nil,
+           current.startReference == reading.startReference,
+           LampExactID.same(current.translationID, selectedTranslationID) {
+            let place = ReaderLocation(
+                translationID: current.translationID, bookNumber: current.bookNumber,
+                chapterNumber: current.chapterNumber, verseReference: selectedVerseReference ?? reading.startReference
+            )
+            history = ReaderNavigationHistory(backStack: history.backStack, current: place,
+                                              forwardStack: history.forwardStack, capacity: history.capacity)
+        }
         moveToReference(reading.startReference)
     }
 
@@ -1122,6 +1139,8 @@ final class ReaderTabPool: ObservableObject {
     /// The kept tabs, least recently shown first.
     @Published private(set) var keptIDs: [UUID]
     private var workspaces: [UUID: ReaderWorkspace]
+    /// Only the bounded navigation stacks of released, still-open tabs.
+    private var histories: [UUID: ReaderNavigationHistory] = [:]
     /// Each kept tab's study pane, kept with it, so its entry, its scroll
     /// and the pane's own state are there when it is shown again.
     private var studyPanes: [UUID: StudyPaneState]
@@ -1182,6 +1201,7 @@ final class ReaderTabPool: ObservableObject {
         hiddenSizes[tab] = nil
         let isNew = workspaces[tab] == nil
         let workspace = workspaces[tab] ?? ReaderWorkspace(recentChapters: recentChapters)
+        if isNew { workspace.historyToRestore = histories.removeValue(forKey: tab) }
         workspace.windowPlan = current.windowPlan
         workspaces[tab] = workspace
         if studyPanes[tab] == nil { studyPanes[tab] = newStudyPane() }
@@ -1219,6 +1239,7 @@ final class ReaderTabPool: ObservableObject {
     func close(_ tab: UUID) {
         guard tab != currentID else { return }
         release(tab)
+        histories[tab] = nil
         keptIDs.removeAll { $0 == tab }
     }
 
@@ -1234,9 +1255,13 @@ final class ReaderTabPool: ObservableObject {
         tab != currentID && studyPanes[tab]?.holdsUnsavedNotes != true
     }
 
-    /// Notes where a tab was scrolled, then lets its workspace go.
+    /// Keep the tab's place and history without keeping its page.
     private func release(_ tab: UUID) {
-        if let workspace = workspaces[tab] { workspace.scrollMemory.save(tab: tab) }
+        if let workspace = workspaces[tab] {
+            workspace.scrollMemory.save(tab: tab)
+            let history = workspace.historyToRestore ?? workspace.history
+            if history.canGoBack || history.canGoForward { histories[tab] = history }
+        }
         studyPanes[tab]?.scrollMemory.save(tab: tab)
         workspaces[tab] = nil
         studyPanes[tab] = nil
