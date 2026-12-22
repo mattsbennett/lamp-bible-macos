@@ -8,6 +8,12 @@ import Testing
 import WebKit
 @testable import LampBibleMac
 
+private extension EnvironmentValues {
+    /// Nothing reads this. Changing it has SwiftUI fetch and compare every
+    /// value the editor does read, so it learns to compare them sooner.
+    @Entry var mountWarmUpPass = 0
+}
+
 /// The writing page's review marks across an undo, driven in the bundled page
 /// itself: a real WebKit view, the real coordinator, a real ⌘Z.
 @MainActor
@@ -208,30 +214,44 @@ struct TipTapReviewMarksPageTests {
         defer { window.contentViewController = nil; window.close() }
         let chrome = WritingEditorChrome()
         let request = DevotionalEditorRequest(devotionalID: id)
-        func editor() -> some View {
+        func editor(pass: Int = 0) -> some View {
             WritingEditor(request: request)
+                .environment(\.mountWarmUpPass, pass)
                 .environment(\.writingEditorMinimumWidth, inPlace ? nil : 720)
                 .environment(chrome).environmentObject(model).defaultAppStorage(temporary.defaults)
         }
-        // Wait for SwiftUI to compare unchanged editors on a separate
-        // host. Keep its writing at the gate so it never takes the spare.
+        // SwiftUI takes a type's values for changed until it has learnt to
+        // compare them, and each such value draws the editor once more. Wait
+        // until it compares unchanged editors, and what they read from the
+        // environment, such as `openWindow`. One host can stay quiet for
+        // hundreds of passes with `openWindow` not learnt, but a new host
+        // draws twice until it is, so mount anew until one draws only once.
+        // Keep the writing at the gate so no warm-up takes the spare.
         let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
         hold.leave()
         defer { hold.release() }
-        let warm = NSHostingController(rootView: editor())
-        window.contentViewController = warm
-        window.showOffScreen()
-        while WritingChatTurns.waitingToOpen(id) == 0 { try await idle() }
-        var compared = false
-        for _ in 0..<2000 where !compared {
+        var learnt = false
+        for _ in 0..<2000 where !learnt {
+            recording.tally = WritingOpenTally()
+            let warm = NSHostingController(rootView: editor())
+            window.contentViewController = warm
+            window.showOffScreen()
+            while WritingChatTurns.waitingToOpen(id) == 0 { try await idle() }
             try await idle()
-            let before = recording.tally.editorBodies
-            warm.rootView = editor()
-            warm.view.layoutSubtreeIfNeeded()
-            compared = before > 0 && recording.tally.editorBodies == before
+            learnt = recording.tally.editorBodies == 1
+            var compared = false
+            for pass in 1...2000 where !compared {
+                try await idle()
+                let before = recording.tally.editorBodies
+                warm.rootView = editor(pass: pass)
+                warm.view.layoutSubtreeIfNeeded()
+                compared = before > 0 && recording.tally.editorBodies == before
+            }
+            try #require(compared)
+            window.contentViewController = nil
+            while WritingChatTurns.waitingToOpen(id) > 0 { try await idle() }
         }
-        try #require(compared)
-        window.contentViewController = nil
+        try #require(learnt)
         hold.release()
         let pending = surface == .assistant ? WritingChatTurns.hold(id, revision: .distantPast, digest: nil) : nil
         pending?.leave()
