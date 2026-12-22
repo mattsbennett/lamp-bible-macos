@@ -457,6 +457,17 @@ public struct WritingChoiceSettle: Sendable {
     }
 }
 
+/// Each part of the editor waits for the preceding part's commit.
+/// A fresh editor starts at the page and never goes backwards.
+public enum WritingEditorMount: Int, Sendable {
+    case page, format, status, fields, metadata, details
+
+    public mutating func committed(_ drawn: Self) {
+        guard self == drawn, let next = Self(rawValue: rawValue + 1) else { return }
+        self = next
+    }
+}
+
 /// Each frame advances at most once. Even two choices of the same row
 /// have different frame numbers, so a late callback cannot open a row
 /// whose highlight has yet to be drawn.

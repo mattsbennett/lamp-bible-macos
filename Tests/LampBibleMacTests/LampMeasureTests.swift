@@ -602,8 +602,26 @@ struct LampMeasureTests {
         #expect(opened == [ids[0], ids[3]])
     }
 
+    @Test func onlyTheCurrentEditorCommitAddsOnePart() {
+        var mount = WritingEditorMount.page
+        mount.committed(.status)
+        #expect(mount == .page)
+        mount.committed(.page)
+        mount.committed(.page)
+        #expect(mount == .format)
+        mount.committed(.format)
+        #expect(mount == .status)
+        mount.committed(.status)
+        #expect(mount == .fields)
+        mount.committed(.fields)
+        #expect(mount == .metadata)
+        mount.committed(.metadata)
+        mount.committed(.details)
+        #expect(mount == .details)
+    }
+
     @Test func aFailedVisualPageEndsOpeningAndCannotBeReselected() {
-        var page = WritingVisualPage()
+        let page = WritingVisualPage()
         #expect(page.unavailableReason(isMarkdown: true) == nil)
         #expect(page.unavailableReason(isMarkdown: false) == "Plain text files use the Markdown editor")
         #expect(!page.finishedOpening)
@@ -632,7 +650,7 @@ struct LampMeasureTests {
     }
 
     @Test func aFailedCompanionKeepsProseVisualAndMarkdownMounted() throws {
-        var page = WritingVisualPage()
+        let page = WritingVisualPage()
         func surfaces() -> some View {
             page.surfaces(hasLoaded: true, isMarkdown: true, documentID: "notes.md", showsMarkdown: true) {
                 Color.clear

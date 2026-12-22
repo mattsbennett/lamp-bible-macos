@@ -1792,6 +1792,9 @@ struct DevotionalAgentWorkspaceView: View {
     let devotionalID: String
     /// What the chat calls the workspace: the writing's title.
     var devotionalTitle: String = ""
+    /// The workspace starts with the page. The setup controls inside its
+    /// fixed-height scroll view can wait for the editor's status row.
+    let setupContentsReady: () -> Bool
     /// The writing's text as the editor holds it, read only in the views
     /// that follow it (`WritingDraftFollower`, `DraftSyncState`): read in
     /// this pane's `body`, every report of the typing drew the whole pane.
@@ -2063,34 +2066,38 @@ struct DevotionalAgentWorkspaceView: View {
                     agentToolbar
                         .writingPaneRow(.pane, 1)
                     Divider()
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 18) {
-                                draftSection
-                                contextSection
-                                skillsSection
-                                if let errorMessage {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Label(errorMessage, systemImage: "exclamationmark.triangle")
+                    ScrollView {
+                        OwnObservationScope {
+                            if setupContentsReady() {
+                                VStack(alignment: .leading, spacing: 18) {
+                                    draftSection
+                                    contextSection
+                                    skillsSection
+                                    if let errorMessage {
+                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                            Label(errorMessage, systemImage: "exclamationmark.triangle")
+                                                .font(.caption)
+                                                .foregroundStyle(.red)
+                                                .textSelection(.enabled)
+                                            Spacer()
+                                            Button("Dismiss", systemImage: "xmark.circle") {
+                                                self.errorMessage = nil
+                                            }
+                                            .labelStyle(.iconOnly)
+                                            .buttonStyle(.borderless)
+                                        }
+                                    }
+                                    if let refreshErrorMessage {
+                                        Label(refreshErrorMessage, systemImage: "exclamationmark.triangle")
                                             .font(.caption)
                                             .foregroundStyle(.red)
-                                            .textSelection(.enabled)
-                                        Spacer()
-                                        Button("Dismiss", systemImage: "xmark.circle") {
-                                            self.errorMessage = nil
-                                        }
-                                        .labelStyle(.iconOnly)
-                                        .buttonStyle(.borderless)
                                     }
                                 }
-                                if let refreshErrorMessage {
-                                    Label(refreshErrorMessage, systemImage: "exclamationmark.triangle")
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                }
+                                .padding(12)
                             }
-                            .padding(12)
                         }
-                        .frame(height: sectionHeight)
+                    }
+                    .frame(height: sectionHeight)
                     PaneResizeHandle(
                         axis: .vertical,
                         resizes: .before,
@@ -2173,7 +2180,7 @@ struct DevotionalAgentWorkspaceView: View {
             Text("Lamp stops it, and holds any messages waiting to be sent, before \(asked.provider.shortName) opens in the Terminal. A chat still at work could change this writing’s settings after Lamp has checked them.")
         }
         .onChange(of: errorMessage) { _, message in
-            if message != nil { showsSetup = true }
+            if message != nil, !showsSetup { showsSetup = true }
         }
         // A provider not installed or not signed in: the setup opens, with
         // its picker beside the chat's Connect, so another can be chosen.

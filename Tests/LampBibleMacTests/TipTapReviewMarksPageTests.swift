@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LampCore
+import LampBibleMacSupport
 import LampModuleKit
 import SwiftUI
 import Testing
@@ -36,6 +37,262 @@ struct TipTapReviewMarksPageTests {
     }
 
     #if DEBUG || LAMP_MEASURE
+    /// An already loaded page, with just the pool check and the read-back
+    /// answered here. The coordinator and the editor's readiness run as usual.
+    private final class ReadyView: WKWebView {
+        var markdown = ""
+        var loads = 0
+        var replacements = 0
+        var reads = 0
+
+        override func evaluateJavaScript(
+            _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            if script.contains("typeof window.editorAPI.load") {
+                completionHandler?(true, nil)
+            } else if script.contains("editorAPI.getContent()") {
+                if script.contains("editorAPI.load(") { loads += 1 }
+                else if script.contains("editorAPI.setContent(") { replacements += 1 }
+                reads += 1
+                completionHandler?(markdown, nil)
+            } else {
+                completionHandler?(nil, nil)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func theEditorMountsAroundItsPage(inPlace: Bool) async throws {
+        try await exerciseMount(inPlace: inPlace, surface: .ready, closeEarly: false)
+    }
+
+    @Test(arguments: [false, true])
+    func aKeyInMarkdownSurvivesTheMountAndClose(closeEarly: Bool) async throws {
+        try await exerciseMount(inPlace: true, surface: .markdown, closeEarly: closeEarly)
+    }
+
+    @Test(arguments: [false, true])
+    func aKeyInTheBundledPageSurvivesTheMountAndClose(closeEarly: Bool) async throws {
+        try await exerciseMount(inPlace: false, surface: .bundled, closeEarly: closeEarly)
+    }
+
+    @Test func anAssistantRequestDuringLoadReachesTheWriting() async throws {
+        try await exerciseMount(inPlace: false, surface: .assistant, closeEarly: false)
+    }
+
+    @Test func aFootnoteAskedForBeforeDetailsAppearsImmediately() async throws {
+        try await exerciseMount(inPlace: false, surface: .footnote, closeEarly: false)
+    }
+
+    private enum Surface { case ready, markdown, bundled, assistant, footnote }
+
+    private func exerciseMount(inPlace: Bool, surface: Surface, closeEarly: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.mount.")
+        defer { temporary.remove() }
+        if surface == .assistant {
+            temporary.defaults.set(true, forKey: AIFeatures.key)
+            temporary.defaults.set(true, forKey: "devotional.agent.showsSetup")
+        }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        let id = UUID().uuidString
+        try await model.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: "personal-devotionals", moduleName: "My Writing",
+            title: "Opening", subtitle: "A subtitle", author: "An author", date: "2026-02-01",
+            tags: ["one", "two"], category: "Prayer", seriesName: "Winter", seriesOrder: 3,
+            keyScriptures: [LampScriptureLink(startReference: 1_001_001)],
+            summary: "A summary", content: text, footnotes: "[^1]: A note", isEditable: true
+        ))
+        await model.refreshNow()
+        let original = try #require(try await model.library.personalDevotionals().first)
+        func idle() async throws {
+            try Task.checkCancellation()
+            await withCheckedContinuation { c in onNextIdle { _ in c.resume() } }
+        }
+
+        let pool = TipTapEditorPool.shared
+        var page: TipTapEditorPage?
+        switch surface {
+        case .ready, .assistant, .footnote:
+            let view = ReadyView()
+            view.markdown = text
+            let spare = TipTapEditorPage(webView: view, key: .init(libraryRootURL: root, compact: false))
+            spare.becameReady()
+            pool.giveBack(spare)
+            page = spare
+        case .markdown:
+            try Data().write(to: root.appendingPathComponent(".TipTapEditor"))
+        case .bundled:
+            let spare = pool.page(libraryRootURL: root, compact: false)
+            while !spare.canLoad && !spare.isUnfitForReuse { try await idle() }
+            try #require(spare.canLoad)
+            pool.giveBack(spare)
+            page = spare
+        }
+        let recording = WritingOpenTally.Recording()
+        model.writings.summaries.testRecording = recording
+        var commits: [WritingEditorMount] = []
+        var advance: (@MainActor () -> Void)?
+        recording.mountCommitted = { stage, next in
+            commits.append(stage)
+            advance = next
+        }
+        defer { recording.mountCommitted = nil; advance = nil }
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentViewController = nil; window.close() }
+        let chrome = WritingEditorChrome()
+        let request = DevotionalEditorRequest(devotionalID: id)
+        func editor() -> some View {
+            WritingEditor(request: request)
+                .environment(\.writingEditorMinimumWidth, inPlace ? nil : 720)
+                .environment(chrome).environmentObject(model).defaultAppStorage(temporary.defaults)
+        }
+        // Wait for SwiftUI to compare unchanged editors on a separate
+        // host. Keep its writing at the gate so it never takes the spare.
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        hold.leave()
+        defer { hold.release() }
+        let warm = NSHostingController(rootView: editor())
+        window.contentViewController = warm
+        window.orderBack(nil)
+        while WritingChatTurns.waitingToOpen(id) == 0 { try await idle() }
+        var compared = false
+        for _ in 0..<2000 where !compared {
+            try await idle()
+            let before = recording.tally.editorBodies
+            warm.rootView = editor()
+            warm.view.layoutSubtreeIfNeeded()
+            compared = before > 0 && recording.tally.editorBodies == before
+        }
+        try #require(compared)
+        window.contentViewController = nil
+        hold.release()
+        let pending = surface == .assistant ? WritingChatTurns.hold(id, revision: .distantPast, digest: nil) : nil
+        pending?.leave()
+        defer { pending?.release() }
+        recording.tally = WritingOpenTally()
+        let host = NSHostingController(rootView: editor())
+        window.contentViewController = host
+        window.orderBack(nil)
+        func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+        func bodyText() -> MeasuredTextView? {
+            views(host.view).compactMap { $0 as? MeasuredTextView }.first { $0.measure != nil }
+        }
+        func title() -> NSTextField? {
+            views(host.view).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "Untitled" }
+        }
+        if let pending {
+            while WritingChatTurns.waitingToOpen(id) == 0 { try await idle() }
+            NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
+            pending.release()
+        }
+        while commits.isEmpty { try await idle() }
+        #expect(commits == [.page])
+        #expect(recording.mounted.isEmpty)
+        #expect(title() == nil)
+        let target: NSView
+        if let page {
+            while page.owner?.hasLoadedContent != true {
+                try #require(!page.isUnfitForReuse)
+                try await idle()
+            }
+            page.markUnfitForReuse()
+            target = page.webView
+            if surface == .bundled {
+                page.webView.isHidden = false
+                let placed = await evaluate(page.webView, """
+                    (() => {
+                        const root = document.querySelector('.ProseMirror');
+                        root.focus();
+                        document.getSelection().collapse(root.querySelector('p').firstChild, 1);
+                        return true;
+                    })()
+                    """) as? Bool
+                try #require(placed == true)
+            }
+        } else {
+            while bodyText() == nil { try await idle() }
+            let field = try #require(bodyText())
+            field.setSelectedRange(NSRange(location: 1, length: 0))
+            target = field
+        }
+
+        let frame = target.convert(target.bounds, to: nil)
+        let types = surface == .markdown || surface == .bundled
+        let expected = types ? "Ax" + text.dropFirst() : text
+        if types {
+            try #require(window.makeFirstResponder(target))
+            LampMeasure.send(("x", 7), to: window)
+            if let page {
+                var typed: String?
+                for _ in 0..<2000 {
+                    try await idle()
+                    typed = await evaluate(page.webView, "window.editorAPI.getContent()") as? String
+                    if typed != text { break }
+                }
+                #expect(typed == expected)
+            } else {
+                #expect(bodyText()?.string == expected)
+            }
+        }
+        if surface == .footnote {
+            while page?.owner?.onFootnoteNotInPage == nil { try await idle() }
+            page?.owner?.onFootnoteNotInPage?("1")
+            try await idle()
+            host.view.layoutSubtreeIfNeeded()
+            #expect(views(host.view).contains { ($0 as? MeasuredTextView)?.string == original.footnotes })
+            #expect(commits == [.page])
+        }
+        let responder = window.firstResponder
+        if !closeEarly {
+            let steps: [WritingEditorMount] = [.format, .status, .fields, .metadata, .details]
+            for (i, step) in steps.enumerated() {
+                let next = try #require(advance)
+                advance = nil
+                next()
+                while advance == nil { try await idle() }
+                #expect(commits.last == step)
+                if surface != .footnote {
+                    let shown = Array(steps.prefix(i + 1))
+                    #expect(recording.mounted == shown)
+                    #expect((title() != nil) == shown.contains(.fields))
+                }
+                if surface == .markdown { #expect(bodyText()?.string == expected) }
+                #expect(window.firstResponder === responder)
+                #expect(target.window === window)
+                #expect(target.convert(target.bounds, to: nil) == frame)
+            }
+            try await idle()
+            if surface != .markdown && surface != .footnote { #expect(recording.tally.editorBodies <= 2) }
+            if surface == .assistant { #expect(WritingChatTurns.isWatched(id)) }
+            if let view = page?.webView as? ReadyView {
+                #expect(view.loads == 1)
+                #expect(view.replacements == 0)
+                #expect(view.reads == 1)
+            }
+        }
+        #expect(recording.workspaceMonitors == [id])
+        #expect(recording.deckMonitors == [id])
+        window.contentViewController = nil
+        while WritingChatTurns.isHeld(id) || WritingChatTurns.isWatched(id) { try await idle() }
+        let saved = try #require(try await model.library.personalDevotionals().first)
+        #expect(saved.id == id && saved.moduleID == original.moduleID && saved.moduleName == original.moduleName)
+        #expect(saved.created == original.created && saved.isEditable == original.isEditable)
+        #expect(saved.displayMarkdown == expected)
+        #expect(saved.title == original.title && saved.subtitle == original.subtitle && saved.author == original.author)
+        #expect(saved.date == original.date && saved.tags == original.tags && saved.category == original.category)
+        #expect(saved.seriesName == original.seriesName && saved.seriesOrder == original.seriesOrder)
+        #expect(saved.keyScriptures == original.keyScriptures && saved.summary == original.summary)
+        #expect(saved.footnotes == original.footnotes && saved.mediaJSON == original.mediaJSON)
+    }
+
     enum OpeningCase: CaseIterable { case markdown, plainText, unavailable, draft }
 
     @Test(arguments: OpeningCase.allCases)
@@ -137,6 +394,7 @@ struct TipTapReviewMarksPageTests {
         await draw()
         await draw()
         let field = try #require(bodyText())
+        try await drawUntil { recording.mounted.contains(.details) }
         let title = try #require(views(host.view).compactMap { $0 as? NSTextField }.first {
             $0.placeholderString == "Untitled"
         })

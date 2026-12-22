@@ -1374,7 +1374,12 @@ struct DevotionalEditorView: View, Equatable {
     /// Shows the assistant where a turn's notification asks it for this
     /// writing.
     private func showAssistant(asked note: Notification) {
-        guard note.object as? String == identifier, aiFeaturesEnabled, !showingAgentWorkspace else { return }
+        guard let id = note.object as? String, aiFeaturesEnabled, !showingAgentWorkspace else { return }
+        guard hasLoaded else {
+            if LampExactID.same(id, request.devotionalID) { mount.assistantRequested = true }
+            return
+        }
+        guard LampExactID.same(id, identifier) else { return }
         withAnimation(.lampPaneReveal) { showingAgentWorkspace = true }
     }
     /// The chat turn running in the agent pane, where one is open.
@@ -1482,7 +1487,6 @@ struct DevotionalEditorView: View, Equatable {
     /// Holds the media list last decoded from `mediaJSON`, so reading
     /// `mediaReferences` from `body` is a comparison rather than a parse.
     @State private var mediaCache = DevotionalMediaReferenceCache()
-    @State private var openingPage: TipTapOpening?
     @State private var footnotes = ""
     @State private var keyScriptures: [LampScriptureLink] = []
 
@@ -1511,7 +1515,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Inspector groups the writer has opened or closed by hand. A group
     /// left alone is open while it holds something and folded while empty.
     @State private var foldedOpen: [String: Bool] = [:]
-    @State private var tipTapCoordinator: TipTapEditorCoordinator?
+    private var tipTapCoordinator: TipTapEditorCoordinator? { visualPage.coordinator }
     /// A surface asked for while the page's text is read, before the switch.
     @State private var requestedEditorMode: DevotionalEditorMode?
     /// Counts surface requests, so only the latest one's read switches.
@@ -1671,8 +1675,8 @@ struct DevotionalEditorView: View, Equatable {
     /// shows, and what was last saved (`WritingEditorStatus`).
     @State private var status = WritingEditorStatus()
     @State private var writes = WritingEditorWrites()
-    @State private var visualEditorIsReady = false
     @State private var visualPage = WritingVisualPage()
+    @State private var mount = WritingMountProgress()
     @State private var find = WritingFindController()
     @State private var markdownFinder = MarkdownTextFinder()
     /// Whether anything has been counted yet, so the first count is immediate
@@ -2058,10 +2062,19 @@ struct DevotionalEditorView: View, Equatable {
                     // putting it back. Zero width rather than removal also
                     // lets the pane slide, as the writing list does
                     // (`LampPaneWidth`).
-                    detailsPane
-                        .opacity(showingAgentWorkspace ? 0 : 1)
-                        .allowsHitTesting(!showingAgentWorkspace)
-                        .accessibilityHidden(showingAgentWorkspace)
+                    OwnObservationScope {
+                        if mount.fields {
+                            detailsPane
+                                .opacity(showingAgentWorkspace ? 0 : 1)
+                                .allowsHitTesting(!showingAgentWorkspace)
+                                .accessibilityHidden(showingAgentWorkspace)
+                                #if DEBUG || LAMP_MEASURE
+                                .onAppear { model.writings.summaries.testRecording?.mounted.append(.fields) }
+                                #endif
+                        } else {
+                            Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                 }
                 .frame(width: sidebarWidth, height: geometry.size.height)
                 .clipped()
@@ -2087,7 +2100,18 @@ struct DevotionalEditorView: View, Equatable {
             .preference(key: WritingAssistantOpenKey.self, value: showingAgentWorkspace)
             .clipped()
         }
-        .disabled(!hasLoaded || (isEditingVisually && !visualPage.finishedOpening))
+        .modifier(WritingPageReadiness(
+            page: visualPage, loaded: hasLoaded, visual: isEditingVisually, find: find, markdown: markdownFinder
+        ))
+        .background {
+            if hasLoaded, !isTurnedAway {
+                OwnObservationScope {
+                    Color.clear.onChange(of: mount.stage, initial: true) { _, drawn in
+                        observeMount(drawn)
+                    }
+                }
+            }
+        }
         .frame(minWidth: minimumWidth, minHeight: 540)
         // The writing deleted on another device, said above the editor,
         // which stays open on it; and a writing this editor's save put back,
@@ -2106,7 +2130,7 @@ struct DevotionalEditorView: View, Equatable {
         .navigationTitle(windowTitle)
         // The toolbar is the host's, kept across writings: a toolbar made
         // again for each writing was most of what opening one cost.
-        .modifier(WritingEditorChromeFeed(chrome: chrome, token: chromeToken, state: toolbarState))
+        .modifier(WritingEditorChromeFeed(chrome: chrome, token: chromeToken, state: { toolbarState }))
         // One editor per writing: asked for while another editor has it, this
         // one goes, before anything is loaded or typed into it, and that one
         // is brought forward, with its assistant if this was asked to show
@@ -2217,9 +2241,6 @@ struct DevotionalEditorView: View, Equatable {
         // `WritingSaveKey`. What it saves is whatever is open here — the
         // writing, or the workspace file in front of it.
         .focusedSceneValue(\.writingSave, WritingSave(save: saveActiveDocument))
-        .onChange(of: activeFindTarget.map(ObjectIdentifier.init), initial: true) {
-            find.attach(activeFindTarget)
-        }
         // What is selected when the agent pane opens, or another document is
         // shown, has had no change of selection to report it.
         .onChange(of: showingAgentWorkspace) { _, _ in
@@ -2282,6 +2303,13 @@ struct DevotionalEditorView: View, Equatable {
         // every keystroke. The new value is passed in: read off the model
         // here, it would still be the old one.
         .onReceive(model.writings.changes, perform: writingsChanged)
+        // A save can precede the first drawing of the Details fields.
+        .onReceive(model.$editableModules) { modules in
+            if let current = modules.first(where: { LampExactID.same($0.id, moduleID) }),
+               current.name != moduleName {
+                moduleName = current.name
+            }
+        }
         // A Delete here of this writing closes the editor first, and the
         // deletion waits for its way out (`LibraryModel.deletePersonalDevotional`).
         .onReceive(model.writingsToClose, perform: closeIfDeletedHere)
@@ -2374,6 +2402,7 @@ struct DevotionalEditorView: View, Equatable {
             bundledModulesArchiveURL: LampBundledModules.archiveURL,
             devotionalID: identifier,
             devotionalTitle: title,
+            setupContentsReady: { mount.status },
             draft: prose,
             recoverySource: recoverySource,
             contextDocument: agentContextDocument,
@@ -2435,6 +2464,27 @@ struct DevotionalEditorView: View, Equatable {
         .id(identifier)
     }
 
+    /// Observe the commit of the page with its document, then each row
+    /// as it arrives. A window closed during a commit has nothing to add.
+    private func observeMount(_ drawn: WritingEditorMount) {
+        #if DEBUG || LAMP_MEASURE
+        let probe = model.writings.summaries.testRecording?.mountCommitted
+        guard drawn != .details || probe != nil else { return }
+        #else
+        guard drawn != .details else { return }
+        #endif
+        onNextIdle { _ in
+            @MainActor func advance() {
+                guard !editorIsGone, !isLeaving, !isTurnedAway, mount.stage == drawn else { return }
+                mount.stage.committed(drawn)
+            }
+            #if DEBUG || LAMP_MEASURE
+            if let probe { return probe(drawn, advance) }
+            #endif
+            advance()
+        }
+    }
+
     /// Everything that belongs to the document itself: the writing surface and
     /// the status bar beneath it. The details and agent sidebars sit outside
     /// this, since they are about the document rather than part of it.
@@ -2452,22 +2502,32 @@ struct DevotionalEditorView: View, Equatable {
             editorPane
 
             Divider()
-            WritingEditorStatusBar(
-                status: status,
-                prose: prose,
-                fields: fieldsBesideText,
-                hasLoaded: hasLoaded,
-                hasSavableContent: hasSavableContent,
-                isNewWriting: request.devotionalID == nil,
-                keepingFailed: keepingFailed,
-                newerCopy: newerCopy,
-                keptEdits: keptEdits,
-                workspace: workspace,
-                activeDocumentID: selectedWorkspaceDocumentID,
-                workspaceDocumentError: workspaceDocumentError,
-                isEditingVisually: isEditingVisually,
-                tryAgain: { keepEdits(over: $0) }
-            )
+            OwnObservationScope {
+                if mount.status {
+                    WritingEditorStatusBar(
+                        status: status,
+                        prose: prose,
+                        fields: fieldsBesideText,
+                        hasLoaded: hasLoaded,
+                        hasSavableContent: hasSavableContent,
+                        isNewWriting: request.devotionalID == nil,
+                        keepingFailed: keepingFailed,
+                        newerCopy: newerCopy,
+                        keptEdits: keptEdits,
+                        workspace: workspace,
+                        activeDocumentID: selectedWorkspaceDocumentID,
+                        workspaceDocumentError: workspaceDocumentError,
+                        isEditingVisually: isEditingVisually,
+                        tryAgain: { keepEdits(over: $0) }
+                    )
+                    #if DEBUG || LAMP_MEASURE
+                    .onAppear { model.writings.summaries.testRecording?.mounted.append(.status) }
+                    #endif
+                } else {
+                    // The status row is one line at the system subheadline size.
+                    Text(" ").modifier(WritingStatusLine()).hidden().accessibilityHidden(true)
+                }
+            }
         }
         .sheet(isPresented: $showingRecoveryCopies) {
             WorkspaceRecoverySheet(
@@ -3033,8 +3093,7 @@ struct DevotionalEditorView: View, Equatable {
                 // Drawn in a scope of its own, which is all a change of
                 // style under the caret draws again
                 // (`TipTapSelectionHolder`).
-                OwnObservationScope { visualFormattingToolbar }
-                    .writingPaneRow(.page, pageRowIndex(.format))
+                formatRow { OwnObservationScope { visualFormattingToolbar } }
                 Divider()
             }
             visualPage.surfaces(hasLoaded: hasLoaded, isMarkdown: activeDocumentIsMarkdown,
@@ -3046,7 +3105,9 @@ struct DevotionalEditorView: View, Equatable {
             }
             .overlay {
                 if isEditingVisually, selectedWorkspaceDocumentID == nil {
-                    WritingTextProgress(start: editorStarted ?? windowStarted, ready: visualPage.finishedOpening)
+                    OwnObservationScope {
+                        WritingTextProgress(start: editorStarted ?? windowStarted, ready: visualPage.finishedOpening)
+                    }
                 }
             }
         }
@@ -3091,11 +3152,6 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    /// The surface the find bar searches: the one on screen.
-    private var activeFindTarget: (any WritingFindTarget)? {
-        isEditingVisually ? tipTapCoordinator : markdownFinder
-    }
-
     // MARK: - Panes
 
     private var visualEditorPane: some View {
@@ -3127,12 +3183,12 @@ struct DevotionalEditorView: View, Equatable {
                     proseTypeface: writingTypeface,
                     // Each document has a page of its own, read as it is let go.
                     documentKey: pageKey(pageDocumentID),
-                    opening: pageDocumentID == nil ? openingPage : nil,
+                    opening: pageDocumentID == nil ? visualPage.opening : nil,
                     onLoadFailure: {
                         guard pageDocumentID == selectedWorkspaceDocumentID else { return }
                         // No baseline exists to flush. Retire the page and
                         // invalidate any outstanding switch back to Visual.
-                        if pageDocumentID == nil { openingPage = nil }
+                        if pageDocumentID == nil { visualPage.opening = nil }
                         visualPage.loadFailed(documentID: pageDocumentID)
                         modeRequest += 1
                         requestedEditorMode = nil
@@ -3141,9 +3197,8 @@ struct DevotionalEditorView: View, Equatable {
                     },
                     onCoordinatorReady: { coordinator in
                         guard !visualPage.failed(pageDocumentID) else { return }
-                        if pageDocumentID == nil { openingPage = nil }
-                        tipTapCoordinator = coordinator
-                        visualEditorIsReady = true
+                        if pageDocumentID == nil { visualPage.opening = nil }
+                        visualPage.coordinator = coordinator
                         // Only the opening waits. Coming back from another
                         // document must not restart an expired delay.
                         visualPage.loaded()
@@ -3187,8 +3242,7 @@ struct DevotionalEditorView: View, Equatable {
                         // only the editor still held is let go.
                         coordinator.onDetached = { [weak coordinator] in
                             guard let coordinator, tipTapCoordinator === coordinator else { return }
-                            tipTapCoordinator = nil
-                            visualEditorIsReady = false
+                            visualPage.coordinator = nil
                             tipTapSelection.state = TipTapSelectionState()
                         }
                     }
@@ -3315,7 +3369,7 @@ struct DevotionalEditorView: View, Equatable {
                 editorTextSizeControls(showsTypeface: true)
             }
             .buttonStyle(FormatBarButtonStyle())
-            .disabled(!visualEditorIsReady)
+            .disabled(tipTapCoordinator == nil)
             .padding(.horizontal, 16)
             // The assistant's setup row stands beside this one, so both
             // take the shared height rather than each adding up its own.
@@ -3372,50 +3426,68 @@ struct DevotionalEditorView: View, Equatable {
             .accessibilityHidden(true)
     }
 
+    /// The row participates in height sharing from the first frame,
+    /// including when a page fails and Markdown takes its place.
+    private func formatRow<Bar: View>(@ViewBuilder _ bar: @escaping () -> Bar) -> some View {
+        OwnObservationScope {
+            if mount.format {
+                bar()
+                    #if DEBUG || LAMP_MEASURE
+                    .onAppear { model.writings.summaries.testRecording?.mounted.append(.format) }
+                    #endif
+            } else {
+                Color.clear.frame(height: LampMetrics.paneHeaderHeight).accessibilityHidden(true)
+            }
+        }
+        .writingPaneRow(.page, pageRowIndex(.format))
+    }
+
+    private var markdownFormattingToolbar: some View {
+        DevotionalEditorToolbarScrollView {
+            HStack(alignment: .center, spacing: 10) {
+                editorControlGroup("Text") {
+                    ForEach([MarkdownCommand.bold, .italic, .underline, .strikethrough]) { command in
+                        markdownCommandButton(command)
+                    }
+                }
+
+                formatBarSeparator
+
+                editorControlGroup("Blocks") {
+                    ForEach([MarkdownCommand.heading, .quote]) { command in
+                        markdownCommandButton(command)
+                    }
+                }
+
+                formatBarSeparator
+
+                editorControlGroup("Lists") {
+                    ForEach([MarkdownCommand.bulletList, .numberedList]) { command in
+                        markdownCommandButton(command)
+                    }
+                }
+
+                formatBarSeparator
+
+                editorControlGroup("Insert") {
+                    insertMenu(includesFootnote: false)
+                }
+
+                formatBarSeparator
+
+                editorTextSizeControls(showsTypeface: false)
+            }
+            .buttonStyle(FormatBarButtonStyle())
+            .padding(.horizontal, 16)
+            // The assistant's setup row stands beside this one, so both
+            // take the shared height rather than each adding up its own.
+            .frame(height: LampMetrics.paneHeaderHeight)
+        }
+    }
+
     private var markdownEditorPane: some View {
         VStack(spacing: 0) {
-            DevotionalEditorToolbarScrollView {
-                HStack(alignment: .center, spacing: 10) {
-                    editorControlGroup("Text") {
-                        ForEach([MarkdownCommand.bold, .italic, .underline, .strikethrough]) { command in
-                            markdownCommandButton(command)
-                        }
-                    }
-
-                    formatBarSeparator
-
-                    editorControlGroup("Blocks") {
-                        ForEach([MarkdownCommand.heading, .quote]) { command in
-                            markdownCommandButton(command)
-                        }
-                    }
-
-                    formatBarSeparator
-
-                    editorControlGroup("Lists") {
-                        ForEach([MarkdownCommand.bulletList, .numberedList]) { command in
-                            markdownCommandButton(command)
-                        }
-                    }
-
-                    formatBarSeparator
-
-                    editorControlGroup("Insert") {
-                        insertMenu(includesFootnote: false)
-                    }
-
-                    formatBarSeparator
-
-                    editorTextSizeControls(showsTypeface: false)
-                }
-                .buttonStyle(FormatBarButtonStyle())
-                .padding(.horizontal, 16)
-                // The assistant's setup row stands beside this one, so both
-                // take the shared height rather than each adding up its own.
-                .frame(height: LampMetrics.paneHeaderHeight)
-            }
-            .writingPaneRow(.page, pageRowIndex(.format))
-
+            formatRow { markdownFormattingToolbar }
             Divider()
 
             // Drawn in a scope of its own, which is all a change of the marks
@@ -3468,12 +3540,6 @@ struct DevotionalEditorView: View, Equatable {
             VStack(alignment: .leading, spacing: 18) {
                 inspectorGroup("Details") {
                     WritingModuleLine(name: moduleName)
-                        .onReceive(model.$editableModules) { modules in
-                            if let current = modules.first(where: { LampExactID.same($0.id, moduleID) }),
-                               current.name != moduleName {
-                                moduleName = current.name
-                            }
-                        }
                     inspectorField("Title") {
                         TextField("Title", text: $title, prompt: Text("Untitled"))
                             .modifier(InspectorFieldBox())
@@ -3486,121 +3552,41 @@ struct DevotionalEditorView: View, Equatable {
                         TextField("Author", text: $author, prompt: Text("None"))
                             .modifier(InspectorFieldBox())
                     }
-                    HStack(alignment: .top, spacing: 12) {
-                        inspectorField("Date") {
-                            WritingDateField(storedValue: $date)
-                        }
-                        inspectorField("Category") {
-                            // Read in a view of its own, so a save draws this
-                            // and not the editor (`LibraryWritings`).
-                            OwnObservationScope {
-                                WritingCategoryField(
-                                    title: "Category",
-                                    storedValue: $category,
-                                    held: model.devotionals.map(\.category)
-                                )
+                    OwnObservationScope {
+                        if mount.metadata {
+                            HStack(alignment: .top, spacing: 12) {
+                                inspectorField("Date") {
+                                    WritingDateField(storedValue: $date)
+                                }
+                                inspectorField("Category") {
+                                    // Read in a view of its own, so a save draws this
+                                    // and not the editor (`LibraryWritings`).
+                                    OwnObservationScope {
+                                        WritingCategoryField(
+                                            title: "Category",
+                                            storedValue: $category,
+                                            held: model.devotionals.map(\.category)
+                                        )
+                                    }
+                                    .labelsHidden()
+                                    .modifier(InspectorFieldBox(trailingInset: 4))
+                                }
                             }
-                            .labelsHidden()
-                            .modifier(InspectorFieldBox(trailingInset: 4))
-                        }
-                    }
-                    inspectorField("Tags") {
-                        TextField("Tags", text: $tags, prompt: Text("Comma separated"))
-                            .modifier(InspectorFieldBox())
-                    }
-                }
-
-                Divider()
-
-                foldingGroup("Series", holdsContent: !seriesName.isEmpty) {
-                    inspectorField("Series") {
-                        TextField("Series", text: $seriesName, prompt: Text("None"))
-                            .modifier(InspectorFieldBox())
-                    }
-                    Stepper("Order: \(seriesOrder)", value: $seriesOrder, in: 0...10_000)
-                        .disabled(seriesName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                Divider()
-
-                foldingGroup("Key Scripture", holdsContent: !keyScriptures.isEmpty) {
-                    if keyScriptures.isEmpty {
-                        Text("No key scripture added")
-                            .foregroundStyle(Color.lampSecondaryText)
-                    }
-                    ForEach(keyScriptures) { scripture in
-                        HStack {
-                            Text(scripture.displayDescription)
-                            Spacer()
-                            Button("Remove", systemImage: "minus.circle", role: .destructive) {
-                                keyScriptures.removeAll { $0.id == scripture.id }
+                            inspectorField("Tags") {
+                                TextField("Tags", text: $tags, prompt: Text("Comma separated"))
+                                    .modifier(InspectorFieldBox())
                             }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    LibraryReading(\.selectedVerseReference) { reference in
-                        if let reference {
-                            Button(
-                                "Add \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))",
-                                systemImage: "book"
-                            ) {
-                                guard !keyScriptures.contains(where: { $0.startReference == reference }) else { return }
-                                keyScriptures.append(LampScriptureLink(startReference: reference))
-                            }
-                        } else {
-                            Text("Select a verse in the reader to add it here.")
-                                .font(.callout)
-                                .foregroundStyle(Color.lampSecondaryText)
+                            #if DEBUG || LAMP_MEASURE
+                            .onAppear { model.writings.summaries.testRecording?.mounted.append(.metadata) }
+                            #endif
                         }
                     }
                 }
 
-                Divider()
-
-                foldingGroup("Summary", holdsContent: !summary.isEmpty) {
-                    TextEditor(text: $summary)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
-                        .padding(4)
-                        .frame(minHeight: 80)
-                        .modifier(InspectorTextBox())
-                        .overlay(alignment: .topLeading) {
-                            if summary.isEmpty {
-                                fieldPlaceholder("A sentence or two on what this writing is about")
-                                    .padding(.leading, 9)
-                                    .padding(.top, 4)
-                            }
-                        }
-                }
-
-                Divider()
-
-                foldingGroup("Footnotes", holdsContent: !footnotes.isEmpty) {
-                    // A text view rather than `TextEditor`, which has no selection
-                    // to move: clicking a marker in the writing puts the caret on
-                    // that note's line here.
-                    MarkdownTextEditor(
-                        text: $footnotes,
-                        selection: $footnotesSelection,
-                        fontSize: 13,
-                        revealToken: footnotesRevealToken,
-                        monospaced: false
-                    )
-                    .frame(minHeight: 100)
-                    .modifier(InspectorTextBox())
-                    .overlay(alignment: .topLeading) {
-                        if footnotes.isEmpty {
-                            fieldPlaceholder("Notes kept apart from the writing, in Markdown, as [^1]: …")
-                                .font(.system(size: 13))
-                                .padding(.leading, 12)
-                                .padding(.top, 14)
-                        }
+                OwnObservationScope {
+                    if mount.details {
+                        detailSections
                     }
-                    Text("Notes written in the prose with Insert › Footnote stay there; these are kept beside it.")
-                        .font(.caption)
-                        .foregroundStyle(Color.lampSecondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .textFieldStyle(.plain)
@@ -3613,6 +3599,106 @@ struct DevotionalEditorView: View, Equatable {
         // A footnote marker clicked in the writing whose note is kept here
         // opens the section, so the caret has somewhere visible to go.
         .onChange(of: footnotesRevealToken) { foldedOpen["Footnotes"] = true }
+    }
+
+    /// Appended below the fields. The scroll view and the fields keep
+    /// their identity and position, including a caret already in a field.
+    @ViewBuilder private var detailSections: some View {
+        Divider()
+            #if DEBUG || LAMP_MEASURE
+            .onAppear { model.writings.summaries.testRecording?.mounted.append(.details) }
+            #endif
+
+        foldingGroup("Series", holdsContent: !seriesName.isEmpty) {
+            inspectorField("Series") {
+                TextField("Series", text: $seriesName, prompt: Text("None"))
+                    .modifier(InspectorFieldBox())
+            }
+            Stepper("Order: \(seriesOrder)", value: $seriesOrder, in: 0...10_000)
+                .disabled(seriesName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+
+        Divider()
+
+        foldingGroup("Key Scripture", holdsContent: !keyScriptures.isEmpty) {
+            if keyScriptures.isEmpty {
+                Text("No key scripture added")
+                    .foregroundStyle(Color.lampSecondaryText)
+            }
+            ForEach(keyScriptures) { scripture in
+                HStack {
+                    Text(scripture.displayDescription)
+                    Spacer()
+                    Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                        keyScriptures.removeAll { $0.id == scripture.id }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                }
+            }
+            LibraryReading(\.selectedVerseReference) { reference in
+                if let reference {
+                    Button(
+                        "Add \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))",
+                        systemImage: "book"
+                    ) {
+                        guard !keyScriptures.contains(where: { $0.startReference == reference }) else { return }
+                        keyScriptures.append(LampScriptureLink(startReference: reference))
+                    }
+                } else {
+                    Text("Select a verse in the reader to add it here.")
+                        .font(.callout)
+                        .foregroundStyle(Color.lampSecondaryText)
+                }
+            }
+        }
+
+        Divider()
+
+        foldingGroup("Summary", holdsContent: !summary.isEmpty) {
+            TextEditor(text: $summary)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .frame(minHeight: 80)
+                .modifier(InspectorTextBox())
+                .overlay(alignment: .topLeading) {
+                    if summary.isEmpty {
+                        fieldPlaceholder("A sentence or two on what this writing is about")
+                            .padding(.leading, 9)
+                            .padding(.top, 4)
+                    }
+                }
+        }
+
+        Divider()
+
+        foldingGroup("Footnotes", holdsContent: !footnotes.isEmpty) {
+            // A text view rather than `TextEditor`, which has no selection
+            // to move: clicking a marker in the writing puts the caret on
+            // that note's line here.
+            MarkdownTextEditor(
+                text: $footnotes,
+                selection: $footnotesSelection,
+                fontSize: 13,
+                revealToken: footnotesRevealToken,
+                monospaced: false
+            )
+            .frame(minHeight: 100)
+            .modifier(InspectorTextBox())
+            .overlay(alignment: .topLeading) {
+                if footnotes.isEmpty {
+                    fieldPlaceholder("Notes kept apart from the writing, in Markdown, as [^1]: …")
+                        .font(.system(size: 13))
+                        .padding(.leading, 12)
+                        .padding(.top, 14)
+                }
+            }
+            Text("Notes written in the prose with Insert › Footnote stay there; these are kept beside it.")
+                .font(.caption)
+                .foregroundStyle(Color.lampSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// A titled group of the inspector, always open.
@@ -5717,13 +5803,13 @@ struct DevotionalEditorView: View, Equatable {
             return
         }
         let devotional = load.writing
-        if request.opensAgentPane, aiFeaturesEnabled { showingAgentWorkspace = true }
+        if (request.opensAgentPane || mount.assistantRequested), aiFeaturesEnabled { showingAgentWorkspace = true }
         identifier = devotional.id
         keptEdits = nil
         keptCopyID = nil
         keptCopyText = nil
         mediaCache.seed(load)
-        openingPage = load.page
+        visualPage.opening = load.page
         show(devotional, markdown: load.page.markdown)
         writingHold?.release()
         writingHold = takeHold(
@@ -5911,7 +5997,7 @@ struct DevotionalEditorView: View, Equatable {
         // window's clears and carries take marks only from texts it held.
         let markdown = stored.displayMarkdown
         reviewSession.holds(markdown)
-        openingPage = nil
+        visualPage.opening = nil
         show(stored, markdown: markdown)
         writingHold?.update(
             revision: stored.lastModified ?? .distantPast,
@@ -6635,6 +6721,9 @@ struct DevotionalEditorView: View, Equatable {
             showingAgentWorkspace = false
             showsDetails = true
         }
+        // Honour this focus request now. Replaying it on a later commit
+        // could take the keys back from a writer who has moved on.
+        mount.revealDetails()
         footnotesSelection = NSRange(location: found.content.location, length: 0)
         footnotesRevealToken += 1
     }
@@ -7067,14 +7156,33 @@ final class WritingEditorChrome {
     }
 }
 
+/// Only this modifier, the toolbar feed and the controls that need a
+/// page watch it become ready. The editor itself can stay as drawn.
+private struct WritingPageReadiness: ViewModifier {
+    let page: WritingVisualPage
+    let loaded: Bool
+    let visual: Bool
+    let find: WritingFindController
+    let markdown: MarkdownTextFinder
+
+    func body(content: Content) -> some View {
+        let target: (any WritingFindTarget)? = visual ? page.coordinator : markdown
+        content
+            .disabled(!loaded || (visual && !page.finishedOpening))
+            .onChange(of: target.map(ObjectIdentifier.init), initial: true) {
+                find.attach(target)
+            }
+    }
+}
+
 /// Hands the frame's toolbar this editor's state as it changes.
 fileprivate struct WritingEditorChromeFeed: ViewModifier {
     let chrome: WritingEditorChrome?
     let token: UUID
-    let state: WritingEditorToolbarState
+    let state: () -> WritingEditorToolbarState
 
     func body(content: Content) -> some View {
-        content.onChange(of: state, initial: true) { _, state in
+        content.onChange(of: state(), initial: true) { _, state in
             chrome?.publish(state, from: token)
         }
     }
@@ -8365,11 +8473,7 @@ private struct WritingEditorStatusBar: View {
                 .foregroundStyle(.tertiary)
             ReadingTimeMenu(statistics: status.statistics.counted(everything: countsEverything))
         }
-        .font(.subheadline)
-        .foregroundStyle(Color.primary.opacity(0.72))
-        .lineLimit(1)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .modifier(WritingStatusLine())
     }
 
     private var activeSaveStateIsProblem: Bool {
@@ -8407,6 +8511,17 @@ private struct WritingEditorStatusBar: View {
                 ? errorMessage : "Issue — \(errorMessage)"
         }
         return document.isDirty ? "Unsaved changes" : "Up to date"
+    }
+}
+
+private struct WritingStatusLine: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline)
+            .foregroundStyle(Color.primary.opacity(0.72))
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
     }
 }
 
@@ -8736,17 +8851,54 @@ private struct PendingChatReveal {
     let marked: String
 }
 
+/// Only the commit observer reads every stage. Each slot watches its
+/// own flag so adding a row doesn't rebuild the rows above it or the
+/// assistant alongside it.
+@MainActor @Observable
+private final class WritingMountProgress {
+    var stage = WritingEditorMount.page {
+        didSet {
+            switch stage {
+            case .page: break
+            case .format: format = true
+            case .status: status = true
+            case .fields: fields = true
+            case .metadata: metadata = true
+            case .details: details = true
+            }
+        }
+    }
+    private(set) var format = false
+    private(set) var status = false
+    private(set) var fields = false
+    private(set) var metadata = false
+    private(set) var details = false
+    @ObservationIgnored var assistantRequested = false
+
+    func revealDetails() {
+        fields = true
+        metadata = true
+        details = true
+    }
+}
+
 /// A failed retry leaves only the native Markdown surface for that
 /// document. A late ready callback cannot bring the failed page back.
-struct WritingVisualPage {
+@MainActor @Observable
+final class WritingVisualPage {
+    var coordinator: TipTapEditorCoordinator?
+    // Handed to a newly made page only. Releasing the prepared text
+    // after its hand-off has no effect on the page already showing it.
+    @ObservationIgnored var opening: TipTapOpening?
+
     private(set) var finishedOpening = false
     private var failures: Set<String?> = []
 
     func failed(_ documentID: String?) -> Bool { failures.contains(documentID) }
 
-    mutating func loaded() { finishedOpening = true }
+    func loaded() { finishedOpening = true }
 
-    mutating func loadFailed(documentID: String? = nil) {
+    func loadFailed(documentID: String? = nil) {
         failures.insert(documentID)
         finishedOpening = true
     }

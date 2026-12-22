@@ -866,6 +866,8 @@ struct WritingOpenTally {
     @MainActor final class Recording {
         var tally = WritingOpenTally()
         var editorAppeared: ((LampMeasure.EditorControls) -> Void)?
+        var mountCommitted: ((WritingEditorMount, @escaping @MainActor () -> Void) -> Void)?
+        var mounted: [WritingEditorMount] = []
         var deckMonitors: [String] = []
         var workspaceMonitors: [String] = []
     }
