@@ -140,6 +140,7 @@ final class StudyPaneState {
             } else if !oldValue {
                 appearance += 1
             }
+            if oldValue != isOnScreen { noteSightChanged() }
         }
     }
 
@@ -150,7 +151,9 @@ final class StudyPaneState {
     var showsPinnedWriting: Bool { isSelectedTab }
 
     @ObservationIgnored let recentPins: LampRecentPins
-    private(set) var study = LampStudyPane()
+    private(set) var study = LampStudyPane() {
+        didSet { if oldValue.isChatOpen != study.isChatOpen { noteSightChanged() } }
+    }
     private(set) var isOpen = false
 
     init(
@@ -263,6 +266,8 @@ final class StudyPaneState {
     /// shows them. It changes only as a note joins or leaves, so the pane
     /// isn't redrawn at each keystroke.
     private(set) var unsavedNotes: Set<NoteDraftKey> = []
+    /// The notes with nothing unsaved where something failed out of sight, and hasn't been seen.
+    private(set) var failedNotes: Set<NoteDraftKey> = []
 
     /// Whether letting this pane go would lose words, a save or picture still
     /// on its way, or word of one that failed.
@@ -288,14 +293,12 @@ final class StudyPaneState {
             // A module made again under the same ID starts with none of the old one's drafts.
             if kept.draft.target.editors === target.editors {
                 noteDrafts[key]?.editors += 1
-                kept.draft.isShown = true
                 return kept.draft
             }
             forgetNoteDraft(key)
         }
         let draft = PersonalNoteDraft(reference: reference, target: target)
         draft.pane = self
-        draft.isShown = true
         target.editors.notes.add(self)
         noteDrafts[key] = KeptNoteDraft(draft: draft, hold: OpenNoteEditors.Hold(reference), editors: 1)
         return draft
@@ -305,7 +308,7 @@ final class StudyPaneState {
         guard noteDrafts[draft.key]?.draft === draft else { return }
         noteDrafts[draft.key]?.editors -= 1
         if noteDrafts[draft.key]?.editors == 0 {
-            draft.isShown = false
+            draft.rowsInSight = []
             draft.stopWaitingForLoad()
             // Looked at again once its page has answered, or is given up on.
             PageReleaseReads.shared.whenSettled(draft.pageKey) { [weak draft] in
@@ -326,12 +329,22 @@ final class StudyPaneState {
         } else if unsavedNotes.contains(key) {
             unsavedNotes.remove(key)
         }
+        if draft.hasUnseenError, !draft.hasUnsavedEdits {
+            if !failedNotes.contains(key) { failedNotes.insert(key) }
+        } else if failedNotes.contains(key) {
+            failedNotes.remove(key)
+        }
         if kept.editors == 0, !draft.wouldLoseWork, !draft.isOnAPage { noteDrafts[key] = nil }
     }
 
     private func forgetNoteDraft(_ key: NoteDraftKey) {
         noteDrafts[key] = nil
         if unsavedNotes.contains(key) { unsavedNotes.remove(key) }
+        if failedNotes.contains(key) { failedNotes.remove(key) }
+    }
+
+    private func noteSightChanged() {
+        for kept in noteDrafts.values { kept.draft.sightChanged() }
     }
 
     private func hasUnsavedNotes(in moduleID: String) -> Bool {
@@ -346,7 +359,7 @@ final class StudyPaneState {
         for kept in noteDrafts.values { kept.draft.readPage() }
     }
 
-    /// Turns the pane to an unsaved note's own module, so choosing its verse
+    /// Turns the pane to a kept draft's own module, so choosing its verse
     /// shows the draft rather than the verse's note in another module.
     func showUnsavedNote(_ draft: PersonalNoteDraft) {
         noteTarget = draft.target
@@ -378,7 +391,14 @@ final class StudyPaneState {
         noteTarget = NoteTarget(LampPersonalModule.notes.id, in: model)
     }
 
-    private(set) var noteNotice: String?
+    private(set) var noteNotice: String? { didSet { moduleBeingDeleted = nil } }
+    /// The module `noteNotice` says is being deleted, if that is what it says.
+    @ObservationIgnored private weak var moduleBeingDeleted: LibraryModel.ModuleEditors?
+
+    /// However it ended, the module is no longer being deleted.
+    func moduleDeletionEnded(_ group: LibraryModel.ModuleEditors) {
+        if moduleBeingDeleted === group { noteNotice = nil }
+    }
 
     func target(in model: LibraryModel) -> NoteTarget {
         noteTarget ?? NoteTarget(model.preferredNoteModuleID, in: model)
@@ -406,8 +426,11 @@ final class StudyPaneState {
     }
 
     private func showNoteModule(_ id: String, in model: LibraryModel) -> Bool {
-        guard !model.editors(in: id).closedHere else {
+        let editors = model.editors(in: id)
+        guard !editors.closedHere else {
             noteNotice = "“\(model.noteModuleName(id))” is being deleted."
+            moduleBeingDeleted = editors
+            editors.notes.add(self)
             return false
         }
         noteTarget = NoteTarget(id, in: model)
@@ -1169,10 +1192,16 @@ struct NotesInspectorView: View {
     @ViewBuilder
     private var topLines: some View {
         let elsewhere = studyPane.unsavedNotes.filter { $0 != shownNote }.sorted()
-        if studyPane.noteNotice != nil || !elsewhere.isEmpty {
+        let failed = studyPane.failedNotes.filter { $0 != shownNote }.sorted()
+        if studyPane.noteNotice != nil || !elsewhere.isEmpty || !failed.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if let notice = studyPane.noteNotice { Text(notice) }
-                if !elsewhere.isEmpty { unsavedNotesLine(elsewhere) }
+                if !elsewhere.isEmpty {
+                    notesLine("Unsaved:", elsewhere, help: "Go to this note, which has words you haven’t saved")
+                }
+                if !failed.isEmpty {
+                    notesLine("Couldn’t finish:", failed, help: "Go to this note, which says what went wrong")
+                }
             }
             .font(.callout)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1182,10 +1211,10 @@ struct NotesInspectorView: View {
         }
     }
 
-    /// Names the unsaved notes whose editors aren't open, each a link to its verse.
-    private func unsavedNotesLine(_ notes: [NoteDraftKey]) -> some View {
+    /// Names notes whose editors aren't open, each a link to its verse.
+    private func notesLine(_ heading: String, _ notes: [NoteDraftKey], help: String) -> some View {
         WrappingRow(spacing: 6) {
-            Text("Unsaved:")
+            Text(heading)
                 .foregroundStyle(Color.lampSecondaryText)
             ForEach(notes, id: \.self) { note in
                 if let draft = studyPane.noteDraft(on: note.reference, in: note.module.string) {
@@ -1202,7 +1231,7 @@ struct NotesInspectorView: View {
                                                  installedCommentaryIDs: model.commentaries.map(\.id))
                     }
                     .buttonStyle(.lampText(.lampLink))
-                    .help("Go to this note, which has words you haven’t saved")
+                    .help(help)
                 }
             }
         }
@@ -1971,16 +2000,17 @@ final class PersonalNoteDraft {
     var seededContent = ""
     var errorMessage: String? {
         didSet {
-            hasUnseenError = errorMessage != nil && !isShown
+            guard errorMessage == nil, hasUnseenError else { return }
+            hasUnseenError = false
             changed()
         }
     }
-    /// Something failed after the verse was left. True until an editor that shows the message closes.
+    /// Something failed out of sight. True until an editor that shows the message goes out of sight.
     private(set) var hasUnseenError = false
-    /// Whether an editor has this draft.
-    @ObservationIgnored fileprivate var isShown = false {
-        didSet { if oldValue, !isShown, hasUnseenError { hasUnseenError = false } }
-    }
+    /// The editor rows that have this draft and are scrolled into sight.
+    @ObservationIgnored fileprivate var rowsInSight: Set<UUID> = [] { didSet { sightChanged() } }
+    /// Whether an editor in sight, in the tab on screen, has this draft.
+    @ObservationIgnored private var isShown = false
     /// The times a page going out of sight with its tab has been asked for its words and hasn't answered.
     @ObservationIgnored private var pageReads = 0
     /// The stored note has changed since these words were begun, and Save would replace that change.
@@ -2005,6 +2035,22 @@ final class PersonalNoteDraft {
 
     private func changed() {
         pane?.noteDraftChanged(self)
+    }
+
+    fileprivate func sightChanged() {
+        let wasShown = isShown
+        isShown = !rowsInSight.isEmpty && pane?.isStudyOnScreen == true
+        guard wasShown, !isShown, hasUnseenError else { return }
+        hasUnseenError = false
+        changed()
+    }
+
+    /// Says that something asked for here failed. A note that can't be read
+    /// isn't told this way: it is read again whenever its editor returns.
+    func fail(_ message: String) {
+        errorMessage = message
+        hasUnseenError = !isShown
+        changed()
     }
 
     var isSavedNote: Bool {
@@ -2233,9 +2279,9 @@ final class PersonalNoteDraft {
                     current.content = text + (text.isEmpty ? "" : "\n\n") + "![\(caption)](media/\(media.id))"
                 }
             } catch LampLibraryError.moduleNotFound {
-                errorMessage = "\(target.name) was deleted. Its pictures could not be kept. Save the note in My Notes before attaching a picture."
+                fail("\(target.name) was deleted. Its pictures could not be kept. Save the note in My Notes before attaching a picture.")
             } catch {
-                errorMessage = target.message(for: error)
+                fail(target.message(for: error))
             }
         }
     }
@@ -2280,7 +2326,7 @@ final class PersonalNoteDraft {
                     mediaJSON: submitted.mediaJSON
                 )
                 if case .discarded = save {
-                    errorMessage = "“\(target.name)” is being deleted, so this note was not saved."
+                    fail("“\(target.name)” is being deleted, so this note was not saved.")
                 }
                 guard case .stored(let note) = save else { return }
                 base = note
@@ -2303,7 +2349,7 @@ final class PersonalNoteDraft {
                 saved.footnotes = footnotes.map(NoteFootnoteDraft.init)
                 if current.footnotes == submitted.footnotes { current.footnotes = saved.footnotes }
             } catch {
-                errorMessage = target.message(for: error)
+                fail(target.message(for: error))
             }
         }
     }
@@ -2369,7 +2415,7 @@ struct NoteDeletion {
                     draft?.clearAfterDeletion()
                 }
             } catch {
-                if let draft, !fromReader { draft.errorMessage = target.message(for: error) }
+                if let draft, !fromReader { draft.fail(target.message(for: error)) }
                 else { model.errorMessage = target.message(for: error) }
             }
         }
@@ -2433,6 +2479,7 @@ private struct NoteDraftEditor: View {
     @State private var editorIsReady = false
     @State private var editorIsFocused = false
     @State private var editorHeight = NoteEditorMetrics.minimumHeight
+    @State private var rowID = UUID()
     @FocusState private var focusedField: NoteEditorField?
 
     private var verseNumber: Int { LampBibleReferenceFormatter.components(of: reference).verse }
@@ -2627,9 +2674,11 @@ private struct NoteDraftEditor: View {
         // Scrolled back into sight, the editor may still have the keyboard.
         .onAppear {
             if editorIsFocused || focusedField != nil { scrollLink.isSuspended = true }
+            draft.rowsInSight.insert(rowID)
         }
         .onDisappear {
             scrollLink.isSuspended = false
+            draft.rowsInSight.remove(rowID)
         }
     }
 
@@ -2672,7 +2721,8 @@ private struct NoteDraftEditor: View {
             takeQuote()
         } catch {
             guard !Task.isCancelled else { return }
-            draft.errorMessage = target.message(for: error)
+            // It must not replace word of something else that hasn't been seen.
+            if !draft.hasUnseenError { draft.errorMessage = target.message(for: error) }
         }
     }
 

@@ -2674,6 +2674,7 @@ final class LibraryModel: ObservableObject {
         // Its open notes stay until it has gone: a deletion that fails must not take their words.
         let group = editors(in: module.id)
         group.closedHere = true
+        defer { for pane in group.notes.allObjects { pane.moduleDeletionEnded(group) } }
         let saved = Set(deletion.writingIDs.map { LampExactID($0) })
         let ids = deletion.writingIDs + group.drafts.subtracting(saved).map(\.string)
         WritingChatTurns.bar(ids)

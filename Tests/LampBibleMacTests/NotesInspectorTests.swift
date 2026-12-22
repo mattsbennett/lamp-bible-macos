@@ -727,39 +727,58 @@ struct NotesInspectorTests {
         element?.value(forKey: "accessibilityEnabled") as? Bool == true
     }
 
+    /// Cards enough below the open one to scroll it well out of sight.
+    private func fillChapter(_ shown: Shown) async throws {
+        for verse in 62_004_008...62_004_021 {
+            try await shown.model.savePersonalNote(
+                reference: verse, title: nil, content: String(repeating: "Love is from God. ", count: 20),
+                verseReferences: [verse], footnotes: [])
+        }
+    }
+
+    /// Scrolls the open card out of sight. The page holds the keyboard, whose
+    /// pause of the scroll link ends as the row goes. Returns the way back.
+    private func scrollAway(_ shown: Shown) async throws -> @MainActor () -> Void {
+        try await wait(shown.host) { isEnabled(button("Bold", in: shown.host)) }
+        try #require(page(in: shown.host)).onFocusChanged?(true)
+        try await wait(shown.host) { shown.link.isSuspended }
+        let scroll = try #require(views(in: shown.host).lazy.compactMap { $0 as? NSScrollView }.first {
+            ($0.documentView?.frame.height ?? 0) > 1_500
+        })
+        let top = scroll.contentView.bounds.origin
+        @MainActor func scrollTo(_ point: NSPoint) {
+            scroll.contentView.scroll(to: point)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        // The stack grows as its cards are drawn, so its end is looked for
+        // again each time. A scroll to where it already is tells SwiftUI nothing.
+        var nudge: CGFloat = 0
+        try await wait(shown.host) {
+            guard shown.link.isSuspended else { return true }
+            nudge = 1 - nudge
+            scrollTo(NSPoint(x: 0, y: (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height - nudge))
+            return false
+        }
+        try #require(titles(in: shown.host).isEmpty)
+        return { scrollTo(top) }
+    }
+
     /// The card's page stays up while the lazy stack hides its row, so everything that works on the page must too.
     @Test(arguments: ["Save", "a reload"])
     func anEditorScrolledAwayAndBackKeepsItsPage(then: String) async throws {
         try await withAssistiveReading { try await withPane { shown in
-            // Enough cards below to scroll the open one well out of sight.
-            for verse in 62_004_008...62_004_021 {
-                try await shown.model.savePersonalNote(
-                    reference: verse, title: nil, content: String(repeating: "Love is from God. ", count: 20),
-                    verseReferences: [verse], footnotes: [])
-            }
+            try await fillChapter(shown)
             let (draft, web, typed) = try await typeUnreported(on: six, shown)
             let editor = try #require(page(in: shown.host))
-            editor.onFocusChanged?(true)
-            try await wait(shown.host) { shown.link.isSuspended && isEnabled(button("Bold", in: shown.host)) }
-            let scroll = try #require(views(in: shown.host).lazy.compactMap { $0 as? NSScrollView }.first {
-                ($0.documentView?.frame.height ?? 0) > 1_500
-            })
-            let top = scroll.contentView.bounds.origin
-            @MainActor func scrollTo(_ point: NSPoint) {
-                scroll.contentView.scroll(to: point)
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
-            scrollTo(NSPoint(x: 0, y: (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height))
-            // The row's disappearance lets the panes scroll together again.
-            try await wait(shown.host) { !shown.link.isSuspended }
-            try #require(editor.page != nil && titles(in: shown.host).isEmpty)
+            let scrollBack = try await scrollAway(shown)
+            try #require(editor.page != nil)
             if then == "a reload" {
                 try await shown.model.library.setPersonalVerseNote(
                     reference: six, title: "Note 6", content: "From elsewhere")
             } else {
                 draft.current.title = "Note 6, again"
             }
-            scrollTo(top)
+            scrollBack()
             try await wait(shown.host) { !titles(in: shown.host).isEmpty && !draft.isLoading }
             #expect(page(in: shown.host) === editor)
             #expect(isEnabled(button("Bold", in: shown.host)))
@@ -775,6 +794,54 @@ struct NotesInspectorTests {
             }
             await pages.runHeldTimers(web)
         } }
+    }
+
+    /// Fails out of sight, then has the stored note change, so the reload that follows is known to have ended.
+    private func failOutOfSight(_ draft: PersonalNoteDraft, _ shown: Shown) async throws -> String {
+        let library = shown.model.library
+        await draft.attachPicture(library.rootURL.appendingPathComponent("gone.png"), in: library).value
+        try await library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
+        return try #require(draft.errorMessage)
+    }
+
+    @Test func aFailureWhileScrolledAwayIsThereOnReturn() async throws {
+        try await withAssistiveReading { try await withPane { shown in
+            try await fillChapter(shown)
+            let draft = try await open(six, shown)
+            try await wait(shown.host) { draft.isOnAPage && !draft.isLoading }
+            let scrollBack = try await scrollAway(shown)
+            let message = try await failOutOfSight(draft, shown)
+            try #require(shown.pane.holdsUnsavedNotes && !draft.hasUnsavedEdits)
+            scrollBack()
+            try await wait(shown.host) { draft.saved.content == "From elsewhere" && !draft.isLoading }
+            #expect(draft.errorMessage == message)
+            #expect(words(in: shown.host).contains(message))
+            // Seen now, it goes once the card is out of sight again.
+            _ = try await scrollAway(shown)
+            #expect(!shown.pane.holdsUnsavedNotes && !draft.hasUnseenError)
+        } }
+    }
+
+    @Test(arguments: ["another tab", "the chat"])
+    func aFailureBehindAnotherTabOrTheChatIsThereOnReturn(behind: String) async throws {
+        try await withPane(editorOnly: true) { shown in
+            @MainActor func setCovered(_ isCovered: Bool) {
+                if behind == "the chat" { shown.pane.column = isCovered ? .chat : .study }
+                else { shown.pane.isOnScreen = !isCovered }
+            }
+            let draft = try #require(shown.pane.noteDraft(on: six, in: mine))
+            try await wait(shown.host) { draft.isOnAPage && !draft.isLoading }
+            setCovered(true)
+            let message = try await failOutOfSight(draft, shown)
+            try #require(shown.pane.holdsUnsavedNotes && !draft.hasUnsavedEdits)
+            shown.reloads.token = UUID()
+            try await wait(shown.host) { draft.saved.content == "From elsewhere" && !draft.isLoading }
+            #expect(draft.errorMessage == message && shown.pane.holdsUnsavedNotes)
+            setCovered(false)
+            #expect(draft.errorMessage == message)
+            setCovered(true)
+            #expect(!shown.pane.holdsUnsavedNotes && !draft.hasUnseenError)
+        }
     }
 
     @Test func editInReadOpensThatModulesNoteWhileAnotherIsUnsaved() async throws {
@@ -891,18 +958,25 @@ struct NotesInspectorTests {
             let message = try #require(draft.errorMessage)
             #expect(!draft.hasUnsavedEdits && held().contains(eight) && shown.pane.holdsUnsavedNotes)
             try #require(shown.pane.noteDraft(on: eight, in: mine) === draft)
-            shown.reader.focusVerse(eight)
+            // Nothing is unsaved, so the line at the top says only what is true.
+            try await wait(shown.host) { titles(in: shown.host) == ["Note 6"] }
+            #expect(shown.pane.unsavedNotes.isEmpty && !words(in: shown.host).contains("Unsaved:"))
+            try #require(words(in: shown.host).contains("Couldn’t finish:"))
+            try press(button("1 John 4:8", in: shown.host))
+            #expect(shown.reader.selectedVerseReference == eight)
             try await wait(shown.host) { draft.isOnAPage || words(in: shown.host).contains("Add a Note") }
             // Coming back reads the note again, which clears an older message.
             _ = try await shown.model.personalNote(for: eight)
             try await wait(shown.host) { !draft.isLoading }
             #expect(draft.errorMessage == message)
             #expect(words(in: shown.host).contains(message))
+            #expect(!words(in: shown.host).contains("Couldn’t finish:"))
             // Shown now, it goes with the editor.
             shown.reader.focusVerse(six)
             try await pagesAnswer(shown, [draft])
             try await wait(shown.host) { titles(in: shown.host) == ["Note 6"] }
             #expect(shown.pane.noteDraft(on: eight, in: mine) == nil && !held().contains(eight))
+            #expect(shown.pane.failedNotes.isEmpty)
         } }
     }
 
@@ -1003,6 +1077,18 @@ struct NotesInspectorTests {
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         for dark in [false, true] {
             try await withPane(dark: dark) { shown in
+                // Only a failure, with nothing unsaved.
+                let failed = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
+                failed.load(nil)
+                failed.fail("The picture could not be copied.")
+                shown.pane.closeNoteDraft(failed)
+                _ = try await open(six, shown)
+                try await wait(shown.host) {
+                    titles(in: shown.host) == ["Note 6"] && page(in: shown.host)?.webView?.isHidden == false
+                }
+                try draw(shown.host, to: out, "could-not-finish", dark)
+                failed.revert()
+
                 let draft = try await open(seven, shown)
                 draft.current.content = "Test the spirits, for love is known by what it confesses about the Son."
                 shown.pane.closeNoteDraft(shown.pane.typeNote("Later", at: 62_005_002, in: shown.model))

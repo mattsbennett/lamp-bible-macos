@@ -1402,6 +1402,54 @@ extension EditableModuleListsTests {
         }
     }
 
+    @Test(arguments: ["deleted", "changed", "gone"])
+    func theNoticeOfAModulesDeletionEndsWithIt(because: String) async throws {
+        try await withLibrary { model, _, notes, _ in
+            let old = try await model.library.createEditableModule(kind: .notes, name: "Questions")
+            await model.refreshNow()
+            let gone = NoteTarget(old.id, in: model)
+            try await model.library.deleteEditableModule(id: old.id)
+            // Both stay on My Notes, so neither closes with the module.
+            let refused = StudyPaneState(), told = StudyPaneState()
+            let group = model.editors(in: notes.id)
+            let writing = UUID().uuidString, token = UUID()
+            group.drafts.insert(LampExactID(writing))
+            OpenWritingEditors.register(PaneVisibility(), writingID: writing, token: token)
+            defer { OpenWritingEditors.unregister(writingID: writing, token: token) }
+            model.deleteWaitsForEditors = .seconds(3_600)
+            var meanwhile: Task<Void, Error>?
+            let closing = model.writingsToClose.sink { _ in
+                meanwhile = Task {
+                    defer { OpenWritingEditors.unregister(writingID: writing, token: token) }
+                    for pane in [refused, told] {
+                        #expect(!pane.chooseNoteModule(notes.id, in: model))
+                        #expect(pane.noteNotice == "“Gospel Study” is being deleted.")
+                    }
+                    // A later notice takes this one's place.
+                    try await told.saveNote(in: model, to: gone, reference: reference, title: nil, content: "Typed",
+                                            verseReferences: [reference], footnotes: [])
+                    switch because {
+                    case "changed": try await model.library.renameEditableModule(id: notes.id, name: "Gospels")
+                    case "gone": try await model.library.deleteEditableModule(id: notes.id)
+                    default: break
+                    }
+                }
+            }
+            defer { closing.cancel() }
+            let deletion = try #require(try await model.deletionOfModule(notes))
+            do {
+                try await model.deleteEditableModule(deletion)
+                #expect(because != "changed")
+            } catch {
+                #expect(because == "changed")
+            }
+            let work = try #require(meanwhile)
+            try await work.value
+            #expect(refused.noteNotice == nil)
+            #expect(told.noteNotice == "Questions was deleted, so this note was saved in My Notes.")
+        }
+    }
+
     @Test(arguments: ["changed", "gone"])
     func aModuleDeletionThatStopsKeepsItsDrafts(because: String) async throws {
         try await withLibrary { model, _, notes, _ in
