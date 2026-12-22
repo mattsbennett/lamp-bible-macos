@@ -31,6 +31,12 @@ struct PlanReadingMode: Equatable {
     }
 }
 
+extension View {
+    func newReadingPlanSheet(isPresented: Binding<Bool>) -> some View {
+        sheet(isPresented: isPresented) { NewReadingPlanSheet() }
+    }
+}
+
 struct ReadingPlansView: View {
     @EnvironmentObject private var model: LibraryModel
     /// A plan a search result asked for. This list has no selection — every
@@ -201,7 +207,6 @@ struct ReadingPlansView: View {
             }
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.readingPlans)
-        .sheet(isPresented: $isMakingPlan) { NewReadingPlanSheet() }
         .task {
             await model.loadPlanProgress(year: LampPlanCalendar.year(for: date))
             await model.takeInRequestedReadingPlans()

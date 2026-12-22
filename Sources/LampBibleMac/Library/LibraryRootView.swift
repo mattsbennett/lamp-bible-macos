@@ -85,7 +85,11 @@ struct LibraryRootView: View {
     /// The item a search result asked for, handed to the section that shows
     /// it. Cleared by that view once taken, so returning later does not jump
     /// back to it.
-    @State private var requestedDevotionalID: String?
+    @State private var requestedWriting: WritingDestination?
+    private var requestedDevotionalID: String? {
+        get { requestedWriting?.id.string }
+        nonmutating set { requestedWriting = newValue.map { WritingDestination(id: LampExactID($0)) } }
+    }
     @State private var requestedPlanID: String?
     @State private var isMakingPlan = false
     @State private var requestedQuizModuleID: String?
@@ -176,7 +180,7 @@ struct LibraryRootView: View {
             paletteScope: $paletteScope, place: place, go: go,
             closePassageField: { if workspace.isChoosingPassage { workspace.isChoosingPassage = false } },
             clearHistory: { workspace.clearHistory() },
-            openingSheet: { isMakingPlan || showingImporter || showingStudyDataImporter }
+            isMakingPlan: $isMakingPlan, showingImporter: $showingImporter, showingStudyDataImporter: $showingStudyDataImporter
         ))
         // Kept outside the branch above so the library still loads while the
         // splash is what's on screen.
@@ -288,6 +292,7 @@ struct LibraryRootView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .newReadingPlanSheet(isPresented: $isMakingPlan)
         .sheet(isPresented: $showingRecoveryCopies) {
             WorkspaceRecoverySheet(source: .library(
                 root: model.writingRecoveryRoot,
@@ -321,12 +326,12 @@ struct LibraryRootView: View {
                         CommandPaletteView(
                             scope: scope, typedItems: paletteTypedItems,
                             namedItems: paletteNamedItems(decks: paletteDecks),
+                            writingsState: model.writings.readState,
                             recentItems: scope == .everything ? paletteRecentItems() : [],
                             searchLibrary: { await paletteLibraryResults($0, level: $1) },
                             close: { paletteScope = nil }
                         )
                     }
-                    .id(scope)
                     .padding(.top, 72)
                 }
                 .transition(.opacity)
@@ -529,14 +534,8 @@ struct LibraryRootView: View {
         // Links the palette makes: a writing, a plan, a quiz, a deck, an
         // analysis. Core reads a writing link too, which an import writes
         // between writings; it is the same link and lands here first.
-        if let link = LampMacLink(url: url) {
-            switch link {
-            case .writing(let id): go(to: .writing(id))
-            case .plan(let id): go(to: .plan(id))
-            case .quiz(let id): go(to: .quiz(id))
-            case .deck(let id): go(to: .deck(id))
-            case .analysis(let key): go(to: .analysis(key))
-            }
+        if let route = LibraryRoute(macLink: url) {
+            go(to: route)
             return
         }
         guard let deepLink = LampDeepLink(url: url) else { return }
@@ -709,10 +708,15 @@ struct LibraryRootView: View {
     }
 
     /// A blank tab has no location. Its copy still needs a reader of its own.
-    static func duplicateTab(_ id: UUID, in tabs: inout ReaderTabCollection) -> ReaderTab? {
+    static func duplicateTab(
+        _ id: UUID, in tabs: inout ReaderTabCollection, reader: ReaderScrollMemory, study: ReaderScrollMemory
+    ) -> ReaderTab? {
         let previous = tabs.selectedID
         tabs.duplicate(id)
-        return tabs.selectedID == previous ? nil : tabs.selectedTab
+        guard tabs.selectedID != previous else { return nil }
+        reader.copyOffsets(from: id, to: tabs.selectedID)
+        study.copyOffsets(from: id, to: tabs.selectedID)
+        return tabs.selectedTab
     }
 
     /// Copies the tab that was asked for, which is not always the open one.
@@ -722,12 +726,14 @@ struct LibraryRootView: View {
     /// reading copies where it was when you left it rather than where you
     /// are.
     private func duplicateReaderTab(_ id: UUID) {
+        guard planReadingMode == nil else { return }
         readerTabs.updateSelected(location: workspace.currentLocation)
         workspace.scrollMemory.save(tab: readerTabs.selectedID)
         studyPane.scrollMemory.save(tab: readerTabs.selectedID)
         recordTabSidebar()
-        guard let copy = Self.duplicateTab(id, in: &readerTabs) else { return }
-        planReadingMode = nil
+        guard let copy = Self.duplicateTab(
+            id, in: &readerTabs, reader: workspace.scrollMemory, study: studyPane.scrollMemory
+        ) else { return }
         showReaderTab(copy.id, at: copy.location)
         select(.reader)
     }
@@ -1775,7 +1781,8 @@ struct LibraryRootView: View {
             )
         case .section(.devotionals):
             DevotionalsView(
-                initialDevotionalID: $requestedDevotionalID,
+                initialDevotionalID: Binding(get: { requestedDevotionalID }, set: { requestedDevotionalID = $0 }),
+                initialModule: requestedWriting?.module,
                 requestedNewWriting: $requestedNewWriting,
                 showImporter: { showingImporter = true },
                 openReference: { reference in
@@ -2038,6 +2045,17 @@ struct ExternalBibleRequest: Identifiable, Equatable {
 /// links Lamp is opened with and the Search pane, so each way in arrives at
 /// the same place by the same steps.
 enum LibraryRoute: Equatable {
+    init?(macLink url: URL) {
+        guard let link = LampMacLink(url: url) else { return nil }
+        switch link {
+        case .writing(let id): self = .writing(id)
+        case .plan(let id): self = .plan(id)
+        case .quiz(let id): self = .quiz(id)
+        case .deck(let id): self = .deck(id)
+        case .analysis(let key): self = .analysis(key)
+        }
+    }
+
     case passage(start: Int, end: Int?, translationID: String?, placement: CommandPalettePlacement)
     case location(ReaderLocation, placement: CommandPalettePlacement)
     case analysis(String)
@@ -2299,6 +2317,24 @@ extension LibraryRootView {
 
     // MARK: Palette rows
 
+    private func openPaletteWriting(_ destination: WritingDestination) {
+        requestedWriting = destination
+        select(.devotionals)
+    }
+
+    static func writingItem(
+        _ writing: LampDevotional, recent: Bool = false, open: @escaping (WritingDestination) -> Void
+    ) -> CommandPaletteItem {
+        let destination = WritingDestination(id: LampExactID(writing.id), module: LampExactID(writing.moduleID))
+        // The palette compares String ids. Preserve byte identity and the boundary between ids.
+        let key = [writing.moduleID, writing.id].map { Data($0.utf8).base64EncodedString() }.joined(separator: ":")
+        return CommandPaletteItem(
+            id: (recent ? "recent-writing:" : "writing:") + key, group: recent ? .recent : .open,
+            title: writing.title, detail: writing.isEditable ? "Writing" : "Writing · \(writing.moduleName)",
+            systemImage: LampLibraryPlace.writing.systemImage, scope: .writings, perform: { _ in open(destination) }
+        )
+    }
+
     /// Rows for what has been typed: a passage, a Strong's key, words.
     fileprivate func paletteTypedItems(_ typed: String) -> [CommandPaletteItem] {
         var items: [CommandPaletteItem] = []
@@ -2414,12 +2450,8 @@ extension LibraryRootView {
                 systemImage: LampLibraryPlace.books.systemImage, perform: { _ in go(to: .book(moduleID: book.id, sectionID: nil)) }
             ))
         }
-        for writing in model.devotionals {
-            items.append(CommandPaletteItem(
-                id: "writing:\(writing.id)", group: .open, title: writing.title,
-                detail: writing.isEditable ? "Writing" : "Writing · \(writing.moduleName)",
-                systemImage: LampLibraryPlace.writing.systemImage, scope: .writings, perform: { _ in go(to: .writing(writing.id)) }
-            ))
+        items += model.devotionals.map { writing in
+            Self.writingItem(writing, open: openPaletteWriting)
         }
         for deck in decks {
             items.append(CommandPaletteItem(
@@ -2592,12 +2624,7 @@ extension LibraryRootView {
             .filter(\.isEditable)
             .sorted { ($0.lastModified ?? .distantPast) > ($1.lastModified ?? .distantPast) }
             .prefix(2)
-        for writing in writings {
-            items.append(CommandPaletteItem(
-                id: "recent-writing:\(writing.id)", group: .recent, title: writing.title, detail: "Writing",
-                systemImage: LampLibraryPlace.writing.systemImage, perform: { _ in go(to: .writing(writing.id)) }
-            ))
-        }
+        items += writings.map { Self.writingItem($0, recent: true, open: openPaletteWriting) }
         return items
     }
 
@@ -2684,6 +2711,8 @@ enum CommandPaletteWindows {
 
         /// As the view that takes the steps last said (`TakesSteps`).
         private(set) var steps: Steps?
+        /// Duplicate Tab changes only at the boundary of plan mode.
+        private(set) var inPlan = false
         /// That view. As one place gives way to another, the new one can say
         /// its steps before the old one says it has none.
         @ObservationIgnored private var stepper: UUID?
@@ -2701,6 +2730,8 @@ enum CommandPaletteWindows {
             // Set only when it differs: a set of an equal value still draws
             // the rows that read it.
             if self.steps != steps { self.steps = steps }
+            let plan = steps?.kind == .planReading
+            if inPlan != plan { inPlan = plan }
         }
 
         func isStepped(by view: UUID) -> Bool { stepper == view }
@@ -3106,7 +3137,12 @@ struct LibraryCommandReceiver: ViewModifier {
     let go: (LibraryRoute) -> Void
     let closePassageField: () -> Void
     let clearHistory: () -> Void
-    var openingSheet: () -> Bool = { false }
+    @Binding var isMakingPlan: Bool
+    @Binding var showingImporter: Bool
+    @Binding var showingStudyDataImporter: Bool
+
+    private var openingSheet: Bool { isMakingPlan || showingImporter || showingStudyDataImporter }
+
     var beep: () -> Void = { NSSound.beep() }
     @State private var host = CommandPaletteWindows.Host(kind: .library)
     @State private var pending = PendingLibraryCommands()
@@ -3131,6 +3167,9 @@ struct LibraryCommandReceiver: ViewModifier {
                 guard ready, let item = pending.pendingPin ?? CommandPaletteWindows.pinForNextWindow else { return }
                 CommandPaletteWindows.pinForNextWindow = nil
                 requestPin(item)
+            }
+            .onChange(of: openingSheet) { _, opening in
+                if !opening { presentReadyCommands() }
             }
             .onChange(of: interfaceMounted) { _, _ in presentReadyCommands() }
             .onReceive(NotificationCenter.default.publisher(for: .lampLibraryCommand)) { note in
@@ -3157,7 +3196,7 @@ struct LibraryCommandReceiver: ViewModifier {
 
     /// A sheet can attach several turns after it is requested.
     private func hasSheet(_ window: NSWindow) -> Bool {
-        showingRecoveryCopies || openingSheet() || window.attachedSheet != nil
+        showingRecoveryCopies || openingSheet || window.attachedSheet != nil
     }
 
     private func presentReadyCommands() {

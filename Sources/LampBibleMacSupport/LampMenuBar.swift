@@ -372,7 +372,7 @@ public enum LampMenuBar {
     }
 
     public static func duplicateTab(in context: LampMenuContext) -> LampMenuItem {
-        item("file.duplicateTab", "Duplicate Tab", enabled: context.isReaderInFront, built: true)
+        item("file.duplicateTab", "Duplicate Tab", enabled: context.isReaderInFront && context.step != .planReading, built: true)
     }
 
     public static let newReadingPlan = item("file.newReadingPlan", "New Reading Plan…", built: true)

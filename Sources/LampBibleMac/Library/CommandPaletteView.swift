@@ -21,6 +21,8 @@ enum CommandPalettePlacement {
 enum CommandPaletteScope {
     case everything, writings, translations
 
+    var listTopInset: CGFloat { self == .everything ? 0 : 8 }
+
     var placeholder: String {
         switch self {
         case .everything: "Passage, word, writing, command or setting"
@@ -164,6 +166,7 @@ struct CommandPaletteView: View {
     let typedItems: (String) -> [CommandPaletteItem]
     /// Things to open, commands, sections and settings, filtered as you type.
     let namedItems: [CommandPaletteItem]
+    var writingsState: LibraryWritings.ReadState = .ready
     /// Before anything is typed.
     let recentItems: [CommandPaletteItem]
     /// Matches in the library for what is typed, worked out as typing
@@ -195,11 +198,12 @@ struct CommandPaletteView: View {
     private struct LibraryKey: Equatable {
         var words: String
         var level: CommandPaletteLibraryLevel?
+        var scope: CommandPaletteScope = .everything
     }
 
     /// The rows in the order shown, which arrow keys move through, and the
     /// library kinds whose headings offer "Show All".
-    private var layout: (rows: [CommandPaletteItem], showsAll: Set<String>) {
+    func layout(trimmed: String) -> (rows: [CommandPaletteItem], showsAll: Set<String>) {
         if scope != .everything {
             return (scope.matches(namedItems, words: trimmed), [])
         }
@@ -278,7 +282,7 @@ struct CommandPaletteView: View {
     }
 
     var body: some View {
-        let layout = layout
+        let layout = layout(trimmed: trimmed)
         let rows = layout.rows
         VStack(spacing: 0) {
             field(rows)
@@ -307,26 +311,20 @@ struct CommandPaletteView: View {
                 .strokeBorder(Color.lampCardStroke)
         }
         .onAppear { restingPointer = NSEvent.mouseLocation }
-        .task(id: LibraryKey(words: trimmed, level: level)) {
-            guard scope == .everything else { return }
-            let key = LibraryKey(words: trimmed, level: level)
-            // A passage or a Strong's key is a place, and a full-text match
-            // for "john 3:16" or "g26" is only noise under it; on a kind's
-            // own page the words are searched in that kind whatever they are.
-            let isPlace = level == nil && typedItems(key.words).contains { $0.group == .suggested }
-            guard key.words.count >= 2, !isPlace else {
-                libraryGroups = []
-                libraryGroupsKey = key
-                return
+        .task(id: LibraryKey(words: trimmed, level: level, scope: scope)) {
+            let key = LibraryKey(words: trimmed, level: level, scope: scope)
+            let found = await search(words: key.words, level: key.level) {
+                try? await Task.sleep(for: .milliseconds(180))
             }
-            // As typing pauses, not on every key: a library search reads the
-            // database, and the rows for what is typed are already showing.
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled else { return }
-            let found = await searchLibrary(key.words, key.level)
             guard !Task.isCancelled else { return }
             libraryGroups = found
             libraryGroupsKey = key
+        }
+        .onChange(of: scope) { _, _ in
+            query = ""
+            level = nil
+            highlightedID = nil
+            restingPointer = NSEvent.mouseLocation
         }
         .onChange(of: trimmed) { _, _ in highlightedID = nil }
         .onChange(of: level) { _, _ in highlightedID = nil }
@@ -334,9 +332,27 @@ struct CommandPaletteView: View {
         .accessibilityLabel(scope == .everything ? "Go to anything" : scope.placeholder)
     }
 
-    private var emptyMessage: String {
+    /// Only the general palette searches the library. A passage or key
+    /// already offers a destination, except on a kind's own page.
+    func search(
+        words: String, level: CommandPaletteLibraryLevel?, pause: () async -> Void
+    ) async -> [CommandPaletteLibraryGroup] {
+        guard scope == .everything, words.count >= 2 else { return [] }
+        if level == nil, typedItems(words).contains(where: { $0.group == .suggested }) { return [] }
+        await pause()
+        guard !Task.isCancelled else { return [] }
+        return await searchLibrary(words, level)
+    }
+
+    var emptyMessage: String {
         switch scope {
-        case .writings: return trimmed.isEmpty ? "No writings." : "No writings match “\(trimmed)”."
+        case .writings:
+            switch writingsState {
+            case .reading: return "Reading your writings…"
+            case .failed: return "Couldn’t read your writings."
+            case .ready: break
+            }
+            return trimmed.isEmpty ? "No writings." : "No writings match “\(trimmed)”."
         case .translations: return trimmed.isEmpty ? "No translations." : "No translations match “\(trimmed)”."
         case .everything: break
         }
@@ -421,6 +437,7 @@ struct CommandPaletteView: View {
                             }
                     }
                 }
+                .padding(.top, scope.listTopInset)
                 .padding(.bottom, 8)
             }
             // As tall as its rows, up to a point: a short list should not
@@ -550,8 +567,8 @@ struct CommandPaletteView: View {
 
     /// The rows' height as drawn: a row with a second line is taller, and a
     /// heading opens each group.
-    private static func estimatedHeight(of rows: [CommandPaletteItem], scope: CommandPaletteScope = .everything) -> CGFloat {
-        var height: CGFloat = 8
+    static func estimatedHeight(of rows: [CommandPaletteItem], scope: CommandPaletteScope = .everything) -> CGFloat {
+        var height: CGFloat = 8 + scope.listTopInset
         for (index, item) in rows.enumerated() {
             if scope == .everything, !item.heading.isEmpty, index == 0 || rows[index - 1].heading != item.heading {
                 height += index == 0 ? 28 : 32

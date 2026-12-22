@@ -34,6 +34,38 @@ struct CommandPaletteKeyboardTests {
         for _ in 0..<3 { await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } } }
     }
 
+    @Test func changingScopeKeepsOneFieldAndReturnsTheKeyboard() async throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/LampBibleMac/Library/LibraryRootView.swift")
+        let root = try String(contentsOf: file, encoding: .utf8)
+        #expect(!root.contains(".id(scope)"))
+        let (window, text) = try window()
+        defer { window.close() }
+        func view(_ scope: CommandPaletteScope) -> some View {
+            OwnObservationScope {
+                CommandPaletteView(scope: scope, typedItems: { _ in [] }, namedItems: [], recentItems: [],
+                                   searchLibrary: { _, _ in [] }, close: {})
+            }
+        }
+        let palette = NSHostingView(rootView: view(.writings))
+        try open(palette, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let field = try #require(editor.delegate as? NSTextField)
+        editor.insertText("morning", replacementRange: editor.selectedRange())
+        await turn()
+        #expect(field.stringValue == "morning")
+        palette.rootView = view(.translations)
+        palette.layoutSubtreeIfNeeded()
+        await turn()
+        palette.layoutSubtreeIfNeeded()
+        #expect(field.currentEditor() === window.firstResponder)
+        #expect(field.accessibilityLabel() == "Search translations")
+        #expect(field.stringValue.isEmpty)
+        palette.removeFromSuperview()
+        await turn()
+        #expect(window.firstResponder === text)
+    }
+
     @Test func whatHadTheKeyboardGetsItBack() async throws {
         let (window, text) = try window()
         let palette = palette()

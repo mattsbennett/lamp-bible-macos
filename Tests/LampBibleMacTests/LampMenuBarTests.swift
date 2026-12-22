@@ -595,6 +595,7 @@ struct LampMenuBarTests {
         #expect(closing(Self.article) == ["Close ⌘W"])
         // The tab bar is hidden in plan mode.
         #expect(closing(Self.planMode) == ["Close ⌘W"])
+        #expect(try !Self.row("file.duplicateTab", in: Self.planMode).isEnabled)
         #expect(try !Self.row("window.nextTab", in: Self.planMode).isEnabled)
         #expect(try Self.row("window.nextTab", in: Self.reader()).isEnabled)
     }

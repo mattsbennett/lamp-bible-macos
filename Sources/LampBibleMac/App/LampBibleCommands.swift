@@ -402,6 +402,7 @@ struct DuplicateTabRow: View {
         var context = LampMenuContext()
         context.window = windows.front?.kind ?? .none
         context.place = windows.front?.place
+        if windows.front?.inPlan == true { context.step = .planReading }
         return context
     }
 

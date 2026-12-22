@@ -347,7 +347,20 @@ struct LampWindowRegistryTests {
     @Observable fileprivate final class Library {
         var isMounted = false
         var paletteScope: CommandPaletteScope?
-        var openingSheet = false
+        var makingPlan = false
+        var importer = false
+        var studyImporter = false
+        var place: LampLibraryPlace = .reader
+
+        func go(_ route: LibraryRoute) {
+            went.append(route)
+            if case .writing = route { place = .writing }
+            if route == .newReadingPlan {
+                place = .plans
+                makingPlan = true
+            }
+        }
+
         var showsRecovery = false
         var went: [LibraryRoute] = []
         var fieldsClosed = 0
@@ -361,13 +374,100 @@ struct LampWindowRegistryTests {
 
         var body: some View {
             @Bindable var library = library
-            Text("John 11").modifier(LibraryCommandReceiver(
+            ZStack {
+                if library.place == .plans { Text("Plans") } else { Text(library.place.rawValue) }
+            }
+            .newReadingPlanSheet(isPresented: $library.makingPlan)
+            .modifier(LibraryCommandReceiver(
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane,
-                tabsReady: false, pin: { _ in }, paletteScope: $library.paletteScope, place: .reader,
-                go: { library.went.append($0) }, closePassageField: { library.fieldsClosed += 1 },
+                tabsReady: true, pin: { _ in library.place = .reader },
+                paletteScope: $library.paletteScope, place: library.place,
+                go: library.go, closePassageField: { library.fieldsClosed += 1 },
                 clearHistory: { library.historiesCleared += 1 },
-                openingSheet: { library.openingSheet }, beep: { library.beeps += 1 }
+                isMakingPlan: $library.makingPlan, showingImporter: $library.importer,
+                showingStudyDataImporter: $library.studyImporter, beep: { library.beeps += 1 }
             ))
+        }
+    }
+
+    /// Accept SwiftUI's sheet without ordering a window onto the screen.
+    private final class SheetWindow: NSWindow {
+        private var presented: NSWindow?
+        private var completion: ((NSApplication.ModalResponse) -> Void)?
+        override var attachedSheet: NSWindow? { presented }
+        override var isVisible: Bool { true }
+        override func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+            presented = sheetWindow
+            completion = handler
+        }
+        override func endSheet(_ sheetWindow: NSWindow, returnCode: NSApplication.ModalResponse) {
+            presented = nil
+            let done = completion
+            completion = nil
+            done?(returnCode)
+        }
+    }
+
+    @Test func planSheetSurvivesAPinAndALink() async throws {
+        let root = try source("Library/LibraryRootView.swift")
+        #expect(root.contains(".newReadingPlanSheet(isPresented: $isMakingPlan)\n        .sheet(isPresented: $showingRecoveryCopies)"))
+        let temporary = TemporaryDefaults("lamp.planSheet.")
+        defer { temporary.remove() }
+        let library = Library()
+        library.isMounted = true
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let window = SheetWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1100, height: 800),
+                                 styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        let view = NSHostingView(rootView: LibraryContents(library: library, pane: pane)
+            .defaultAppStorage(temporary.defaults).transaction { $0.disablesAnimations = true })
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        await turns(view)
+        NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
+                                        userInfo: ["command": PendingLibraryCommands.Command.route(.newReadingPlan)])
+        await turns(view)
+        let sheet = try #require(window.attachedSheet)
+        let pin = LampPinnedItem.writing(moduleID: "module", id: "id", title: "Morning")
+        NotificationCenter.default.post(name: RequestStudyPinButton.request, object: window, userInfo: ["item": pin])
+        await turns(view)
+        #expect(CommandPaletteWindows.registry.host(of: window)?.place == .reader)
+        #expect(window.attachedSheet === sheet)
+        library.go(try #require(LibraryRoute(macLink: LampMacLink.writing("another").url)))
+        await turns(view)
+        #expect(CommandPaletteWindows.registry.host(of: window)?.place == .writing)
+        #expect(window.attachedSheet === sheet)
+        library.makingPlan = false
+        await turns(view)
+        #expect(window.attachedSheet == nil)
+        NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
+                                        userInfo: ["command": PendingLibraryCommands.Command.palette])
+        #expect(library.paletteScope == .everything && library.beeps == 0)
+    }
+
+    @Test func recoveryWaitsForEachImporterBindingToClear() async throws {
+        let temporary = TemporaryDefaults("lamp.recoveryWait.")
+        defer { temporary.remove() }
+        for key in [\Library.importer, \.studyImporter] {
+            let library = Library()
+            library.isMounted = true
+            let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+            let window = FakeWindow()
+            let view = NSHostingView(rootView: LibraryContents(library: library, pane: pane))
+            window.contentView = view
+            defer { window.contentView = nil; window.close() }
+            await turns(view)
+            library[keyPath: key] = true
+            await turns(view)
+            NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
+                                            userInfo: ["command": PendingLibraryCommands.Command.recovery])
+            NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: window)
+            await turns(view)
+            #expect(!library.showsRecovery)
+            library[keyPath: key] = false
+            await turns(view)
+            #expect(library.showsRecovery)
         }
     }
 
@@ -422,13 +522,12 @@ struct LampWindowRegistryTests {
         #expect(library.went.count == 2 && (library.historiesCleared, another.historiesCleared) == (1, 0))
         #expect(library.beeps == 0)
         post(.route(.newReadingPlan))
-        library.openingSheet = true
         post(.route(.installModule))
         post(.route(.importStudyData))
         post(.showPalette(.writings))
         #expect(library.went.last == .newReadingPlan && library.paletteScope == nil)
         #expect(library.beeps == 3)
-        library.openingSheet = false
+        library.makingPlan = false
         // Asked for in one turn, before Recovery Copies' sheet is attached.
         post(.recovery)
         post(.palette)
@@ -501,12 +600,51 @@ struct LampWindowRegistryTests {
         #expect(commands.takeReady(interfaceMounted: true, sheetAttached: false) == [.recovery])
     }
 
+    @Test func duplicatingPreservesBothScrollPositionsAndPins() throws {
+        let temporary = TemporaryDefaults("lamp.duplicate.")
+        defer { temporary.remove() }
+        var tabs = ReaderTabCollection(initialLocation: .typed(reference: 43_003_016, through: 43_003_016, in: "B"))
+        let original = tabs.selectedID
+        func memory(_ prefix: String) -> ReaderScrollMemory {
+            ReaderScrollMemory(defaults: temporary.defaults, keyPrefix: prefix)
+        }
+        let reader = memory("reader."), study = memory("study.")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        scroll.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 800))
+        for (pane, y) in [(reader, 124.0), (study, 246.0)] {
+            pane.register(scroll, passage: "John")
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            pane.save(tab: original)
+        }
+        study.track(tab: original)
+        study.selectPin("writing")
+        try #require(study.writingPin(passage: "writing")).save(73)
+        // The tab strip can duplicate a background tab.
+        _ = tabs.addBlank()
+        let copy = try #require(LibraryRootView.duplicateTab(original, in: &tabs, reader: reader, study: study))
+        for (pane, y) in [(memory("reader."), 124.0), (memory("study."), 246.0)] {
+            scroll.contentView.scroll(to: .zero)
+            pane.prepare(tab: copy.id)
+            pane.register(scroll, passage: "John")
+            pane.restoreIfReady()
+            #expect(scroll.contentView.bounds.minY == CGFloat(y))
+        }
+        let pin = memory("study.")
+        pin.track(tab: copy.id)
+        pin.selectPin("writing")
+        #expect(pin.writingPin(passage: "writing")?.offset == 73)
+    }
+
     @Test func duplicatingABlankTabShowsItsCopy() throws {
         var tabs = ReaderTabCollection()
         let original = tabs.addBlank()
-        let copy = try #require(LibraryRootView.duplicateTab(original, in: &tabs))
+        let temporary = TemporaryDefaults("lamp.duplicate.")
+        defer { temporary.remove() }
+        let reader = ReaderScrollMemory(defaults: temporary.defaults)
+        let study = ReaderScrollMemory(defaults: temporary.defaults, keyPrefix: "study.")
+        let copy = try #require(LibraryRootView.duplicateTab(original, in: &tabs, reader: reader, study: study))
         #expect(copy.isBlank && copy.id != original && copy.id == tabs.selectedID)
-        #expect(LibraryRootView.duplicateTab(UUID(), in: &tabs) == nil)
+        #expect(LibraryRootView.duplicateTab(UUID(), in: &tabs, reader: reader, study: study) == nil)
     }
 
     @Test func fileRowsFollowTheReaderAndReachItFromAnotherWindow() async throws {
@@ -518,6 +656,13 @@ struct LampWindowRegistryTests {
             DuplicateTabRow(windows: desk.registry)
             LibraryFileRows(windows: desk.registry)
         })
+        let stepper = UUID()
+        host.place = .reader
+        desk.bringForward(library)
+        host.publish(.init(.planReading, .init()), by: stepper)
+        for _ in 0..<3 { menu.update(); await turns(NSView()) }
+        #expect(try !#require(rows(menu).first { $0.title == "Duplicate Tab" }).isEnabled)
+        host.publish(.init(.chapter, .init()), by: stepper)
         let ids = ["file.duplicateTab", "file.newReadingPlan", "file.openWriting", "file.installModule", "file.importStudyData"]
         for place: LampLibraryPlace? in [.reader, .search, nil] {
             let before = desk.registry.menuRedraws

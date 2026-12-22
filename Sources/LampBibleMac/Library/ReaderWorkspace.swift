@@ -974,6 +974,16 @@ final class ReaderScrollMemory {
         return pending != nil
     }
 
+    /// A new workspace reads its offsets from the shared store, including
+    /// those for pins in the study pane's Back history.
+    func copyOffsets(from source: UUID, to copy: UUID) {
+        for suffix in ["", ".pins"] {
+            if let data = defaults.data(forKey: key(for: source) + suffix) {
+                defaults.set(data, forKey: key(for: copy) + suffix)
+            }
+        }
+    }
+
     func forget(tab: UUID) {
         if currentTab == tab { currentTab = nil }
         defaults.removeObject(forKey: key(for: tab) + ".pins")

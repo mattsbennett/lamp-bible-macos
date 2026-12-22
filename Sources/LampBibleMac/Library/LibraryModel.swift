@@ -128,6 +128,9 @@ actor LexiconMappingStore {
 @MainActor
 @Observable
 final class LibraryWritings {
+    enum ReadState { case reading, ready, failed }
+    private(set) var readState: ReadState = .reading
+
     let summaries = WritingRowSummaries()
     fileprivate(set) var list: [LampDevotional] = []
     /// Bumped whenever `list` changes, so a view that works something out
@@ -138,6 +141,34 @@ final class LibraryWritings {
     /// Each new list, once it is in place, for code that acts on a change
     /// rather than showing it. Starts with the list as it stands.
     @ObservationIgnored let changes = CurrentValueSubject<[LampDevotional], Never>([])
+
+    /// Compare before publishing so unchanged rows never draw empty.
+    /// If a save landed during the read or comparison, read again rather
+    /// than publishing the older copy over it.
+    func read(quiet: Bool, using load: () async throws -> [LampDevotional]) async throws {
+        while !Task.isCancelled {
+            let current = list, before = revision
+            let listed: [LampDevotional]
+            do {
+                listed = try await load()
+            } catch {
+                if !Task.isCancelled, before == revision { readState = .failed }
+                throw error
+            }
+            let keep = await Task.detached(priority: .userInitiated) { () -> Set<WritingRowSummaries.Key>? in
+                let keys = WritingRowSummaries.reusable(from: current, in: listed)
+                if quiet, keys.count == listed.count, listed == current { return nil }
+                return keys
+            }.value
+            guard revision == before else { continue }
+            guard !Task.isCancelled else { return }
+            if readState != .ready { readState = .ready }
+            guard let keep else { return }
+            summaries.reset(keeping: keep)
+            publish(listed)
+            return
+        }
+    }
 
     fileprivate func publish(_ updated: [LampDevotional]) {
         summaries.prepareMissing(updated)
@@ -2438,24 +2469,8 @@ final class LibraryModel: ObservableObject {
         return current
     }
 
-    /// Compare before publishing so unchanged rows never draw empty.
-    /// If a save landed during the read or comparison, read again rather
-    /// than publishing the older copy over it.
     private func publishDevotionals(quiet: Bool = false) async throws {
-        while !Task.isCancelled {
-            let current = devotionals, revision = devotionalsRevision
-            let listed = try await readWritings()
-            let keep = await Task.detached(priority: .userInitiated) { () -> Set<WritingRowSummaries.Key>? in
-                let keys = WritingRowSummaries.reusable(from: current, in: listed)
-                if quiet, keys.count == listed.count, listed == current { return nil }
-                return keys
-            }.value
-            guard devotionalsRevision == revision else { continue }
-            guard let keep, !Task.isCancelled else { return }
-            writings.summaries.reset(keeping: keep)
-            writings.publish(listed)
-            return
-        }
+        try await writings.read(quiet: quiet, using: readWritings)
     }
 
     /// What a save needs to carry the writing's review marks across its

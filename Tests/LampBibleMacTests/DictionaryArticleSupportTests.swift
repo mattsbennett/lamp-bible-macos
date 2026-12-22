@@ -1037,7 +1037,9 @@ extension DictionaryArticleSupportTests {
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: true, showingRecoveryCopies: .constant(false), pane: tabs.currentStudyPane,
                 tabsReady: true, pin: { _ in }, paletteScope: .constant(nil), place: .reader,
-                go: { _ in }, closePassageField: {}, clearHistory: {}, beep: { Issue.record("A sound") }
+                go: { _ in }, closePassageField: {}, clearHistory: {},
+                isMakingPlan: .constant(false), showingImporter: .constant(false),
+                showingStudyDataImporter: .constant(false), beep: { Issue.record("A sound") }
             ))
         }
     }

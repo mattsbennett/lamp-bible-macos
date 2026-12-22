@@ -501,6 +501,20 @@ struct NewWritingControl: View {
     }
 }
 
+struct WritingDestination: Equatable {
+    let id: LampExactID
+    var module: LampExactID?
+
+    /// The list selects by id within the visible modules. Narrow it only
+    /// when two modules could answer the same request.
+    func moduleFilter(in writings: [LampDevotional]) -> String? {
+        guard let module, writings.contains(where: {
+            LampExactID($0.id) == id && LampExactID($0.moduleID) != module
+        }) else { return nil }
+        return module.string
+    }
+}
+
 struct DevotionalsView: View {
     /// What the search matches without reading a body: everything a row
     /// shows, which is short.
@@ -596,6 +610,7 @@ struct DevotionalsView: View {
     /// A writing a search result asked for. Cleared once taken, so coming
     /// back to this section later does not jump to it again.
     @Binding var initialDevotionalID: String?
+    var initialModule: LampExactID? = nil
     /// A new writing asked for from the menu or the palette. Taken and
     /// cleared, as a requested writing is.
     @Binding var requestedNewWriting: DevotionalEditorRequest?
@@ -618,6 +633,13 @@ struct DevotionalsView: View {
     /// this section days later would jump back to the same writing.
     private func takeRequestedDevotional() {
         guard opening.frame.stage != .ground, let id = initialDevotionalID else { return }
+        if let initialModule {
+            let destination = WritingDestination(id: LampExactID(id), module: initialModule)
+            moduleFilter = destination.moduleFilter(in: model.devotionals)
+            categoryFilter = nil
+            seriesFilter = nil
+            query = ""
+        }
         choose(id)
         initialDevotionalID = nil
     }
@@ -685,6 +707,7 @@ struct DevotionalsView: View {
     struct PaneProbe {
         let editor: (DevotionalEditorRequest) -> AnyView
         let committed: (WritingPaneOpening.Stage, (String) -> Void) -> Void
+        var selected: ((LampDevotional?) -> Void)?
         var layingOutList: ((Binding<String?>) -> Void)?
         var choiceTime: ContinuousClock.Instant?
         var commands: ((WritingPaneOpening.Frame, () -> Void, () -> Void, Binding<String?>, () -> Void) -> Void)?
@@ -855,6 +878,7 @@ struct DevotionalsView: View {
             LampMeasure.writingStage(frame.stage, selection: selection)
             #endif
             #if DEBUG
+            if frame.stage == .editor { paneProbe?.selected?(selectedDevotional) }
             if frame.stage == .list || frame.stage == .highlight, let layout = paneProbe?.layingOutList {
                 let binding = listSelection
                 onNextIdle { _ in layout(binding) }
@@ -886,6 +910,7 @@ struct DevotionalsView: View {
             ))
         }
         #endif
+        .onChange(of: initialModule) { _, _ in takeRequestedDevotional() }
         .onChange(of: initialDevotionalID) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
         .onChange(of: model.devotionals) { _, _ in selectFirstIfNeeded() }

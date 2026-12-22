@@ -1,4 +1,5 @@
 import AppKit
+import LampCore
 import LampBibleMacSupport
 import SwiftUI
 import Testing
@@ -20,6 +21,109 @@ struct CommandPaletteScopeTests {
             #expect(scope.matches(Self.items, words: words).map(\.id) == [id])
             #expect(scope.matches(Self.items, words: "writing").isEmpty)
         }
+    }
+
+    @Test func layoutIncludesOnlyTheScopesRows() {
+        let recent = CommandPaletteItem(id: "recent", group: .recent, title: "Recent", systemImage: "clock")
+        let search = CommandPaletteItem(id: "search", group: .search, title: "Search", systemImage: "book")
+        for (scope, initial, matches) in [
+            (CommandPaletteScope.writings, ["w"], ["w"]),
+            (.translations, ["t"], []),
+            (.everything, ["recent", "s"], ["w", "search"]),
+        ] {
+            let palette = CommandPaletteView(
+                scope: scope, typedItems: { _ in [search] }, namedItems: Self.items, recentItems: [recent],
+                searchLibrary: { _, _ in [] }, close: {}
+            )
+            #expect(palette.layout(trimmed: "").rows.map(\.id) == initial)
+            #expect(palette.layout(trimmed: "morning").rows.map(\.id) == matches)
+            let height = CommandPaletteView.estimatedHeight(of: [recent], scope: scope)
+            #expect(height == (scope == .everything ? 72 : 52))
+        }
+    }
+
+    @Test func onlyEverythingSearchesTheLibrary() async {
+        for scope in [CommandPaletteScope.writings, .translations, .everything] {
+            var calls = 0
+            let palette = CommandPaletteView(
+                scope: scope, typedItems: { _ in [] }, namedItems: [], recentItems: [],
+                searchLibrary: { _, _ in calls += 1; return [] }, close: {}
+            )
+            _ = await palette.search(words: "morning", level: nil, pause: {})
+            #expect(calls == (scope == .everything ? 1 : 0))
+        }
+    }
+
+    @Test func anEmptyWritingListExplainsItsReadState() async throws {
+        let writings = LibraryWritings()
+        func check(_ message: String) {
+            let palette = CommandPaletteView(
+                scope: .writings, typedItems: { _ in [] }, namedItems: [], writingsState: writings.readState, recentItems: [],
+                searchLibrary: { _, _ in [] }, close: {}
+            )
+            #expect(palette.emptyMessage == message)
+        }
+        check("Reading your writings…")
+        do {
+            try await writings.read(quiet: false) { throw CocoaError(.fileReadUnknown) }
+        } catch is CocoaError {}
+        check("Couldn’t read your writings.")
+        try await writings.read(quiet: true) { [] }
+        check("No writings.")
+    }
+
+    @Test func choosingTheSecondWritingOpensItsModule() async throws {
+        let writings = ["first", "second"].map {
+            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: "Morning", content: $0)
+        }
+        var opened: WritingDestination?
+        let items = writings.map { LibraryRootView.writingItem($0) { opened = $0 } }
+        let temporary = TemporaryDefaults("lamp.palette.writings.")
+        defer { temporary.remove() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
+                                 agentApplicationSupportURL: nil)
+        try await model.writings.read(quiet: false) { writings }
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.contentView = nil; window.close() }
+        let palette = NSHostingView(rootView: CommandPaletteView(
+            scope: .writings, typedItems: { _ in [] }, namedItems: items, recentItems: [],
+            searchLibrary: { _, _ in [] }, close: {}
+        ))
+        window.contentView = palette
+        palette.layoutSubtreeIfNeeded()
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let field = try #require(editor.delegate as? NSTextField)
+        func key(_ selector: Selector) async {
+            let handled = field.delegate?.control?(field, textView: editor, doCommandBy: selector)
+            #expect(handled == true)
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+            palette.layoutSubtreeIfNeeded()
+        }
+        await key(#selector(NSResponder.moveDown(_:)))
+        await key(#selector(NSResponder.insertNewline(_:)))
+        let destination = try #require(opened)
+        #expect(destination.module?.string == "second")
+        var requested: String? = destination.id.string
+        var selected: LampDevotional?
+        let pane = DevotionalsView(
+            initialDevotionalID: Binding(get: { requested }, set: { requested = $0 }), initialModule: destination.module,
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { _, _ in },
+                             selected: { selected = $0 }, choiceTime: .now - WritingChoiceSettle.quietPeriod)
+        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        window.contentView = NSHostingView(rootView: pane.transaction { $0.disablesAnimations = true })
+        window.orderBack(nil)
+        for _ in 0..<20 where selected == nil {
+            window.contentView?.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        }
+        #expect(selected?.content == "second")
     }
 
     @Test func choosingATranslationKeepsTheVerse() throws {
