@@ -583,17 +583,22 @@ extension NotesInspectorTests {
         quitting.answer = .keepMine
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Mine", on: six, in: shown.pane, shown.model)
+            // As it will be stored, since core compares more than the words.
+            try await writeElsewhere("Later", on: six, shown)
+            let later = try #require(try await stored(six, shown))
             try await writeElsewhere("Theirs", on: six, shown)
             quitting.whileAsked = {
                 if then == "a failure" { return refuseSaves(shown) }
                 run("UPDATE personal_notes SET content = 'Later' WHERE verse_id = \(six)", shown)
                 if then == "a later version it is told of" {
-                    draft.take(LampVerseNote(reference: six, content: "Later"), readAfter: draft.finishedWrites)
+                    draft.take(later, readAfter: draft.finishedWrites)
                 }
             }
             #expect(await !quitting.notes(tabs).save())
             #expect(quitting.asked.count == 1 && quitting.shown.map(\.note) == [NoteDraftKey(six, mine)])
-            #expect(try await stored(six, shown)?.content == (then == "a failure" ? "Theirs" : "Later"))
+            let now = try #require(try await stored(six, shown))
+            #expect(now.content == (then == "a failure" ? "Theirs" : "Later"))
+            #expect(try LampLibrary.saysTheSame(now, later) == (then != "a failure"))
             #expect(draft.current.content == "Mine" && draft.hasUnsavedEdits)
         } }
     }
@@ -1431,6 +1436,44 @@ extension NotesInspectorTests {
             #expect(draft.current.content == (isTyped ? "Typed" : "One"))
             #expect(draft.changedElsewhere == isTyped && draft.otherHoldsRecovery == isTyped)
             web.answers = []
+        }
+    }
+
+    /// The same words are recovered again, over a note that already shows them. What is typed after that
+    /// was begun from them, so a save of it that fails can be tried again.
+    @Test(arguments: [true, false]) func aNoteThatAlreadyShowsTheRecoveredWordsIsItsOwn(isOnAPage: Bool) async throws {
+        let quitting = Quitting()
+        try await withPane { shown in
+            let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane, web = SlowPage()
+            defer { web.coordinator = nil }
+            let recovered = other.openNoteDraft(on: eight, in: NoteTarget(study.id, in: shown.model))
+            recovered.load(nil)
+            try await study.delete()
+            recovered.current.content = "One"
+            await recovered.submit(studyPane: other, model: shown.model).value
+
+            let draft = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
+            draft.load(try await stored(eight, shown))
+            #expect(draft.current.content == "One")
+            if isOnAPage { show(draft, on: web) }
+            try await holdingWaits { _ in
+                let writes = draft.finishedWrites
+                recovered.current.content = "One"
+                await recovered.submit(studyPane: other, model: shown.model).value
+                #expect(draft.finishedWrites == writes + 1 && !draft.hasUnsavedEdits)
+                if isOnAPage {
+                    // Until its page has said that nothing was typed.
+                    #expect(draft.otherHoldsRecovery)
+                    try await wait(shown.host) { web.answers.count == 1 }
+                    answer(web, "One")
+                    for _ in 0..<5 { await turn() }
+                }
+            }
+            draft.current.content = "One and more"
+            draft.fail("The disk is full.", toSave: true)
+            #expect(!draft.otherHoldsRecovery)
+            let alert = NotesAtQuit.alert(about: [.init(window: NSWindow(), tab: UUID(), draft: draft)])
+            #expect(alert.buttons.map(\.title) == ["Try Again", "Quit Without Saving", "Cancel"])
         }
     }
 
