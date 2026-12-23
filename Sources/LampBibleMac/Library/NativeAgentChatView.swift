@@ -6144,7 +6144,9 @@ struct NativeAgentChatView: View {
                 }
             }
             .writingPaneRow(.pane, hasRowsAboveRule ? headerRowBesideHost : nil)
-            Divider()
+            // With none, the host's own line is right above, and two make a
+            // thick one.
+            if hasRowsAboveRule { Divider() }
             QueuedMessagesView(
                 messages: model.queued,
                 isReserved: { model.isReserved($0) },

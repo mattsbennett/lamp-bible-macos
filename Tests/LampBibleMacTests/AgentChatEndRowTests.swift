@@ -250,4 +250,68 @@ struct AgentChatSendStaysInViewTests {
             return still >= 20 && shows("PinView", in: window.contentView!, whole: true)
         }
     }
+
+    /// How thick each line across the top of `view` is, in points, down a
+    /// column left of everything else drawn there.
+    private func lines(in view: NSView, savedAs name: String) throws -> [CGFloat] {
+        view.layoutSubtreeIfNeeded()
+        let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        let folder = AgentChatControlRenderTests.folder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #require(picture.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("\(name).png"))
+        let scale = CGFloat(picture.pixelsHigh) / view.bounds.height
+        func gray(_ y: Int) -> CGFloat { picture.colorAt(x: Int(3 * scale), y: y)?.usingColorSpace(.deviceGray)?.whiteComponent ?? 0 }
+        let ground = gray(Int(10 * scale))
+        var lines: [CGFloat] = [], thickness = 0
+        for y in Int(10 * scale)..<Int(100 * scale) {
+            if abs(gray(y) - ground) > 0.01 {
+                thickness += 1
+            } else if thickness > 0 {
+                lines.append(CGFloat(thickness) / scale)
+                thickness = 0
+            }
+        }
+        return lines
+    }
+
+    /// The host draws a line above the chat. The chat draws one of its own
+    /// only under something it shows there itself.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func theChatAddsNoLineToItsHosts(appearance: NSAppearance.Name) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("chat-line-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        NativeAgentChatView.connectionForTesting = .connected
+        defer { NativeAgentChatView.connectionForTesting = nil }
+        let provider = AIProviderCLI.antigravity
+        defer { KeptAgentChats.release(provider: provider, workspace: workspace) }
+        for namedByHost in [true, false] {
+            let chat = NativeAgentChatView(provider: provider, workspace: workspace)
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 640),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+                Color.clear.frame(height: 36)
+                Divider()
+                if namedByHost {
+                    // As a writing's assistant hosts it.
+                    chat.identityShownByHost()
+                        .newChatShownByHost(asked: .constant(false)) { _ in }
+                        .fullAccessShownByHost(asked: .constant(false)) { _, _, _ in }
+                        .noticesShownByHost { _ in }
+                } else {
+                    chat
+                }
+            }
+            .frame(width: 420, height: 640)
+            .background(Color(nsColor: .windowBackgroundColor)))
+            window.showOffScreen()
+            defer { window.close() }
+            let lines = try lines(in: #require(window.contentView), savedAs: "chat-line-\(namedByHost)-\(appearance.rawValue)")
+            #expect(lines == (namedByHost ? [1] : [1, 1]))
+        }
+    }
 }
