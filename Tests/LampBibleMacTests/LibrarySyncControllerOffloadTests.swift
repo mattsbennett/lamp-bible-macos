@@ -60,6 +60,19 @@ struct LibrarySyncControllerLockTests {
         await controller.refreshSourcesOnlyOnTheServer(library: library)
         #expect(!controller.destinationIsLocked)
     }
+
+    @Test func aRemovalQueueThatCannotBeReadHoldsTheLock() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = LampSyncRemovedModules.url(inLibraryAt: root)
+        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
+        settings.set(SyncHarness.source, forKey: "sync.offloadsHeldBy")
+        let controller = LibrarySyncController(defaults: settings, passwords: FakeSyncPasswords().seam)
+        await controller.refreshSourcesOnlyOnTheServer(library: LampLibrary(rootURL: root))
+        #expect(controller.destinationIsLocked)
+        try FileManager.default.removeItem(at: queue)
+        await controller.refreshSourcesOnlyOnTheServer(library: LampLibrary(rootURL: root))
+        #expect(!controller.destinationIsLocked)
+    }
 }
 
 /// The offloads after a pass, driven through the controller: the read-back

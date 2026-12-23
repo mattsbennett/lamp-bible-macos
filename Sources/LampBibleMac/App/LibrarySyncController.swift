@@ -497,8 +497,10 @@ final class LibrarySyncController: ObservableObject {
             Self.log.error("Could not identify every source held only on the server")
         }
         serverSourceInventory = inventory
-        let removalsQueued = LampSyncRemovedModules.load(fromLibraryAt: root, fileManager: fileManager)
-            .removedAt.keys.contains { LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil }
+        // A queue that can't be read may hold a source's removal, so it keeps the lock.
+        let removalsQueued = (try? LampSyncRemovedModules.read(fromLibraryAt: root, fileManager: fileManager)).map {
+            $0.removedAt.keys.contains { LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil }
+        } ?? true
         if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
             if offloadLock != nil { offloadLock = nil }
         } else if offloadLock == nil, inventory.hasOutstandingActs,

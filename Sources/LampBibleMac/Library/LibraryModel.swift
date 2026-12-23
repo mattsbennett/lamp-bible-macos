@@ -1464,7 +1464,8 @@ final class LibraryModel: ObservableObject {
             do {
                 // Written down before it goes: afterwards there is nothing
                 // left to say it was ever here, and sync would fetch it back.
-                try? LampSyncRemovedModules.record(module, inLibraryAt: library.rootURL)
+                // So a module whose removal can't be written down stays.
+                try LampSyncRemovedModules.record(module, inLibraryAt: library.rootURL)
                 try await library.remove(moduleID: module.id)
                 if selectedTranslationID == module.id {
                     selectedTranslationID = nil

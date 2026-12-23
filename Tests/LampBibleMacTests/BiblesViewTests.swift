@@ -111,6 +111,35 @@ struct BiblesViewTests {
         #expect(reader.chapter?.number == 2)
     }
 
+    /// Gone here and not written down, it would come back at the next sync.
+    @Test func aTranslationWhoseRemovalCannotBeRecordedStays() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = TemporaryDefaults("lamp.bibles.")
+        defer {
+            defaults.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        _ = try await library.install(from: ModuleMediaFixture.translation(id: "JOHN", in: root))
+        let module = try #require(try await library.installedModules().first { $0.id == "JOHN" })
+        let queue = LampSyncRemovedModules.url(inLibraryAt: library.rootURL)
+        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: false)
+        let model = LibraryModel(library: library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
+        func removing() async throws -> Bool {
+            model.errorMessage = nil
+            model.remove(module)
+            while model.errorMessage == nil {
+                if try await !library.installedModules().contains(where: { $0.id == "JOHN" }) { return true }
+                await Task.yield()
+            }
+            return false
+        }
+        #expect(try await !removing())
+        try FileManager.default.removeItem(at: queue)
+        #expect(try await removing())
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: library.rootURL).removedAt.count == 1)
+    }
+
     @Test func aMissingBookUsesTheReadersTranslationSwitch() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let defaults = TemporaryDefaults("lamp.bibles.")
