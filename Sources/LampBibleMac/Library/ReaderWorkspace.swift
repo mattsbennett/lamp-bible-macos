@@ -1331,6 +1331,33 @@ final class ReaderTabPool: ObservableObject {
     deinit { pressure?.cancel() }
 }
 
+/// A window's tabs on an offered module, which wait, saved but unseen, while
+/// it isn't held. Once it is, they go back after the window's other tabs, and
+/// the tab being read stays the one being read.
+struct WaitingReaderTabs {
+    /// An offered module has come, and its tabs are not back yet.
+    private(set) var areDue = false
+
+    mutating func translationsChanged(from before: [String], to now: [String]) {
+        if LampOfferedModule.all.contains(where: { !$0.isHeld(among: before) && $0.isHeld(among: now) }) {
+            areDue = true
+        }
+    }
+
+    /// Returns the tabs put back. A tab still opening has no place yet, and
+    /// would be dropped for it, so while there is one they stay due: ask
+    /// again as the window's tabs change.
+    mutating func putBack(in tabs: inout ReaderTabCollection, holding translationIDs: [String]) -> [UUID] {
+        guard areDue, tabs.tabs.allSatisfy({ $0.isBlank || $0.location != nil }) else { return [] }
+        areDue = false
+        let open = Set(tabs.tabs.map(\.id))
+        // An open tab stays, whatever has become of its translation.
+        let reading = tabs.tabs.compactMap { $0.location?.translationID }
+        tabs.restoreAvailableLocations(translationIDs: Set(translationIDs + reading), fallbackLocation: nil)
+        return tabs.tabs.map(\.id).filter { !open.contains($0) }
+    }
+}
+
 /// A tab or a window saves its notes as it closes, and stays where one can't be saved.
 extension ReaderTabPool {
     /// Each kept tab's pane and the verse it is on, the tab on screen first: its note is the one to show.

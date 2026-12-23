@@ -178,6 +178,16 @@ final class LibraryWritings {
     }
 }
 
+extension LampLibrary {
+    /// Nil, and nothing changed, where a translation the offer stands for is
+    /// held by now. One call on the library, so no other install can come
+    /// between the look and this one.
+    func installReporting(from url: URL, unlessHeld offer: LampOfferedModule) throws -> LampModuleInstallation? {
+        let held = try installedModules().filter { $0.kind == .translation }.map(\.id)
+        return offer.isHeld(among: held) ? nil : try installReporting(from: url)
+    }
+}
+
 @MainActor
 final class LibraryModel: ObservableObject {
     @Published private(set) var modules: [LampInstalledModule] = []
@@ -267,6 +277,9 @@ final class LibraryModel: ObservableObject {
     /// The writings, published on their own (`LibraryWritings`): a change to
     /// them is not a change to the library this model publishes.
     let writings = LibraryWritings()
+    /// The download Bibles offers, kept here so it goes on while the reader
+    /// is elsewhere, and is one download in every window.
+    var offeredModuleDownload = OfferedModuleDownload()
     /// The writings as they stand. Read as a view draws, it is that view that
     /// is drawn again as they change (`LibraryWritings`).
     var devotionals: [LampDevotional] { writings.list }
@@ -391,6 +404,14 @@ final class LibraryModel: ObservableObject {
     /// including cross-reference collections.
     var commentaries: [LampInstalledModule] {
         visibleModules(kind: .commentary)
+    }
+
+    /// The Bibles section's. It offers a download only once the modules are
+    /// read, and not one the reader holds and has hidden.
+    var bibleShelf: LampBibleShelf {
+        LampBibleShelf(
+            translations, offering: modulesLoaded ? LampOfferedModule.all : [], heldIDs: installedTranslationIDs
+        )
     }
 
     var commentaryShelf: LampCommentaryShelf {
@@ -830,12 +851,41 @@ final class LibraryModel: ObservableObject {
         return nil
     }
 
+    /// Installs an offered module the reader downloaded, in its turn among
+    /// the others, unless one has come another way by then. Returns once the
+    /// library is read again; `errorMessage` says why it couldn't go in. The
+    /// file is the caller's to remove. `begin` is asked as it is about to go
+    /// in, and false leaves it out.
+    func installDownload(_ file: URL, of offer: LampOfferedModule, begin: @escaping () -> Bool) async {
+        // A sync pass can take minutes. Waited for here, it holds up no
+        // other install.
+        await installController?.passEnded()
+        guard !Task.isCancelled else { return }
+        let installed = await withCheckedContinuation { continuation in
+            waitingInstalls.append(ModuleInstallRequest(
+                files: [file], others: [], temporaryDirectory: FileManager.default.temporaryDirectory,
+                offer: offer, begin: begin, finished: { continuation.resume(returning: $0) }
+            ))
+            installWaitingModules()
+        }
+        // Just asked for, it is shown, though the reader once hid it.
+        for module in installed where hiddenModuleIDs.contains(module.id) {
+            setModuleHidden(module.id, hidden: false)
+        }
+    }
+
     /// Modules asked for and not yet installed, in the order asked.
     private struct ModuleInstallRequest {
         let files: [URL]
         /// Files chosen alongside that are not modules.
         let others: [URL]
         let temporaryDirectory: URL
+        /// The offered module `files` is a download of.
+        var offer: LampOfferedModule?
+        /// Whether the download is still wanted, asked right before it goes in.
+        var begin: () -> Bool = { true }
+        /// Called once with what was installed, after the library is read again.
+        var finished: ([LampInstalledModule]) -> Void = { _ in }
     }
 
     private var waitingInstalls: [ModuleInstallRequest] = []
@@ -861,17 +911,22 @@ final class LibraryModel: ObservableObject {
             var failures = failure.map { [$0] } ?? []
             // The library is read again once for all that waited, and again
             // only for what was asked for during that read.
+            var finished: [() -> Void] = []
             while !waitingInstalls.isEmpty {
-                var installedAny = false
+                var changedAny = false
                 while !waitingInstalls.isEmpty {
-                    let result = await installModules(waitingInstalls.removeFirst())
+                    let request = waitingInstalls.removeFirst()
+                    let result = await installModules(request)
+                    finished.append { request.finished(result.installed) }
                     if let summary = result.summary {
                         summaries.append(summary)
-                        installedAny = true
+                        changedAny = true
                     }
+                    // Not installed, it may be here already, and not yet read.
+                    if request.offer != nil { changedAny = true }
                     if let failure = result.failure { failures.append(failure) }
                 }
-                if installedAny { await refreshLibrary() }
+                if changedAny { await refreshLibrary() }
             }
             if !failures.isEmpty { errorMessage = failures.joined(separator: "\n\n") }
             // Said even when one of several modules failed: what was
@@ -880,6 +935,7 @@ final class LibraryModel: ObservableObject {
             moduleInstallMessage = summaries.isEmpty ? nil : summaries.joined(separator: "\n")
             moduleInstallTask = nil
             isImporting = false
+            finished.forEach { $0() }
         }
         moduleInstallTask = task
         return task
@@ -887,7 +943,9 @@ final class LibraryModel: ObservableObject {
 
     /// Installs one request's modules, and says what it installed, nil for
     /// nothing, and what stopped it. The caller reads the library again.
-    private func installModules(_ request: ModuleInstallRequest) async -> (summary: String?, failure: String?) {
+    private func installModules(
+        _ request: ModuleInstallRequest
+    ) async -> (installed: [LampInstalledModule], summary: String?, failure: String?) {
         var installed: [LampInstalledModule] = []
         // What became of the pictures a module carried inside it,
         // which core places before the module goes in.
@@ -907,7 +965,17 @@ final class LibraryModel: ObservableObject {
             for url in unpacked.files {
                 current = unpacked.displayName(for: url)
                 let installation: LampModuleInstallation
-                if let installController {
+                if let offer = request.offer {
+                    let new: LampModuleInstallation?
+                    if let installController {
+                        new = try await installController.installReporting(
+                            from: url, unlessHeld: offer, library: library, begin: request.begin)
+                    } else {
+                        new = request.begin() ? try await library.installReporting(from: url, unlessHeld: offer) : nil
+                    }
+                    guard let new else { continue }
+                    installation = new
+                } else if let installController {
                     installation = try await installController.installReporting(from: url, library: library)
                 } else {
                     installation = try await library.installReporting(from: url)
@@ -939,7 +1007,7 @@ final class LibraryModel: ObservableObject {
         if installed.contains(where: { $0.kind == .notes || $0.kind == .devotional }) {
             await installController?.makeInstalledModulesEditable(library: library)
         }
-        return (LampLibraryAddition.installSummary(
+        return (installed, LampLibraryAddition.installSummary(
             installed, media: media, notModules: request.others, unknownEntries: unknownEntries
         ), failure)
     }
@@ -3031,6 +3099,7 @@ final class LibraryModel: ObservableObject {
                 modulesChanged = true
             }
             modulesLoaded = true
+            offeredModuleDownload.stop(ifHeldAmong: installedTranslationIDs)
             await readModuleRevisions()
             resolveHiddenModules()
             // The reader's own translation first, and the rest after the
@@ -3039,7 +3108,7 @@ final class LibraryModel: ObservableObject {
             // database, and the reader's first chapter waited behind all of
             // them: a library of a few hundred modules spends that on every
             // launch. The reader needs the one it is opening.
-            let reading = rememberedTranslationID(among: modules)
+            let reading = translationToOpen()
             var bookNames: [String: [Int: String]] = [:]
             if let reading, let books = try? await library.translationBooks(moduleID: reading) {
                 bookNames[reading] = Dictionary(
@@ -3062,7 +3131,6 @@ final class LibraryModel: ObservableObject {
             if selected != selectedPlanIDs { selectedPlanIDs = selected }
             let completed = Set(try await library.completedReadings(year: planProgressYear).map(\.id))
             if completed != completedReadingIDs { completedReadingIDs = completed }
-            let availableTranslations = translations
             // Where the reader's remembered translation enters the app, and
             // so where a renamed ID is resolved — once, here, rather than at
             // the dozen places that later compare one. `held` returns the ID
@@ -3071,15 +3139,8 @@ final class LibraryModel: ObservableObject {
             // apart. Without this a remembered "ESVs" failed an exact test
             // and the reader opened whatever translation happened to be
             // first.
-            let installedIDs = installedTranslationIDs
-            if let remembered = selectedTranslationID,
-               let held = LampTranslationID.held(remembered, among: installedIDs) {
-                if held != remembered { selectedTranslationID = held }
-            } else if let preferred = defaults.string(forKey: "reader.defaultTranslationID"),
-                      let held = LampTranslationID.held(preferred, among: installedIDs) {
-                selectedTranslationID = held
-            } else if let first = availableTranslations.first {
-                selectedTranslationID = first.id
+            if let opening = translationToOpen() {
+                if opening != selectedTranslationID { selectedTranslationID = opening }
             } else {
                 selectedTranslationID = nil
                 selectedBookNumber = nil
@@ -3117,20 +3178,19 @@ final class LibraryModel: ObservableObject {
     /// The second stage of the last read, for a test to wait on.
     var restOfTheLibraryRead: Task<Void, Never>? { restOfTheLibrary }
 
-    /// The translation the reader will open, as `refreshLibrary` resolves it
-    /// a few lines later — asked early so its book names can be read before
-    /// anything else's.
-    private func rememberedTranslationID(among modules: [LampInstalledModule]) -> String? {
-        let installed = modules.filter { $0.kind == .translation }.map(\.id)
-        if let remembered = selectedTranslationID,
-           let held = LampTranslationID.held(remembered, among: installed) {
+    /// The translation the reader opens: the one last read, or the stored
+    /// default. Where neither is held, the BSB stands in for them, and the
+    /// stored default is left as it is, for when its translation is back.
+    /// The first listed, where nothing was chosen or there is no BSB.
+    private func translationToOpen() -> String? {
+        let chosen = [selectedTranslationID, defaults.string(forKey: "reader.defaultTranslationID")]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        let installed = installedTranslationIDs
+        if let held = chosen.lazy.compactMap({ LampTranslationID.held($0, among: installed) }).first {
             return held
         }
-        if let preferred = defaults.string(forKey: "reader.defaultTranslationID"),
-           let held = LampTranslationID.held(preferred, among: installed) {
-            return held
-        }
-        return installed.first
+        let shown = translations.map(\.id)
+        return (chosen.isEmpty ? nil : LampTranslationID.held("BSB", among: shown)) ?? shown.first
     }
 
     /// Everything the first chapter does not wait for.

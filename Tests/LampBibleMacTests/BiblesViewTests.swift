@@ -149,7 +149,8 @@ struct BiblesViewTests {
         #expect(rows.first { $0.moduleID == "Brenton" }?.coverageLine == "Old Testament only")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for dark in [false, true] {
-            let view = BiblesView(shelf: shelf, open: { _, _ in })
+            let view = BiblesView(
+                shelf: shelf, download: OfferedModuleDownload(), startDownload: { _ in }, open: { _, _ in })
             let height = 70 * rows.count + 60 * shelf.sections.count + 48
             try await EditableModuleListsTests().capture(
                 view, size: CGSize(width: 760, height: height), dark: dark,

@@ -1126,7 +1126,7 @@ struct ModuleInfoWindow: View {
     /// What a reader is told without opening anything, in this order. Columns
     /// no kind of module has are simply never found.
     /// Description comes last on purpose. A module's own description can run
-    /// to paragraphs — the bundled KJV's is a page of translation credits —
+    /// to paragraphs — the KJV's is a page of translation credits —
     /// and at the top it pushed everything the window was opened for below
     /// the fold.
     private static let readerFields: [(String, String)] = [

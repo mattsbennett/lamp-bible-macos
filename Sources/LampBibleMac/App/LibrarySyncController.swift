@@ -221,6 +221,29 @@ final class LibrarySyncController: ObservableObject {
         return try await library.installReporting(from: url)
     }
 
+    /// Installs a download of `offer` between passes, unless one is held by
+    /// then or `begin`, asked last, says no. A pass under way may be bringing
+    /// one of its own, which would go in beside this one or over it.
+    func installReporting(
+        from url: URL, unlessHeld offer: LampOfferedModule, library: LampLibrary, begin: () -> Bool
+    ) async throws -> LampModuleInstallation? {
+        await beginInstall()
+        defer { releasePassGate() }
+        guard begin() else { return nil }
+        return try await library.installReporting(from: url, unlessHeld: offer)
+    }
+
+    /// Returns once no pass is running, or the task is cancelled.
+    func passEnded() async {
+        while isPassRunning, !Task.isCancelled {
+            await withTaskCancellationHandler {
+                await waitForPass()
+            } onCancel: {
+                Task { @MainActor in self.wakePassWaiters() }
+            }
+        }
+    }
+
     // A .lamp is a compressed SQLite database. Peek at its schema off
     // the main actor, without inflating a whole Bible or reading its text.
     // Unknown layouts take the safe path. Core validates the staged copy.
@@ -284,8 +307,14 @@ final class LibrarySyncController: ObservableObject {
     private func releasePassGate() {
         installingOutsidePass = false
         passGate = false
-        for waiter in passWaiters { waiter.resume() }
+        wakePassWaiters()
+    }
+
+    /// Each looks again at what it waits for, and waits on if it must.
+    private func wakePassWaiters() {
+        let waiters = passWaiters
         passWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     /// Whether the last pass reached the library at all.

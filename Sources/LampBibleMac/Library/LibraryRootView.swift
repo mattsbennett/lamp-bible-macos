@@ -51,6 +51,7 @@ struct LibraryRootView: View {
     @State private var showingStudyDataImporter = false
     @State private var readerTabs = ReaderTabCollection()
     @State private var hasRestoredReaderTabs = false
+    @State private var waitingTabs = WaitingReaderTabs()
     /// The window's searches, kept under the same session as its reader tabs
     /// (`SearchTabSessionStore`). Not `@SceneStorage`, which a clean quit
     /// wipes — remembering them past a relaunch is most of the point.
@@ -220,6 +221,9 @@ struct LibraryRootView: View {
         }
         .onChange(of: model.hasLoadedInitialContent, initial: true) { _, loaded in
             guard loaded else { return }
+            // The first tab opened under the splash, before the interface
+            // was there to see it take its place.
+            putBackWaitingTabs()
             // A writing editor waiting from the start, so the first writing
             // opened shows at once rather than after its web view loads.
             TipTapEditorPool.shared.prewarm(libraryRootURL: model.library.rootURL, compact: false)
@@ -236,6 +240,7 @@ struct LibraryRootView: View {
         .onChange(of: readerTabs) { _, tabs in
             guard hasRestoredReaderTabs, let readerSession else { return }
             ReaderTabSessionStore.save(tabs, session: readerSession, defaults: ReaderTabSessionStore.store)
+            putBackWaitingTabs()
         }
         .onChange(of: searches.tabs) { _, tabs in
             guard searches.areRestored, let readerSession else { return }
@@ -274,8 +279,10 @@ struct LibraryRootView: View {
         // A kept tab out of sight may be reading a translation just removed:
         // let them go, and each opens afresh when chosen. One holding unsaved
         // notes stays, and is read again when chosen (`showReaderTab`).
-        .onChange(of: model.translations.map(\.id)) { _, _ in
+        .onChange(of: model.translations.map(\.id)) { before, now in
             readerPool.releaseHidden()
+            waitingTabs.translationsChanged(from: before, to: now)
+            putBackWaitingTabs()
         }
         .onChange(of: controlActiveState) { _, state in
             // The reader last used is the one other windows mean by "the
@@ -957,11 +964,37 @@ struct LibraryRootView: View {
         guard aiFeaturesEnabled, !hasAdoptedRestoredChats else { return }
         hasAdoptedRestoredChats = true
         let root = model.library.rootURL
-        var lost: Set<UUID> = []
-        for chat in readerTabs.chatIDs where !OpenReaderChats.take(chat, libraryRootURL: root) {
-            lost.insert(chat)
+        Self.takeUpChats(of: readerTabs.tabs.map(\.id), in: &readerTabs) {
+            OpenReaderChats.take($0, libraryRootURL: root)
         }
-        readerTabs.forgetChats(lost)
+    }
+
+    /// Each tab of `ids` keeps its chat only where `take` could have it. Tab
+    /// by tab: one put back may remember a chat another tab has since opened,
+    /// and that one keeps it.
+    static func takeUpChats(of ids: [UUID], in tabs: inout ReaderTabCollection, take: (UUID) -> Bool) {
+        let selected = tabs.selectedID
+        for tab in tabs.tabs where ids.contains(tab.id) {
+            guard let chat = tab.chatID, !take(chat) else { continue }
+            tabs.select(tab.id)
+            tabs.updateSelected(chatID: nil)
+        }
+        tabs.select(selected)
+    }
+
+    private func putBackWaitingTabs() {
+        // A window yet to open its tabs puts them back as it does.
+        guard waitingTabs.areDue, hasRestoredReaderTabs else { return }
+        var tabs = readerTabs
+        tabs.updateSelected(location: workspace.currentLocation)
+        let returned = waitingTabs.putBack(in: &tabs, holding: model.translations.map(\.id))
+        guard !returned.isEmpty else { return }
+        // Otherwise they are taken up with the rest, once AI is on.
+        if hasAdoptedRestoredChats {
+            let root = model.library.rootURL
+            Self.takeUpChats(of: returned, in: &tabs) { OpenReaderChats.take($0, libraryRootURL: root) }
+        }
+        readerTabs = tabs
     }
 
     /// Each kept tab owns its study view and the conversation that covers it.
@@ -1853,7 +1886,9 @@ struct LibraryRootView: View {
                     .disabled(!hasRestoredReaderTabs)
             }
         case .section(.bibles):
-            BiblesView(shelf: LampBibleShelf(model.translations)) { id, placement in
+            BiblesView(shelf: model.bibleShelf, download: model.offeredModuleDownload, startDownload: { offer in
+                model.offeredModuleDownload.start(offer, into: model)
+            }) { id, placement in
                 placement.open(id, from: workspace, addTab: addBlankReaderTab, select: select)
                 // Duplicating the same passage doesn't fire the location observer.
                 readerTabs.updateSelected(location: workspace.currentLocation)
