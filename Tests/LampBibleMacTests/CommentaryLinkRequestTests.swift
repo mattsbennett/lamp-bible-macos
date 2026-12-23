@@ -418,7 +418,18 @@ struct CommentaryLinkRequestTests {
         let layoutManager = try #require(textView.textLayoutManager)
         let location = try #require(layoutManager.location(layoutManager.documentRange.location, offsetBy: offset))
         layoutManager.ensureLayout(for: NSTextRange(location: location))
-        let figureTop = try #require(layoutManager.textLayoutFragment(for: location)).layoutFragmentFrame.minY + textView.textContainerOrigin.y
+        // The figure's own top, under the space above its paragraph.
+        let fragment = try #require(layoutManager.textLayoutFragment(for: location))
+        let line = try #require(fragment.textLineFragments.first)
+        #expect(line.typographicBounds.minY > 1, "there is a space above to tell apart")
+        let figureTop = fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + textView.textContainerOrigin.y
+
+        // A link to the figure shows it from its top: placed by its line's
+        // baseline, which it stands on, only its bottom edge showed.
+        pane.state.showCommentary(whole, homeModuleID: "NIC", shown: [LampVersification.Chapter(book: 26, chapter: 40)])
+        pane.coordinator.land(try #require(pane.state.placeLanding))
+        #expect(attachment.height(at: textView.textContainer?.size.width ?? 0, in: layoutManager) > 40)
+        #expect(abs(pane.scrollView.contentView.bounds.minY - (figureTop - 6)) < 1, "the figure's top")
 
         attachment.setChildTop(400, of: 2, in: layoutManager)
         pane.state.showCommentary(holy, homeModuleID: "NIC", shown: [LampVersification.Chapter(book: 26, chapter: 40)])

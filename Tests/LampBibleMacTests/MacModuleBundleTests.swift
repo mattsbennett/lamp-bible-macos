@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LampCore
 import LampModuleKit
@@ -113,6 +114,64 @@ struct MacModuleBundleTests {
                 “Broken.lampbundle” wasn’t added. This module bundle is damaged and can't be opened. \
                 This file changed nothing in your library.
                 """)
+        }
+    }
+
+    /// Files opened together from Finder arrive as a request each: every one
+    /// is installed, in order, and each says its own. One that arrives while
+    /// the library is read again after the others is installed too.
+    @Test func filesOpenedWhileOneInstallsWaitTheirTurn() async throws {
+        try await withLibrary { model, root in
+            let first = try ModuleMediaFixture.translation(id: "First", in: root)
+            let damaged = root.appendingPathComponent("Damaged.lamp")
+            try Data("{}".utf8).write(to: damaged)
+            let second = try ModuleMediaFixture.translation(id: "Second", in: root)
+            let late = try ModuleMediaFixture.translation(id: "Late", in: root)
+            var reads = 0
+            let watch = model.$isRefreshing.sink { refreshing in
+                guard refreshing else { return }
+                reads += 1
+                if reads == 1 { model.install([late], temporaryDirectory: root) }
+            }
+            defer { watch.cancel() }
+            let task = try #require(model.install([first], temporaryDirectory: root))
+            #expect(model.isImporting)
+            #expect(model.install([damaged], temporaryDirectory: root) == task)
+            #expect(model.install([second], temporaryDirectory: root) == task)
+            await task.value
+            #expect(reads == 2, "once for the three that waited, once for the late one")
+            #expect(Set(model.modules.map(\.id)).isSuperset(of: ["First", "Second", "Late"]))
+            let said = model.moduleInstallMessage?.components(separatedBy: "\n") ?? []
+            try #require(said.count == 3)
+            #expect(said[0].contains("First") && said[1].contains("Second") && said[2].contains("Late"))
+            #expect(model.errorMessage?.contains("Damaged.lamp") == true)
+            #expect(!model.isImporting)
+            // The queue is over: another asked for later is a task of its own.
+            let next = try #require(model.install([first], temporaryDirectory: root))
+            #expect(next != task)
+            await next.value
+            #expect(model.errorMessage == nil)
+        }
+    }
+
+    /// A module opened while a Bible is being imported waits for it.
+    @Test(.timeLimit(.minutes(1))) func aModuleOpenedDuringABibleImportIsInstalledAfterIt() async throws {
+        try await withLibrary { model, root in
+            let module = try ModuleMediaFixture.translation(id: "Waited", in: root)
+            let usfm = root.appendingPathComponent("43-JHN.usfm")
+            try Data("\\id JHN\n\\h John\n\\c 1\n\\p\n\\v 1 In the beginning was the Word\n".utf8).write(to: usfm)
+            let translation = try LampTranslationImporter().read(usfm)
+            model.importTranslation(
+                PendingTranslationImport(sourceName: "43-JHN.usfm", translation: translation),
+                name: "Mine", abbreviation: "MINE", language: "en"
+            )
+            #expect(model.isImporting)
+            #expect(model.install([module], temporaryDirectory: root) == nil)
+            for await message in model.$moduleInstallMessage.values where message != nil { break }
+            #expect(model.moduleInstallMessage?.contains("Waited") == true)
+            #expect(model.translationImportMessage != nil)
+            #expect(model.errorMessage == nil)
+            #expect(try await model.library.installedModules().count == 2)
         }
     }
 

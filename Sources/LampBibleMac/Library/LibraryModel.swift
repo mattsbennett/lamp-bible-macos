@@ -805,80 +805,137 @@ final class LibraryModel: ObservableObject {
     func install(
         _ urls: [URL], temporaryDirectory: URL = FileManager.default.temporaryDirectory
     ) -> Task<Void, Never>? {
-        guard !isImporting else { return nil }
         switch LampLibraryAddition.route(urls) {
         case .readBible(let url):
+            guard !isImporting else { return nil }
             readTranslation(at: url)
         case .unusable:
+            guard !isImporting else { return nil }
             errorMessage = LampLibraryError.invalidFileExtension.localizedDescription
         case .installModules(let lampURLs, let others):
-            isImporting = true
-            errorMessage = nil
-            moduleInstallMessage = nil
-            return Task {
-                var installed: [LampInstalledModule] = []
-                // What became of the pictures a module carried inside it,
-                // which core places before the module goes in.
-                var media = LampLibraryAddition.MediaTally()
-                var unknownEntries = 0
-                var current: String?
-                var failure: String?
-                do {
-                    let scratch = temporaryDirectory.appendingPathComponent(
-                        "lamp-bundle-\(UUID().uuidString)", isDirectory: true
-                    )
-                    defer { try? FileManager.default.removeItem(at: scratch) }
-                    let unpacked = try await Task.detached(priority: .userInitiated) {
-                        try LampLibraryAddition.unpackingBundles(lampURLs, into: scratch)
-                    }.value
-                    unknownEntries = unpacked.unknownEntries
-                    for url in unpacked.files {
-                        current = unpacked.displayName(for: url)
-                        let installation: LampModuleInstallation
-                        if let installController {
-                            installation = try await installController.installReporting(from: url, library: library)
-                        } else {
-                            installation = try await library.installReporting(from: url)
-                        }
-                        // In: a later failure is not this file's.
-                        current = nil
-                        let module = installation.module
-                        installed.append(module)
-                        media.add(LampLibraryAddition.MediaTally(installation.media))
-                        if module.kind == .plan {
-                            try await library.setPlanSelected(moduleID: module.id, selected: true)
-                        }
-                    }
-                    if let translation = installed.last(where: { $0.kind == .translation }) {
-                        selectedTranslationID = translation.id
-                    }
-                } catch {
-                    if let current, case LampLibraryError.reservedModuleIdentifier(let id) = error,
-                       let held = try? await library.editableModules().first(where: {
-                           LampBookMediaFiles.fileSystemKey($0.id) == LampBookMediaFiles.fileSystemKey(id)
-                       }) {
-                        failure = "Couldn't install \(current): you already have an editable module named \(held.name)."
-                            + " To replace it, delete that module first."
-                    } else {
-                        failure = current.map { LampLibraryAddition.installFailure(error, fileName: $0) }
-                            ?? error.localizedDescription
-                    }
-                }
-                if installed.contains(where: { $0.kind == .notes || $0.kind == .devotional }) {
-                    await installController?.makeInstalledModulesEditable(library: library)
-                }
-                if !installed.isEmpty { await refreshLibrary() }
-                if let failure { errorMessage = failure }
-                // Said even when one of several modules failed: what was
-                // installed is installed, and the error names the one that
-                // was not.
-                moduleInstallMessage = LampLibraryAddition.installSummary(
-                    installed, media: media, notModules: others, unknownEntries: unknownEntries
-                )
-                isImporting = false
-            }
+            // Several files opened from Finder can arrive as a request each,
+            // the later ones while the first installs: they wait their turn
+            // rather than being dropped.
+            waitingInstalls.append(ModuleInstallRequest(
+                files: lampURLs, others: others, temporaryDirectory: temporaryDirectory
+            ))
+            return installWaitingModules()
         }
         return nil
+    }
+
+    /// Modules asked for and not yet installed, in the order asked.
+    private struct ModuleInstallRequest {
+        let files: [URL]
+        /// Files chosen alongside that are not modules.
+        let others: [URL]
+        let temporaryDirectory: URL
+    }
+
+    private var waitingInstalls: [ModuleInstallRequest] = []
+    /// The task installing `waitingInstalls`, while there is one.
+    private var moduleInstallTask: Task<Void, Never>?
+
+    /// Installs what waits, one request after another, in one task, whose end
+    /// is the end of all of them. While a Bible is being imported they wait
+    /// for it, which calls this as it ends.
+    ///
+    /// Each request succeeds or fails by itself, and what every one of them
+    /// did is said together, with `failure`, the Bible import's own, before
+    /// them: a later one would otherwise clear what an earlier one reported.
+    @discardableResult
+    private func installWaitingModules(after failure: String? = nil) -> Task<Void, Never>? {
+        if let moduleInstallTask { return moduleInstallTask }
+        guard !isImporting, !waitingInstalls.isEmpty else { return nil }
+        isImporting = true
+        errorMessage = nil
+        moduleInstallMessage = nil
+        let task = Task {
+            var summaries: [String] = []
+            var failures = failure.map { [$0] } ?? []
+            // The library is read again once for all that waited, and again
+            // only for what was asked for during that read.
+            while !waitingInstalls.isEmpty {
+                var installedAny = false
+                while !waitingInstalls.isEmpty {
+                    let result = await installModules(waitingInstalls.removeFirst())
+                    if let summary = result.summary {
+                        summaries.append(summary)
+                        installedAny = true
+                    }
+                    if let failure = result.failure { failures.append(failure) }
+                }
+                if installedAny { await refreshLibrary() }
+            }
+            if !failures.isEmpty { errorMessage = failures.joined(separator: "\n\n") }
+            // Said even when one of several modules failed: what was
+            // installed is installed, and the error names the one that
+            // was not.
+            moduleInstallMessage = summaries.isEmpty ? nil : summaries.joined(separator: "\n")
+            moduleInstallTask = nil
+            isImporting = false
+        }
+        moduleInstallTask = task
+        return task
+    }
+
+    /// Installs one request's modules, and says what it installed, nil for
+    /// nothing, and what stopped it. The caller reads the library again.
+    private func installModules(_ request: ModuleInstallRequest) async -> (summary: String?, failure: String?) {
+        var installed: [LampInstalledModule] = []
+        // What became of the pictures a module carried inside it,
+        // which core places before the module goes in.
+        var media = LampLibraryAddition.MediaTally()
+        var unknownEntries = 0
+        var current: String?
+        var failure: String?
+        do {
+            let scratch = request.temporaryDirectory.appendingPathComponent(
+                "lamp-bundle-\(UUID().uuidString)", isDirectory: true
+            )
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let unpacked = try await Task.detached(priority: .userInitiated) {
+                try LampLibraryAddition.unpackingBundles(request.files, into: scratch)
+            }.value
+            unknownEntries = unpacked.unknownEntries
+            for url in unpacked.files {
+                current = unpacked.displayName(for: url)
+                let installation: LampModuleInstallation
+                if let installController {
+                    installation = try await installController.installReporting(from: url, library: library)
+                } else {
+                    installation = try await library.installReporting(from: url)
+                }
+                // In: a later failure is not this file's.
+                current = nil
+                let module = installation.module
+                installed.append(module)
+                media.add(LampLibraryAddition.MediaTally(installation.media))
+                if module.kind == .plan {
+                    try await library.setPlanSelected(moduleID: module.id, selected: true)
+                }
+            }
+            if let translation = installed.last(where: { $0.kind == .translation }) {
+                selectedTranslationID = translation.id
+            }
+        } catch {
+            if let current, case LampLibraryError.reservedModuleIdentifier(let id) = error,
+               let held = try? await library.editableModules().first(where: {
+                   LampBookMediaFiles.fileSystemKey($0.id) == LampBookMediaFiles.fileSystemKey(id)
+               }) {
+                failure = "Couldn't install \(current): you already have an editable module named \(held.name)."
+                    + " To replace it, delete that module first."
+            } else {
+                failure = current.map { LampLibraryAddition.installFailure(error, fileName: $0) }
+                    ?? error.localizedDescription
+            }
+        }
+        if installed.contains(where: { $0.kind == .notes || $0.kind == .devotional }) {
+            await installController?.makeInstalledModulesEditable(library: library)
+        }
+        return (LampLibraryAddition.installSummary(
+            installed, media: media, notModules: request.others, unknownEntries: unknownEntries
+        ), failure)
     }
 
     /// Reads a Bible the user has in another format. Reading a whole Bible
@@ -952,6 +1009,7 @@ final class LibraryModel: ObservableObject {
                 errorMessage = error.localizedDescription
             }
             isImporting = false
+            installWaitingModules(after: errorMessage)
         }
     }
 

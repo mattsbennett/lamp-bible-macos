@@ -1746,10 +1746,13 @@ struct CommentaryTextPane: NSViewRepresentable {
             let font = document.text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont
             let baseline = fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
             var y = baseline - (font?.ascender.rounded() ?? 0) - 6 + textView.textContainerOrigin.y
-            if let child,
-               let attachment = document.text.attribute(.attachment, at: offset, effectiveRange: nil) as? CommentaryBlockAttachment,
-               let top = attachment.childTop(of: child, in: layoutManager) {
-                y = fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y + top - 6
+            if let attachment = document.text.attribute(.attachment, at: offset, effectiveRange: nil) as? CommentaryBlockAttachment {
+                // A figure stands on its line's baseline, so it is placed by
+                // its line's top: by the baseline, only its bottom edge showed.
+                y = lineTop(of: fragment, at: location) + textView.textContainerOrigin.y - 6
+                if let child, let top = attachment.childTop(of: child, in: layoutManager) {
+                    y += top
+                }
             }
             moveItself {
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(y, 0)))
