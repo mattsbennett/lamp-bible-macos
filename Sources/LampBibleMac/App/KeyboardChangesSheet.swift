@@ -42,8 +42,6 @@ struct KeyboardChangesOnLaunch: ViewModifier {
     @State private var window = WeakWindow()
     @State private var showing = false
 
-    private final class WeakWindow { weak var value: NSWindow? }
-
     func body(content: Content) -> some View {
         content
             .environment(\.isShowingKeyboardChanges, showing)
@@ -73,8 +71,10 @@ extension EnvironmentValues {
     @Entry var isShowingKeyboardChanges = false
 }
 
+final class WeakWindow { weak var value: NSWindow? }
+
 /// Says which window it is in, as it comes to be in it.
-private struct WindowReader: NSViewRepresentable {
+struct WindowReader: NSViewRepresentable {
     let found: @MainActor (NSWindow) -> Void
 
     final class Probe: NSView {

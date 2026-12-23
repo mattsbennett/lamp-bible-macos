@@ -81,7 +81,7 @@ public final class LampPendingWrites {
     /// enough, except for the lasting writes. Returns `true` when none is in
     /// flight, and the caller may go; nothing is called back then. Otherwise
     /// `onLastingDone` runs once the last of them is over, and the handler
-    /// `flushAll` was given never runs.
+    /// `flushAll` or `whenQuiet` was given never runs.
     @discardableResult
     public func giveUp(butWaitForLasting onLastingDone: @escaping () -> Void) -> Bool {
         quietHandler = nil
@@ -101,6 +101,12 @@ public final class LampPendingWrites {
     @discardableResult
     public func flushAll(onQuiet: @escaping () -> Void) -> Bool {
         for flush in flushes.values { flush() }
+        return whenQuiet(onQuiet)
+    }
+
+    /// Waits for the writes in flight, and starts none: `true` when there are
+    /// none, and otherwise `onQuiet` runs once the last finishes.
+    public func whenQuiet(_ onQuiet: @escaping () -> Void) -> Bool {
         if inFlight == 0 { return true }
         quietHandler = onQuiet
         return false

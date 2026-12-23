@@ -111,6 +111,8 @@ struct TipTapEditorView: NSViewRepresentable {
     /// an editor whose binding moves between documents, which must not read
     /// one document's page into the next one's binding.
     var documentKey: String?
+    /// Where the reads of pages let go are counted.
+    var reads = PageReleaseReads.shared
     var pinScroll: ReaderScrollMemory.WritingPin?
     /// Only the writing's own first page has a prepared document.
     var opening: TipTapOpening?
@@ -141,6 +143,7 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.onContentChanged = bindingUpdater
         coordinator.currentText = bindingReader
         coordinator.documentKey = documentKey
+        coordinator.reads = reads
         coordinator.pinScroll = pinScroll
         coordinator.usesCompactLayout = compactLayout
         coordinator.setViewMode(viewMode)
@@ -352,6 +355,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     var currentText: (() -> String)?
     /// Which document this page is; see `TipTapEditorView.documentKey`.
     var documentKey: String?
+    /// See `TipTapEditorView.reads`.
+    var reads = PageReleaseReads.shared
     /// Ready, but holding back the document's text until its last page has
     /// been read: loading now would load the text from before that read.
     private var waitingForRelease = false
@@ -663,7 +668,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         if let pinScroll {
             // A quick return can beat the last page's answer.
             waitingForPinOffset = true
-            PageReleaseReads.shared.whenSettled(pinScroll.readKey) { [weak self] in
+            reads.whenSettled(pinScroll.readKey) { [weak self] in
                 guard let self, self.page != nil else { return }
                 self.pinOffset = pinScroll.offset
                 self.waitingForPinOffset = false
@@ -693,10 +698,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         if let pinScroll, wasLoaded, hasPainted, !waitingForPinOffset {
             // Queue the read before the pool clears the document. WebKit
             // executes both scripts in order, even if the page is reused.
-            let reads = PageReleaseReads.shared
             let key = pinScroll.readKey
             let token = reads.begin(key)
-            page.webView.evaluateJavaScript("window.scrollY") { result, _ in
+            page.webView.evaluateJavaScript("window.scrollY") { [reads] result, _ in
                 guard reads.isOwed(key, token) else { return }
                 if let y = result as? Double { pinScroll.save(y) }
                 reads.end(key, token)
@@ -713,8 +717,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // to an editor that isn't ready, not sent to a page it no longer has.
         isReady = false
         if let key = documentKey, wasLoaded, page.isReady {
-            let reads = PageReleaseReads.shared
             let token = reads.begin(key)
+            owesLastWords = true
             let generation = loadGeneration
             var answered = false
             // A page that never answers is torn down when its read is given
@@ -729,22 +733,22 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 answered = true
                 // Only while still owed: given up on, the document's next page
                 // has loaded without it, and may hold typing this would replace.
-                var isDelivered = false
-                if reads.isOwed(key, token), let editorMarkdown = result as? String,
+                if self.reads.isOwed(key, token), let editorMarkdown = result as? String,
                    generation == self.loadGeneration, !self.hostHasUnseenText {
                     self.deliver(pageMarkdown: editorMarkdown)
-                    isDelivered = true
+                    self.owesLastWords = false
                 }
                 TipTapEditorPool.shared.giveBack(page)
-                reads.end(key, token, delivered: isDelivered)
+                self.reads.end(key, token)
             }
         } else {
             TipTapEditorPool.shared.giveBack(page)
         }
         // Detaching happens as SwiftUI takes the view down, inside a view
         // update, where state a host sets is dropped.
+        // This editor is kept until then, for its host to ask what came of the read.
         let report = onDetached
-        DispatchQueue.main.async { report?() }
+        DispatchQueue.main.async { withExtendedLifetime(self) { report?() } }
     }
 
     /// Reads a page being let go: nil, not a thrown error, if it can't.
@@ -757,9 +761,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         isReady = true
         // The document's last page is still being read: its text loads once
         // that read is in, as the host then holds it.
-        if let key = documentKey, PageReleaseReads.shared.isOwed(key) {
+        if let key = documentKey, reads.isOwed(key) {
             waitingForRelease = true
-            PageReleaseReads.shared.whenSettled(key) { [weak self] in
+            reads.whenSettled(key) { [weak self] in
                 guard let self, self.waitingForRelease else { return }
                 self.waitingForRelease = false
                 let text = self.currentText?() ?? self.pendingContent
@@ -1146,6 +1150,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// was last read. One that hasn't holds nothing it has yet to report.
     private(set) var mayHoldTyping = false
 
+    /// Whether the page was let go of and its last words haven't been taken. Once
+    /// that read is settled (`PageReleaseReads`), they never will be.
+    private(set) var owesLastWords = false
+
     /// Whether the page has a document to read.
     var canBeRead: Bool { webView != nil && isReady && hasLoadedContent }
 
@@ -1164,7 +1172,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             waiting = false
             answered(isKnown)
         }
-        PageReleaseReads.shared.afterPatience { proceed(false) }
+        reads.afterPatience { proceed(false) }
         let generation = loadGeneration
         // Only this read's answer is the page's last read: one given up on
         // leaves none, rather than an older one standing in for it.
@@ -2440,21 +2448,14 @@ final class PageReleaseReads {
     func begin(_ key: String) -> UUID {
         let token = UUID()
         owed[key, default: []].insert(token)
-        unread.remove(key)
-        afterPatience { [weak self] in self?.end(key, token, delivered: false) }
+        afterPatience { [weak self] in self?.end(key, token) }
         return token
     }
 
-    private var unread: Set<String> = []
-
-    /// Whether the last page let go under `key` was given up on, or answered without its text being taken.
-    func isUnread(_ key: String) -> Bool { unread.contains(key) }
-
     /// A read answered, or given up on. A late answer for a read already
     /// given up on settles nothing.
-    func end(_ key: String, _ token: UUID, delivered: Bool = true) {
+    func end(_ key: String, _ token: UUID) {
         guard owed[key]?.remove(token) != nil else { return }
-        if !delivered { unread.insert(key) }
         guard owed[key]?.isEmpty == true else { return }
         owed[key] = nil
         for action in waiting.removeValue(forKey: key) ?? [] { action() }

@@ -19,6 +19,8 @@ private extension EnvironmentValues {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(5)))
 struct TipTapReviewMarksPageTests {
+    /// The waits `holdingGiveUps` holds. Another suite's pages can have their own.
+    var reads = PageReleaseReads.shared
     let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
 
     /// A spare whose page scripts never run. Only the pool's capability

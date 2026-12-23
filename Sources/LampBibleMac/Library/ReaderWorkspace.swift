@@ -1191,7 +1191,12 @@ final class ReaderTabPool: ObservableObject {
     /// How often another tab has come on screen.
     private(set) var changes = 0
 
-    init() {
+    /// What each tab's pane counts its saves and its pages' reads in.
+    private let pendingWrites: LampPendingWrites
+    private let pageReads: PageReleaseReads
+
+    init(pendingWrites: LampPendingWrites = .shared, pageReads: PageReleaseReads = .shared) {
+        (self.pendingWrites, self.pageReads) = (pendingWrites, pageReads)
         let id = UUID()
         let workspace = ReaderWorkspace(recentChapters: recentChapters)
         current = workspace
@@ -1211,7 +1216,9 @@ final class ReaderTabPool: ObservableObject {
     var currentStudyPane: StudyPaneState { studyPanes[currentID] ?? newStudyPane() }
 
     private func newStudyPane() -> StudyPaneState {
-        StudyPaneState(recents: studyRecents, recentAnalyses: studyRecentAnalyses, recentArticles: studyRecentArticles)
+        let pane = StudyPaneState(recents: studyRecents, recentAnalyses: studyRecentAnalyses, recentArticles: studyRecentArticles)
+        (pane.pendingWrites, pane.pageReads) = (pendingWrites, pageReads)
+        return pane
     }
 
     /// Names the workspace the window started with after the tab it turns

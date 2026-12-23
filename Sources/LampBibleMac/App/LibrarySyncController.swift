@@ -589,6 +589,23 @@ final class LibrarySyncController: ObservableObject {
         }
     }
 
+    /// The address and username being typed in Settings, nil when there is
+    /// nothing typed. No pass, probe or check uses them until
+    /// `useTypedDetails`: part of an address can be a valid one, and a pass
+    /// to it would fill the wrong folder.
+    @Published var typedEndpoint: String?
+    @Published var typedUsername: String?
+
+    /// Points sync at what was typed. Both at once, so nothing goes to a new
+    /// address as the last one's account.
+    func useTypedDetails() {
+        let (address, account) = (typedEndpoint, typedUsername)
+        if address != nil { typedEndpoint = nil }
+        if account != nil { typedUsername = nil }
+        if let address { endpoint = address }
+        if let account { username = account }
+    }
+
     /// Whether anything is remembered about how to reach a sync server.
     var hasRememberedDetails: Bool {
         !endpoint.isEmpty
@@ -612,6 +629,8 @@ final class LibrarySyncController: ObservableObject {
             sayWhyTheDestinationIsLocked()
             return
         }
+        typedEndpoint = nil
+        typedUsername = nil
         provider = .off
         defaults.removeObject(forKey: "sync.webdav.endpoint")
         defaults.removeObject(forKey: "sync.webdav.username")
@@ -628,7 +647,9 @@ final class LibrarySyncController: ObservableObject {
         SyncSecretStore.passwordIsStored
     }
 
+    /// Keeps the password, for the account typed beside it.
     func updateWebDAVPassword(_ password: String) -> Bool {
+        useTypedDetails()
         // A first password with no username turns anonymous requests into
         // signed-in ones, and clearing the last one turns them back: another
         // account, as far as the offloads are concerned. A new password for
@@ -865,9 +886,11 @@ final class LibrarySyncController: ObservableObject {
     private var destination = 0
 
     /// Forgets what was learnt of the destination sync pointed at. Its
-    /// library waiting for the Move says nothing of the next one's.
+    /// library waiting for the Move says nothing of the next one's, and what
+    /// was sent there is still to be sent here.
     private func forgetDestination() {
         destination &+= 1
+        lastPublishedWork = nil
         moveOffer = nil
         judgedArchiveRevision = nil
         conflictActedOnAt = .distantPast
@@ -1752,8 +1775,9 @@ final class LibrarySyncController: ObservableObject {
             reachedLibrary = false
             // Tried all the same, at the longest spacing, or a probe that
             // always fails would hold the owed pass for ever.
-            // One owed at another destination doesn't make this one wait.
-            guard let owed = owedPass, moveOffer == nil,
+            // One owed at another destination doesn't make this one wait, and
+            // one here waits as long for a Move another device may have made.
+            guard let owed = owedPass,
                   owed.destination != destination
                       || hasPassed(LampSyncFilePlan.probeRetryInterval, since: owed.at) else { return false }
             return await passForTheRemoteCheck(library: library, because: .owedUnprobed)

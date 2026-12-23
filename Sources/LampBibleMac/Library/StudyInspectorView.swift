@@ -258,6 +258,8 @@ final class StudyPaneState {
 
     /// Counts the notes being saved, so that quitting waits for them.
     @ObservationIgnored var pendingWrites = LampPendingWrites.shared
+    /// Where the reads of its notes' pages are counted, and every wait for its notes is timed.
+    @ObservationIgnored var pageReads = PageReleaseReads.shared
 
     private struct KeptNoteDraft {
         let draft: PersonalNoteDraft
@@ -301,7 +303,7 @@ final class StudyPaneState {
             }
             forgetNoteDraft(key)
         }
-        let draft = PersonalNoteDraft(reference: reference, target: target)
+        let draft = PersonalNoteDraft(reference: reference, target: target, reads: pageReads)
         draft.pane = self
         target.editors.notes.add(self)
         noteDrafts[key] = KeptNoteDraft(draft: draft, hold: OpenNoteEditors.Hold(reference), editors: 1)
@@ -315,7 +317,7 @@ final class StudyPaneState {
             draft.rowsInSight = []
             draft.stopWaitingForLoad()
             // Looked at again once its page has answered, or is given up on.
-            PageReleaseReads.shared.whenSettled(draft.pageKey) { [weak draft] in
+            draft.reads.whenSettled(draft.pageKey) { [weak draft] in
                 if let draft { draft.pane?.noteDraftChanged(draft) }
             }
         }
@@ -2144,6 +2146,8 @@ final class PersonalNoteDraft {
 
     let reference: Int
     let target: NoteTarget
+    /// Where the reads of its pages are counted (`StudyPaneState.pageReads`).
+    let reads: PageReleaseReads
     var key: NoteDraftKey { NoteDraftKey(reference, target.id) }
     var isInMyNotes: Bool { target.id == LampPersonalModule.notes.id }
     var destination: NoteMediaDestination { NoteMediaDestination(reference: reference, moduleID: target.id) }
@@ -2214,6 +2218,8 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var pageIsUnread = false
     /// The page that was last said not to have given its words.
     @ObservationIgnored private weak var failedPage: TipTapEditorCoordinator?
+    /// The words the reader chose to lose by quitting. Lamp doesn't save them by itself unless they are added to.
+    @ObservationIgnored private(set) var declined: Fields?
     /// The stored note has changed since these words were begun, and Save would replace that change.
     private(set) var changedElsewhere = false
     /// That change added the reader's own words, from a module that has gone.
@@ -2247,8 +2253,9 @@ final class PersonalNoteDraft {
     /// `begun` is what the draft held when one gave more.
     @ObservationIgnored private var moved: (words: Fields, note: LampVerseNote, pages: Set<UUID>, begun: String?)?
 
-    init(reference: Int, target: NoteTarget) {
+    init(reference: Int, target: NoteTarget, reads: PageReleaseReads = .shared) {
         self.reference = reference
+        self.reads = reads
         self.target = target
         current = Fields(on: reference)
         saved = Fields(on: reference)
@@ -2316,8 +2323,8 @@ final class PersonalNoteDraft {
     var owesWords: Bool { pageReads > 0 || isPageOwed }
     /// Whether a page let go still owes its last words.
     var isPageOwed: Bool {
-        PageReleaseReads.shared.isOwed(pageKey)
-            || moved?.pages.contains { PageReleaseReads.shared.isOwed(Self.pageKey($0)) } == true
+        reads.isOwed(pageKey)
+            || moved?.pages.contains { reads.isOwed(Self.pageKey($0)) } == true
     }
     /// Whether a page still owes its words, or a save or a picture is on its way.
     private var isSettling: Bool { isSaving || isAttaching || owesWords }
@@ -2364,10 +2371,10 @@ final class PersonalNoteDraft {
             letGo()
             let mayHoldTyping = page?.mayHoldTyping == true
             // It was asked for its last words as it was let go. One that never answers is given up on.
-            PageReleaseReads.shared.whenSettled(key) { [weak self] in
+            self?.reads.whenSettled(key) { [weak self, page] in
                 guard let self else { return }
                 openPages.remove(id)
-                if mayHoldTyping, PageReleaseReads.shared.isUnread(key), takesWords(fromPage: key) {
+                if mayHoldTyping, page?.owesLastWords == true, takesWords(fromPage: key) {
                     // It has gone, so no later read can bring them.
                     failedPage = nil
                     fail(Self.unreadPage)
@@ -2400,7 +2407,7 @@ final class PersonalNoteDraft {
     /// Returns once a page let go has handed over its last words, or has been given up on.
     func lastPageSettled() async {
         await withCheckedContinuation { settled in
-            PageReleaseReads.shared.whenSettled(pageKey) { settled.resume() }
+            reads.whenSettled(pageKey) { settled.resume() }
         }
     }
 
@@ -2547,7 +2554,7 @@ final class PersonalNoteDraft {
         let take = takes
         var page = page
         await withCheckedContinuation { read in page.flush { read.resume() } }
-        while PageReleaseReads.shared.isOwed(pageKey) {
+        while reads.isOwed(pageKey) {
             // It is being let go: its last words come after that read, and before any typed in the next page.
             await lastPageSettled()
             page = self.page ?? page
@@ -2591,7 +2598,11 @@ final class PersonalNoteDraft {
         takeSaved()
     }
 
+    func decline() { declined = current }
+    func takeBackDecline() { declined = nil }
+
     private func takeSaved() {
+        declined = nil
         origin = base
         otherHoldsRecovery = false
         changedElsewhere = false
@@ -2739,6 +2750,7 @@ final class PersonalNoteDraft {
                 guard case .stored(let note) = save else { return }
                 base = note
                 origin = note
+                declined = nil
                 changedElsewhere = false
                 // One told of since the save began may have come after it.
                 if heard == recoveriesHeard { otherHoldsRecovery = false }
@@ -3224,6 +3236,7 @@ private struct NoteDraftEditor: View {
                 placeholder: "Add your notes...",
                 lineBreaks: true,
                 documentKey: draft.pageKey,
+                reads: draft.reads,
                 // Each callback takes only the state it sets. One that kept the
                 // whole editor would keep the pane, whose drafts hold their verses.
                 onCoordinatorReady: { [weak draft = draft, page = $editorCoordinator, isReady = $editorIsReady,

@@ -104,7 +104,6 @@ extension TipTapReviewMarksPageTests {
     /// answered however long a loaded machine takes, not given up on after
     /// `PageReleaseReads.patience` (2 s), which a full run can reach.
     func holdingGiveUps(_ body: () -> Void) -> [() -> Void] {
-        let reads = PageReleaseReads.shared
         let schedule = reads.schedule
         var held: [() -> Void] = []
         reads.schedule = { _, action in held.append(action) }

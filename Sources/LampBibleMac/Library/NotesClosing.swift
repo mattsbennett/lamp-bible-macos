@@ -161,7 +161,7 @@ final class NotesClosing {
             if waits[work] == nil {
                 let wait = Wait()
                 waits[work] = wait
-                PageReleaseReads.shared.schedule(note.pane.pendingWrites.patience) { [weak self] in
+                note.pane.pageReads.schedule(note.pane.pendingWrites.patience) { [weak self] in
                     guard self?.waits[work]?.id == wait.id else { return }
                     self?.waits[work]?.isOver = true
                     self?.step()
@@ -193,7 +193,7 @@ final class NotesClosing {
     private func canBeSaved(_ note: Note, among notes: [Note]) -> Bool {
         let draft = note.draft
         guard draft.hasWordsToSave, !draft.isSaving, !draft.owesWords, !isWaiting(for: note, picture: true),
-              tried[note.place] != draft.current else { return false }
+              tried[note.place] != draft.current, draft.declined != draft.current else { return false }
         return !notes.contains { other in
             guard other.draft !== draft, other.draft.reference == draft.reference else { return false }
             // A save given up on can still land, over whatever was saved meanwhile.
@@ -207,7 +207,7 @@ final class NotesClosing {
     private func isContested(_ note: Note, among notes: [Note]) -> Bool {
         notes.contains { other in
             other.draft !== note.draft && other.draft.key == note.draft.key && other.draft.hasWordsNotBeingSaved
-                && !other.draft.current.isSameNote(as: note.draft.current)
+                && other.draft.declined != other.draft.current && !other.draft.current.isSameNote(as: note.draft.current)
         }
     }
 

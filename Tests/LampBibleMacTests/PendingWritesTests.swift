@@ -27,6 +27,68 @@ struct PendingWritesTests {
         #expect(attempts == (retry ? 2 : 1))
     }
 
+    /// A delegate waiting on `writes`, with its waits held for the test to end.
+    @MainActor private final class Quit {
+        let app = LampAppDelegate(), writes = LampPendingWrites()
+        private(set) var replies = 0
+        private(set) var waits: [(length: TimeInterval, end: () -> Void)] = []
+
+        init() {
+            let reads = PageReleaseReads()
+            reads.schedule = { [unowned self] in waits.append(($0, $1)) }
+            app.pageReads = reads
+        }
+
+        func settle() -> Bool { app.settle(nil, writes: writes) { self.replies += 1 } }
+    }
+
+    /// The five seconds are for all the writes, however many begin meanwhile.
+    @Test func patienceIsSpentOnce() {
+        let quit = Quit()
+        quit.writes.begin()
+        #expect(!quit.settle())
+        // Another begins as the last one ends, over and over.
+        for _ in 0..<3 {
+            quit.writes.begin()
+            quit.writes.end()
+        }
+        quit.writes.beginLasting()
+        quit.writes.end()
+        #expect(quit.replies == 0 && quit.waits.map(\.length) == [5])
+        quit.waits[0].end()
+        #expect(quit.replies == 0)
+        quit.writes.endLasting()
+        #expect(quit.replies == 1 && quit.waits.count == 1)
+    }
+
+    /// Quitting gives up on a write that takes too long, but not on a lasting
+    /// one such as the sync records.
+    @Test func lastingOutlastsPatience() {
+        let quit = Quit()
+        quit.writes.begin()
+        quit.writes.beginLasting()
+        #expect(!quit.settle())
+        quit.waits[0].end()
+        #expect(quit.replies == 0, "the records are still being written")
+        quit.writes.endLasting()
+        #expect(quit.replies == 1, "the other write is given up on")
+        quit.writes.end()
+        quit.waits[0].end()
+        #expect(quit.replies == 1, "it replies once")
+    }
+
+    /// Everything is asked to write once, however often quitting looks again.
+    @Test func whenQuietStartsNothing() {
+        let quit = Quit()
+        var flushes = 0
+        quit.writes.register(UUID()) { flushes += 1 }
+        #expect(quit.writes.whenQuiet { Issue.record("Nothing was in flight") } && flushes == 0)
+        quit.writes.begin()
+        #expect(!quit.settle() && flushes == 1)
+        quit.writes.end()
+        #expect(quit.replies == 1 && flushes == 1)
+    }
+
     @Test func anappWithNothingToWriteGoesStraightAway() {
         let writes = LampPendingWrites()
         var finished = false

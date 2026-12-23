@@ -73,8 +73,10 @@ struct NotesInspectorTests {
         }
     }
 
+    /// This test's own, so that holding a wait, or lengthening one, reaches no other test's.
+    let reads = PageReleaseReads(), writes = LampPendingWrites()
     /// Holds a page's timers, and the giving up on one that doesn't answer.
-    let pages = TipTapReviewMarksPageTests()
+    var pages: TipTapReviewMarksPageTests { TipTapReviewMarksPageTests(reads: reads) }
 
     private struct ReloadingEditor: View {
         let reloads: Reloads
@@ -103,7 +105,8 @@ struct NotesInspectorTests {
     /// Two reader tabs, the first in front with its study pane beside it, in
     /// the window that has the keys. ⌘W is answered as `LibraryRootView` does.
     @MainActor @Observable final class Tabs {
-        @ObservationIgnored let pool = ReaderTabPool()
+        @ObservationIgnored let pool: ReaderTabPool
+        @ObservationIgnored private let test: NotesInspectorTests
         @ObservationIgnored var model: LibraryModel!
         let ids: [UUID]
         var closed: [UUID] = []
@@ -113,7 +116,11 @@ struct NotesInspectorTests {
         @ObservationIgnored let host = CommandPaletteWindows.Host(kind: .library)
         @ObservationIgnored private var registry: CommandPaletteWindows.Registry?
 
-        init() { ids = [pool.currentID, UUID()] }
+        init(_ test: NotesInspectorTests) {
+            self.test = test
+            pool = test.tabPool()
+            ids = [pool.currentID, UUID()]
+        }
 
         func register(_ window: NSWindow) {
             registry = CommandPaletteWindows.Registry(
@@ -126,7 +133,7 @@ struct NotesInspectorTests {
         /// Its waits end only where the test runs what this returns.
         @discardableResult
         func pressCommandW() -> [() -> Void] {
-            TipTapReviewMarksPageTests().holdingGiveUps(pressCommandWNow)
+            test.pages.holdingGiveUps(pressCommandWNow)
         }
 
         /// As above, its waits left to end by themselves or by the test.
@@ -134,7 +141,7 @@ struct NotesInspectorTests {
 
         /// As the window does, asked by ⌘W with one tab or from another place.
         func closeWindow() {
-            _ = TipTapReviewMarksPageTests().holdingGiveUps(closeWindowNow)
+            _ = test.pages.holdingGiveUps(closeWindowNow)
         }
 
         func closeWindowNow() {
@@ -177,6 +184,8 @@ struct NotesInspectorTests {
         }
     }
 
+    func tabPool() -> ReaderTabPool { ReaderTabPool(pendingWrites: writes, pageReads: reads) }
+
     func withPane(
         editorOnly: Bool = false, dark: Bool = false, tabs: Tabs? = nil, beforeShowing: (LampLibrary) -> Void = { _ in },
         _ check: (Shown) async throws -> Void
@@ -192,6 +201,7 @@ struct NotesInspectorTests {
                                  agentApplicationSupportURL: nil)
         tabs?.model = model
         let pane = tabs?.pool.currentStudyPane ?? StudyPaneState(defaults: defaults, scrollDefaults: defaults)
+        (pane.pendingWrites, pane.pageReads) = (writes, reads)
         let link = ReaderScrollLink(defaults: defaults)
         let verses = (1...21).map {
             LampVerse(id: 62_004_000 + $0, number: $0, text: "Words \($0)", beginsParagraph: true)
@@ -299,7 +309,7 @@ struct NotesInspectorTests {
         try await wait(shown.host) { drafts.allSatisfy { !$0.isOnAPage && !isOwed($0) } }
     }
 
-    private func isOwed(_ draft: PersonalNoteDraft) -> Bool { PageReleaseReads.shared.isOwed(draft.pageKey) }
+    private func isOwed(_ draft: PersonalNoteDraft) -> Bool { reads.isOwed(draft.pageKey) }
 
     /// Types in a verse's page, which is kept from reporting it. Its timers are let run by `pages.runHeldTimers`.
     private func typeUnreported(
@@ -544,7 +554,7 @@ struct NotesInspectorTests {
                 try #require(try await library.setPersonalVerseNote(
                     reference: six, content: content, verseReferences: [six], footnotes: [footnote]))
             }
-            let draft = PersonalNoteDraft(reference: six, target: NoteTarget(mine, in: shown.model))
+            let draft = PersonalNoteDraft(reference: six, target: NoteTarget(mine, in: shown.model), reads: reads)
             draft.load(try await store("Stored"))
             draft.current.content = "Typed"
             // Saved again unchanged, it differs only in its date.
@@ -758,7 +768,7 @@ struct NotesInspectorTests {
             draft.revert()
             try await wait(shown.host) { page(in: shown.host)?.lastKnownMarkdown == "Body 6" }
             // Stands for the read of a page this verse was just left with.
-            let reads = PageReleaseReads.shared, key = draft.pageKey
+            let key = draft.pageKey
             var read = UUID()
             _ = pages.holdingGiveUps { read = reads.begin(key) }
             try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
@@ -1121,10 +1131,11 @@ struct NotesInspectorTests {
     @Test(arguments: ["typed", "nothing typed", "never answers", "never answers, having had the caret"])
     func aTabLeftIsKeptWhileItsPageIsRead(page answer: String) async throws {
         try await withPane { shown in
-            let pool = ReaderTabPool(), tab = pool.currentID, web = SlowPage()
+            let pool = tabPool(), tab = pool.currentID, web = SlowPage()
             let draft = pool.currentStudyPane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
             draft.load(LampVerseNote(reference: eight, content: "As loaded"))
             let page = TipTapEditorCoordinator(mediaScopeID: "note")
+            page.reads = reads
             let text = draft.editorContent(for: draft.editorID)
             page.webView = web
             page.currentText = { text.wrappedValue }
@@ -1157,7 +1168,7 @@ struct NotesInspectorTests {
     /// ⌘W in a note whose page has yet to report what was typed, or has nothing to report. What it had is saved.
     @Test(arguments: [true, false])
     func closingByKeysReadsThePageFirst(isTyped: Bool) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             shown.pane.showVerseNotes(in: shown.model)
             let draft: PersonalNoteDraft, web: WKWebView, words: String
@@ -1182,7 +1193,7 @@ struct NotesInspectorTests {
     }
 
     @Test func closingByKeysClosesATabWithNoNoteOpenAtOnce() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { _ in
             tabs.pressCommandW()
             #expect(tabs.closed == [tabs.ids[0]] && tabs.windowsClosed == 0)
@@ -1191,7 +1202,7 @@ struct NotesInspectorTests {
 
     /// ⌘S and then ⌘W: the tab closes once the note is saved.
     @Test func closingByKeysWaitsForASave() async throws {
-        let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), saving = DispatchSemaphore(value: 0)
         defer { saving.signal() }
         try await withPane(tabs: tabs) { shown in
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
@@ -1210,7 +1221,7 @@ struct NotesInspectorTests {
 
     /// What it holds isn't known, so the tab stays, and can be asked to close again.
     @Test func closingByKeysKeepsATabWhosePageNeverAnswers() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (_, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1231,7 +1242,7 @@ struct NotesInspectorTests {
 
     /// A page that answers without its words may hold some: the tab stays.
     @Test func closingByKeysKeepsATabWhosePageCantSayWhatItHolds() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (_, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1251,11 +1262,10 @@ struct NotesInspectorTests {
     /// The page takes typing while ⌘W waits for the note's save.
     @Test(arguments: [true, false])
     func closingByKeysReadsThePageAgainAfterASave(typesOn: Bool) async throws {
-        let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), saving = DispatchSemaphore(value: 0)
         // The second read begins when it will, so its wait can't be held.
-        let reads = PageReleaseReads.shared, patience = reads.patience
         reads.patience = 600
-        defer { saving.signal(); reads.patience = patience }
+        defer { saving.signal() }
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1280,7 +1290,7 @@ struct NotesInspectorTests {
     /// Every tab goes with its window, those out of sight too.
     @Test(arguments: ["no note", "nothing typed", "typed", "changed"], [false, true])
     func closingAWindowByKeysAsksEveryTabsNotes(_ note: String, isHidden: Bool) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             guard note != "no note" else {
                 tabs.closeWindow()
@@ -1314,7 +1324,7 @@ struct NotesInspectorTests {
 
     /// A save that takes too long keeps the tab, which can be asked to close again.
     @Test func closingByKeysKeepsATabWhoseSaveTakesTooLong() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1338,10 +1348,9 @@ struct NotesInspectorTests {
     /// Another verse's page is still being let go of, and this one is typed in meanwhile.
     @Test(arguments: [true, false])
     func closingByKeysReadsThePageAgainAfterAnothersIsLetGo(typesOn: Bool) async throws {
-        let tabs = Tabs(), reads = PageReleaseReads.shared, patience = reads.patience
+        let tabs = Tabs(self)
         // The second read begins when it will, so its wait can't be held.
         reads.patience = 600
-        defer { reads.patience = patience }
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
             let (other, otherWeb) = openSlowPage(on: six, shown)
@@ -1368,7 +1377,7 @@ struct NotesInspectorTests {
 
     /// ⌘T while ⌘W waits: the new tab was never asked, so the window stays.
     @Test func aWindowStaysWhereATabIsOpenedAsItWaits() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (_, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1409,6 +1418,7 @@ struct NotesInspectorTests {
         draft.load(isNew ? nil : LampVerseNote(reference: verse, content: "As loaded"))
         web.loaded = draft.current.content
         let page = TipTapEditorCoordinator(mediaScopeID: "note")
+        page.reads = reads
         let text = draft.editorContent(for: draft.editorID)
         page.webView = web
         page.currentText = { text.wrappedValue }
@@ -1422,7 +1432,7 @@ struct NotesInspectorTests {
 
     /// Closing would lose the word of a failure only until it has been in sight.
     @Test func closingByKeysShowsAFailureOnce() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             shown.pane.showVerseNotes(in: shown.model)
             let draft = try await open(six, shown)
@@ -1441,7 +1451,7 @@ struct NotesInspectorTests {
 
     @Test(arguments: ["another tool", "a pin", "the chat", "a shut column", "Read", "another verse", "scrolled away"])
     func theNoteThatKeepsATabIsBroughtIntoView(from place: String) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withAssistiveReading { try await withPane(tabs: tabs) { shown in
             try await fillChapter(shown)
             shown.pane.showVerseNotes(in: shown.model)
@@ -1480,7 +1490,7 @@ struct NotesInspectorTests {
 
     /// The verse being read's, though another's comes first in the chapter.
     @Test func ofSeveralNotesTheOneOnTheVerseBeingReadIsShown() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             // Each is new here, and written elsewhere since.
             try await shown.model.library.setPersonalVerseNote(reference: eight, content: "Elsewhere")
@@ -1502,6 +1512,7 @@ struct NotesInspectorTests {
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
             let web = SlowPage()
             var page: TipTapEditorCoordinator? = TipTapEditorCoordinator(mediaScopeID: "note")
+            page?.reads = reads
             weak var kept = page
             let text = draft.editorContent(for: draft.editorID)
             page?.webView = web

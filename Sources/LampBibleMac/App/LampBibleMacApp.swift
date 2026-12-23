@@ -13,11 +13,12 @@ import SwiftUI
 /// during that window threw the last edit away — the one case a view cannot
 /// cover for itself.
 final class LampAppDelegate: NSObject, NSApplicationDelegate {
-    private var hasReplied = false
     /// The library, for collecting what a stopped writing turn wrote when no
     /// window is watching the writing. Set by the app as it starts.
     weak var libraryModel: LibraryModel?
     private var isSavingNotes = false
+    /// What times the wait for writes. A test has its own.
+    var pageReads = PageReleaseReads.shared
 
     /// Puts the daily reminder back if the switch is on and the system is not
     /// holding one.
@@ -35,12 +36,17 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
-        saveNotes(libraryModel.map { NotesAtQuit(model: $0) }) {
+        // Told to quit again while it is quitting, which always ends in a reply.
+        guard !KeptAgentChats.isQuitting else { return .terminateLater }
+        return saveNotes(notesAtQuit) {
             self.quit(sender)
-        } reply: { quits in
-            if quits { self.reply(to: sender) } else { sender.reply(toApplicationShouldTerminate: false) }
+        } reply: {
+            sender.reply(toApplicationShouldTerminate: $0)
         }
     }
+
+    @MainActor
+    private var notesAtQuit: NotesAtQuit? { libraryModel.map { NotesAtQuit(model: $0) } }
 
     /// Saves the unsaved notes, then has `quit` go on. It comes first because
     /// the reader can still stay in Lamp when asked about a note, and nothing
@@ -62,22 +68,8 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// Saves what was typed in a note while quitting waited for replies and writes, then has `reply` go on.
-    @MainActor
-    func saveNotesAgain(_ notes: NotesAtQuit?, reply: @escaping () -> Void) {
-        guard !isSavingNotes else { return }
-        guard let notes, notes.areNeeded else { return reply() }
-        isSavingNotes = true
-        Task { @MainActor in
-            await notes.saveAgain()
-            isSavingNotes = false
-            reply()
-        }
-    }
-
     @MainActor
     private func quit(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        hasReplied = false
         // From here no chat starts a reply, whether or not one is running:
         // a phone's message or a click during the flush below would
         // otherwise start a run nobody is left to stop. Every path here
@@ -127,69 +119,102 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
                         )
                     }
                 }
-                if self.flushPendingWrites(then: sender) { self.replyHavingWaited(to: sender) }
+                let reply = { sender.reply(toApplicationShouldTerminate: true) }
+                if self.settle(self.notesAtQuit, havingWaited: true, reply: reply) { reply() }
             }
             return .terminateLater
         }
         // A usage or sign-in check can be running with no chat: it goes too.
         AgentHelperProcesses.terminateAll()
-        return flushPendingWrites(then: sender) ? .terminateNow : .terminateLater
+        return settle(notesAtQuit) { sender.reply(toApplicationShouldTerminate: true) } ? .terminateNow : .terminateLater
     }
 
-    /// Flushes outstanding writes and replies once they land, returning
-    /// whether there was nothing to wait for.
+    /// Has everything write what it holds, waits for it, and calls `reply` once
+    /// Lamp may go: never where it returns true, since nothing was waited for.
+    ///
+    /// Whatever ends a wait starts the same look again, at what is so then. So
+    /// a write or a word that came during one wait is never missed by a check
+    /// made before it. The look and the reply are one turn of the main actor.
+    ///
+    /// `havingWaited` is whether quitting has waited already, so that notes
+    /// may have been typed in since they were saved.
     @MainActor
-    private func flushPendingWrites(then sender: NSApplication) -> Bool {
-        let quiet = LampPendingWrites.shared.flushAll { [weak self] in
-            self?.replyHavingWaited(to: sender)
-        }
-        guard !quiet else { return true }
+    func settle(
+        _ notes: NotesAtQuit?, havingWaited: Bool = false, writes: LampPendingWrites = .shared,
+        reply: @escaping () -> Void
+    ) -> Bool {
+        var owesNotes = havingWaited, isOutOfPatience = false, hasOfferedCopy = false
+        // While the notes are being saved, or the reader is asked. Each looks again as it ends.
+        var isBusy = false, isDone = false
 
+        func look() -> Bool {
+            while !isDone {
+                guard !isBusy else { return false }
+                guard isOutOfPatience ? writes.giveUp(butWaitForLasting: goOn) : writes.whenQuiet(goOn) else {
+                    // Any note can be typed in meanwhile.
+                    owesNotes = true
+                    return false
+                }
+                if owesNotes {
+                    owesNotes = false
+                    if let notes, notes.areNeeded {
+                        isBusy = true
+                        Task { @MainActor in
+                            await notes.saveAgain()
+                            isBusy = false
+                            goOn()
+                        }
+                        return false
+                    }
+                }
+                if !hasOfferedCopy {
+                    hasOfferedCopy = true
+                    // The last window may already be closed. Keep the text until the
+                    // clipboard accepts it or the writer explicitly gives it up.
+                    if let text = libraryModel?.writingRecoveries.textForQuit {
+                        isBusy = true
+                        Self.offerCopyBeforeQuit(of: text)
+                        isBusy = false
+                        continue
+                    }
+                }
+                isDone = true
+            }
+            return true
+        }
+        func goOn() {
+            if !isDone, look() { reply() }
+        }
+
+        writes.flushAll(onQuiet: goOn)
+        if look() { return true }
         // Never trap someone in an app that will not quit. A write still
         // outstanding after `patience` is not going to land, and a person
         // holding a laptop lid open is a worse outcome than a lost edit.
         // Except a lasting write (`LampPendingWrites.beginLasting`), which
         // ends by landing or failing, and whose loss is worse than the wait.
-        DispatchQueue.main.asyncAfter(deadline: .now() + LampPendingWrites.shared.patience) { [weak self] in
-            // Every write has landed, and the last notes are being saved.
-            guard self?.isSavingNotes != true else { return }
-            if LampPendingWrites.shared.giveUp(butWaitForLasting: { self?.replyHavingWaited(to: sender) }) {
-                self?.reply(to: sender)
-            }
+        pageReads.schedule(writes.patience) {
+            isOutOfPatience = true
+            goOn()
         }
         return false
     }
 
     @MainActor
-    private func replyHavingWaited(to sender: NSApplication) {
-        guard !hasReplied else { return }
-        saveNotesAgain(libraryModel.map { NotesAtQuit(model: $0) }) { self.reply(to: sender) }
-    }
-
-    /// Answers once. Both the last write landing and the deadline can arrive,
-    /// and replying twice is a programming error AppKit complains about.
-    @MainActor
-    private func reply(to sender: NSApplication) {
-        guard !hasReplied else { return }
-        hasReplied = true
-        // The last window may already be closed. Keep the text until the
-        // clipboard accepts it or the writer explicitly gives it up.
-        if let text = libraryModel?.writingRecoveries.textForQuit {
-            Self.offerCopyBeforeQuit(ask: { failed in
-                let alert = NSAlert()
-                alert.messageText = failed
-                    ? "Lamp couldn’t copy your edits to the clipboard."
-                    : "Lamp couldn’t save all recovery copies."
-                alert.informativeText = "Edits held in memory may be lost when Lamp quits. You can copy them and paste them into another app."
-                alert.addButton(withTitle: failed ? "Retry Copy and Quit" : "Copy Text and Quit")
-                alert.addButton(withTitle: "Quit Without Copying")
-                return alert.runModal()
-            }, copy: {
-                NSPasteboard.general.clearContents()
-                return NSPasteboard.general.setString(text, forType: .string)
-            })
-        }
-        sender.reply(toApplicationShouldTerminate: true)
+    private static func offerCopyBeforeQuit(of text: String) {
+        offerCopyBeforeQuit(ask: { failed in
+            let alert = NSAlert()
+            alert.messageText = failed
+                ? "Lamp couldn’t copy your edits to the clipboard."
+                : "Lamp couldn’t save all recovery copies."
+            alert.informativeText = "Edits held in memory may be lost when Lamp quits. You can copy them and paste them into another app."
+            alert.addButton(withTitle: failed ? "Retry Copy and Quit" : "Copy Text and Quit")
+            alert.addButton(withTitle: "Quit Without Copying")
+            return alert.runModal()
+        }, copy: {
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
+        })
     }
 
     @MainActor
@@ -511,6 +536,48 @@ struct SyncStatusLine: View {
     }
 }
 
+/// The WebDAV address and username. What is typed is used once it is done
+/// with: on Return, on leaving the two fields, and as Settings or Lamp closes.
+/// Saving a password and Sync Now use it too.
+struct WebDAVDetailFields: View {
+    /// Where Lamp's quitting is heard. A test has its own.
+    var quitting = NotificationCenter.default
+    @EnvironmentObject private var syncController: LibrarySyncController
+    @FocusState private var typing: Field?
+    @State private var window = WeakWindow()
+
+    private enum Field { case address, username }
+
+    var body: some View {
+        TextField("WebDAV folder URL", text: Binding(
+            get: { syncController.typedEndpoint ?? syncController.endpoint },
+            set: { syncController.typedEndpoint = $0 }
+        ))
+        .focused($typing, equals: .address)
+        .onSubmit(syncController.useTypedDetails)
+        .disabled(syncController.destinationIsLocked)
+        .background { WindowReader { window.value = $0 }.accessibilityHidden(true) }
+        .onChange(of: typing) { _, field in
+            if field == nil { syncController.useTypedDetails() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if note.object as? NSWindow === window.value { syncController.useTypedDetails() }
+        }
+        .onReceive(quitting.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            syncController.useTypedDetails()
+        }
+        // Another section, or another provider.
+        .onDisappear(perform: syncController.useTypedDetails)
+        TextField("Username", text: Binding(
+            get: { syncController.typedUsername ?? syncController.username },
+            set: { syncController.typedUsername = $0 }
+        ))
+        .focused($typing, equals: .username)
+        .onSubmit(syncController.useTypedDetails)
+        .disabled(syncController.destinationIsLocked)
+    }
+}
+
 private struct ReaderSettingsView: View {
     @EnvironmentObject private var model: LibraryModel
     @EnvironmentObject private var syncController: LibrarySyncController
@@ -585,8 +652,6 @@ private struct ReaderSettingsView: View {
     @AppStorage("sync.automatic") private var automaticSync = true
     @AppStorage(WorkspaceSourceOffload.After.settingKey)
     private var offloadSourcesAfter = WorkspaceSourceOffload.After.standard.rawValue
-    @State private var webDAVEndpoint = ""
-    @State private var webDAVUsername = ""
     @State private var webDAVPassword = ""
     /// Whether the keychain holds a WebDAV password, asked as the pane opens
     /// and again once the details are forgotten; nil until it answers, or
@@ -1349,12 +1414,7 @@ private struct ReaderSettingsView: View {
                             }
                             .disabled(syncController.destinationIsLocked)
                         } else if syncController.provider == .webDAV {
-                            TextField("WebDAV folder URL", text: $webDAVEndpoint)
-                                .onChange(of: webDAVEndpoint) { _, value in syncController.endpoint = value }
-                                .disabled(syncController.destinationIsLocked)
-                            TextField("Username", text: $webDAVUsername)
-                                .onChange(of: webDAVUsername) { _, value in syncController.username = value }
-                                .disabled(syncController.destinationIsLocked)
+                            WebDAVDetailFields()
                             // A field like the two above it, its dots saying a
                             // password is kept. Titled "New password" inside the
                             // row, the field's title was drawn as a second label
@@ -1477,8 +1537,6 @@ private struct ReaderSettingsView: View {
                         ) {
                             Button("Forget Details", role: .destructive) {
                                 syncController.forgetSyncDetails()
-                                webDAVEndpoint = ""
-                                webDAVUsername = ""
                                 webDAVPassword = ""
                                 Task { await askWhetherWebDAVPasswordIsSaved() }
                             }
@@ -1494,6 +1552,7 @@ private struct ReaderSettingsView: View {
                                         webDAVPassword = ""
                                         webDAVPasswordWasSaved()
                                     }
+                                    syncController.useTypedDetails()
                                     await syncController.sync(library: model.library)
                                     model.refresh()
                                 }
@@ -1565,10 +1624,6 @@ private struct ReaderSettingsView: View {
         .onChange(of: reminderEnabled) { _, _ in applyReminder() }
         .onChange(of: reminderHour) { _, _ in applyReminder() }
         .onChange(of: reminderMinute) { _, _ in applyReminder() }
-        .onAppear {
-            webDAVEndpoint = syncController.endpoint
-            webDAVUsername = syncController.username
-        }
         .task { await askWhetherWebDAVPasswordIsSaved() }
         // A conflict outlives the run that found it, so the pane has to ask
         // rather than wait to be told.

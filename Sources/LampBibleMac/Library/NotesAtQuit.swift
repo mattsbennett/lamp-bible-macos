@@ -50,10 +50,14 @@ struct NotesAtQuit {
 
     /// Whether Lamp may quit. Where it may not, the first note that can't be saved is shown.
     func save() async -> Bool {
+        // What was said of losing words was said of another quitting.
+        for draft in panes.flatMap(\.pane.keptNoteDrafts) { draft.takeBackDecline() }
         var unsaved = await saveAll()
         guard !unsaved.isEmpty else { return true }
         switch ask(unsaved) {
-        case .keepOther: return true
+        case .keepOther:
+            for note in unsaved { note.draft.decline() }
+            return true
         case .keepMine:
             let asked = unsaved
             for note in asked { note.keepMine() }
@@ -65,7 +69,7 @@ struct NotesAtQuit {
         return false
     }
 
-    /// Saves what was typed since, as quitting ends. Nothing is asked: what quitting has stopped isn't started again.
+    /// Saves what was typed since, as quitting ends, but no words the reader has said to lose. Nothing is asked: what quitting has stopped isn't started again.
     func saveAgain() async { _ = await saveAll() }
 
     /// Every window's notes go together, so that one page that doesn't answer

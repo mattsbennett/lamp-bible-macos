@@ -66,17 +66,6 @@ struct SyncOffTheTypingPathTests {
         #expect(body[detached.upperBound...].prefix(120).contains(".save(toLibraryAt:"), "the records are written on the main thread")
     }
 
-    /// Quitting gives up on a write after five seconds, but not on a
-    /// lasting one such as the records.
-    @Test @MainActor func quittingWaitsOutAlastingWrite() throws {
-        #expect(LampPendingWrites().patience == 5)
-        let app = try source("App/LampBibleMacApp.swift")
-        let deadline = try #require(app.range(of: "DispatchQueue.main.asyncAfter(deadline: .now() + LampPendingWrites.shared.patience)"))
-        let given = app[deadline.upperBound...].prefix(300)
-        #expect(given.contains("LampPendingWrites.shared.giveUp(butWaitForLasting:"))
-        #expect(!given.contains("cancelQuietHandler"))
-    }
-
     @Test func theLibraryWindowLeavesWatchingSyncToItsSchedule() throws {
         let root = try source("Library/LibraryRootView.swift")
         let start = try #require(root.range(of: "struct LibraryRootView: View {"))

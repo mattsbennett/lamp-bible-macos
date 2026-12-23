@@ -60,7 +60,7 @@ extension NotesInspectorTests {
 
     @Test(arguments: Route.allCases)
     func closingSavesEveryUnsavedNote(_ route: Route) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let model = shown.model, chapter = try #require(shown.reader.chapter)
             let study = try await model.library.createEditableModule(kind: .notes, name: "Study")
@@ -94,7 +94,7 @@ extension NotesInspectorTests {
     /// Whether or not the draft had been told of the change, and however often it is tried.
     @Test(arguments: Route.allCases, [false, true])
     func closingLeavesANoteChangedElsewhereAlone(_ route: Route, isTold: Bool) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Mine", on: six, in: shown.pane, shown.model)
             try await leave("Saved", on: eight, in: shown.pane, shown.model)
@@ -116,7 +116,7 @@ extension NotesInspectorTests {
 
     /// Reverted to the other version and typed in again, a draft is begun from that one.
     @Test func closingSavesOverTheVersionRevertedTo() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let draft = shown.pane.openNoteDraft(on: six, in: NoteTarget(mine, in: shown.model))
             draft.load(try await stored(six, shown))
@@ -132,7 +132,7 @@ extension NotesInspectorTests {
 
     @Test(arguments: Route.allCases)
     func closingKeepsANoteThatCannotBeSaved(_ route: Route) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
             let other = try await leave("Typed too", on: eight, in: shown.pane, shown.model)
@@ -151,7 +151,7 @@ extension NotesInspectorTests {
 
     /// The words are saved, and the tab stays to say what else went wrong.
     @Test func closingSavesTheWordsBesideAnotherFailure() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
             draft.fail("The picture could not be copied.")
@@ -164,7 +164,7 @@ extension NotesInspectorTests {
     /// The copy that is waited for, and its link in the note, go with it.
     @Test(arguments: [true, false])
     func closingWaitsForAPicture(isThere: Bool) async throws {
-        let tabs = Tabs(), copying = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), copying = DispatchSemaphore(value: 0)
         defer { copying.signal() }
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let picture = shown.model.library.rootURL.appendingPathComponent("Dawn.png")
@@ -187,7 +187,7 @@ extension NotesInspectorTests {
     }
 
     @Test func closingSavesADeletedModulesNoteInMyNotes() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let study = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
             await shown.model.refreshNow()
@@ -200,7 +200,7 @@ extension NotesInspectorTests {
 
     @Test(arguments: Route.allCases)
     func closingWithNothingUnsavedWritesNothing(_ route: Route) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let writes = LampPendingWrites(), before = try await stored(six, shown)
             shown.pane.pendingWrites = writes
@@ -246,7 +246,7 @@ extension NotesInspectorTests {
     /// they are asked about as its words are, and saved with them.
     @Test(arguments: ["deleted", "on fewer verses", "the same words on other verses"])
     func aDraftKeepsEveryVerseOfItsNote(_ then: String) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = .keepMine
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let own = [six, seven, eight]
@@ -305,7 +305,7 @@ extension NotesInspectorTests {
 
     /// Core tells two spellings of an accent apart, so the draft does.
     @Test(arguments: Part.allCases) func anEditOfSpellingAloneIsKept(_ part: Part) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             func note(_ text: String) -> LampVerseNote {
                 LampVerseNote(reference: six, title: part == .title ? text : "Title", content: part == .content ? text : "Body",
@@ -345,7 +345,7 @@ extension NotesInspectorTests {
     /// A page that doesn't answer holds up its own note, not the others.
     @Test(arguments: [NotesClosing.Exit.closing, .quitting])
     func aSilentPageHoldsUpNoOtherNote(_ exit: NotesClosing.Exit) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
             let (silent, web) = openSlowPage(on: eight, shown)
@@ -384,7 +384,7 @@ extension NotesInspectorTests {
 
     @Test(arguments: Route.allCases)
     func closingSaysPicturesCouldNotBeKept(_ route: Route) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             try await leaveLosingPictures(shown)
             // Saved after it, which says nothing of the pictures.
@@ -403,7 +403,7 @@ extension NotesInspectorTests {
     /// ⌘S and then ⌘Q, or ⌘Q alone, says so before Lamp goes.
     @Test(arguments: [NotesAtQuit.Answer.keepOther, .cancel])
     func quittingSaysPicturesCouldNotBeKept(_ answer: NotesAtQuit.Answer) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = answer
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             try await leaveLosingPictures(shown)
@@ -419,7 +419,7 @@ extension NotesInspectorTests {
 
     /// The words are saved, so there is nothing to try again but the picture, which only the reader can.
     @Test func quittingOffersNoRetryOfAPicture() async throws {
-        let tabs = Tabs(), quitting = Quitting(), copying = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), quitting = Quitting(self), copying = DispatchSemaphore(value: 0)
         defer { copying.signal() }
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
@@ -442,7 +442,7 @@ extension NotesInspectorTests {
 
     /// Word of a picture isn't lost to a failed save, nor to the one that then succeeds.
     @Test func aSaveTriedAgainLeavesWordOfThePicture() async throws {
-        let tabs = Tabs(), picture = "The picture could not be copied."
+        let tabs = Tabs(self), picture = "The picture could not be copied."
         try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
             draft.fail(picture)
@@ -463,7 +463,7 @@ extension NotesInspectorTests {
 
     /// What `LampMeasure` has ⌘W keep a tab for, which leaves the library's own note alone.
     @Test func theMeasuredNoteKeepsItsTab() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             for verse in [eight, six] {
                 let before = try await stored(verse, shown)
@@ -503,13 +503,15 @@ extension NotesInspectorTests {
 
     /// A second window's tabs, and what quitting asks and shows.
     @MainActor private final class Quitting {
-        let front = NSWindow(), behind = NSWindow(), other = ReaderTabPool()
+        let front = NSWindow(), behind = NSWindow(), other: ReaderTabPool
         /// Windows opened later.
         var opened: [(window: NSWindow, tabs: ReaderTabPool)] = []
         var asked: [[String]] = [], alerts: [NSAlert] = [], shown: [(window: NSWindow, tab: UUID, note: NoteDraftKey)] = []
         var answer = NotesAtQuit.Answer.cancel
         var whileAsked: () -> Void = {}
         private var askedAbout: [[NotesAtQuit.Unsaved]] = []
+
+        init(_ test: NotesInspectorTests) { other = test.tabPool() }
 
         func answers(to response: NSApplication.ModalResponse) -> [NotesAtQuit.Answer] {
             askedAbout.map { NotesAtQuit.answer(response, about: $0) }
@@ -528,15 +530,12 @@ extension NotesInspectorTests {
 
     /// Gives a slow machine as long as it needs before a save is given up on.
     private func waitingLong(_ body: () async throws -> Void) async rethrows {
-        let reads = PageReleaseReads.shared, patience = reads.patience
-        let writes = LampPendingWrites.shared, writesPatience = writes.patience
         (reads.patience, writes.patience) = (600, 600)
-        defer { (reads.patience, writes.patience) = (patience, writesPatience) }
         try await body()
     }
 
     @Test func quittingSavesEveryNoteInEveryWindow() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let hidden = shown.pane, untouched = try await stored(seven, shown)
             try await leave("In a hidden tab", on: six, in: hidden, shown.model)
@@ -556,7 +555,7 @@ extension NotesInspectorTests {
 
     @Test(arguments: [NotesAtQuit.Answer.keepMine, .keepOther, .cancel])
     func quittingAsksOnceAboutNotesChangedElsewhere(_ answer: NotesAtQuit.Answer) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = answer
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let pane = quitting.other.currentStudyPane
@@ -581,7 +580,7 @@ extension NotesInspectorTests {
     /// save that fails again, stops the quitting instead of losing words.
     @Test(arguments: ["a later version", "a later version it is told of", "a failure"])
     func keepingMineReplacesOnlyWhatWasAskedAbout(_ then: String) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = .keepMine
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let draft = try await leave("Mine", on: six, in: shown.pane, shown.model)
@@ -634,30 +633,134 @@ extension NotesInspectorTests {
         }
     }
 
-    /// Lamp stops replies and waits for writes once the notes are settled, and they can be typed in until it goes.
-    @Test func whatIsTypedAsLampQuitsIsSaved() async throws {
-        let tabs = Tabs(), quitting = Quitting(), app = LampAppDelegate()
-        try await waitingLong { try await withPane(tabs: tabs) { shown in
-            var replies = 0
-            app.saveNotesAgain(nil) { replies += 1 }
-            app.saveNotesAgain(quitting.notes(tabs)) { replies += 1 }
-            #expect(replies == 2)
-            let (_, web) = openSlowPage(on: eight, shown, isNew: true)
+    /// A delegate whose waits the test ends, writes of the test's own, and the replies it gives.
+    @MainActor private final class Settling {
+        let app = LampAppDelegate(), writes: LampPendingWrites
+        private(set) var replies = 0
+
+        init(_ test: NotesInspectorTests) {
+            writes = test.writes
+            app.pageReads = test.reads
+        }
+
+        func settle(_ notes: NotesAtQuit?, havingWaited: Bool = false) -> Bool {
+            app.settle(notes, havingWaited: havingWaited, writes: writes) { self.replies += 1 }
+        }
+    }
+
+    /// With nothing to wait for, Lamp goes at once: a page still open was read as the notes were saved.
+    @Test func nothingOwedRepliesInTheSameTurn() async throws {
+        let tabs = Tabs(self), quitting = Quitting(self), settling = Settling(self)
+        try await withPane(tabs: tabs) { shown in
+            #expect(settling.settle(nil) && settling.settle(nil, havingWaited: true))
+            #expect(settling.settle(quitting.notes(tabs), havingWaited: true), "no note is open")
+            let (_, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
-            web.holds = "To the end"
-            try await leave("Mine", on: six, in: shown.pane, shown.model)
-            try await writeElsewhere("Theirs", on: six, shown)
-            app.saveNotesAgain(quitting.notes(tabs)) { replies += 1 }
-            #expect(replies == 2)
-            try await wait(shown.host) { replies == 3 }
-            #expect(try await stored(eight, shown)?.content == "To the end")
-            #expect(try await stored(six, shown)?.content == "Theirs" && quitting.asked.isEmpty)
-        } }
+            web.holds = "As loaded"
+            #expect(await quitting.notes(tabs).save() && quitting.notes(tabs).areNeeded)
+            #expect(settling.settle(quitting.notes(tabs)))
+            await turn()
+            #expect(settling.replies == 0, "it has its answer already")
+        }
+    }
+
+    /// Lamp stops replies and waits for writes once the notes are settled, and they can be typed in until it goes.
+    @Test(arguments: ["a reply stopped", "a write waited for", "a write given up on"])
+    func wordsTypedWhileQuittingWaitedAreSaved(_ wait: String) async throws {
+        let tabs = Tabs(self), quitting = Quitting(self), settling = Settling(self)
+        try await withPane(tabs: tabs) { shown in
+            try await holdingWaits { end in
+                if wait == "a reply stopped" {
+                    try await leave("Typed", on: six, in: shown.pane, shown.model)
+                    #expect(!settling.settle(quitting.notes(tabs), havingWaited: true))
+                } else {
+                    settling.writes.begin()
+                    #expect(!settling.settle(quitting.notes(tabs)))
+                    try await leave("Typed", on: six, in: shown.pane, shown.model)
+                    if wait == "a write given up on" { end() } else { settling.writes.end() }
+                }
+                #expect(settling.replies == 0)
+                try await self.wait(shown.host) { settling.replies == 1 }
+            }
+            #expect(try await stored(six, shown)?.content == "Typed" && quitting.asked.isEmpty)
+        }
+    }
+
+    /// The sync records are being written as the last notes are saved.
+    @Test func aLastingWriteBegunDuringTheLastNoteSaveIsWaitedFor() async throws {
+        let tabs = Tabs(self), quitting = Quitting(self), settling = Settling(self), saving = DispatchSemaphore(value: 0)
+        defer { saving.signal() }
+        try await withPane(tabs: tabs) { shown in
+            let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
+            holdNow(shown.model.library, until: saving)
+            try await holdingWaits { _ in
+                #expect(!settling.settle(quitting.notes(tabs), havingWaited: true))
+                try await wait(shown.host) { draft.isSaving }
+                settling.writes.beginLasting()
+                saving.signal()
+                try await wait(shown.host) { !draft.isSaving }
+                for _ in 0..<5 { await turn() }
+                #expect(settling.replies == 0)
+                // And what is typed meanwhile is saved too.
+                draft.current.content = "Typed on"
+                settling.writes.endLasting()
+                try await wait(shown.host) { settling.replies == 1 }
+            }
+            #expect(try await stored(eight, shown)?.content == "Typed on")
+        }
+    }
+
+    /// The reader chose to lose them. What is typed after that was never asked about.
+    @Test(arguments: [false, true]) func wordsDeclinedAreNotSavedAsLampGoes(typesOn: Bool) async throws {
+        let tabs = Tabs(self), quitting = Quitting(self), settling = Settling(self)
+        quitting.answer = .keepOther
+        try await withPane(tabs: tabs) { shown in
+            let draft = try await leave("Declined", on: six, in: shown.pane, shown.model), before = try await stored(six, shown)
+            refuseSaves(shown)
+            #expect(await quitting.notes(tabs).save() && quitting.asked.count == 1)
+            allowSaves(shown)
+            if typesOn { draft.current.content = "Declined, then more" }
+            try await holdingWaits { _ in
+                #expect(!settling.settle(quitting.notes(tabs), havingWaited: true))
+                try await wait(shown.host) { settling.replies == 1 }
+            }
+            #expect(quitting.asked.count == 1)
+            guard !typesOn else {
+                #expect(try await stored(six, shown)?.content == "Declined, then more" && draft.declined == nil)
+                return
+            }
+            #expect(try await stored(six, shown) == before)
+            // The reader's own save is theirs to make.
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            #expect(try await stored(six, shown)?.content == "Declined" && draft.declined == nil)
+            draft.current.content = "Again"
+            draft.decline()
+            draft.revert()
+            #expect(draft.declined == nil)
+        }
+    }
+
+    /// Words given up in one tab don't stand in the way of what is typed after that in another.
+    @Test func wordsDeclinedDoNotContestThoseTypedSince() async throws {
+        let tabs = Tabs(self), quitting = Quitting(self), settling = Settling(self)
+        quitting.answer = .keepOther
+        try await withPane(tabs: tabs) { shown in
+            let one = try await leave("One", on: six, in: shown.pane, shown.model)
+            let two = try await leave("Two", on: six, in: quitting.other.currentStudyPane, shown.model)
+            #expect(await quitting.notes(tabs).save() && quitting.asked.count == 1)
+            one.current.content = "One, then more"
+            try await holdingWaits { _ in
+                #expect(!settling.settle(quitting.notes(tabs), havingWaited: true))
+                try await wait(shown.host) { settling.replies == 1 }
+            }
+            #expect(try await stored(six, shown)?.content == "One, then more")
+            #expect(two.current.content == "Two" && quitting.asked.count == 1)
+        }
     }
 
     /// ⌘W is still waiting for a page as Lamp is told to quit: each has its answer.
     @Test func quittingWhileATabClosesHasItsAnswer() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let (_, web) = openSlowPage(on: eight, shown, isNew: true)
             defer { web.coordinator = nil }
@@ -677,7 +780,7 @@ extension NotesInspectorTests {
 
     /// Nothing is known to be unsaved, and waiting longer would bring nothing.
     @Test func aPageThatNeverAnswersDoesNotStopQuitting() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await withPane(tabs: tabs) { shown in
             let (_, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -695,7 +798,7 @@ extension NotesInspectorTests {
     /// What can't be undone waits until every note is saved or answered for.
     @Test(arguments: [NotesAtQuit.Answer.keepOther, .cancel])
     func theAppGoesOnToQuitOnlyOnceNotesAreSettled(_ answer: NotesAtQuit.Answer) async throws {
-        let tabs = Tabs(), quitting = Quitting(), app = LampAppDelegate()
+        let tabs = Tabs(self), quitting = Quitting(self), app = LampAppDelegate()
         quitting.answer = answer
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             var quits = 0, replies: [Bool] = []
@@ -774,9 +877,7 @@ extension NotesInspectorTests {
         let delegate = try source("App/LampBibleMacApp.swift")
         let terminate = try #require(delegate.components(separatedBy: "func applicationShouldTerminate(").last)
             .components(separatedBy: "\n    }\n")[0]
-        #expect(terminate.contains("saveNotes(libraryModel.map { NotesAtQuit(model: $0) })") && !terminate.contains("isQuitting"))
-        // After the chats have stopped, after the last write and after the last lasting one.
-        #expect(delegate.components(separatedBy: "replyHavingWaited(to: sender)").count == 4)
+        #expect(terminate.contains("saveNotes(notesAtQuit)"))
     }
 }
 
@@ -793,7 +894,7 @@ final class PageReport: WKScriptMessage {
 extension NotesInspectorTests {
     /// The waits begun while `body` runs, which end only where it calls `end`.
     private func holdingWaits(_ body: (_ end: () -> Void) async throws -> Void) async throws {
-        let reads = PageReleaseReads.shared, schedule = reads.schedule
+        let schedule = reads.schedule
         var held: [() -> Void] = []
         reads.schedule = { _, action in held.append(action) }
         defer { reads.schedule = schedule }
@@ -819,7 +920,7 @@ extension NotesInspectorTests {
     /// Neither can be told from the other by its verse, so neither is saved and neither is called mine.
     @Test(arguments: Places.allCases, [NotesAtQuit.Answer.keepOther, .cancel])
     func quittingSavesNeitherOfTwoTabsWords(_ places: Places, answer: NotesAtQuit.Answer) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = answer
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             if places == .tabs { _ = tabs.pool.show(tabs.ids[1]) }
@@ -844,7 +945,7 @@ extension NotesInspectorTests {
 
     /// Saying the same, they are one draft, written once. And a note in another module is another note.
     @Test func quittingSavesTheSameWordsInTwoTabsOnce() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
             await shown.model.refreshNow()
@@ -874,7 +975,7 @@ extension NotesInspectorTests {
     /// A window takes both tabs, so it saves neither. A tab takes one, which is
     /// saved, and the other is told while it is on screen.
     @Test func closingWithTheNoteInAnotherTabToo() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             shown.pane.showVerseNotes(in: shown.model)
             let front = try await open(six, shown)
@@ -907,7 +1008,7 @@ extension NotesInspectorTests {
     /// The footnote's words can't be stored, so nothing is saved without them.
     @Test(arguments: ["Body", ""], [Route.tab, .window])
     func closingKeepsAFootnoteWithoutItsID(_ body: String, _ route: Route) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let held = LampVerseNote(reference: six, content: "Held", verseReferences: [six],
                                      footnotes: [LampVerseFootnote(id: "a", content: "One")])
@@ -941,7 +1042,7 @@ extension NotesInspectorTests {
 
     /// The save the reader chooses is as it was, and so is a footnote cleared of its words.
     @Test func otherSavesOfAFootnoteAreAsTheyWere() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             for verse in [six, seven] {
                 try await writeElsewhere(LampVerseNote(reference: verse, content: "Held", verseReferences: [verse],
@@ -961,7 +1062,7 @@ extension NotesInspectorTests {
     /// What the draft has is saved. What comes after is saved over it.
     @Test(arguments: ["after the save", "during it"])
     func closingSavesWhatIsKnownOfASilentPage(_ later: String) async throws {
-        let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), saving = DispatchSemaphore(value: 0)
         defer { saving.signal() }
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown, isNew: true)
@@ -997,7 +1098,7 @@ extension NotesInspectorTests {
 
     /// Quitting says so where the page may have been typed in, once what is known is saved.
     @Test(arguments: [true, false]) func quittingSaysAPageDidNotAnswer(hadCaret: Bool) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown, isNew: true)
             defer { web.coordinator = nil }
@@ -1023,17 +1124,13 @@ extension NotesInspectorTests {
 
     /// A page let go as its verse was left says so too, on the note.
     @Test func aPageLetGoThatNeverAnswersIsSaid() async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
-            let page = try #require(web.coordinator), reads = PageReleaseReads.shared
             defer { web.coordinator = nil }
-            page.userContentController(
-                WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
-            shown.pane.closeNoteDraft(draft)
+            say(["type": "focusChanged", "focused": true], in: web)
             try await holdingWaits { end in
-                _ = reads.begin(draft.pageKey)
-                page.onDetached?()
+                try letGo(web, of: draft, shown)
                 await turn()
                 tabs.pressCommandWNow()
                 #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
@@ -1047,7 +1144,7 @@ extension NotesInspectorTests {
     /// Quitting can't take a save back, so it asks only once the save has failed, and only while it waits.
     @Test(arguments: ["is saved", "fails", "is given up on"])
     func quittingWaitsForASaveOnItsWay(_ end: String) async throws {
-        let tabs = Tabs(), quitting = Quitting(), saving = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), quitting = Quitting(self), saving = DispatchSemaphore(value: 0)
         defer { saving.signal() }
         #expect(LampPendingWrites().patience == 5)
         try await withPane(tabs: tabs) { shown in
@@ -1074,7 +1171,7 @@ extension NotesInspectorTests {
     /// The page takes typing while the note is saved in My Notes. The words are there too, whenever it gives them.
     @Test(arguments: ["the tab closes", "the reader saves"])
     func typingDuringARecoveryIsKept(as then: String) async throws {
-        let tabs = Tabs(), saving = DispatchSemaphore(value: 0)
+        let tabs = Tabs(self), saving = DispatchSemaphore(value: 0)
         defer { saving.signal() }
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown), web = SlowPage()
@@ -1118,6 +1215,7 @@ extension NotesInspectorTests {
 
     private func show(_ draft: PersonalNoteDraft, on web: SlowPage) {
         let page = TipTapEditorCoordinator(mediaScopeID: "note"), text = draft.editorContent(for: draft.editorID)
+        page.reads = reads
         web.loaded = draft.current.content
         page.webView = web
         page.currentText = { text.wrappedValue }
@@ -1132,7 +1230,7 @@ extension NotesInspectorTests {
 
     /// Word of a picture that couldn't be copied goes with the words to My Notes.
     @Test(arguments: Going.allCases) func aRecoveredNoteStillSaysWhatFailed(_ going: Going) async throws {
-        let tabs = Tabs(), quitting = Quitting(), picture = "The picture could not be copied."
+        let tabs = Tabs(self), quitting = Quitting(self), picture = "The picture could not be copied."
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown)
             let draft = try await leave("From Study", on: eight, in: shown.pane, shown.model, module: study.id)
@@ -1154,7 +1252,7 @@ extension NotesInspectorTests {
 
     /// Each tab's words for a module that has gone. The second would take the first's place in My Notes.
     @Test func aRecoveryLeavesAnotherTabsWords() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = .keepMine
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
@@ -1185,7 +1283,7 @@ extension NotesInspectorTests {
 
     /// Any save is told to the other tabs, so that none replaces it, or shows the old note, unawares.
     @Test func aSaveIsToldToTheOtherTabs() async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
             let saved = try await leave("Saved", on: six, in: shown.pane, shown.model)
@@ -1209,7 +1307,7 @@ extension NotesInspectorTests {
 
     /// My Notes' own unsaved words are saved first, and the other module's are added under them.
     @Test(arguments: Places.allCases) func aRecoveryGoesUnderMyNotesUnsavedWords(_ places: Places) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown)
             // The front window's are asked for first.
@@ -1224,7 +1322,7 @@ extension NotesInspectorTests {
 
     /// It waits for My Notes' page too.
     @Test func aRecoveryWaitsForMyNotesPage() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown)
             let recovered = try await leave("From Study", on: eight, in: quitting.other.currentStudyPane, shown.model, module: study.id)
@@ -1247,7 +1345,7 @@ extension NotesInspectorTests {
 
     /// Where My Notes' own words can't be saved, the other version holds the recovered ones, and no button replaces them.
     @Test func quittingNeverReplacesRecoveredWords() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown)
             try await leave("From Study", on: six, in: shown.pane, shown.model, module: study.id)
@@ -1268,7 +1366,7 @@ extension NotesInspectorTests {
     /// The words don't wait for a picture that takes too long, and the picture isn't forgotten.
     @Test(arguments: Going.allCases, [false, true])
     func aPictureThatTakesTooLongIsSaid(_ going: Going, inADeletedModule isDeleted: Bool) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown)
             let module = isDeleted ? study.id : mine
@@ -1309,7 +1407,7 @@ extension NotesInspectorTests {
 
     /// A failure nobody has seen isn't lost with Lamp, though nothing is unsaved.
     @Test func quittingSaysAnOlderFailureNobodySaw() async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = .keepOther
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let draft = shown.pane.openNoteDraft(on: six, in: NoteTarget(mine, in: shown.model))
@@ -1385,13 +1483,13 @@ extension NotesInspectorTests {
         coordinator.documentKey = draft.pageKey
         shown.pane.closeNoteDraft(draft)
         coordinator.detach()
-        #expect(web.answers.count == 1 && PageReleaseReads.shared.isOwed(draft.pageKey))
+        #expect(web.answers.count == 1 && reads.isOwed(draft.pageKey))
     }
 
     /// Another tab saves the note after its page is let go of and before the page has given its last words.
     @Test(arguments: ["nothing typed", "typed", "typed, and saved there twice", "typed, and recovered there"])
     func anotherTabsSaveWaitsForThePageLetGo(_ then: String) async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
             let isRecovery = then.contains("recovered"), isTyped = then != "nothing typed"
@@ -1420,7 +1518,7 @@ extension NotesInspectorTests {
 
     /// The page gives its words only once it is handed the recovered note, which Quit then never offers to replace.
     @Test(arguments: [true, false]) func aPageTypedInKeepsWordOfARecovery(isTyped: Bool) async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
             let recovered = try await leave("One", on: eight, in: other, shown.model, module: study.id)
@@ -1444,7 +1542,7 @@ extension NotesInspectorTests {
     /// The same words are recovered again, over a note that already shows them. What is typed after that
     /// was begun from them, so a save of it that fails can be tried again.
     @Test(arguments: [true, false]) func aNoteThatAlreadyShowsTheRecoveredWordsIsItsOwn(isOnAPage: Bool) async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane, web = SlowPage()
             defer { web.coordinator = nil }
@@ -1481,7 +1579,7 @@ extension NotesInspectorTests {
 
     /// A read from before another tab's save ends after it. It is refused, and mustn't take that save's place.
     @Test func anOlderReadDoesNotHideAnotherTabsSave() async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let saved = try await leave("Saved", on: eight, in: quitting.other.currentStudyPane, shown.model)
             let (draft, web) = openSlowPage(on: eight, shown)
@@ -1522,9 +1620,9 @@ extension NotesInspectorTests {
     }
 
     /// A page let go of can answer without its words, or with words that can't be taken.
-    @Test(arguments: ["it had the caret", "it never had the caret", "its note was deleted", "the note moved on"])
+    @Test(arguments: ["it answered", "it had the caret", "it never had the caret", "its note was deleted", "the note moved on"])
     func aPageLetGoThatCannotSayIsSaid(_ how: String) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
             defer { web.coordinator = nil }
@@ -1533,7 +1631,7 @@ extension NotesInspectorTests {
                 try letGo(web, of: draft, shown)
                 if how == "its note was deleted" { draft.clearAfterDeletion() }
                 if how == "the note moved on" { draft.load(LampVerseNote(reference: eight, content: "Later")) }
-                answer(web, how == "the note moved on" ? "Typed" : nil)
+                answer(web, ["it answered": "As loaded", "the note moved on": "Typed"][how])
                 for _ in 0..<3 { await turn() }
                 tabs.pressCommandWNow()
                 try await wait(shown.host) { !tabs.kept.isEmpty || !tabs.closed.isEmpty }
@@ -1550,7 +1648,7 @@ extension NotesInspectorTests {
     /// The save given up on can still land, so nothing goes in beneath it. The same words are on their way with it.
     @Test(arguments: [NotesClosing.Exit.closing, .quitting], ["the same words", "other words", "a deleted module's"])
     func nothingIsSavedBeneathAStuckSave(_ exit: NotesClosing.Exit, _ how: String) async throws {
-        let quitting = Quitting(), saving = DispatchSemaphore(value: 0)
+        let quitting = Quitting(self), saving = DispatchSemaphore(value: 0)
         defer { saving.signal() }
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
@@ -1587,7 +1685,7 @@ extension NotesInspectorTests {
     /// Lamp goes as soon as the notes are settled, so what was opened or typed while they were is settled with them.
     @Test(arguments: ["a tab", "a window", "a page read already"])
     func whatIsOpenedAsLampQuitsIsSaved(_ place: String) async throws {
-        let tabs = Tabs(), quitting = Quitting(), app = LampAppDelegate()
+        let tabs = Tabs(self), quitting = Quitting(self), app = LampAppDelegate()
         try await withPane(tabs: tabs) { shown in
             let (_, slow) = openSlowPage(on: eight, shown), late = SlowPage()
             defer { (slow.coordinator, late.coordinator) = (nil, nil) }
@@ -1607,7 +1705,7 @@ extension NotesInspectorTests {
                     _ = tabs.pool.show(tabs.ids[1])
                     openLate(in: tabs.pool.currentStudyPane)
                 case "a window":
-                    quitting.opened = [(NSWindow(), ReaderTabPool())]
+                    quitting.opened = [(NSWindow(), tabPool())]
                     openLate(in: quitting.opened[0].tabs.currentStudyPane)
                     // One that can't be saved is asked about there.
                     let pane = quitting.opened[0].tabs.currentStudyPane
@@ -1632,7 +1730,7 @@ extension NotesInspectorTests {
     /// The words come under a note that is on screen, which takes in the stored one and still says what they lost.
     @Test(arguments: Route.allCases)
     func aNoteOnScreenSaysPicturesCouldNotBeKept(_ route: Route) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             shown.pane.showVerseNotes(in: shown.model)
             let draft = try await open(six, shown)
@@ -1682,7 +1780,7 @@ extension NotesInspectorTests {
     /// Another page of the same note, or one with nothing loaded, says nothing of the words that weren't read.
     @Test(arguments: ["itself", "another page", "nothing loaded"])
     func wordOfAnUnreadPageStaysUntilItIsRead(_ then: String) async throws {
-        let tabs = Tabs()
+        let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown), other = SlowPage()
             defer { (web.coordinator, other.coordinator) = (nil, nil) }
@@ -1702,7 +1800,7 @@ extension NotesInspectorTests {
 
     /// The recovered words are in the other version, whatever the draft was doing when it was told.
     @Test func aDraftKnowsOfARecoveryAsItIsSaved() async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
             let recovered = try await leave("One", on: eight, in: other, shown.model, module: study.id)
@@ -1733,7 +1831,7 @@ extension NotesInspectorTests {
     /// The question said the picture was lost, and the answer was to save the words. Only something else stops Lamp then.
     @Test(arguments: ["nothing more", "another failure"])
     func whatTheQuestionSaidDoesNotStopQuitting(_ then: String) async throws {
-        let tabs = Tabs(), quitting = Quitting()
+        let tabs = Tabs(self), quitting = Quitting(self)
         quitting.answer = .keepMine
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let failed = try await leave("Typed", on: eight, in: shown.pane, shown.model)
@@ -1753,7 +1851,7 @@ extension NotesInspectorTests {
     /// nor saved over ones that were.
     @Test(arguments: ["One", "Two"], [false, true])
     func ofTwoRecoveriesAtOnceTheSecondKnowsOfTheFirst(_ words: String, fails: Bool) async throws {
-        let quitting = Quitting()
+        let quitting = Quitting(self)
         try await withPane { shown in
             let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
             let one = try await leave("One", on: eight, in: shown.pane, shown.model, module: study.id)

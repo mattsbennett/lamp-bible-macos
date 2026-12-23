@@ -1,9 +1,11 @@
+import AppKit
 import Combine
 import Foundation
 import LampBibleMacSupport
 @testable import LampCore
 import LampModuleKit
 import os
+import SwiftUI
 import Testing
 @testable import LampBibleMac
 
@@ -48,7 +50,7 @@ extension LibrarySyncControllerPassTests {
         }
 
         /// Set again after another harness on this server is torn down.
-        private func hook() {
+        func hook() {
             harness.server.onRequest { [state] request in
                 switch state.health {
                 case .well: return
@@ -427,6 +429,49 @@ extension LibrarySyncControllerPassTests {
         #expect(try await outage.noteElsewhere() == ["So loved"])
     }
 
+    /// A server that refuses every probe can't say that another Mac moved the
+    /// library, so a pass looks, half an hour apart. It never moves it itself.
+    @Test(arguments: [false, true])
+    func aMoveIsLookedForWhereEveryProbeFails(movedElsewhere: Bool) async throws {
+        let (harness, outage) = try await outage(synced: false)
+        defer { harness.tearDown() }
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+        try await outage.write("So loved")
+        #expect(await outage.passes() == 1)
+        try #require(harness.controller.moveOffer == .migrate)
+        if movedElsewhere {
+            let other = try SyncHarness(server: harness.server)
+            defer { other.tearDown() }
+            _ = await other.controller.sync(library: other.library)
+            try #require(await other.controller.move(library: other.library))
+        }
+        outage.hook()
+        var offers: [LampSyncMoveOffer?] = []
+        let watch = harness.controller.$moveOffer.dropFirst().sink { offers.append($0) }
+        defer { watch.cancel() }
+        let before = harness.server.paths.map { harness.server.revision(at: $0) }
+        outage.server(.refusesProbes)
+        outage.wait(1_799)
+        #expect(await outage.passes(polls: 5) == 0)
+        outage.wait(1)
+        // What the pass took in from the other Mac can have the local check start another.
+        #expect(await outage.passes { for _ in 0..<5 { await outage.pollRemote() } } == 1, "half an hour on")
+        #expect(harness.controller.moveOffer == (movedElsewhere ? nil : .migrate))
+        guard !movedElsewhere else {
+            outage.server(.well)
+            #expect(try await outage.noteElsewhere() == ["So loved"])
+            return
+        }
+        for _ in 0..<2 {
+            outage.wait(1_800)
+            #expect(await outage.passes(polls: 5) == 1)
+        }
+        #expect(harness.server.paths.map { harness.server.revision(at: $0) } == before, "nothing was written")
+        #expect(offers.isEmpty, "it is offered as it was, not again")
+        outage.server(.well)
+        #expect(await harness.controller.move(library: harness.library), "\(harness.controller.errorMessage ?? "")")
+    }
+
     /// The library moved and the pass after it failed: that pass is owed,
     /// with what it began with and from when it failed, not the pass from
     /// long before that found the library waiting.
@@ -681,7 +726,7 @@ extension LibrarySyncControllerPassTests {
         try #require(harness.controller.errorMessage == nil)
         harness.controller.provider = .webDAV
         harness.controller.provider = .folder
-        #expect(await outage.passes(polls: 5) == 1, "a new destination's conflict doesn't wait for the last one's")
+        #expect(await outage.passes { await outage.pollRemote() } == 1, "a new destination's conflict doesn't wait for the last one's")
     }
 
     /// A probe answered before a pass failed says nothing of the server
@@ -851,5 +896,123 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.controller.errorMessage == nil, "\(harness.controller.errorMessage ?? "")")
         #expect(try Data(contentsOf: notes) != before)
         #expect(harness.server.requests.isEmpty)
+    }
+
+    // MARK: Details being typed
+
+    /// What each check asked of which address, as whom, since `before`.
+    private func reached(_ harness: SyncHarness, since before: Int) -> Set<String> {
+        Set(harness.server.connections.dropFirst(before).map { "\($0.username ?? "") \($0.url.absoluteString)" })
+    }
+
+    /// Part of an address can be a valid one. Neither the pass owed, new work
+    /// nor another Mac's work takes a pass to it, nor to a new address as the old account.
+    @Test func nothingGoesToAnAddressBeingTyped() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        let controller = harness.controller!, known = "\(SyncHarness.username) \(SyncHarness.endpoint)"
+        outage.server(.unreachable)
+        try await outage.write("So")
+        #expect(await outage.passes() == 1)
+        outage.server(.well)
+        let before = harness.server.connections.count
+        for address in ["https://elsewhere.invalid/d", "https://elsewhere.invalid/dav"] {
+            controller.typedEndpoint = address
+            #expect(await outage.passes(polls: 2) == (address.hasSuffix("d") ? 1 : 0), "the pass owed to the old one")
+        }
+        controller.typedUsername = "oth"
+        try await outage.write("So loved")
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        // Its first look since a pass is what the next is measured from.
+        #expect(await outage.passes { await outage.pollRemote() } == 0)
+        let other = try SyncHarness(server: harness.server)
+        _ = await other.controller.sync(library: other.library)
+        _ = try await other.library.setPersonalVerseNote(reference: 43_003_017, content: "Elsewhere")
+        #expect(await other.controller.sync(library: other.library))
+        other.tearDown()
+        outage.hook()
+        #expect(await outage.passes { await outage.pollRemote() } == 1, "another Mac's work")
+        // What it took in can have the local check start another.
+        _ = await outage.passes(polls: 2)
+        #expect(reached(harness, since: before) == [known])
+
+        controller.typedUsername = "other"
+        let typed = harness.server.connections.count
+        controller.useTypedDetails()
+        #expect(controller.typedEndpoint == nil && controller.typedUsername == nil)
+        // With nothing new to send, and nothing owed.
+        #expect(await outage.passes(polls: 3) == 1)
+        #expect(reached(harness, since: typed) == ["other https://elsewhere.invalid/dav"])
+    }
+
+    /// A password is for the account typed beside it, so saving it uses both.
+    @Test func savingAPasswordUsesTheAccountTypedBesideIt() async throws {
+        let (harness, _) = try await outage()
+        defer { harness.tearDown() }
+        harness.controller.typedEndpoint = "https://elsewhere.invalid/dav/"
+        harness.controller.typedUsername = "other"
+        #expect(harness.controller.updateWebDAVPassword("new"))
+        #expect(harness.controller.endpoint == "https://elsewhere.invalid/dav/" && harness.controller.username == "other")
+        // Forgotten with the rest, not used as the fields go.
+        harness.controller.typedEndpoint = "https://later.invalid/"
+        harness.controller.forgetSyncDetails()
+        harness.controller.useTypedDetails()
+        #expect(!harness.controller.hasRememberedDetails)
+    }
+
+    @Test(arguments: ["Return", "leaving the fields", "closing Settings", "quitting", "another section"])
+    func typedDetailsAreUsedOnceDoneWith(on ending: String) async throws {
+        let (harness, _) = try await outage()
+        defer { harness.tearDown() }
+        let controller = harness.controller!, quitting = NotificationCenter()
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: AnyView(
+            Form { WebDAVDetailFields(quitting: quitting) }.formStyle(.grouped).environmentObject(controller)
+        ))
+        window.contentView = host
+        window.showOffScreen()
+        @MainActor func settle(until isDone: () -> Bool = { false }) async {
+            for _ in 0..<200 where !isDone() {
+                host.layoutSubtreeIfNeeded()
+                await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+            }
+        }
+        @MainActor func fields(in view: NSView) -> [NSTextField] {
+            view.subviews.flatMap { [$0 as? NSTextField].compactMap { $0 }.filter(\.isEditable) + fields(in: $0) }
+        }
+        @MainActor func type(_ text: String, in field: NSTextField) async throws -> NSText {
+            try #require(window.makeFirstResponder(field))
+            let editor = try #require(field.currentEditor())
+            await settle()
+            editor.selectAll(nil)
+            (editor as? NSTextView)?.insertText(text, replacementRange: editor.selectedRange)
+            await settle()
+            return editor
+        }
+        await settle { fields(in: host).count == 2 }
+        let both = fields(in: host)
+        try #require(both.map(\.stringValue) == [SyncHarness.endpoint, SyncHarness.username])
+
+        _ = try await type("https://elsewhere.invalid/dav/", in: both[0])
+        let editor = try await type("other", in: both[1])
+        #expect(controller.typedEndpoint == "https://elsewhere.invalid/dav/" && controller.typedUsername == "other")
+        #expect(controller.endpoint == SyncHarness.endpoint && controller.username == SyncHarness.username, "still being typed")
+        // Another window closing says nothing of these fields.
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: NSWindow())
+        #expect(controller.endpoint == SyncHarness.endpoint)
+
+        switch ending {
+        case "Return": editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        case "leaving the fields": window.makeFirstResponder(nil)
+        case "closing Settings": window.close()
+        case "quitting": quitting.post(name: NSApplication.willTerminateNotification, object: nil)
+        default: host.rootView = AnyView(EmptyView())
+        }
+        // Lamp doesn't wait for a later turn as it quits.
+        if ending != "quitting", ending != "closing Settings" { await settle { controller.typedUsername == nil } }
+        #expect(controller.endpoint == "https://elsewhere.invalid/dav/" && controller.username == "other")
     }
 }
