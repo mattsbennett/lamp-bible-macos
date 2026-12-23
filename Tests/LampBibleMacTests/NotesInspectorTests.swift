@@ -48,6 +48,8 @@ struct NotesInspectorTests {
         var answers: [(String?) -> Void] = []
         /// Once set, any later read is answered with it at once.
         var holds: String?
+        /// Typed since it was last read, so it refuses the text it is given in place of its own.
+        var typedSince: String?
         /// What it was given.
         var loaded = "As loaded"
         /// Kept here for a test, as its editor would keep it.
@@ -57,6 +59,8 @@ struct NotesInspectorTests {
         ) {
             if script.contains("editorAPI.load(") {
                 completionHandler?(loaded, nil)
+            } else if script.contains("replaced: false"), let typedSince {
+                completionHandler?(["replaced": false, "markdown": typedSince], nil)
             } else if script.contains("editorAPI.getContent()") {
                 if let holds { completionHandler?(holds, nil) } else { answers.append { completionHandler?($0, nil) } }
             } else {
@@ -1629,7 +1633,7 @@ struct NotesInspectorTests {
                     try draw(try #require(alert.window.contentView), to: out, name, dark)
                 }
                 shown.pane.chooseNoteModule(mine, in: shown.model)
-                open.replaceOtherVersion()
+                open.keepingTheseWords()()
                 open.refuse(.differsInAnotherTab)
                 try ask("quit-two-tabs", [open, open])
                 failure.refuse(.footnoteWithoutID)

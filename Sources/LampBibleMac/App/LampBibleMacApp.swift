@@ -62,6 +62,19 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
+    /// Saves what was typed in a note while quitting waited for replies and writes, then has `reply` go on.
+    @MainActor
+    func saveNotesAgain(_ notes: NotesAtQuit?, reply: @escaping () -> Void) {
+        guard !isSavingNotes else { return }
+        guard let notes, notes.areNeeded else { return reply() }
+        isSavingNotes = true
+        Task { @MainActor in
+            await notes.saveAgain()
+            isSavingNotes = false
+            reply()
+        }
+    }
+
     @MainActor
     private func quit(_ sender: NSApplication) -> NSApplication.TerminateReply {
         hasReplied = false
@@ -114,7 +127,7 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
                         )
                     }
                 }
-                if self.flushPendingWrites(then: sender) { self.reply(to: sender) }
+                if self.flushPendingWrites(then: sender) { self.replyHavingWaited(to: sender) }
             }
             return .terminateLater
         }
@@ -128,7 +141,7 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     private func flushPendingWrites(then sender: NSApplication) -> Bool {
         let quiet = LampPendingWrites.shared.flushAll { [weak self] in
-            self?.reply(to: sender)
+            self?.replyHavingWaited(to: sender)
         }
         guard !quiet else { return true }
 
@@ -138,11 +151,19 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
         // Except a lasting write (`LampPendingWrites.beginLasting`), which
         // ends by landing or failing, and whose loss is worse than the wait.
         DispatchQueue.main.asyncAfter(deadline: .now() + LampPendingWrites.shared.patience) { [weak self] in
-            if LampPendingWrites.shared.giveUp(butWaitForLasting: { self?.reply(to: sender) }) {
+            // Every write has landed, and the last notes are being saved.
+            guard self?.isSavingNotes != true else { return }
+            if LampPendingWrites.shared.giveUp(butWaitForLasting: { self?.replyHavingWaited(to: sender) }) {
                 self?.reply(to: sender)
             }
         }
         return false
+    }
+
+    @MainActor
+    private func replyHavingWaited(to sender: NSApplication) {
+        guard !hasReplied else { return }
+        saveNotesAgain(libraryModel.map { NotesAtQuit(model: $0) }) { self.reply(to: sender) }
     }
 
     /// Answers once. Both the last write landing and the deadline can arrive,

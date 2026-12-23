@@ -52,6 +52,8 @@ final class NotesClosing {
     private var silent: Set<Place> = []
     /// Having waited for more than the first reads, it reads every page again: any may have been typed in since.
     private var hasWaited = false
+    /// The pages last asked for their words, all at once.
+    private var lastRead: Set<Place> = []
 
     /// Answers with the notes that would still be lost, in the order of
     /// `panes` and each pane's `verse` first: at once where there is nothing to
@@ -64,7 +66,7 @@ final class NotesClosing {
         guard exit == .quitting || !panes.contains(where: \.pane.isClosing) else { return }
         let closing = NotesClosing(panes, for: exit, model: model, then: answer)
         for (pane, _) in panes { pane.closings.append(closing) }
-        for note in closing.notes { note.draft.readPage() }
+        closing.read(closing.notes)
         closing.step()
     }
 
@@ -95,7 +97,7 @@ final class NotesClosing {
         let ready = notes.filter { canBeSaved($0, among: notes) }
         let unread = ready.filter { stale.contains($0.place) }
         guard unread.isEmpty else {
-            unread.forEach(read)
+            read(unread)
             return step()
         }
         var saving: Set<NoteDraftKey> = []
@@ -113,7 +115,14 @@ final class NotesClosing {
         guard !notes.contains(where: isAwaited) else { return }
         guard !hasWaited else {
             hasWaited = false
-            notes.forEach(read)
+            read(notes)
+            return step()
+        }
+        // A page that has answered can be typed in while the others are waited for. Only the one with the
+        // caret can, so that one is read last, by itself.
+        let typedIn = notes.filter { $0.draft.isTypedIn && !silent.contains($0.place) }
+        guard typedIn.isEmpty || lastRead.count == 1 && lastRead == Set(typedIn.map(\.place)) else {
+            read(typedIn)
             return step()
         }
         finish(notes)
@@ -150,9 +159,11 @@ final class NotesClosing {
         }
     }
 
-    private func read(_ note: Note) {
-        stale.remove(note.place)
-        if !silent.contains(note.place) { note.draft.readPage() }
+    private func read(_ notes: [Note]) {
+        stale.subtract(notes.map(\.place))
+        let open = notes.filter { $0.draft.isOnAPage && !silent.contains($0.place) }
+        lastRead = Set(open.map(\.place))
+        for note in open { note.draft.readPage() }
     }
 
     private func isWaiting(for note: Note, picture isPicture: Bool) -> Bool {

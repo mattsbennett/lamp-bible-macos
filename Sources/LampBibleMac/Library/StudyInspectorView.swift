@@ -339,7 +339,11 @@ final class StudyPaneState {
             failedNotes.remove(key)
         }
         if kept.editors == 0, !draft.wouldLoseWork, !draft.isOnAPage { noteDrafts[key] = nil }
-        // On the next turn, since a tab isn't closed from inside a draft's own change.
+        stepClosings()
+    }
+
+    /// On the next turn, since a tab isn't closed from inside a draft's own change.
+    private func stepClosings() {
         for closing in closings { DispatchQueue.main.async { closing.step() } }
     }
 
@@ -347,6 +351,8 @@ final class StudyPaneState {
         noteDrafts[key] = nil
         if unsavedNotes.contains(key) { unsavedNotes.remove(key) }
         if failedNotes.contains(key) { failedNotes.remove(key) }
+        // Nothing the draft still does comes back here, so one waiting for it would wait for ever.
+        stepClosings()
     }
 
     private func noteSightChanged() {
@@ -2312,6 +2318,8 @@ final class PersonalNoteDraft {
     var isLostByQuitting: Bool { hasWordsNotBeingSaved || isAttaching || mayMissTyping || isFailureUnseen }
     /// Whether the page that didn't answer may have been typed in. One that never had the caret wasn't.
     var mayMissTyping: Bool { isUnread && page?.mayHoldTyping == true }
+    /// Whether its open page has the caret, or had it since it was last read.
+    var isTypedIn: Bool { isOnAPage && page?.mayHoldTyping == true && page?.hasLoadedContent == true }
     /// Whether it has words that no save on its way will write.
     var hasWordsNotBeingSaved: Bool {
         hasWordsToSave && !(isSaving && submitted.map { $0 == current } != false)
@@ -2340,11 +2348,17 @@ final class PersonalNoteDraft {
             let mayHoldTyping = page?.mayHoldTyping == true
             // It was asked for its last words as it was let go. One that never answers is given up on.
             PageReleaseReads.shared.whenSettled(key) { [weak self] in
-                self?.openPages.remove(id)
-                if mayHoldTyping, PageReleaseReads.shared.wasGivenUpOn(key) { self?.failToRead() }
-                self?.changed()
+                guard let self else { return }
+                openPages.remove(id)
+                if mayHoldTyping, PageReleaseReads.shared.isUnread(key), takesWords(fromPage: key) { failToRead() }
+                changed()
             }
         }
+    }
+
+    /// Not from the page of a note since deleted.
+    private func takesWords(fromPage key: String) -> Bool {
+        key == pageKey || moved?.pages.contains { Self.pageKey($0) == key } == true
     }
 
     /// Brings the words the page hasn't reported here, for as long as it takes or until it is given up on.
@@ -2427,12 +2441,17 @@ final class PersonalNoteDraft {
     /// `writes` is `finishedWrites` when the read began: one that overlaps
     /// this draft's own save may hold the note from before it.
     func take(_ note: LampVerseNote?, readAfter writes: Int) {
-        takes += 1
+        countTake(readAfter: writes)
         guard hasLoaded else { return load(note) }
         guard canTake(note, readAfter: writes) else { return }
         guard hasUnsavedEdits else { return load(note) }
         learn(note)
         changed()
+    }
+
+    /// A read from before the last save isn't a later one than any other.
+    private func countTake(readAfter writes: Int) {
+        if writes == finishedWrites { takes += 1 }
     }
 
     /// Has these words stand beside another stored note, which Save would replace and Revert would show.
@@ -2452,19 +2471,31 @@ final class PersonalNoteDraft {
         }
     }
 
-    /// Lets the next save nobody asks for replace the other version too, once the reader has said to keep these words.
-    func replaceOtherVersion() { origin = base }
+    /// Returns what lets the next save nobody asks for replace the version
+    /// held now, once the reader has said to keep these words. One stored
+    /// since then isn't replaced.
+    func keepingTheseWords() -> () -> Void {
+        let held = base, writes = finishedWrites
+        return { [self] in
+            if hasUnsavedEdits, writes == finishedWrites { origin = held }
+        }
+    }
 
     /// Takes the stored note as another draft has just saved it. A read begun before then is older.
     fileprivate func hear(of note: LampVerseNote?, holdsRecovery: Bool) {
         guard !isSaving else { return }
-        if holdsRecovery, hasUnsavedEdits { otherHoldsRecovery = true }
+        // Said before its page has given its last words, which may be its only ones.
+        if holdsRecovery { otherHoldsRecovery = true }
         finishedWrites += 1
         let writes = finishedWrites
         if let page, isOnAPage, !hasUnsavedEdits {
-            Task { await take(note, readAfter: writes, into: page) }
+            Task {
+                await take(note, readAfter: writes, into: page)
+                if !hasUnsavedEdits { otherHoldsRecovery = false }
+            }
         } else {
             take(note, readAfter: writes)
+            if !hasUnsavedEdits { otherHoldsRecovery = false }
         }
     }
 
@@ -2479,14 +2510,21 @@ final class PersonalNoteDraft {
     /// first, then given the note only if nothing was typed since that read:
     /// if something was, it stays on the page and comes back here as an edit.
     func take(_ note: LampVerseNote?, readAfter writes: Int, into page: TipTapEditorCoordinator) async {
-        takes += 1
+        countTake(readAfter: writes)
         let take = takes
+        var page = page
         await withCheckedContinuation { read in page.flush { read.resume() } }
+        while PageReleaseReads.shared.isOwed(pageKey) {
+            // It is being let go: its last words come after that read, and before any typed in the next page.
+            await lastPageSettled()
+            page = self.page ?? page
+            await withCheckedContinuation { read in page.flush { read.resume() } }
+        }
         // A later read of the note may have been taken meanwhile.
         guard take == takes else { return }
         let replacesText = canTake(note, readAfter: writes) && !hasUnsavedEdits
             && !(note?.content ?? "").isSpelled(like: current.content)
-        let begunFrom = origin, before = current
+        let begunFrom = origin, before = current, heldRecovery = otherHoldsRecovery
         self.take(note, readAfter: writes)
         guard replacesText else { return }
         // In the same turn, so no redraw gives the page this text outright.
@@ -2499,6 +2537,7 @@ final class PersonalNoteDraft {
             current = kept
             origin = begunFrom
             changedElsewhere = true
+            otherHoldsRecovery = heldRecovery
         }
     }
 

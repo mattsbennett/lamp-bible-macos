@@ -577,7 +577,7 @@ extension NotesInspectorTests {
 
     /// The answer is about the version it was given for. A later one, or a
     /// save that fails again, stops the quitting instead of losing words.
-    @Test(arguments: ["a later version", "a failure"])
+    @Test(arguments: ["a later version", "a later version it is told of", "a failure"])
     func keepingMineReplacesOnlyWhatWasAskedAbout(_ then: String) async throws {
         let tabs = Tabs(), quitting = Quitting()
         quitting.answer = .keepMine
@@ -587,11 +587,64 @@ extension NotesInspectorTests {
             quitting.whileAsked = {
                 if then == "a failure" { return refuseSaves(shown) }
                 run("UPDATE personal_notes SET content = 'Later' WHERE verse_id = \(six)", shown)
+                if then == "a later version it is told of" {
+                    draft.take(LampVerseNote(reference: six, content: "Later"), readAfter: draft.finishedWrites)
+                }
             }
             #expect(await !quitting.notes(tabs).save())
             #expect(quitting.asked.count == 1 && quitting.shown.map(\.note) == [NoteDraftKey(six, mine)])
             #expect(try await stored(six, shown)?.content == (then == "a failure" ? "Theirs" : "Later"))
             #expect(draft.current.content == "Mine" && draft.hasUnsavedEdits)
+        } }
+    }
+
+    /// Its own save ended while the question was open, so the version asked about has gone.
+    @Test func keepingMineGoesOnFromItsOwnSave() async throws {
+        try await waitingLong { try await withPane { shown in
+            let draft = try await leave("Mine", on: six, in: shown.pane, shown.model), keepMine = draft.keepingTheseWords()
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            draft.current.content = "Mine too"
+            keepMine()
+            await draft.submit(studyPane: shown.pane, model: shown.model, unasked: true).value
+            #expect(try await stored(six, shown)?.content == "Mine too")
+        } }
+    }
+
+    /// Show Note doesn't become Keep Mine because the note that couldn't be tried again has gone.
+    @Test func theFirstButtonDoesWhatItSaid() async throws {
+        try await withPane { shown in
+            let refused = try await leave("Mine", on: six, in: shown.pane, shown.model)
+            refused.refuse(.differsInAnotherTab)
+            let changed = try await leave("Mine", on: seven, in: shown.pane, shown.model)
+            changed.take(LampVerseNote(reference: seven, content: "Theirs"), readAfter: changed.finishedWrites)
+            let notes = [refused, changed].map { NotesAtQuit.Unsaved(window: NSWindow(), tab: UUID(), draft: $0) }
+            let answer = NotesAtQuit.ask(about: notes) { alert in
+                #expect(alert.buttons.first?.title == "Show Note")
+                refused.revert()
+                return .alertFirstButtonReturn
+            }
+            #expect(answer == .cancel && NotesAtQuit.answer(.alertFirstButtonReturn, about: notes) == .keepMine)
+        }
+    }
+
+    /// Lamp stops replies and waits for writes once the notes are settled, and they can be typed in until it goes.
+    @Test func whatIsTypedAsLampQuitsIsSaved() async throws {
+        let tabs = Tabs(), quitting = Quitting(), app = LampAppDelegate()
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            var replies = 0
+            app.saveNotesAgain(nil) { replies += 1 }
+            app.saveNotesAgain(quitting.notes(tabs)) { replies += 1 }
+            #expect(replies == 2)
+            let (_, web) = openSlowPage(on: eight, shown, isNew: true)
+            defer { web.coordinator = nil }
+            web.holds = "To the end"
+            try await leave("Mine", on: six, in: shown.pane, shown.model)
+            try await writeElsewhere("Theirs", on: six, shown)
+            app.saveNotesAgain(quitting.notes(tabs)) { replies += 1 }
+            #expect(replies == 2)
+            try await wait(shown.host) { replies == 3 }
+            #expect(try await stored(eight, shown)?.content == "To the end")
+            #expect(try await stored(six, shown)?.content == "Theirs" && quitting.asked.isEmpty)
         } }
     }
 
@@ -715,6 +768,8 @@ extension NotesInspectorTests {
         let terminate = try #require(delegate.components(separatedBy: "func applicationShouldTerminate(").last)
             .components(separatedBy: "\n    }\n")[0]
         #expect(terminate.contains("saveNotes(libraryModel.map { NotesAtQuit(model: $0) })") && !terminate.contains("isQuitting"))
+        // After the chats have stopped, after the last write and after the last lasting one.
+        #expect(delegate.components(separatedBy: "replyHavingWaited(to: sender)").count == 4)
     }
 }
 
@@ -871,7 +926,7 @@ extension NotesInspectorTests {
             #expect(draft.changedElsewhere && draft.hasUnsavedEdits)
             draft.take(held, readAfter: draft.finishedWrites)
             draft.current.footnotes[0].idField = "b"
-            draft.replaceOtherVersion()
+            draft.keepingTheseWords()()
             #expect(try await close(route, tabs, shown))
             #expect(try await stored(six, shown)?.footnotes.map(\.id) == ["b"])
         } }
@@ -1258,5 +1313,190 @@ extension NotesInspectorTests {
             #expect(await quitting.notes(tabs).save())
             #expect(quitting.asked == [["1 John 4:6"]])
         } }
+    }
+
+    // MARK: What changes during a wait
+
+    private func say(_ report: [String: Any], in web: SlowPage) {
+        web.coordinator?.userContentController(WKUserContentController(), didReceive: PageReport(report))
+    }
+
+    private func answer(_ web: SlowPage, _ text: String?) {
+        let answers = web.answers
+        web.answers = []
+        for answer in answers { answer(text) }
+    }
+
+    /// The page with the caret has answered, and takes more while another page has still to answer.
+    @Test(arguments: [NotesClosing.Exit.closing, .quitting], ["it had the caret", "it is given the caret", "the caret moves on"])
+    func thePageBeingTypedInIsReadLast(_ exit: NotesClosing.Exit, _ how: String) async throws {
+        try await withPane { shown in
+            let (_, typed) = openSlowPage(on: eight, shown, isNew: true)
+            let (_, slow) = openSlowPage(on: eight + 1, shown, isNew: true)
+            defer { (typed.coordinator, slow.coordinator) = (nil, nil) }
+            let caret: [String: Any] = ["type": "focusChanged", "focused": true]
+            var lost: [NoteDraftKey]?
+            try await holdingWaits { _ in
+                if how != "it is given the caret" { say(caret, in: typed) }
+                NotesClosing.save([(shown.pane, nil)], for: exit, model: shown.model) { lost = $0.map(\.draft.key) }
+                answer(typed, "")
+                for _ in 0..<3 { await turn() }
+                #expect(lost == nil && typed.answers.isEmpty)
+                if how == "it is given the caret" { say(caret, in: typed) }
+                if how == "the caret moves on" { say(caret, in: slow) }
+                answer(slow, "")
+                try await wait(shown.host) { lost != nil || !typed.answers.isEmpty }
+                #expect(lost == nil)
+                if how == "the caret moves on" {
+                    #expect(slow.answers.count == 1)
+                    answer(slow, "")
+                    for _ in 0..<3 { await turn() }
+                }
+                answer(typed, "Typed on")
+                if how == "the caret moves on" {
+                    try await wait(shown.host) { lost != nil || !slow.answers.isEmpty }
+                    answer(slow, "And here")
+                }
+                // Read again after what it gave was saved.
+                (typed.holds, slow.holds) = ("Typed on", how == "the caret moves on" ? "And here" : "")
+                answer(typed, typed.holds)
+                answer(slow, slow.holds)
+                try await wait(shown.host) { lost != nil }
+            }
+            #expect(lost == [])
+            #expect(try await stored(eight, shown)?.content == "Typed on")
+            #expect(try await stored(eight + 1, shown)?.content == (how == "the caret moves on" ? "And here" : nil))
+        }
+    }
+
+    /// Lets go of a slow page as its editor would, asking it for its last words.
+    private func letGo(_ web: SlowPage, of draft: PersonalNoteDraft, _ shown: Shown) throws {
+        let coordinator = try #require(web.coordinator)
+        let page = TipTapEditorPage(webView: web, key: .init(libraryRootURL: shown.model.library.rootURL, compact: true))
+        page.becameReady()
+        coordinator.attach(page)
+        coordinator.documentKey = draft.pageKey
+        shown.pane.closeNoteDraft(draft)
+        coordinator.detach()
+        #expect(web.answers.count == 1 && PageReleaseReads.shared.isOwed(draft.pageKey))
+    }
+
+    /// Another tab saves the note after its page is let go of and before the page has given its last words.
+    @Test(arguments: ["nothing typed", "typed", "typed, and saved there twice", "typed, and recovered there"])
+    func anotherTabsSaveWaitsForThePageLetGo(_ then: String) async throws {
+        let quitting = Quitting()
+        try await withPane { shown in
+            let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
+            let isRecovery = then.contains("recovered"), isTyped = then != "nothing typed"
+            let saved = try await leave("Saved", on: eight, in: other, shown.model, module: isRecovery ? study.id : nil)
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            try await holdingWaits { _ in
+                try letGo(web, of: draft, shown)
+                if isRecovery { try await study.delete() }
+                await saved.submit(studyPane: other, model: shown.model).value
+                for _ in 0..<5 { await turn() }
+                #expect(draft.current.content == "As loaded" && draft.saved.content == "As loaded")
+                if then.contains("twice") {
+                    saved.current.content = "Later"
+                    await saved.submit(studyPane: other, model: shown.model).value
+                }
+                answer(web, isTyped ? "Typed" : "As loaded")
+                try await wait(shown.host) { draft.saved.content != "As loaded" }
+            }
+            #expect(draft.saved.content == (then.contains("twice") ? "Later" : "Saved"))
+            #expect(draft.current.content == (isTyped ? "Typed" : "Saved"))
+            #expect(draft.hasUnsavedEdits == isTyped && draft.changedElsewhere == isTyped)
+            #expect(draft.otherHoldsRecovery == isRecovery)
+        }
+    }
+
+    /// The page gives its words only once it is handed the recovered note, which Quit then never offers to replace.
+    @Test(arguments: [true, false]) func aPageTypedInKeepsWordOfARecovery(isTyped: Bool) async throws {
+        let quitting = Quitting()
+        try await withPane { shown in
+            let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
+            let recovered = try await leave("One", on: eight, in: other, shown.model, module: study.id)
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            try await study.delete()
+            if isTyped { web.typedSince = "Typed" }
+            try await holdingWaits { _ in
+                await recovered.submit(studyPane: other, model: shown.model).value
+                try await wait(shown.host) { web.answers.count == 1 }
+                answer(web, "As loaded")
+                try await wait(shown.host) { draft.saved.content == "One" }
+                for _ in 0..<3 { await turn() }
+            }
+            #expect(draft.current.content == (isTyped ? "Typed" : "One"))
+            #expect(draft.changedElsewhere == isTyped && draft.otherHoldsRecovery == isTyped)
+            web.answers = []
+        }
+    }
+
+    /// A read from before another tab's save ends after it. It is refused, and mustn't take that save's place.
+    @Test func anOlderReadDoesNotHideAnotherTabsSave() async throws {
+        let quitting = Quitting()
+        try await withPane { shown in
+            let saved = try await leave("Saved", on: eight, in: quitting.other.currentStudyPane, shown.model)
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            let page = try #require(web.coordinator), writes = draft.finishedWrites
+            try await holdingWaits { _ in
+                await saved.submit(studyPane: quitting.other.currentStudyPane, model: shown.model).value
+                try await wait(shown.host) { web.answers.count == 1 }
+                Task { await draft.take(LampVerseNote(reference: eight, content: "Older"), readAfter: writes, into: page) }
+                try await wait(shown.host) { web.answers.count == 2 }
+                answer(web, "As loaded")
+                for _ in 0..<5 { await turn() }
+            }
+            #expect(draft.current.content == "Saved" && !draft.hasUnsavedEdits)
+            web.answers = []
+        }
+    }
+
+    /// Its module is deleted while closing waits for nothing but its page, which can no longer say it has answered.
+    @Test(arguments: [NotesClosing.Exit.closing, .quitting])
+    func aDeletedModulesPageIsNotWaitedFor(_ exit: NotesClosing.Exit) async throws {
+        try await withPane { shown in
+            let study = try await deletedStudy(shown), web = SlowPage(), draft = saysInStudy(shown, study.id)
+            defer { web.coordinator = nil }
+            draft.load(nil)
+            show(draft, on: web)
+            var lost: [NoteDraftKey]?
+            try await holdingWaits { _ in
+                NotesClosing.save([(shown.pane, nil)], for: exit, model: shown.model) { lost = $0.map(\.draft.key) }
+                for _ in 0..<3 { await turn() }
+                #expect(lost == nil && web.answers.count == 1)
+                shown.pane.closeNotes(in: draft.target.editors, model: shown.model)
+                try await wait(shown.host) { lost != nil }
+            }
+            #expect(lost == [] && !shown.pane.isClosing)
+            web.answers = []
+        }
+    }
+
+    /// A page let go of can answer without its words, or with words that can't be taken.
+    @Test(arguments: ["it had the caret", "it never had the caret", "its note was deleted", "the note moved on"])
+    func aPageLetGoThatCannotSayIsSaid(_ how: String) async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            let (draft, web) = openSlowPage(on: eight, shown)
+            defer { web.coordinator = nil }
+            if how != "it never had the caret" { say(["type": "focusChanged", "focused": true], in: web) }
+            try await holdingWaits { _ in
+                try letGo(web, of: draft, shown)
+                if how == "its note was deleted" { draft.clearAfterDeletion() }
+                if how == "the note moved on" { draft.load(LampVerseNote(reference: eight, content: "Later")) }
+                answer(web, how == "the note moved on" ? "Typed" : nil)
+                for _ in 0..<3 { await turn() }
+                tabs.pressCommandWNow()
+                try await wait(shown.host) { !tabs.kept.isEmpty || !tabs.closed.isEmpty }
+            }
+            let isSaid = how == "it had the caret" || how == "the note moved on"
+            #expect(tabs.kept == (isSaid ? [draft.key] : []) && tabs.closed == (isSaid ? [] : [tabs.ids[0]]))
+            #expect(draft.errorMessage
+                == (isSaid ? "Lamp couldn’t read what was last typed in this note, so some of it may be missing." : nil))
+        }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import LampBibleMacSupport
 import Testing
 
 /// A sync pass follows each autosave, so it runs while the writer types.
@@ -67,9 +68,10 @@ struct SyncOffTheTypingPathTests {
 
     /// Quitting gives up on a write after five seconds, but not on a
     /// lasting one such as the records.
-    @Test func quittingWaitsOutAlastingWrite() throws {
+    @Test @MainActor func quittingWaitsOutAlastingWrite() throws {
+        #expect(LampPendingWrites().patience == 5)
         let app = try source("App/LampBibleMacApp.swift")
-        let deadline = try #require(app.range(of: "DispatchQueue.main.asyncAfter(deadline: .now() + 5)"))
+        let deadline = try #require(app.range(of: "DispatchQueue.main.asyncAfter(deadline: .now() + LampPendingWrites.shared.patience)"))
         let given = app[deadline.upperBound...].prefix(300)
         #expect(given.contains("LampPendingWrites.shared.giveUp(butWaitForLasting:"))
         #expect(!given.contains("cancelQuietHandler"))

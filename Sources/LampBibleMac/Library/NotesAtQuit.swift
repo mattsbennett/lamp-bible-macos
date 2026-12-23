@@ -8,10 +8,17 @@ struct NotesAtQuit {
     enum Answer { case keepMine, keepOther, cancel }
 
     /// A note that quitting would lose, or where something else failed meanwhile.
-    struct Unsaved {
+    @MainActor struct Unsaved {
         let window: NSWindow
         let tab: UUID
         let draft: PersonalNoteDraft
+        /// Has its words replace the version it held when it was found unsaved, and no later one.
+        let keepMine: () -> Void
+
+        init(window: NSWindow, tab: UUID, draft: PersonalNoteDraft) {
+            (self.window, self.tab, self.draft) = (window, tab, draft)
+            keepMine = draft.keepingTheseWords()
+        }
 
         var name: String {
             let verse = LampBibleReferenceFormatter.describeRange(from: draft.reference, to: draft.reference)
@@ -39,8 +46,7 @@ struct NotesAtQuit {
         switch ask(unsaved) {
         case .keepOther: return true
         case .keepMine:
-            // Over the version asked about, and no later one.
-            for note in unsaved { note.draft.replaceOtherVersion() }
+            for note in unsaved { note.keepMine() }
             unsaved = await saveAll()
         case .cancel: break
         }
@@ -48,6 +54,9 @@ struct NotesAtQuit {
         show(first)
         return false
     }
+
+    /// Saves what was typed since, as quitting ends. Nothing is asked: what quitting has stopped isn't started again.
+    func saveAgain() async { _ = await saveAll() }
 
     /// Every window's notes go together, so that one page that doesn't answer
     /// holds up quitting no longer than one wait.
@@ -62,9 +71,13 @@ struct NotesAtQuit {
         }
     }
 
-    private static func ask(about notes: [Unsaved]) -> Answer {
-        NSApp.activate()
-        return answer(alert(about: notes).runModal(), about: notes)
+    static func ask(
+        about notes: [Unsaved], run: @MainActor (NSAlert) -> NSApplication.ModalResponse = { NSApp.activate(); return $0.runModal() }
+    ) -> Answer {
+        // The first button does what it said, whatever has come of the notes since.
+        let first = answer(.alertFirstButtonReturn, about: notes)
+        let response = run(alert(about: notes))
+        return response == .alertFirstButtonReturn ? first : answer(response, about: notes)
     }
 
     /// The first button tries again, or shows the note where trying again would change nothing.

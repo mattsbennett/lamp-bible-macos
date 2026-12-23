@@ -729,12 +729,14 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 answered = true
                 // Only while still owed: given up on, the document's next page
                 // has loaded without it, and may hold typing this would replace.
+                var isDelivered = false
                 if reads.isOwed(key, token), let editorMarkdown = result as? String,
                    generation == self.loadGeneration, !self.hostHasUnseenText {
                     self.deliver(pageMarkdown: editorMarkdown)
+                    isDelivered = true
                 }
                 TipTapEditorPool.shared.giveBack(page)
-                reads.end(key, token)
+                reads.end(key, token, delivered: isDelivered)
             }
         } else {
             TipTapEditorPool.shared.giveBack(page)
@@ -889,8 +891,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             onContentHeightChanged?(height)
 
         case "focusChanged":
-            hasCaret = body["focused"] as? Bool ?? false
-            if hasCaret { mayHoldTyping = true }
+            if body["focused"] as? Bool == true {
+                Self.withCaret = self
+                mayHoldTyping = true
+            } else if hasCaret {
+                Self.withCaret = nil
+            }
             onFocusChanged?(hasCaret)
 
         case "footnoteTapped":
@@ -1133,7 +1139,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         flush { _ in then() }
     }
 
-    private var hasCaret = false
+    /// The page last given the caret, until it says it has lost it.
+    private static weak var withCaret: TipTapEditorCoordinator?
+    private var hasCaret: Bool { Self.withCaret === self }
     /// Whether the page has had the caret, or been given a picture, since it
     /// was last read. One that hasn't holds nothing it has yet to report.
     private(set) var mayHoldTyping = false
@@ -2429,23 +2437,21 @@ final class PageReleaseReads {
     func begin(_ key: String) -> UUID {
         let token = UUID()
         owed[key, default: []].insert(token)
-        unanswered.remove(key)
-        afterPatience { [weak self] in
-            if self?.isOwed(key, token) == true { self?.unanswered.insert(key) }
-            self?.end(key, token)
-        }
+        unread.remove(key)
+        afterPatience { [weak self] in self?.end(key, token, delivered: false) }
         return token
     }
 
-    private var unanswered: Set<String> = []
+    private var unread: Set<String> = []
 
-    /// Whether the last page let go under `key` was given up on.
-    func wasGivenUpOn(_ key: String) -> Bool { unanswered.contains(key) }
+    /// Whether the last page let go under `key` was given up on, or answered without its text being taken.
+    func isUnread(_ key: String) -> Bool { unread.contains(key) }
 
     /// A read answered, or given up on. A late answer for a read already
     /// given up on settles nothing.
-    func end(_ key: String, _ token: UUID) {
+    func end(_ key: String, _ token: UUID, delivered: Bool = true) {
         guard owed[key]?.remove(token) != nil else { return }
+        if !delivered { unread.insert(key) }
         guard owed[key]?.isEmpty == true else { return }
         owed[key] = nil
         for action in waiting.removeValue(forKey: key) ?? [] { action() }
