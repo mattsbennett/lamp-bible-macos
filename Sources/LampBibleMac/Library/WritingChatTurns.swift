@@ -730,7 +730,7 @@ enum WritingChatTurns {
 
     private static func save(_ draft: String, as writing: LampDevotional, in libraryModel: LibraryModel) async throws {
         let body = try await storedBody(
-            markdown: draft, originalJSON: writing.contentJSON,
+            markdown: draft, footnotes: writing.footnotes ?? "", originalJSON: writing.contentJSON,
             originalPlainContent: writing.content, bodyChanged: true
         )
         // Its marks are anchored in the draft, so they are carried from it.
@@ -795,8 +795,13 @@ enum WritingChatTurns {
     }
 
     /// A writing's body as it will be stored: the Markdown projected back
-    /// into the rich JSON it came from, where there is any, and the plain text
-    /// the library searches.
+    /// into the rich JSON it came from, where there is any, the plain text
+    /// the library searches, and the Footnotes field that goes with them.
+    ///
+    /// Blocks have no place for a note written beneath the prose, so it goes
+    /// to the field (`LampDevotionalFootnotes.storing`). Only what is stored
+    /// says so: the caller's own text and field stay as they are, and give
+    /// the same again at the next save.
     ///
     /// Worked out off the main actor. Projecting a talk-length manuscript back
     /// into its JSON costs about twenty milliseconds on a Release build —
@@ -807,31 +812,44 @@ enum WritingChatTurns {
     /// it is detached.
     static func storedBody(
         markdown: String,
+        footnotes: String,
         originalJSON: String?,
         originalPlainContent: String,
         bodyChanged: Bool
     ) async throws -> StoredWritingBody {
-        guard bodyChanged else {
-            return StoredWritingBody(
-                contentJSON: originalJSON,
-                plainContent: originalJSON == nil ? markdown : originalPlainContent
-            )
-        }
-        guard let originalJSON else {
-            return StoredWritingBody(contentJSON: nil, plainContent: markdown)
-        }
+        let asMarkdown = StoredWritingBody(contentJSON: nil, plainContent: markdown, footnotes: footnotes)
+        guard let originalJSON else { return asMarkdown }
+        let asItWas = StoredWritingBody(
+            contentJSON: originalJSON, plainContent: originalPlainContent, footnotes: footnotes
+        )
+        guard bodyChanged || markdown.contains("[^") else { return asItWas }
         return try await Task.detached(priority: .userInitiated) {
+            let definesNote = LampDevotionalFootnotes.definesNote(in: markdown)
+            // An unchanged text can still hold a note its blocks do not: the
+            // last save took it to the field, and this one has to as well.
+            if !bodyChanged, !definesNote || LampExactID.same(
+                LampPortableDevotionalContent.markdown(from: originalJSON), markdown
+            ) {
+                return asItWas
+            }
             // JSON that is only a carrier for Markdown has nothing structured
             // to keep, so the writing itself is the body.
             guard LampPortableDevotionalMedia.plainMarkdown(from: originalJSON) == nil else {
-                return StoredWritingBody(contentJSON: nil, plainContent: markdown)
+                return asMarkdown
             }
-            let json = try LampPortableDevotionalContent.replacingMarkdown(
-                markdown, in: originalJSON
+            let edit = try LampDevotionalFootnotes.storing(
+                markdown: markdown, footnotes: footnotes, inBlocks: originalJSON
             )
+            // Blocks an edit has brought down to such a carrier are Markdown
+            // from the next save on. A text with a note is stored so now, or
+            // that save would move the note back out of the field.
+            if definesNote, LampPortableDevotionalMedia.plainMarkdown(from: edit.contentJSON) != nil {
+                return asMarkdown
+            }
             return StoredWritingBody(
-                contentJSON: json,
-                plainContent: LampPortableDevotionalContent.plainText(from: json) ?? ""
+                contentJSON: edit.contentJSON,
+                plainContent: LampPortableDevotionalContent.plainText(from: edit.contentJSON) ?? "",
+                footnotes: edit.footnotes ?? ""
             )
         }.value
     }
@@ -890,9 +908,11 @@ final class WritingHold {
     }
 }
 
-struct StoredWritingBody: Sendable {
+/// A writing's body and Footnotes field, which are stored together.
+struct StoredWritingBody: Equatable, Sendable {
     let contentJSON: String?
     let plainContent: String
+    let footnotes: String
 }
 
 private extension LampDevotional {
@@ -902,7 +922,7 @@ private extension LampDevotional {
             id: id, moduleID: moduleID, moduleName: moduleName, title: title, subtitle: subtitle,
             author: author, date: date, tags: tags, category: category, seriesName: seriesName,
             seriesOrder: seriesOrder, keyScriptures: keyScriptures, summary: summary,
-            content: body.plainContent, contentJSON: body.contentJSON, footnotes: footnotes,
+            content: body.plainContent, contentJSON: body.contentJSON, footnotes: body.footnotes,
             mediaJSON: mediaJSON, created: created, lastModified: Date(), isEditable: isEditable
         )
     }

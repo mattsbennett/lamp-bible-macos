@@ -3892,10 +3892,7 @@ struct DevotionalEditorView: View, Equatable {
                         .padding(.top, 14)
                 }
             }
-            Text("Notes written in the prose with Insert › Footnote stay there; these are kept beside it.")
-                .font(.caption)
-                .foregroundStyle(Color.lampSecondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+            FootnotesFieldCaption(contentJSON: originalContentJSON)
         }
     }
 
@@ -6546,6 +6543,7 @@ struct DevotionalEditorView: View, Equatable {
         let markdown = relinked(snapshot.markdown)
         let body = try await WritingChatTurns.storedBody(
             markdown: markdown,
+            footnotes: snapshot.devotional.footnotes ?? "",
             originalJSON: snapshot.originalJSON.map(relinked),
             originalPlainContent: relinked(snapshot.originalPlainContent),
             bodyChanged: snapshot.markdown != snapshot.originalProjectedMarkdown
@@ -6556,7 +6554,7 @@ struct DevotionalEditorView: View, Equatable {
             subtitle: d.subtitle, author: d.author, date: d.date, tags: d.tags, category: d.category,
             seriesName: d.seriesName, seriesOrder: d.seriesOrder, keyScriptures: d.keyScriptures,
             summary: d.summary, content: body.plainContent, contentJSON: body.contentJSON,
-            footnotes: d.footnotes, mediaJSON: d.mediaJSON, created: d.created,
+            footnotes: body.footnotes, mediaJSON: d.mediaJSON, created: d.created,
             lastModified: d.lastModified, isEditable: true
         )
         // The first pass makes the copy. Later ones write over it only while
@@ -6690,10 +6688,15 @@ struct DevotionalEditorView: View, Equatable {
         }
         var committed = false
             let markdown = submittedText
+            // Taken with the text: the field stored is made from this one, so
+            // this is the one recorded as saved, whatever is typed in it
+            // while the body is worked out.
+            let submittedFootnotes = footnotes
             let body: StoredWritingBody
             do {
                 body = try await WritingChatTurns.storedBody(
                     markdown: markdown,
+                    footnotes: submittedFootnotes,
                     originalJSON: originalContentJSON,
                     originalPlainContent: originalPlainContent,
                     bodyChanged: markdown != originalProjectedMarkdown
@@ -6712,6 +6715,7 @@ struct DevotionalEditorView: View, Equatable {
 
             var submitted = editedFields
             let textIndex = WritingFieldsBesideText.textIndex
+            submitted[textIndex + 1] = submittedFootnotes
             let previouslySavedContent = status.savedFields.indices.contains(textIndex)
                 ? status.savedFields[textIndex] : ""
             let devotional = LampDevotional(
@@ -6733,7 +6737,7 @@ struct DevotionalEditorView: View, Equatable {
                 summary: summary,
                 content: body.plainContent,
                 contentJSON: body.contentJSON,
-                footnotes: footnotes,
+                footnotes: body.footnotes,
                 mediaJSON: mediaJSON,
                 created: createdDate ?? Date(),
                 lastModified: Date(),
@@ -6814,9 +6818,11 @@ struct DevotionalEditorView: View, Equatable {
                     agentChatTurn = nil
                     reportedChatTurn = nil
                     showingAgentWorkspace = false
-                    // Keep typing that overtook this save, with the same links
-                    // as the copy we just switched to. Never reopen the old folder.
-                    content = content == submitted[textIndex] ? saved.displayMarkdown : recovery.updatingLinks(in: content)
+                    // Keep the text and the field on screen, with the same links
+                    // as the copy we just switched to. The copy's own can hold a
+                    // note in the field that is on the page here, and one taken
+                    // without the other would lose it. Never reopen the old folder.
+                    content = recovery.updatingLinks(in: content)
                     footnotes = recovery.updatingLinks(in: footnotes)
                     subtitle = recovery.updatingLinks(in: subtitle)
                     summary = recovery.updatingLinks(in: summary)
@@ -6824,8 +6830,8 @@ struct DevotionalEditorView: View, Equatable {
                     mediaJSON = saved.mediaJSON
                     submitted[1] = saved.subtitle ?? ""
                     submitted[textIndex - 1] = saved.summary ?? ""
-                    submitted[textIndex] = saved.displayMarkdown
-                    submitted[textIndex + 1] = saved.footnotes ?? ""
+                    submitted[textIndex] = recovery.updatingLinks(in: submitted[textIndex])
+                    submitted[textIndex + 1] = recovery.updatingLinks(in: submitted[textIndex + 1])
                     submitted[submitted.count - 1] = saved.mediaJSON ?? ""
                 }
                 if moduleName != saved.moduleName { moduleName = saved.moduleName }
@@ -7850,6 +7856,31 @@ final class WritingEditorWrites {
         while active != nil {
             await withCheckedContinuation { waiters.append($0) }
         }
+    }
+}
+
+/// Where a note written on the page is kept, beneath the Footnotes field: in
+/// the prose of a writing stored as Markdown, and in the field of one stored
+/// as blocks (`WritingChatTurns.storedBody`).
+private struct FootnotesFieldCaption: View {
+    let contentJSON: String?
+    @State private var keepsBlocks = false
+
+    var body: some View {
+        Text(keepsBlocks
+            ? "A note written in the prose with Insert › Footnote stays there until you close the writing. When you open it again, the note is here."
+            : "Notes written in the prose with Insert › Footnote stay there; these are kept beside it.")
+            .font(.caption)
+            .foregroundStyle(Color.lampSecondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            // Read off the main actor: the blocks are as long as the writing.
+            .task(id: contentJSON) {
+                let json = contentJSON
+                let found = await Task.detached {
+                    json.map { LampPortableDevotionalMedia.plainMarkdown(from: $0) == nil } ?? false
+                }.value
+                if !Task.isCancelled { keepsBlocks = found }
+            }
     }
 }
 

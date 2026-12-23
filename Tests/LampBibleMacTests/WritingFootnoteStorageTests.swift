@@ -1,0 +1,379 @@
+import AppKit
+import Foundation
+import LampCore
+import LampModuleKit
+import SwiftUI
+import Testing
+@testable import LampBibleMac
+@testable import LampBibleMacSupport
+
+/// A writing kept as blocks has no place for a note written beneath its
+/// prose. Every save here has to leave the note in the Footnotes field, and
+/// the editor's own text and field as the writer has them.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(5)))
+struct WritingFootnoteStorageTests {
+    private static let blocks = #"""
+        [{"type":"paragraph","content":{"text":"Grace alone."},"future":"first"},\#
+        {"type":"paragraph","content":{"text":"Faith alone."},"future":"second"}]
+        """#
+    private static let prose = "Grace alone.\n\nFaith alone."
+    private static let field = "[^1]: Old"
+    private static let note = "[^2]: See Ephesians 2"
+    private static let page = "Grace alone.\n\nFaith alone.[^2]\n\n" + note
+    private static let storedProse = "Grace alone.\n\nFaith alone.[^2]"
+    private static let storedField = field + "\n\n" + note
+
+    private func withModel(_ body: (LibraryModel, URL, TemporaryDefaults) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-footnotes-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.footnotes.")
+        defer { temporary.remove() }
+        let model = LibraryModel(
+            library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil
+        )
+        try await body(model, root, temporary)
+    }
+
+    private func writing(
+        _ id: String, title: String = "Opening", module: String = LampPersonalModule.writing.id,
+        json: String = blocks, field: String? = field, saved: Date? = nil
+    ) -> LampDevotional {
+        LampDevotional(
+            id: id, moduleID: module, moduleName: LampPersonalModule.writing.name, title: title,
+            content: LampPortableDevotionalContent.plainText(from: json) ?? "",
+            contentJSON: json, footnotes: field, lastModified: saved, isEditable: true
+        )
+    }
+
+    private func body(
+        _ markdown: String, field: String = field, over json: String? = blocks, bodyChanged: Bool = true
+    ) async throws -> StoredWritingBody {
+        try await WritingChatTurns.storedBody(
+            markdown: markdown, footnotes: field, originalJSON: json,
+            originalPlainContent: json.flatMap(LampPortableDevotionalContent.plainText(from:)) ?? markdown,
+            bodyChanged: bodyChanged
+        )
+    }
+
+    // MARK: - What a save stores
+
+    @Test func aNoteOnThePageIsStoredInTheFieldAndSoIsATitleAfterIt() async throws {
+        try await withModel { model, root, _ in
+            var held = try await model.savePersonalDevotional(writing(UUID().uuidString))
+            // The editor's text and field stay as they are after a save, so
+            // the second is of the same body, over what the first stored.
+            for title in ["Opening", "Renamed"] {
+                let stored = try await WritingChatTurns.storedBody(
+                    markdown: Self.page, footnotes: Self.field, originalJSON: held.contentJSON,
+                    originalPlainContent: held.content, bodyChanged: title == "Opening"
+                )
+                let edit = writing(held.id, title: title, json: try #require(stored.contentJSON), field: stored.footnotes)
+                #expect(edit.content == stored.plainContent)
+                let outcome = try await model.saveHeldWriting(edit, heldAt: held.lastModified, mayPutBack: { true })
+                guard case .saved(let saved, _) = outcome else { Issue.record("not saved: \(outcome)"); return }
+                let read = try #require(try await model.library.heldWriting(id: held.id))
+                #expect(read.title == title)
+                #expect(read.footnotes == Self.storedField)
+                #expect(read.displayMarkdown == Self.storedProse)
+                #expect(read.contentJSON?.contains(#""future":"first""#) == true)
+                if title == "Renamed" { #expect(LampExactID.same(read.contentJSON, held.contentJSON)) }
+                held = saved
+            }
+            await model.refreshNow()
+            var opened: WritingEditorLoad?
+            await WritingEditorLoad.open(id: held.id, in: model, active: { true }, apply: { opened = $0 })
+            #expect(opened?.page.markdown == Self.storedProse)
+            #expect(opened?.writing.footnotes == Self.storedField)
+        }
+    }
+
+    /// A save of the title alone writes back the body it was given, marker
+    /// or none. The page can show the body otherwise than its blocks spell it.
+    @Test func anUnchangedBodyIsNotWrittenAgain() async throws {
+        let marked = #"[{"type":"paragraph","content":{"text":"Grace.","footnote_refs":[{"id":"1","offset":6}]}},{"type":"image","mediaId":"sun"}]"#
+        let noted = #"[{"type":"heading","level":2,"content":{"text":"Grace"}},{"type":"paragraph","content":{"text":"[^1]: Its own"}}]"#
+        let wrapped = #"[{"type":"paragraph","content":{"text":"Grace.[^1]\n\n[^1]: Its own"}}]"#
+        for (json, shown) in [
+            (marked, "Grace.[^1]\n\n![](lamp-media://w/sun)"), (noted, "## Grace\n\n[^1]: Its own"),
+            (wrapped, "Grace.[^1]\n\n[^1]: Its own"), (Self.blocks, Self.prose),
+        ] {
+            #expect(try await body(shown, over: json, bodyChanged: false) == StoredWritingBody(
+                contentJSON: json, plainContent: LampPortableDevotionalContent.plainText(from: json) ?? "",
+                footnotes: Self.field
+            ))
+        }
+    }
+
+    /// Blocks brought down to one bare paragraph are stored as Markdown from
+    /// the next save on, so a note is not first moved out and then back.
+    @Test func everySaveOfOneTextStoresTheSame() async throws {
+        let bare = #"[{"type":"paragraph","content":{"text":"Grace alone."}},{"type":"paragraph","content":{"text":"Faith."}}]"#
+        for (json, text) in [
+            (Self.blocks, Self.page), (Self.blocks, "Grace alone.\n\n[^2]: Loose"), (bare, Self.page),
+            (bare, "Grace alone.\n\n[^2]: Loose"), (bare, "Grace alone.\n\n[^1]: Old"),
+        ] {
+            let first = try await body(text, over: json)
+            // The note's words are in one of the two, whichever it is.
+            #expect((first.plainContent + first.footnotes).contains(text.suffix(5)))
+            for changed in [true, false] {
+                let next = try await WritingChatTurns.storedBody(
+                    markdown: text, footnotes: Self.field, originalJSON: first.contentJSON,
+                    originalPlainContent: first.plainContent, bodyChanged: changed
+                )
+                #expect(next == first, "\(text)")
+            }
+        }
+        // A writing in Markdown keeps its notes beneath its prose.
+        #expect(try await body(Self.page, over: nil)
+            == StoredWritingBody(contentJSON: nil, plainContent: Self.page, footnotes: Self.field))
+    }
+
+    @Test func aNoteTheAssistantWritesIsStoredInTheField() async throws {
+        try await withModel { model, root, _ in
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id))
+            let workspace = DevotionalAgentWorkspaceStore.workspaceURL(libraryRootURL: root, devotionalID: id)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            try await DevotionalAgentWorkspaceStore.writeDraftContent(Self.prose, to: workspace)
+            try await WritingChatTurns.begin(writingID: id, turnID: nil, libraryModel: model)
+            try await DevotionalAgentWorkspaceStore.writeDraftContent(Self.page, to: workspace)
+            let outcome = try await WritingChatTurns.collect(writingID: id, turnID: UUID(), libraryModel: model)
+            #expect(outcome == .take(Self.page))
+            let stored = try #require(try await model.library.heldWriting(id: id))
+            #expect(stored.footnotes == Self.storedField)
+            #expect(stored.displayMarkdown == Self.storedProse)
+            // The next turn starts from the stored text, and moves nothing.
+            #expect(try await WritingChatTurns.begin(writingID: id, turnID: nil, libraryModel: model) == .unchanged)
+            #expect(try await model.library.heldWriting(id: id) == stored)
+        }
+    }
+
+    // MARK: - The open editor
+
+    #if DEBUG
+    /// The editor of one writing in a window off the screen, in its Markdown
+    /// view: the page cannot load where its folder should be a file is.
+    @MainActor private final class Hosted {
+        let window: NSWindow
+        let host: NSHostingController<AnyView>
+        var controls: LampMeasure.EditorControls?
+        let recording = WritingOpenTally.Recording()
+
+        init(_ id: String, model: LibraryModel, root: URL, defaults: UserDefaults) async throws {
+            try Data().write(to: root.appendingPathComponent(".TipTapEditor"))
+            window = NSWindow(
+                contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 740),
+                styleMask: [.titled, .resizable], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            let editor = DevotionalEditorView(
+                request: DevotionalEditorRequest(devotionalID: id), model: model, windowStarted: .now - .seconds(1)
+            )
+            host = NSHostingController(rootView: AnyView(
+                editor.environmentObject(model).defaultAppStorage(defaults)
+            ))
+            model.writings.summaries.testRecording = recording
+            recording.editorAppeared = { [weak self] in self?.controls = $0 }
+            window.contentViewController = host
+            window.showOffScreen()
+            try await until { self.text != nil && self.recording.mounted.contains(.details) }
+        }
+
+        func until(_ condition: () -> Bool) async throws {
+            while !condition() {
+                try Task.checkCancellation()
+                await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+                host.view.layoutSubtreeIfNeeded()
+            }
+        }
+
+        private var textViews: [MeasuredTextView] {
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            return views(host.view).compactMap { $0 as? MeasuredTextView }
+        }
+
+        var text: MeasuredTextView? { textViews.first { $0.measure != nil } }
+
+        /// Whether the Footnotes field is on screen, holding exactly this.
+        func shows(field: String) -> Bool { textViews.contains { $0.measure == nil && $0.string == field } }
+
+        func type(_ words: String, at place: Int? = nil) throws { try type(words, in: text, at: place) }
+
+        func type(inField words: String) throws {
+            try type(words, in: textViews.first { $0.measure == nil && $0.string.hasPrefix("[^") })
+        }
+
+        private func type(_ words: String, in view: MeasuredTextView?, at place: Int? = nil) throws {
+            let text = try #require(view)
+            text.insertText(words, replacementRange: NSRange(location: place ?? (text.string as NSString).length, length: 0))
+        }
+
+        /// Saves what the editor holds and says what came of it, as Share does.
+        func save(_ id: String) async throws -> WritingStored {
+            try await #require(WritingChatTurns.askStored(id).open.first).ask()
+        }
+
+        func close() {
+            window.contentViewController = nil
+            window.close()
+        }
+    }
+
+    private func released(_ id: String) async throws {
+        while WritingChatTurns.isHeld(id) || WritingChatTurns.isWatched(id) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+    }
+
+    /// The stored field now differs from the editor's. That must not read as
+    /// a newer copy: the page would lose its note to the field as the writer
+    /// typed, or a copy of the editor's own save would be made.
+    @Test func aSaveLeavesTheOpenEditorAsItIs() async throws {
+        try await withModel { model, root, temporary in
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            try await editor.until { editor.shows(field: Self.field) }
+            try editor.type("[^2]\n\n" + Self.note)
+            for more in ["", " and 3"] {
+                if !more.isEmpty { try editor.type(more) }
+                #expect(try await editor.save(id) == .stored)
+                // The list is read again, as a sync pass has it read.
+                await model.refreshNow()
+                try #require(model.devotionals.first?.footnotes == Self.storedField + more)
+                for _ in 0..<20 { try await editor.until { true }; await Task.yield() }
+                #expect(editor.controls?.text() == Self.page + more)
+                #expect(editor.text?.string == Self.page + more)
+                #expect(editor.shows(field: Self.field))
+                #expect(!editor.shows(field: Self.storedField + more))
+                #expect(model.devotionals.map(\.id) == [id])
+                #expect(model.devotionals.first?.displayMarkdown == Self.storedProse)
+            }
+            let stored = try await model.library.heldWriting(id: id)
+            editor.close()
+            try await released(id)
+            #expect(try await model.library.heldWriting(id: id) == stored)
+        }
+    }
+
+    /// The body is worked out off the main actor, so a letter can be typed in
+    /// the Footnotes field between the field being taken for it and the row
+    /// being written. It is not in that row, and must not count as saved.
+    /// Typed a little later in each save, so that some fall between.
+    @Test func whatIsTypedInTheFieldDuringASaveIsNotTakenForSaved() async throws {
+        try await withModel { model, root, temporary in
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            try await editor.until { editor.shows(field: Self.field) }
+            try editor.type("[^2]\n\n" + Self.note)
+            var added = ""
+            for turns in 0..<60 {
+                try editor.type(".")
+                let saving = Task { try await editor.save(id) }
+                for _ in 0..<turns { await Task.yield() }
+                try editor.type(inField: "x")
+                added += "x"
+                #expect(try await saving.value == .stored)
+                #expect(try await editor.save(id) == .stored)
+                let stored = try await model.library.heldWriting(id: id)?.footnotes
+                let expected = Self.field + added + "\n\n" + Self.note + String(repeating: ".", count: turns + 1)
+                try #require(stored == expected, "typed after \(turns) turns")
+            }
+            editor.close()
+            try await released(id)
+        }
+    }
+
+    /// A newer copy came in under the writer's edits, which go to a writing
+    /// of their own before it is shown. The note goes with them.
+    @Test func aKeptCopyHoldsTheNote() async throws {
+        try await withModel { model, root, temporary in
+            let id = UUID().uuidString
+            let held = try await model.savePersonalDevotional(writing(id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            let newer = writing(
+                id, title: "From the phone", saved: try #require(held.lastModified).addingTimeInterval(120)
+            )
+            try await model.library.savePersonalDevotional(newer, preserveLastModified: true)
+            try editor.type("[^2]\n\n" + Self.note)
+            #expect(try await editor.save(id) == .newerCopy)
+            let rows = try await model.library.personalDevotionals()
+            #expect(rows.count == 2)
+            let copy = try #require(rows.first { $0.id != id })
+            #expect(copy.title == "Opening (your edits)")
+            #expect(copy.footnotes == Self.storedField)
+            #expect(copy.displayMarkdown == Self.storedProse)
+            #expect(editor.controls?.text() == Self.prose)
+            #expect(rows.first { $0.id == id }?.title == "From the phone")
+            editor.close()
+            try await released(id)
+        }
+    }
+
+    /// The writing's module was deleted, so the save goes to a copy in My
+    /// Writing and the editor follows it, with the note still on its page.
+    @Test func aNoteOutlivesARecoveryAndTheSaveAfterIt() async throws {
+        try await withModel { model, root, temporary in
+            try await model.createEditableModule(kind: .devotional, name: "Sunday Talks")
+            let module = try #require(model.editableModules.first { $0.name == "Sunday Talks" })
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id, module: module.id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            try editor.type("[^2]\n\n" + Self.note)
+            try await model.library.deleteEditableModule(id: module.id)
+            // The way the first is asked answers for the writing that went.
+            _ = try await editor.save(id)
+            let recovered = try #require(try await model.library.personalDevotionals().first)
+            #expect(recovered.id != id)
+            #expect(recovered.footnotes == Self.storedField)
+            #expect(recovered.displayMarkdown == Self.storedProse)
+            try #require(editor.controls?.text() == Self.page)
+
+            try await editor.until { editor.text?.string == Self.page && editor.shows(field: Self.field) }
+            try editor.type("More. ", at: 0)
+            #expect(try await editor.save(recovered.id) == .stored)
+            let after = try #require(try await model.library.heldWriting(id: recovered.id))
+            #expect(after.displayMarkdown == "More. " + Self.storedProse)
+            #expect(after.footnotes == Self.storedField)
+            editor.close()
+            try await released(recovered.id)
+        }
+    }
+    #endif
+
+    // MARK: - Every save
+
+    /// The entries of core's block parser that leave a note's line out are
+    /// the iPhone's. And a row takes its body and its field from one place.
+    @Test func noSaveCanLeaveANoteOut() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var rows = 0
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            #expect(!source.contains("replacingMarkdown("), "\(file.lastPathComponent)")
+            #expect(!source.contains("blocksJSON(from"), "\(file.lastPathComponent)")
+            let bodies = source.components(separatedBy: "contentJSON: body.contentJSON").count - 1
+            #expect(source.components(separatedBy: "footnotes: body.footnotes").count - 1 == bodies, "\(file.lastPathComponent)")
+            rows += bodies
+        }
+        #expect(rows == 3)
+    }
+}
