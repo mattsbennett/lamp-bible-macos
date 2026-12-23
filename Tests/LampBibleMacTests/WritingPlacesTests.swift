@@ -575,34 +575,33 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
-    /// The writing is opened with the bodies still to be read: they were last
-    /// searched as they stood before it was changed.
-    @Test(arguments: [true, false]) func aSearchIsKeptWhereTheWritingStillAnswersIt(stillAnswers: Bool) async throws {
+    /// As it is for one edited with the list beside it: the search stays, and
+    /// so does the writing, whether or not it is still in the list.
+    @Test(arguments: [true, false]) func aSearchIsKeptWithItsWriting(stillAnswers: Bool) async throws {
         try await withLibrary { library in
-            // By its title alone at first, then by its body alone or not at all.
-            let id = try await library.add("Of grace", "Words")
-            try await library.add("B", "Words")
+            let id = try await library.add("A", "A body with grace in it")
+            try await library.add("B", "And grace again")
+            try await library.add("C", "Words")
             let window = WritingWindow(library)
             defer { window.close() }
             _ = try await open(id, in: window)
             window.places.list.filters.query = "grace"
-            try await reach("the list is filtered") { window.writingsListed == 1 && window.places.list.bodyMatches != nil }
+            try await reach("the bodies are read") { window.writingsListed == 2 }
             try await leave(window, id)
-            try await library.add("Renamed", stillAnswers ? "A body with grace in it" : "Words", id: id)
+            try await library.add("A", stillAnswers ? "A body with grace in it still" : "A body without", id: id)
             let search = Held()
             defer { search.letGo() }
             library.recording.beforeBodySearch = { await search.wait() }
             #expect(try await comeBack(to: window).writingID == id)
             try await reach("the search begins") { search.isWaiting }
-            #expect(window.places.list.filters.query == "grace" && window.writingsListed == 1)
+            #expect(window.places.list.filters.query == "grace" && window.writingsListed == 2)
             search.letGo()
-            try await reach("the bodies are read") {
+            try await reach("the bodies are read again") {
                 window.places.list.bodyMatches?.revision == library.model.devotionalsRevision
-                    || window.places.list.filters.query.isEmpty
             }
-            #expect(window.places.list.filters.query == (stillAnswers ? "grace" : ""))
-            try await reach("the list follows the search") { window.writingsListed == (stillAnswers ? 1 : 2) }
-            #expect(window.opened == [id], "and its editor is left alone")
+            try await reach("the list follows the search") { window.writingsListed == (stillAnswers ? 2 : 1) }
+            #expect(window.places.list.filters.query == "grace" && window.opened == [id])
+            #expect(await text(of: window.page)?.hasPrefix("A body with") == true)
         }
     }
 
