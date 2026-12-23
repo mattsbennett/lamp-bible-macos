@@ -201,7 +201,7 @@ struct OpenCodeWritingCheckTests {
     @Test func anOpenCodeTurnDoesNotStartBesideAnyTerminal() async throws {
         let (_, workspace) = try writing()
         let launch = UUID()
-        AgentTerminalHolds.shared.begin(launch, in: workspace, holdsChats: false)
+        _ = AgentTerminalHolds.shared.claim(launch, in: workspace, provider: .codex) {}
         defer { AgentTerminalHolds.shared.dropIfNotStarted(launch) }
         #expect(!AgentTerminalHolds.shared.isHeld(in: workspace))
         guard case .refused(_, _, let code) = await WritingChatTurns.checkOpenCode(in: workspace) else {
@@ -256,18 +256,6 @@ struct OpenCodeWritingCheckTests {
         defer { KeptAgentChats.drop(model) }
         model.load()
         #expect(model.queueHeld)
-    }
-
-    /// End ends the Terminal that holds the chats, not another provider's.
-    @Test func endLeavesAnotherProvidersTerminal() throws {
-        let (_, workspace) = try writing()
-        let claude = UUID(), codex = UUID()
-        AgentTerminalHolds.shared.begin(claude, in: workspace)
-        AgentTerminalHolds.shared.begin(codex, in: workspace, holdsChats: false)
-        defer { AgentTerminalHolds.shared.dropIfNotStarted(codex) }
-        AgentTerminalHolds.shared.end(in: workspace)
-        #expect(!AgentTerminalHolds.shared.isHeld(in: workspace))
-        #expect(AgentTerminalHolds.shared.isPending(codex))
     }
 
     /// A conversation saved before conversations had ids can still be

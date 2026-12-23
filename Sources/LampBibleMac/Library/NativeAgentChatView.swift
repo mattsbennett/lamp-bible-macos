@@ -3242,8 +3242,9 @@ struct QueuedMessageRow: View {
 /// and saving it half written (user, 2026-11-05).
 ///
 /// It is also what makes a chat's queue and its reservation mean
-/// something. The same writing can be open in two panes, and two models
-/// over the same two files could each believe they owned the queue.
+/// something. A writing's chat is reached from its pane and from the phone,
+/// and its pane is made again each time the writing opens: two models over
+/// the same two files could each believe they owned the queue.
 enum KeptAgentChats {
     private static var models: [String: NativeAgentChatModel] = [:]
 
@@ -4030,10 +4031,9 @@ final class NativeAgentChatModel: ObservableObject {
         // the conversation that replaced it.
         reloadIfChangedOnDisk()
         guard expected == conversationID else { return false }
-        // Already in the conversation, so it has been sent — by this pane
-        // before a crash, or by another pane sharing this workspace, which
-        // a writing window can have open at the same time. Its queue entry
-        // is stale rather than waiting.
+        // Already in the conversation, so it has been sent, by this pane
+        // before a crash or by another. Its queue entry is stale rather
+        // than waiting.
         if let messageID, knownTranscript?.messages.contains(where: { $0.id == messageID }) == true {
             completeQueued(messageID)
             return false

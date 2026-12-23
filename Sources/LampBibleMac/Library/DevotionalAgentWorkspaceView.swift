@@ -1969,6 +1969,12 @@ struct DevotionalAgentWorkspaceView: View {
     @State private var launchFoundChatAtWork: LaunchAsked?
     /// Set while the chats the person agreed to stop are ending.
     @State private var stoppingChatsForLaunch = false
+    /// The launch that found another Terminal session still running in the
+    /// writing, while the person is asked whether to end it.
+    @State private var launchFoundTerminal: TerminalAsked?
+    /// Set while a launch waits for the writing's last Terminal session to
+    /// end, at Restart or on the person's word.
+    @State private var endingTerminalForLaunch = false
     /// The launches under way, voided when the pane leaves Terminal mode or
     /// goes, so one the person walked away from doesn't open unseen.
     @State private var pendingLaunches = AgentTerminalPendingLaunches()
@@ -2112,9 +2118,9 @@ struct DevotionalAgentWorkspaceView: View {
             }
         }
         .reportsVisibility(to: visibility)
-        // Counted only while it shows a running Terminal session: a second
-        // window on the same writing showing the launch button shows none
-        // of the conversation, and must not keep a reply in the first quiet.
+        // Counted only while it shows a running Terminal session: a pane
+        // showing the Launch button shows none of the conversation, and
+        // must not keep a reply quiet.
         .onChange(of: showsTerminalSession, initial: true) { _, shows in
             if shows {
                 WritingPaneVisibility.register(visibility, writingID: devotionalID, token: visibilityToken)
@@ -2143,8 +2149,9 @@ struct DevotionalAgentWorkspaceView: View {
         .onChange(of: sessionMode) { _, mode in
             guard mode != .terminal else { return }
             pendingLaunches.abandonAll()
-            // Its question goes with it: nothing would come of the answer.
+            // Its questions go with it: nothing would come of the answer.
             launchFoundChatAtWork = nil
+            launchFoundTerminal = nil
         }
         .sheet(item: $terminalLaunchCheck) { check in
             TerminalLaunchCheckSheet(check: check) {
@@ -2160,7 +2167,7 @@ struct DevotionalAgentWorkspaceView: View {
                 }
                 // Checked again before it opens: what changed while this was
                 // up is asked about afresh.
-                Task { await launch(check.provider, checked: true) }
+                Task { await launch(check.provider, checked: true, agreedToEnd: check.agreedToEnd) }
             }
         }
         // A Launch that found a chat at work in the writing: asked, rather
@@ -2179,6 +2186,11 @@ struct DevotionalAgentWorkspaceView: View {
             Button("Cancel", role: .cancel) {}
         } message: { asked in
             Text("Lamp stops it, and holds any messages waiting to be sent, before \(asked.provider.shortName) opens in the Terminal. A chat still at work could change this writing’s settings after Lamp has checked them.")
+        }
+        // A Launch that found another Terminal session still running in the
+        // writing: one that hasn't ended since its pane went.
+        .terminalStillRunningAlert($launchFoundTerminal) { asked in
+            Task { await endTerminalThenLaunch(asked) }
         }
         .onChange(of: errorMessage) { _, message in
             if message != nil, !showsSetup { showsSetup = true }
@@ -2434,7 +2446,7 @@ struct DevotionalAgentWorkspaceView: View {
             }
             .buttonStyle(.lampProminent)
             .controlSize(.small)
-            .disabled(workspaceURL == nil || stoppingChatsForLaunch)
+            .disabled(workspaceURL == nil || stoppingChatsForLaunch || endingTerminalForLaunch)
         }
 
         Spacer()
@@ -2781,8 +2793,7 @@ struct DevotionalAgentWorkspaceView: View {
                 )
                 .turnNotifications(title: notificationTitle, route: .writing(devotionalID))
                 // Only in the pane whose Terminal holds the writing, and
-                // where it can be shown: another window's pane would show a
-                // Launch button, and Antigravity's has no Terminal.
+                // where it can be shown: Antigravity's has no Terminal.
                 .showsTerminal(ownsLiveTerminal && selectedProvider != .antigravity
                     ? {
                         showsChatForWait = false
@@ -2856,8 +2867,14 @@ struct DevotionalAgentWorkspaceView: View {
                     workingDirectory: workspaceURL,
                     onExit: { [launch = terminalID] exitCode in
                         // A terminal replaced by a relaunch still reports its
-                        // own exit; that belongs to the session it ran.
-                        guard launch == terminalID else { return }
+                        // own exit; that belongs to the session it ran, whose
+                        // turns the relaunch collected first. Its mark of
+                        // being ended by End is let go, since nothing else
+                        // reads it.
+                        guard launch == terminalID else {
+                            _ = AgentTerminalHolds.shared.takeEndedByEnd(launch)
+                            return
+                        }
                         terminalExitCode = exitCode
                         terminalDidExit(exitStatus: exitCode)
                     },
@@ -2889,14 +2906,14 @@ struct DevotionalAgentWorkspaceView: View {
                 }
                 .buttonStyle(.lampProminent)
                 .controlSize(.small)
-                .disabled(workspaceURL == nil || stoppingChatsForLaunch)
+                .disabled(workspaceURL == nil || stoppingChatsForLaunch || endingTerminalForLaunch)
                 .padding(.top, 4)
                 // Under the button that was clicked, where the person is
                 // looking, rather than in the setup.
-                if stoppingChatsForLaunch {
+                if stoppingChatsForLaunch || endingTerminalForLaunch {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text("Stopping the chat in this writing…")
+                        Text(stoppingChatsForLaunch ? "Stopping the chat in this writing…" : TerminalAsked.ending)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -3836,10 +3853,14 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private func launch(
-        _ provider: AIProviderCLI, checked: Bool = false, attempt: Int = 0, ticket: Int? = nil
+        _ provider: AIProviderCLI, checked: Bool = false, attempt: Int = 0, ticket: Int? = nil,
+        agreedToEnd: UUID? = nil
     ) async {
         // No Terminal session for Antigravity; see `sessionMode`.
         guard provider != .antigravity else { return }
+        // Never beneath the chat, where the CLI would run unseen: a relaunch
+        // after a failed resume, or a check's Open, while Chat is showing.
+        guard sessionMode == .terminal else { return }
         guard let workspaceURL else { return }
         // This launch's ticket, carried through its retries; see
         // `pendingLaunches`.
@@ -3855,7 +3876,7 @@ struct DevotionalAgentWorkspaceView: View {
         if KeptAgentChats.isBusy(in: workspaceURL) {
             // Asked with this launch's own ticket, so going back to Chat
             // while the question is up voids the answer too.
-            launchFoundChatAtWork = LaunchAsked(provider: provider, ticket: ticket)
+            launchFoundChatAtWork = LaunchAsked(provider: provider, ticket: ticket, agreedToEnd: agreedToEnd)
             return
         }
         // Turns begun so far: one begun before the hand-over means checking
@@ -3892,7 +3913,8 @@ struct DevotionalAgentWorkspaceView: View {
         if !findings.isEmpty, !AgentTerminalLaunchCheck.isApproved(findings, for: workspaceURL) {
             // Only what is new since the last answer.
             terminalLaunchCheck = TerminalLaunchCheck(
-                provider: provider, findings: AgentTerminalLaunchCheck.unapproved(findings, for: workspaceURL)
+                provider: provider, findings: AgentTerminalLaunchCheck.unapproved(findings, for: workspaceURL),
+                agreedToEnd: agreedToEnd
             )
             return
         }
@@ -3905,30 +3927,70 @@ struct DevotionalAgentWorkspaceView: View {
                 launchMessage = "A chat in this writing kept starting while Lamp checked its settings. Open the Terminal when it has finished."
                 return
             }
-            await launch(provider, checked: checked, attempt: attempt + 1, ticket: ticket)
+            await launch(provider, checked: checked, attempt: attempt + 1, ticket: ticket, agreedToEnd: agreedToEnd)
             return
         }
+        // One Terminal session at a time in a writing (`AgentTerminalHolds`).
+        // This pane's own, at Restart, is ended and waited for, so its exit
+        // is read against its own launch and its last turns collected; then
+        // the launch starts again from the top. Another's is asked about.
+        let holds = AgentTerminalHolds.shared
+        let running = holds.live(in: workspaceURL)
+        switch await AgentTerminalOneSession.step(
+            running: running?.id, own: terminalID, agreed: agreedToEnd,
+            end: { holds.end($0) },
+            whenGone: { id in
+                endingTerminalForLaunch = true
+                await holds.whenEnded(id)
+                endingTerminalForLaunch = false
+            }
+        ) {
+        case .open:
+            break
+        case .ask(let id):
+            launchFoundTerminal = TerminalAsked(
+                provider: provider, running: running?.launch.provider ?? provider, launch: id, ticket: ticket
+            )
+            return
+        case .ended:
+            guard !paneLifetime.isGone, pendingLaunches.isWanted(ticket) else { return }
+            await launch(provider, checked: checked, attempt: attempt, ticket: ticket)
+            return
+        }
+        guard !paneLifetime.isGone, pendingLaunches.isWanted(ticket) else { return }
         // The editor's text as it is now: the launch has waited since the
         // click, through its checks and perhaps a chat being stopped, whose
         // last edit the editor may have taken in meanwhile.
         scheduleEditorSync(editorWriting())
+        // The last session's last turns, taken in through the pane before
+        // the launch record is replaced.
+        collectTerminalTurns(in: workspaceURL)
+        // The hold begins here, with nothing awaited since the last check, so
+        // no turn can start between the hand-over and the process. Only
+        // Claude's holds the writing's chats: it reloads its settings while it
+        // runs. Every provider's is claimed, since an OpenCode turn starts
+        // beside none, and a writing runs one Terminal at a time.
+        let launchID = UUID()
+        let command: String
         do {
-            terminalCommand = try prepareTerminalLaunch(of: provider, in: workspaceURL)
+            let claim = try holds.claim(launchID, in: workspaceURL, provider: provider) {
+                try prepareTerminalLaunch(of: provider, in: workspaceURL)
+            }
+            switch claim {
+            case .granted(let prepared):
+                command = prepared
+            case .refused(_, let other):
+                launchMessage = "Lamp didn’t open the Terminal: \(other.provider.shortName) is still running in this writing’s Terminal."
+                return
+            }
         } catch {
             launchMessage = "Couldn’t prepare the Terminal session: \(error.localizedDescription)"
             return
         }
-        // The hold begins here, with nothing awaited since the last check, so
-        // no turn can start between the hand-over and the process
-        // (`AgentTerminalHolds`). Only Claude's holds the writing's chats: it
-        // reloads its settings while it runs. Every provider's is noted, since
-        // an OpenCode turn starts beside none (`decisions/0043`).
-        AgentTerminalHolds.shared.dropIfNotStarted(terminalID)
-        guard !paneLifetime.isGone, pendingLaunches.isWanted(ticket) else { return }
+        terminalCommand = command
         activeProvider = provider
         terminalExitCode = nil
-        terminalID = UUID()
-        AgentTerminalHolds.shared.begin(terminalID, in: workspaceURL, holdsChats: AgentTerminalHolds.holds(provider))
+        terminalID = launchID
         // Messages already waiting in the writing's chats wait for the
         // person's next Send, whether or not a pane is there to see the hold.
         if AgentTerminalHolds.holds(provider) { KeptAgentChats.holdQueues(in: workspaceURL) }
@@ -3982,7 +4044,20 @@ struct DevotionalAgentWorkspaceView: View {
             return
         }
         guard !lifetime.isGone, launches.isWanted(ticket) else { return }
-        await launch(provider, ticket: ticket)
+        await launch(provider, ticket: ticket, agreedToEnd: asked.agreedToEnd)
+    }
+
+    /// The person's answer to a Launch that found another Terminal session
+    /// still running in the writing: the launch goes on through every check
+    /// it makes, then ends that session, waits for it to go and takes in its
+    /// last turns before it opens.
+    private func endTerminalThenLaunch(_ asked: TerminalAsked) async {
+        // Not once the pane has gone, or gone back to Chat, as a chat's
+        // answer (`stopChatsThenLaunch`).
+        guard !paneLifetime.isGone, sessionMode == .terminal,
+              let ticket = pendingLaunches.resume(asked.ticket) else { return }
+        launchMessage = nil
+        await launch(asked.provider, ticket: ticket, agreedToEnd: asked.launch)
     }
 
     /// Plans a Terminal session that carries on the workspace's conversation —
@@ -4037,7 +4112,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// file's attributes to find it empty, nearly always.
     ///
     /// Limit: a pass already queued when its pane goes still runs, and can
-    /// read in a Terminal's capture another window's pane would have read.
+    /// read in a Terminal's capture the writing's next pane would have read.
     /// The turn still reaches the conversation on disk; only that pane's
     /// count of saved messages misses it. The queue has run on past its
     /// pane since before this poll was made cheap.
@@ -4096,11 +4171,10 @@ struct DevotionalAgentWorkspaceView: View {
     /// chat's turn does when it ends (`NativeAgentChatModel.finish`).
     ///
     /// From the launch as it is recorded on disk, not from this pane's own
-    /// state: with the writing open in two windows, either one's poll can
-    /// be the one that reads the turn in, and only the window that started
-    /// Terminal knows it started it. Only a reply made since that launch:
-    /// the first poll of a session can bring in replies from before it,
-    /// which are not news.
+    /// state: a pane opened on the writing again can be the one whose poll
+    /// reads in a turn of a session an earlier pane started. Only a reply
+    /// made since that launch: the first poll of a session can bring in
+    /// replies from before it, which are not news.
     private func notifyOfTerminalReply(in workspace: URL) {
         guard AgentTurnNotifications.isEnabledNow,
               !WritingPaneVisibility.isWatched(writingID: devotionalID),
@@ -4155,6 +4229,9 @@ struct DevotionalAgentWorkspaceView: View {
             launchMessage = "Couldn’t start over from a recap: \(error.localizedDescription)"
             return
         }
+        // Hidden beneath the chat, it isn't started again unseen: the next
+        // Launch carries the conversation on from the recap.
+        guard sessionMode == .terminal else { return }
         Task { await launch(provider) }
         terminalCapture.continuityNotice = "The earlier \(provider.shortName) session is no longer available, so this one continues from a recap of the conversation."
     }
@@ -4165,6 +4242,10 @@ struct DevotionalAgentWorkspaceView: View {
         // A Restart that didn't happen, over the session still running.
         if let launchMessage {
             lines.append(.init(text: launchMessage, systemImage: "exclamationmark.triangle", tone: .failure))
+        }
+        // A Restart waiting for the session it replaces to go.
+        if endingTerminalForLaunch {
+            lines.append(.init(text: TerminalAsked.ending, systemImage: "stop.circle", tone: .quiet))
         }
         if let notice = terminalCapture.continuityNotice {
             lines.append(.init(text: notice, systemImage: "arrow.triangle.branch", tone: .quiet))
@@ -4439,7 +4520,53 @@ extension EmbeddedAITerminalView {
 private struct LaunchAsked: Identifiable {
     let provider: AIProviderCLI
     let ticket: Int
+    /// As `TerminalLaunchCheck.agreedToEnd`.
+    var agreedToEnd: UUID? = nil
     var id: Int { ticket }
+}
+
+/// A Launch held for the person's answer to another Terminal session still
+/// running in the writing, which a writing runs one of at a time.
+struct TerminalAsked: Identifiable {
+    /// The provider to open.
+    let provider: AIProviderCLI
+    /// Whose session is running.
+    let running: AIProviderCLI
+    /// Its launch (`AgentTerminalHolds`).
+    let launch: UUID
+    let ticket: Int
+    var id: Int { ticket }
+
+    static let title = "A Terminal session is still running in this writing"
+    static let confirm = "End Session and Open Terminal"
+    /// Said while the launch waits for the session to go.
+    static let ending = "Ending the Terminal session…"
+
+    var message: String {
+        "\(running.shortName) was started in this writing’s Terminal earlier and hasn’t ended. Lamp ends it and takes in its last turns before \(provider.shortName) opens. A writing runs one Terminal session at a time."
+    }
+}
+
+extension View {
+    /// Asks whether to end the Terminal session still running in the
+    /// writing, and open the asked-for one once it has gone.
+    func terminalStillRunningAlert(
+        _ asked: Binding<TerminalAsked?>, confirm: @escaping (TerminalAsked) -> Void
+    ) -> some View {
+        alert(
+            TerminalAsked.title,
+            isPresented: Binding(
+                get: { asked.wrappedValue != nil },
+                set: { if !$0 { asked.wrappedValue = nil } }
+            ),
+            presenting: asked.wrappedValue
+        ) { asked in
+            Button(TerminalAsked.confirm) { confirm(asked) }
+            Button("Cancel", role: .cancel) {}
+        } message: { asked in
+            Text(asked.message)
+        }
+    }
 }
 
 /// A chat's run, for a Launch stopping the writing's chats: the chat and the
@@ -4548,8 +4675,8 @@ struct EmbeddedAITerminalView: NSViewRepresentable {
         let coordinator = context.coordinator
         DispatchQueue.main.async { [weak terminal] in
             guard let terminal else { return }
-            // Ended or replaced before its process started: it doesn't
-            // start, or Claude would run with no hold on the writing.
+            // Ended or dropped before its process started: it doesn't start,
+            // or its CLI would run with no claim on the writing.
             if let holdID = coordinator.holdID, !MainActor.assumeIsolated({ AgentTerminalHolds.shared.isPending(holdID) }) {
                 coordinator.reportNotStarted()
                 return
@@ -4725,6 +4852,9 @@ final class PaneLifetime {
 struct TerminalLaunchCheck: Equatable, Identifiable {
     let provider: AIProviderCLI
     let findings: [AgentTerminalLaunchCheck.Finding]
+    /// A Terminal session the person already agreed to end, carried to the
+    /// launch their answer makes so they aren't asked about it again.
+    var agreedToEnd: UUID? = nil
     var id: String { provider.rawValue + findings.map(\.id).joined() }
 }
 

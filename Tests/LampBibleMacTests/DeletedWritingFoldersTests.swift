@@ -114,7 +114,7 @@ extension LibrarySyncControllerPassTests {
         for id in ["preparing", "queue", "terminal"] { WritingActivity.identify(h.workspace(id), as: id) }
         KeptAgentChats.beginTurn(in: h.workspace("preparing"))
         let terminal = UUID()
-        AgentTerminalHolds.shared.begin(terminal, in: h.workspace("terminal"))
+        _ = AgentTerminalHolds.shared.claim(terminal, in: h.workspace("terminal"), provider: .claude) {}
         let model = WritingChatTurns.model(provider: .codex, workspace: h.workspace("queue"))
         let uses = ["opening", "import", "saving", "phone"].map { WritingActivity([$0]) }
         defer {

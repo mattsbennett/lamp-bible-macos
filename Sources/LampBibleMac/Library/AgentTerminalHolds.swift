@@ -2,8 +2,9 @@ import Combine
 import Darwin
 import Foundation
 
-/// The Claude sessions running in each writing's Terminal, which hold that
-/// writing's chats until they end (`decisions/0042`).
+/// The session running in each writing's Terminal. Claude's holds that
+/// writing's chats until it ends, so nothing a chat's agent writes can
+/// change the settings it runs under.
 ///
 /// Claude Code reloads its settings while it runs, so a rule a chat's agent
 /// wrote into the writing's `.claude/settings.local.json` would apply in an
@@ -19,6 +20,12 @@ import Foundation
 /// took out failed by guessing when the CLI had read its settings; this one
 /// asks only whether the process Lamp started is alive.
 ///
+/// A writing runs one Terminal session at a time, of any provider: its
+/// launch record, its capture folder and its draft are each one per writing,
+/// so a second session would read the first's turns against its own record,
+/// or leave them unread. A Terminal's process starts only against a launch
+/// claimed here (`claim`), which another live launch in the writing refuses.
+///
 /// The boundary: the process Lamp started. A shell profile that hands the
 /// session to tmux puts Claude in a server Lamp never sees.
 @MainActor
@@ -33,13 +40,22 @@ final class AgentTerminalHolds: ObservableObject {
         case running(pid: pid_t, began: Double)
     }
 
-    struct Launch {
+    struct Launch: Equatable {
         var workspace: String
         var state: State
-        /// A Claude Terminal's, which holds the writing's chats; every
-        /// provider's is kept, since an OpenCode turn starts beside none
-        /// (`decisions/0043`).
-        var holdsChats: Bool
+        /// Whose session it is, so a launch refused for it can name it.
+        var provider: AIProviderCLI
+        /// A Claude Terminal's, which holds the writing's chats. Every
+        /// provider's is kept, since an OpenCode turn starts beside none.
+        var holdsChats: Bool { AgentTerminalHolds.holds(provider) }
+    }
+
+    /// What a claim came to.
+    enum Claim<Prepared> {
+        /// Held from now, and prepared.
+        case granted(Prepared)
+        /// Another launch is live in the writing; nothing was prepared.
+        case refused(by: UUID, Launch)
     }
 
     @Published private(set) var launches: [UUID: Launch] = [:]
@@ -60,17 +76,63 @@ final class AgentTerminalHolds: ObservableObject {
         workspace.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    /// A Claude Terminal is handed its command in this writing: held from
-    /// now, before its process exists.
-    func begin(_ id: UUID, in workspace: URL, holdsChats: Bool = true) {
-        launches[id] = Launch(workspace: Self.key(workspace), state: .starting, holdsChats: holdsChats)
+    /// Asked for by those awaiting a launch's end (`whenEnded`).
+    private var waiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// A Terminal is to be handed its command in this writing: held from
+    /// now, before its process exists, unless another launch is live there.
+    /// `preparing` runs only once the claim is granted, so a refused launch
+    /// writes nothing, its launch record included; one that throws holds
+    /// nothing.
+    func claim<Prepared>(
+        _ id: UUID, in workspace: URL, provider: AIProviderCLI, preparing: () throws -> Prepared
+    ) rethrows -> Claim<Prepared> {
+        if let live = live(in: workspace) { return .refused(by: live.id, live.launch) }
+        launches[id] = Launch(workspace: Self.key(workspace), state: .starting, provider: provider)
+        do {
+            return .granted(try preparing())
+        } catch {
+            remove(id)
+            throw error
+        }
+    }
+
+    /// The launch live in this writing, if any: starting, or its process
+    /// running. One found gone is let go at once, so this is for a launch's
+    /// own steps, never a view's body.
+    func live(in workspace: URL) -> (id: UUID, launch: Launch)? {
+        let key = Self.key(workspace)
+        for (id, launch) in launches where launch.workspace == key {
+            if case .running(let pid, let began) = launch.state, !Self.isAlive(pid, began: began) {
+                remove(id)
+                continue
+            }
+            return (id, launch)
+        }
+        return nil
+    }
+
+    /// Returns once this launch is let go: its process gone, or dropped
+    /// before it started. At once if it isn't held.
+    func whenEnded(_ id: UUID) async {
+        guard launches[id] != nil else { return }
+        await withCheckedContinuation { waiters[id, default: []].append($0) }
+    }
+
+    /// Whether anything waits for this launch's end.
+    func isAwaited(_ id: UUID) -> Bool { waiters[id] != nil }
+
+    /// The one way a launch is let go, which tells those waiting on it.
+    private func remove(_ id: UUID) {
+        if launches[id] != nil { launches[id] = nil }
+        for waiter in waiters.removeValue(forKey: id) ?? [] { waiter.resume() }
     }
 
     /// Its process started. One that could not start ends the hold.
     func started(_ id: UUID, pid: pid_t) {
         guard var launch = launches[id] else { return }
         guard pid > 0 else {
-            launches[id] = nil
+            remove(id)
             return
         }
         // Its start time where the kernel says it; where it can't, 0, and the
@@ -81,7 +143,7 @@ final class AgentTerminalHolds: ObservableObject {
 
     /// Its process exited.
     func ended(_ id: UUID) {
-        if launches[id] != nil { launches[id] = nil }
+        remove(id)
         if endAsked.remove(id) != nil { endedByEnd.insert(id) }
     }
 
@@ -103,10 +165,9 @@ final class AgentTerminalHolds: ObservableObject {
     }
 
     /// A launch whose process never started: its view went, or was never
-    /// made, or a newer launch replaced it. One that started is ended by its
-    /// exit alone.
+    /// made. One that started is ended by its exit alone.
     func dropIfNotStarted(_ id: UUID) {
-        if launches[id]?.state == .starting { launches[id] = nil }
+        if launches[id]?.state == .starting { remove(id) }
     }
 
     /// Whether a Claude Terminal holds this writing's chats now. A process
@@ -141,33 +202,39 @@ final class AgentTerminalHolds: ObservableObject {
         return held
     }
 
-    /// Ends every Claude Terminal session in this writing: asked to stop,
-    /// then killed if it is still the same process a few seconds on. Its exit
-    /// is reported as any exit is, which collects its last turns and lets the
-    /// hold go. One not started yet is dropped.
+    /// Ends the Terminal session in this writing, whichever provider's.
     func end(in workspace: URL, killAfter seconds: Double = 3) {
         let key = Self.key(workspace)
-        // Only those holding the chats: another provider's Terminal is left.
-        for (id, launch) in launches where launch.workspace == key && launch.holdsChats {
-            switch launch.state {
-            case .starting:
-                launches[id] = nil
-            case .running(let pid, let began):
-                endAsked.insert(id)
-                if Self.isAlive(pid, began: began) { kill(pid, SIGTERM) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-                    // Killed only as the same process, known by its start
-                    // time, and still this launch's: a pid can be reused.
-                    guard began != 0, self?.launches[id] != nil, Self.isAlive(pid, began: began) else { return }
-                    kill(pid, SIGKILL)
-                }
+        for (id, launch) in launches where launch.workspace == key {
+            end(id, killAfter: seconds)
+        }
+    }
+
+    /// Ends this launch's session: asked to stop, then killed if it is still
+    /// the same process a few seconds on. Its exit is reported as any exit
+    /// is, which collects its last turns and lets the hold go. One not
+    /// started yet is dropped.
+    func end(_ id: UUID, killAfter seconds: Double = 3) {
+        switch launches[id]?.state {
+        case nil:
+            return
+        case .starting:
+            remove(id)
+        case .running(let pid, let began):
+            endAsked.insert(id)
+            if Self.isAlive(pid, began: began) { kill(pid, SIGTERM) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                // Killed only as the same process, known by its start
+                // time, and still this launch's: a pid can be reused.
+                guard began != 0, self?.launches[id] != nil, Self.isAlive(pid, began: began) else { return }
+                kill(pid, SIGKILL)
             }
         }
     }
 
     private func forgetIfGone(_ id: UUID) {
         guard case .running(let pid, let began) = launches[id]?.state, !Self.isAlive(pid, began: began) else { return }
-        launches[id] = nil
+        remove(id)
     }
 
     // MARK: - The process

@@ -547,8 +547,9 @@ public enum AgentTerminalLauncher {
             ? UUID().uuidString.lowercased() : nil
 
         // What the Terminal runs, outside the workspace; see `launchDirectory`.
-        // A folder of this launch's own within it, so two launches of one
-        // writing at once don't write over each other's script and start mark.
+        // A folder of this launch's own within it, after the writing's from
+        // before today go. A writing runs one Terminal at a time
+        // (`AgentTerminalHolds`), so no other launch is reading from them.
         AgentTerminalCaptureStore.pruneLaunches(in: launchRoot, now: now)
         let writingLaunches = AgentTerminalCaptureStore.launchDirectory(for: workspace, in: launchRoot)
         AgentTerminalCaptureStore.pruneLaunchesOf(writingLaunches, now: now)
@@ -832,6 +833,48 @@ public final class AgentTerminalPendingLaunches {
     /// doesn't revive a launch the person had walked away from.
     public func resume(_ ticket: Int) -> Int? {
         isWanted(ticket) ? ticket : nil
+    }
+}
+
+/// The order a Terminal opens in, in a writing that runs one Terminal
+/// session at a time.
+///
+/// A session already running is ended first, and waited for until its
+/// process is gone, so its exit is read against its own launch record and
+/// its last turns are collected before the next launch replaces that record.
+/// Only then does the launch start again from the top, through every check:
+/// time has passed since the last.
+public enum AgentTerminalOneSession {
+    public enum Step: Equatable, Sendable {
+        /// Nothing else runs in the writing: the launch may open now.
+        case open
+        /// This launch's own pane's session runs, or one the person agreed
+        /// to end: it was ended and is gone, and the launch starts again.
+        case ended(UUID)
+        /// Another session runs that the person hasn't agreed to end: they
+        /// are asked, and nothing opens yet.
+        case ask(UUID)
+    }
+
+    /// What a launch does about the session running in its writing.
+    ///
+    /// - Parameters:
+    ///   - running: the launch live in the writing now, if any.
+    ///   - own: the launch this pane last opened.
+    ///   - agreed: one the person agreed to end, asked about earlier.
+    @MainActor
+    public static func step(
+        running: UUID?,
+        own: UUID?,
+        agreed: UUID?,
+        end: @MainActor (UUID) -> Void,
+        whenGone: @MainActor (UUID) async -> Void
+    ) async -> Step {
+        guard let running else { return .open }
+        guard running == own || running == agreed else { return .ask(running) }
+        end(running)
+        await whenGone(running)
+        return .ended(running)
     }
 }
 
