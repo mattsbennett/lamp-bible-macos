@@ -23,7 +23,7 @@ extension LibrarySyncControllerPassTests {
         private var watches: Set<AnyCancellable> = []
 
         final class State: @unchecked Sendable {
-            enum Health { case well, unreachable, failsPasses, refusesNotes, refusesProbes }
+            enum Health { case well, unreachable, failsPasses, refusesNotes, refusesProbes, garblesProbes }
             private let lock = NSLock()
             private var _health = Health.well
             var health: Health {
@@ -58,6 +58,9 @@ extension LibrarySyncControllerPassTests {
                 // As a server that doesn't implement HEAD does.
                 case .refusesProbes:
                     if request.method == .revision { throw LampWebDAVStorage.StorageError.httpStatus(501) }
+                // As one whose answer to HEAD can't be read.
+                case .garblesProbes:
+                    if request.method == .revision { throw URLError(.cannotParseResponse) }
                 case .refusesNotes:
                     if request.method == .put, request.path == "Notes/notes.lamp" {
                         throw URLError(.networkConnectionLost)
@@ -527,15 +530,16 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes { await outage.pollRemote() } == 1)
     }
 
-    /// A server can refuse the probe for good and still allow a pass. The
-    /// owed pass is tried at the longest spacing.
-    @Test func aServerThatRefusesTheProbeIsStillTriedAgain() async throws {
+    /// A server can refuse the probe for good, or garble its answer, and
+    /// still allow a pass. The owed pass is tried at the longest spacing.
+    @Test(arguments: [false, true])
+    func aServerThatRefusesTheProbeIsStillTriedAgain(garbled: Bool) async throws {
         let (harness, outage) = try await outage()
         defer { harness.tearDown() }
         try await outage.write("So loved")
         outage.server(.unreachable)
         #expect(await outage.passes() == 1)
-        outage.server(.refusesProbes)
+        outage.server(garbled ? .garblesProbes : .refusesProbes)
         #expect(await outage.passes(polls: 5) == 0)
         outage.wait(1_799)
         #expect(await outage.passes(polls: 5) == 0)
@@ -617,6 +621,89 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes(polls: 5) == 1)
         outage.wait(1_800)
         #expect(await outage.passes(polls: 5) == 1)
+        try #require(harness.controller.errorMessage == nil)
+        harness.controller.provider = .webDAV
+        harness.controller.provider = .folder
+        #expect(await outage.passes(polls: 5) == 1, "a new destination's conflict doesn't wait for the last one's")
+    }
+
+    /// A probe answered before a pass failed says nothing of the server
+    /// after it. Only a later answer starts the owed pass.
+    @Test func aProbeOvertakenByAPassStartsNone() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        try await outage.write("So loved")
+        let requests = Counter()
+        harness.server.onRequest { _ in
+            guard requests.next() == 1 else { throw URLError(.badServerResponse) }
+            // Another window's pass starts and fails while the probe is out.
+            _ = await harness.controller.sync(library: harness.library)
+        }
+        #expect(await outage.passes { await outage.pollRemote() } == 1, "the other window's")
+        try #require(harness.controller.errorMessage != nil)
+        harness.server.onRequest(nil)
+        #expect(await outage.passes { await outage.pollRemote() } == 1)
+        #expect(try await outage.noteElsewhere() == ["So loved"])
+    }
+
+    /// A pass that got no answer about a deleted file leaves the deletion
+    /// queued and names no failure. It is still owed.
+    @Test func aDeletionTheServerGaveNoAnswerAboutIsTriedAgain() async throws {
+        let (harness, outage) = try await outage(synced: false)
+        defer { harness.tearDown() }
+        let other = try SyncHarness(server: harness.server)
+        defer { other.tearDown() }
+        let skill = "series-planner"
+        let path = "Workspaces/Skills/\(skill)/SKILL.md"
+        try await LampWorkspaceSkillStore.saveSkill(
+            name: skill, description: "Plans a series", instructions: "Plan.", in: harness.root, defaults: harness.defaults
+        )
+        try #require(await harness.controller.sync(library: harness.library))
+        try #require(await other.controller.sync(library: other.library))
+        // Deleted on both. The other Mac's deletion is on the server first.
+        try await LampWorkspaceSkillStore.deleteSkill(named: skill, in: other.root, defaults: other.defaults)
+        try #require(await other.controller.sync(library: other.library))
+        try await LampWorkspaceSkillStore.deleteSkill(named: skill, in: harness.root, defaults: harness.defaults)
+        func queued() -> Bool { LampSyncRemovedModules.load(fromLibraryAt: harness.root).removedAt[path] != nil }
+        harness.server.onRequest { request in
+            if request.method == .revision, request.path == path { throw URLError(.networkConnectionLost) }
+        }
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        try #require(harness.controller.errorMessage == nil)
+        try #require(queued())
+        harness.server.onRequest(nil)
+        #expect(await outage.passes(polls: 3) == 0, "given time, as a file is")
+        outage.wait(120)
+        #expect(await outage.passes { await outage.pollRemote() } == 1)
+        #expect(!queued())
+        // Emptying the queue reads as local work once, as after any deletion.
+        #expect(await outage.passes(polls: 3) == 1)
+        outage.wait(86_400)
+        #expect(await outage.passes { await outage.pollLocal() } == 0, "nothing is left")
+    }
+
+    /// Another Mac moves the library between this one's two looks at it. The
+    /// pass goes on with the moved library, and no Move is offered.
+    @Test func aLibraryMovedWhileItWasJudgedIsSyncedAsMoved() async throws {
+        let (harness, outage) = try await outage(synced: false)
+        defer { harness.tearDown() }
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+        let other = try SyncHarness(server: harness.server)
+        defer { other.tearDown() }
+        _ = await other.controller.sync(library: other.library)
+        try #require(other.controller.moveOffer == .migrate)
+        try await outage.write("So loved")
+        let looks = Counter()
+        harness.server.onRequest { request in
+            guard request.method == .revision, request.path == LampSyncFolderLayout.bundlePath,
+                  looks.next() == 1 else { return }
+            _ = await other.controller.move(library: other.library)
+        }
+        #expect(await harness.controller.sync(library: harness.library), "\(harness.controller.errorMessage ?? "")")
+        try #require(other.controller.moveOffer == nil)
+        #expect(harness.controller.moveOffer == nil)
+        harness.server.onRequest(nil)
+        #expect(try await outage.noteElsewhere() == ["So loved"])
     }
 
     /// A sync asked for during a hand install waits for it, then runs.

@@ -787,7 +787,7 @@ final class LibrarySyncController: ObservableObject {
         /// What this Mac had to publish as the last pass started.
         let work: LocalWork?
         /// Whether that pass failed outright, rather than finishing with a
-        /// file it couldn't carry.
+        /// file or a deletion it couldn't carry.
         let failed: Bool
         /// How many passes in a row the server has failed after answering the
         /// probe.
@@ -797,7 +797,7 @@ final class LibrarySyncController: ObservableObject {
     }
 
     private var owedPass: OwedPass?
-    /// Whether the last pass to finish named a file it couldn't carry.
+    /// Whether the last pass to finish left a file or a deletion it couldn't carry.
     private var passHadFailures = false
     /// How long after a failure the same server is tried again, doubled each
     /// time it fails again, up to `LampSyncFilePlan.probeRetryInterval`.
@@ -870,6 +870,7 @@ final class LibrarySyncController: ObservableObject {
         destination &+= 1
         moveOffer = nil
         judgedArchiveRevision = nil
+        conflictActedOnAt = .distantPast
         forgetFolderReport()
     }
 
@@ -898,6 +899,7 @@ final class LibrarySyncController: ObservableObject {
     /// Has the next probe take a fresh mark to measure from, once the server
     /// has had time to settle after a pass.
     private func quietTheRemoteCheck() {
+        passesEnded &+= 1
         lastSeenBundleRevision = nil
         lastPassFinishedAt = checkTime()
     }
@@ -1470,6 +1472,9 @@ final class LibrarySyncController: ObservableObject {
     /// When the last pass finished, so a probe is not made while the server
     /// may still be answering with what it held before the write.
     private var lastPassFinishedAt = Date.distantPast
+    /// Passes ended so far, whatever they came to. An answer the remote check
+    /// asked for before one ended says nothing of the server after it.
+    private var passesEnded = 0
     /// When the listed folders were last compared with this Mac's records.
     private var listingProbedAt = Date.distantPast
     /// The listing a probe last started a pass for. A file this Mac does not
@@ -1679,6 +1684,17 @@ final class LibrarySyncController: ObservableObject {
         case failed
     }
 
+    /// Whether a probe's error means the server wasn't reached. Any other can
+    /// be the probe's alone: a malformed answer to its HEAD, or a server that
+    /// hangs up on one.
+    private static func saysNothingAnswered(_ error: any Error) -> Bool {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut,
+             .dataNotAllowed, .internationalRoamingOff, .callIsActive: true
+        default: false
+        }
+    }
+
     private func passForTheRemoteCheck(library: LampLibrary, because reason: PassReason) async -> Bool {
         let changes = libraryChanges
         let ran = await startPass(library: library, because: reason)
@@ -1706,6 +1722,7 @@ final class LibrarySyncController: ObservableObject {
               hasPassed(remoteCheckQuiet, since: lastPassFinishedAt)
         else { return false }
         let generation = destinationGeneration
+        let ended = passesEnded
         let probe: BundleProbe
         var key = ""
         do {
@@ -1718,13 +1735,13 @@ final class LibrarySyncController: ObservableObject {
                 }
             }
         } catch {
-            probe = error is URLError ? .unreachable : .failed
+            probe = Self.saysNothingAnswered(error) ? .unreachable : .failed
             // The cheapest check there is, and it could not be made: say so,
             // rather than leaving a mark claiming a file is gone from a
             // library nothing can reach.
             reachedLibrary = false
         }
-        guard !Task.isCancelled, generation == destinationGeneration,
+        guard !Task.isCancelled, generation == destinationGeneration, ended == passesEnded,
               !isPassRunning, provider != .off,
               defaults.bool(forKey: "sync.automatic") else { return false }
         switch probe {
@@ -2256,7 +2273,33 @@ extension LibrarySyncController {
     ) async throws {
         let generation = destinationGeneration
         let destination = self.destination
-        if case .perFile = try await LampSyncLibraryLayout.of(store) {
+        var hasMoved = false
+        if case .perFile = try await LampSyncLibraryLayout.of(store) { hasMoved = true }
+        var judged: (offer: LampSyncMoveOffer, revision: String?)?
+        if !hasMoved {
+            // Still the old shape. Whose library it is is decided once per
+            // archive, not on every pass, and one HEAD says whether it is
+            // still the one decided on. Decided again when it is not —
+            // another server, or another device's archive where the judged
+            // one was — and always where nothing is there, a folder's tree,
+            // whose judging is a listing. Otherwise an offer refused there
+            // stayed on offer for ever.
+            let revision = (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
+            if moveOffer == nil || revision == nil || judgedArchiveRevision != .some(revision) {
+                statusMessage = "Reading the library…"
+                // Core's judgement, from the archive's start or the folder's
+                // listing, as Join's claim judges it. A folder judged as if
+                // its tree were an archive read a phone's notes as the Mac's.
+                switch try await LampSyncSettingsStore.earlierLibrary(in: store) {
+                case .phone: judged = (.join, revision)
+                case .mac: judged = (.migrate, revision)
+                // Another device moved the library since the layout was read.
+                case nil:
+                    if case .perFile = try await LampSyncLibraryLayout.of(store) { hasMoved = true }
+                }
+            }
+        }
+        if hasMoved {
             moveOffer = nil
             judgedArchiveRevision = nil
             try await runBundlePass(
@@ -2269,25 +2312,10 @@ extension LibrarySyncController {
             return
         }
 
-        // Still the old shape. Whose library it is is decided once per
-        // archive, not on every pass, and one HEAD says whether it is still
-        // the one decided on. Decided again when it is not — another server,
-        // or another device's archive where the judged one was — and always
-        // where nothing is there, a folder's tree, whose judging is a
-        // listing. Otherwise an offer refused there stayed on offer for ever.
-        let revision = (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
-        if moveOffer == nil || revision == nil || judgedArchiveRevision != .some(revision) {
-            statusMessage = "Reading the library…"
-            // Core's judgement, from the archive's start or the folder's
-            // listing, as Join's claim judges it. A folder judged as if its
-            // tree were an archive read a phone's notes as the Mac's.
-            let offer: LampSyncMoveOffer = try await LampSyncSettingsStore.earlierLibrary(in: store) == .phone
-                ? .join : .migrate
-            // Not where sync has been pointed elsewhere meanwhile.
-            if destination == self.destination {
-                moveOffer = offer
-                judgedArchiveRevision = .some(revision)
-            }
+        // Not where sync has been pointed elsewhere meanwhile.
+        if let judged, destination == self.destination {
+            moveOffer = judged.offer
+            judgedArchiveRevision = .some(judged.revision)
         }
         throw LibrarySyncError.notMovedYet
     }
@@ -2359,7 +2387,8 @@ extension LibrarySyncController {
             await readRescueNotices(library: library)
             throw error
         }
-        passHadFailures = !result.outcome.failures.isEmpty
+        // A deletion the server gave no answer about is still queued.
+        passHadFailures = !result.outcome.failures.isEmpty || !result.outcome.deferred.isEmpty
         // Cancellation after commit returns no inventory. Keep the last
         // complete snapshot and its date, including across a cancelled retry.
         if syncsWorkspaceFilesThisPass, let inventory = result.workspaceInventory {
