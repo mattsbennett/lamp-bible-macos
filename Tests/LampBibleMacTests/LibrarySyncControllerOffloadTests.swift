@@ -69,6 +69,7 @@ struct LibrarySyncControllerLockTests {
         let controller = LibrarySyncController(defaults: settings, passwords: FakeSyncPasswords().seam)
         await controller.refreshSourcesOnlyOnTheServer(library: LampLibrary(rootURL: root))
         #expect(controller.destinationIsLocked)
+        #expect(controller.destinationLockNotice?.contains("list of removals") == true)
         try FileManager.default.removeItem(at: queue)
         await controller.refreshSourcesOnlyOnTheServer(library: LampLibrary(rootURL: root))
         #expect(!controller.destinationIsLocked)

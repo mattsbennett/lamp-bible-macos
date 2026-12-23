@@ -125,18 +125,15 @@ struct BiblesViewTests {
         let queue = LampSyncRemovedModules.url(inLibraryAt: library.rootURL)
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: false)
         let model = LibraryModel(library: library, defaults: defaults.defaults, agentApplicationSupportURL: nil)
-        func removing() async throws -> Bool {
-            model.errorMessage = nil
-            model.remove(module)
-            while model.errorMessage == nil {
-                if try await !library.installedModules().contains(where: { $0.id == "JOHN" }) { return true }
-                await Task.yield()
-            }
-            return false
-        }
-        #expect(try await !removing())
+        await model.remove(module).value
+        #expect(model.errorMessage != nil)
+        #expect(try await library.installedModules().contains { $0.id == "JOHN" })
         try FileManager.default.removeItem(at: queue)
-        #expect(try await removing())
+        model.errorMessage = nil
+        await model.remove(module).value
+        await model.restOfTheLibraryRead?.value
+        #expect(model.errorMessage == nil)
+        #expect(try await !library.installedModules().contains { $0.id == "JOHN" })
         #expect(LampSyncRemovedModules.load(fromLibraryAt: library.rootURL).removedAt.count == 1)
     }
 

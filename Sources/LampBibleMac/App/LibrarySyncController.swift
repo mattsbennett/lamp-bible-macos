@@ -411,6 +411,8 @@ final class LibrarySyncController: ObservableObject {
         return inventory.members.filter { !inventory.unreadableMembers.contains($0) }
     }
 
+    @Published private var removalQueueReadFailed = false
+
     /// Settings lists known downloads separately, even when some records could not be read.
     var destinationLockNotice: String? {
         guard destinationIsLocked else { return nil }
@@ -423,6 +425,9 @@ final class LibrarySyncController: ObservableObject {
         }
         if inventory.hasReadFailure {
             notices.append("Lamp couldn't read every offload record, so the sync destination stays locked.")
+        }
+        if removalQueueReadFailed {
+            notices.append("Lamp couldn't read its list of removals, so the sync destination stays locked.")
         }
         if !notices.isEmpty { return notices.joined(separator: "\n") }
         guard inventory.members.isEmpty else { return nil }
@@ -498,9 +503,16 @@ final class LibrarySyncController: ObservableObject {
         }
         serverSourceInventory = inventory
         // A queue that can't be read may hold a source's removal, so it keeps the lock.
-        let removalsQueued = (try? LampSyncRemovedModules.read(fromLibraryAt: root, fileManager: fileManager)).map {
-            $0.removedAt.keys.contains { LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil }
-        } ?? true
+        let removalsQueued: Bool
+        do {
+            removalsQueued = try LampSyncRemovedModules.read(fromLibraryAt: root, fileManager: fileManager)
+                .removedAt.keys.contains { LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil }
+            if removalQueueReadFailed { removalQueueReadFailed = false }
+        } catch {
+            Self.log.error("Could not read the queue of removals: \(error.localizedDescription, privacy: .public)")
+            removalsQueued = true
+            if !removalQueueReadFailed { removalQueueReadFailed = true }
+        }
         if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
             if offloadLock != nil { offloadLock = nil }
         } else if offloadLock == nil, inventory.hasOutstandingActs,
