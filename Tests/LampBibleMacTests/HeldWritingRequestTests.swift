@@ -43,7 +43,7 @@ struct HeldWritingRequestTests {
             window.ignoresMouseEvents = true
             let view = DevotionalsView(
                 requestedWriting: Binding(get: { self.requested }, set: { self.requested = $0 }),
-                requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+                requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
                 paneProbe: .init(editor: { request in
                     AnyView(MarkdownTextEditor(text: .constant("Opening words"),
                                                selection: .constant(NSRange(location: 0, length: 0)))

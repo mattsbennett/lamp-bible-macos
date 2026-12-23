@@ -191,7 +191,7 @@ struct CommandPaletteScopeTests {
         var mountedList = false
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
-            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
             paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { stage, _ in if stage == .list { mountedList = true } },
                              selected: { selected = $0 }, choiceTime: .now - WritingChoiceSettle.quietPeriod)
         ).environmentObject(model).defaultAppStorage(temporary.defaults)

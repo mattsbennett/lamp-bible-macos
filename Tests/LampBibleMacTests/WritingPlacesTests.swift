@@ -1,0 +1,450 @@
+import AppKit
+import LampBibleMacSupport
+import LampCore
+import LampModuleKit
+import SwiftUI
+import Testing
+import WebKit
+@testable import LampBibleMac
+
+#if DEBUG
+/// One library, and windows on Writing that can leave it and come back.
+@MainActor
+private final class WritingLibrary {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-places-\(UUID().uuidString)", isDirectory: true)
+    let temporary = TemporaryDefaults("lamp.places.")
+    let model: LibraryModel
+    let recording = WritingOpenTally.Recording()
+    nonisolated static let paragraphs = (1...120).map { "Paragraph \($0) of the writing, long enough to be read." }
+    nonisolated static let long = paragraphs.joined(separator: "\n\n")
+
+    init() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        temporary.defaults.set(true, forKey: AIFeatures.key)
+        model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        model.writings.summaries.testRecording = recording
+    }
+
+    func remove() {
+        recording.editorAppeared = nil
+        recording.mountCommitted = nil
+        WritingOpenTally.measurement = nil
+        temporary.remove()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    @discardableResult
+    func add(
+        _ title: String, _ content: String = long, id: String = UUID().uuidString, category: String? = nil, files: [String] = []
+    ) async throws -> String {
+        _ = try await model.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: "personal-devotionals", moduleName: "My Writing", title: title, category: category, content: content, isEditable: true))
+        let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
+        for name in files {
+            let file = workspace.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(Self.long.utf8).write(to: file)
+        }
+        await model.refreshNow()
+        return id
+    }
+
+    func delete(_ id: String) async throws {
+        try await model.library.deletePersonalDevotional(id: id)
+        await model.refreshNow()
+    }
+
+    /// How often a page was given the writing, or one of its files.
+    func loads(of id: String) -> Int { recording.loads.filter { $0 == id }.count }
+    func readsOnMain(of id: String) -> Int {
+        recording.workspacesReadOnMain.filter { $0.lastPathComponent == file("", of: id).lastPathComponent }.count
+    }
+
+    func file(_ name: String, of id: String) -> URL {
+        LampWritingWorkspace.url(libraryRootURL: root, writingID: id).appendingPathComponent(name)
+    }
+}
+
+@MainActor
+private final class WritingWindow {
+    let library: WritingLibrary
+    let places = WritingPlaces()
+    var requested: WritingDestination?
+    var newWriting: DevotionalEditorRequest?
+    private(set) var editor: LampMeasure.EditorControls?
+    /// What the editor's first frame showed.
+    private(set) var firstDrawn: (markdown: Bool, folds: [String: Bool])?
+    private let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1400, height: 740),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+
+    init(_ library: WritingLibrary) {
+        self.library = library
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = host
+        window.showOffScreen()
+    }
+
+    func close() {
+        window.contentView = nil
+        window.close()
+    }
+
+    func enter() {
+        forgetEditor()
+        library.recording.editorAppeared = { [weak self] in self?.editor = $0 }
+        library.recording.mountCommitted = { [weak self] _, advance in
+            if let self, let editor = self.editor, self.firstDrawn == nil {
+                self.firstDrawn = (editor.showsMarkdown(), editor.folds.wrappedValue)
+            }
+            advance()
+        }
+        show()
+    }
+
+    /// Draws Writing with what is asked of it now, entered or already there.
+    func show() {
+        host.rootView = AnyView(DevotionalsView(
+            requestedWriting: Binding(get: { self.requested }, set: { self.requested = $0 }),
+            requestedNewWriting: Binding(get: { self.newWriting }, set: { self.newWriting = $0 }),
+            showImporter: {}, openReference: { _ in }, places: places
+        ).environmentObject(library.model).defaultAppStorage(library.temporary.defaults))
+    }
+
+    func leave() { host.rootView = AnyView(Color.clear) }
+    /// Waits for another editor than the one there.
+    func forgetEditor() { editor = nil; firstDrawn = nil; library.recording.mounted = [] }
+
+    private var views: [NSView] {
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        return all(host)
+    }
+    var page: WKWebView? { views.compactMap { $0 as? WKWebView }.first { !$0.isHiddenOrHasHiddenAncestor } }
+    var markdown: MeasuredTextView? { views.compactMap { $0 as? MeasuredTextView }.first { $0.measure != nil } }
+    var table: NSTableView? { views.compactMap { $0 as? NSTableView }.first }
+    /// The list's first row is its heading.
+    var writingsListed: Int { (table?.numberOfRows ?? 0) - 1 }
+    var isMounted: Bool { editor != nil && library.recording.mounted.contains(.details) }
+    func layOut() { host.layoutSubtreeIfNeeded() }
+}
+
+extension TipTapReviewMarksPageTests {
+    private func withLibrary(_ body: (WritingLibrary) async throws -> Void) async throws {
+        let library = try WritingLibrary()
+        defer { library.remove() }
+        try await body(library)
+    }
+
+    private func open(_ id: String?, in window: WritingWindow, files: Int = 0) async throws -> LampMeasure.EditorControls {
+        if let id { window.requested = WritingDestination(id: LampExactID(id)) }
+        return try await comeBack(to: window, files: files)
+    }
+
+    private func comeBack(to window: WritingWindow, files: Int = 0) async throws -> LampMeasure.EditorControls {
+        window.enter()
+        try await reach("the writing is open") { window.isMounted && (window.page != nil || window.markdown != nil) }
+        let editor = try #require(window.editor)
+        try await reach("its files are listed") { editor.documentIDs().count >= files }
+        return editor
+    }
+
+    private func leave(_ window: WritingWindow, _ id: String) async throws {
+        window.leave()
+        try await reach("the editor lets the writing go") { !WritingChatTurns.isHeld(id) }
+    }
+
+    /// Waits as long as a slow machine may need for what is expected next,
+    /// and no longer, so that a broken one fails here.
+    private func settles(_ condition: () async -> Bool) async throws -> Bool {
+        for _ in 0..<800 {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return false
+    }
+
+    private struct NotReached: Error {}
+
+    private func reach(_ what: String, _ condition: () async -> Bool) async throws {
+        guard try await !settles(condition) else { return }
+        Issue.record("Never reached: \(what)")
+        throw NotReached()
+    }
+
+    /// Runs `body` with the page's report of what is typed held back. Its
+    /// timers are its own again after, however this ends: pages are pooled.
+    private func holdingReports(of page: WKWebView, _ body: () async throws -> Void) async throws {
+        await holdTimers(page)
+        do { try await body() } catch {
+            await runHeldTimers(page)
+            throw error
+        }
+        await runHeldTimers(page)
+    }
+
+    private func type(_ text: String, in page: WKWebView) async {
+        _ = await evaluate(page, "document.querySelector('.ProseMirror').editor.commands.insertContentAt(1, '\(text)'); true")
+    }
+
+    private func text(of page: WKWebView?) async -> String? {
+        guard let page else { return nil }
+        return await evaluate(page, "window.editorAPI.getContent()") as? String
+    }
+
+    @Test(arguments: [true, false]) func aWritingComesBackAsItWasLeft(inMarkdown: Bool) async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A", files: ["Notes.md", "Outline.md"])
+            let stored = library.model.devotionals.first { $0.id == id }
+            let window = WritingWindow(library), other = WritingWindow(library)
+            defer { window.close(); other.close() }
+            WritingOpenTally.measurement = library.recording
+            let first = try await open(id, in: window, files: 2)
+            #expect(try #require(window.firstDrawn) == (false, [:]))
+            let opened = (loads: library.loads(of: id), reads: library.readsOnMain(of: id), bodies: library.recording.tally.editorBodies)
+            #expect(opened.loads == 1 && opened.reads == 1)
+
+            first.folds.wrappedValue = ["Summary": true, "Publication": false]
+            if inMarkdown {
+                first.showMarkdown()
+                try await reach("the Markdown view") { window.markdown != nil }
+            }
+            try await leave(window, id)
+
+            library.recording.loads = []
+            library.recording.workspacesReadOnMain = []
+            library.recording.tally = WritingOpenTally()
+            let second = try await comeBack(to: window, files: 2)
+            // From its first frame, not put right after it.
+            #expect(try #require(window.firstDrawn) == (inMarkdown, ["Summary": true, "Publication": false]))
+            #expect(second.showsMarkdown() == inMarkdown && (window.markdown != nil) == inMarkdown)
+            // As much work as opening it the first time. The page is given the
+            // text behind the Markdown view too, as it always is.
+            #expect(library.loads(of: id) == opened.loads)
+            #expect(library.readsOnMain(of: id) == opened.reads)
+            #expect(library.recording.tally.editorBodies <= opened.bodies)
+            #expect(library.model.devotionals.first { $0.id == id } == stored)
+
+            // The other window left it no way at all.
+            try await leave(window, id)
+            _ = try await open(id, in: other, files: 2)
+            #expect(try #require(other.firstDrawn) == (false, [:]))
+            #expect(other.page != nil && other.markdown == nil)
+        }
+    }
+
+    @Test func theAssistantStaysClosedOnTheWayBack() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            let editor = try await open(id, in: window)
+            NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
+            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen && WritingChatTurns.isWatched(id) }
+            #expect(editor.showsAssistant())
+            try await leave(window, id)
+            let back = try await comeBack(to: window)
+            #expect(try await settles { !window.places.list.layout.assistantIsOpen })
+            #expect(!back.showsAssistant() && !WritingChatTurns.isWatched(id))
+        }
+    }
+
+    @Test func wordsTypedOnTheWayOutAreKeptAndShown() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            let editor = try await open(id, in: window)
+            let page = try #require(window.page)
+            try await holdingReports(of: page) {
+                await type("Typed last. ", in: page)
+                #expect(editor.text() == WritingLibrary.long, "the page has said nothing of it yet")
+                try await leave(window, id)
+            }
+            #expect(library.model.devotionals.first { $0.id == id }?.content.hasPrefix("Typed last. ") == true)
+            _ = try await comeBack(to: window)
+            #expect(await text(of: window.page)?.hasPrefix("Typed last. Paragraph 1 ") == true)
+        }
+    }
+
+    @Test func aWritingDeletedMeanwhileGivesWayToTheFirst() async throws {
+        try await withLibrary { library in
+            let kept = try await library.add("Kept")
+            let gone = try await library.add("Gone")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            let left = try await open(gone, in: window)
+            left.folds.wrappedValue["Summary"] = true
+            left.showMarkdown()
+            try await reach("the Markdown view") { window.markdown != nil }
+            try await leave(window, gone)
+            #expect(window.places.place(of: gone)?.showsMarkdown == true)
+            try await library.delete(gone)
+            let editor = try await comeBack(to: window)
+            // Nothing of how the other was left.
+            #expect(editor.writingID == kept)
+            #expect(window.markdown == nil && editor.folds.wrappedValue.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false]) func aNewWritingFirstSavedOnTheWayOutIsComeBackTo(fromElsewhere: Bool) async throws {
+        try await withLibrary { library in
+            let first = try await library.add("A first row")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(first, in: window)
+            NotificationCenter.default.post(name: .lampShowWritingAssistant, object: first)
+            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen }
+            if fromElsewhere { try await leave(window, first) }
+            window.newWriting = DevotionalEditorRequest()
+            if fromElsewhere {
+                _ = try await comeBack(to: window)
+            } else {
+                window.forgetEditor()
+                window.show()
+                try await reach("the new writing is open") { window.isMounted && !WritingChatTurns.isHeld(first) }
+                try await reach("its page shows") { await self.text(of: window.page) == "" }
+            }
+            #expect(!window.places.list.layout.assistantIsOpen)
+            let page = try #require(window.page)
+            try await holdingReports(of: page) {
+                await type("A new one", in: page)
+                #expect(window.editor?.text() == "" && library.model.devotionals.count == 1, "nothing is saved until it is left")
+                window.leave()
+                try await reach("its first save") { library.model.devotionals.count == 2 }
+            }
+            let id = try #require(library.model.devotionals.first { $0.content == "A new one" }?.id)
+            try await reach("it is let go") { !WritingChatTurns.isHeld(id) }
+            #expect(window.requested == nil)
+            let editor = try await comeBack(to: window)
+            #expect(editor.writingID == id)
+            #expect(window.places.takeDraft() == nil)
+        }
+    }
+
+    @Test func aCategoryWithNoWritingLeftIsNoFilter() async throws {
+        try await withLibrary { library in
+            let study = try await library.add("A study", category: "study")
+            for away in [true, false] {
+                let sermon = try await library.add("A sermon", category: "sermon")
+                let window = WritingWindow(library)
+                defer { window.close() }
+                _ = try await open(sermon, in: window)
+                window.places.list.filters.category = "sermon"
+                try await reach("the list is filtered") { window.writingsListed == 1 }
+                if away {
+                    try await leave(window, sermon)
+                    try await library.delete(sermon)
+                    let editor = try await comeBack(to: window)
+                    #expect(editor.writingID == study)
+                } else {
+                    // Made a study in place.
+                    try await library.add("A sermon", id: sermon, category: "study")
+                    #expect(try await settles { window.writingsListed == 2 })
+                }
+                #expect(window.places.list.filters.category == nil)
+                try await leave(window, away ? study : sermon)
+            }
+        }
+    }
+
+    /// Read here, it has no assistant to fold the list for.
+    @Test func theListIsNotFoldedForAWritingOpenInAnotherWindow() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let window = WritingWindow(library), other = WritingWindow(library)
+            defer { window.close(); other.close() }
+            _ = try await open(id, in: window)
+            NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
+            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen }
+            try await leave(window, id)
+            _ = try await open(id, in: other)
+            window.enter()
+            #expect(try await settles { !window.places.list.layout.assistantIsOpen })
+            #expect(window.editor == nil && WritingChatTurns.isHeld(id))
+        }
+    }
+
+    /// Its title no longer holds the query, and its body now does.
+    @Test func aSearchAnsweredByTheBodyAloneIsKept() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("Of grace", "Words")
+            try await library.add("B", "Words")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(id, in: window)
+            window.places.list.filters.query = "grace"
+            try await reach("the list is filtered") { window.writingsListed == 1 && window.places.list.bodyMatches != nil }
+            try await leave(window, id)
+            try await library.add("Renamed", "A body with grace in it", id: id)
+            let editor = try await comeBack(to: window)
+            #expect(editor.writingID == id)
+            #expect(window.places.list.filters.query == "grace")
+            #expect(try await settles { window.writingsListed == 1 })
+        }
+    }
+
+    @Test func aSearchTheWritingNoLongerAnswersIsCleared() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A", "A body with grace in it")
+            try await library.add("B", "Words")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(id, in: window)
+            for body in ["A body with grace in it still", "A body without"] {
+                window.places.list.filters.query = "grace"
+                try await reach("the bodies are read") { window.writingsListed == 1 }
+                try await leave(window, id)
+                try await library.add("A", body, id: id)
+                let editor = try await comeBack(to: window)
+                #expect(editor.writingID == id)
+                #expect(window.places.list.filters.query == (body.contains("grace") ? "grace" : ""))
+                #expect(try await settles { window.writingsListed == (body.contains("grace") ? 1 : 2) })
+            }
+        }
+    }
+
+    @Test func theListComesBackAsItWasLeft() async throws {
+        try await withLibrary { library in
+            for i in 10..<70 { try await library.model.library.savePersonalDevotional(LampDevotional(
+                id: UUID().uuidString, moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: "Row \(i)", content: i % 2 == 0 ? "A body with grace in it" : "Words", isEditable: true)) }
+            let id = try await library.add("Row 40b", "And grace again")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(id, in: window)
+            window.places.list.filters.query = "grace"
+            try await reach("the bodies are read") { window.table?.numberOfRows == 32 }
+            window.places.list.width = 300
+            window.layOut()
+            let table = try #require(window.table)
+            table.scrollRowToVisible(31)
+            table.scrollRowToVisible(14)
+            let clip = try #require(table.enclosingScrollView?.contentView)
+            clip.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: 14).minY + 7))
+            try await leave(window, id)
+
+            let editor = try await comeBack(to: window)
+            window.layOut()
+            let back = try #require(window.table)
+            #expect(back !== table)
+            #expect(editor.writingID == id)
+            // Found by its body alone, so still in the list as it is chosen.
+            #expect(window.places.list.filters.query == "grace" && back.numberOfRows == 32)
+            #expect(back.frame.width <= 300)
+            let top = try #require(back.enclosingScrollView?.contentView.bounds.minY)
+            #expect(top == back.rect(ofRow: 14).minY + 7)
+
+            // Its module gone while another section is shown, and the writing
+            // with it: the first row left opens, not an empty list.
+            try await leave(window, id)
+            window.requested = nil
+            window.places.list.filters.module = "no-such-module"
+            window.places.list.filters.series = "No such series"
+            _ = try await comeBack(to: window)
+            #expect(window.places.list.filters.module == nil && window.places.list.filters.series == nil)
+        }
+    }
+}
+#endif

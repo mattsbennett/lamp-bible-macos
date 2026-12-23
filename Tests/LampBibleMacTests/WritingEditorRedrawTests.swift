@@ -1166,7 +1166,7 @@ struct WritingEditorRedrawTests {
     /// that show them. Published, every change to them drew the editor that
     /// holds it, whatever it read.
     @Test func theReviewSessionIsObservedNotPublished() {
-        let session: Any = WritingReviewSession()
+        let session: Any = WritingReviewSession(obligations: { WritingReviewObligations(fileURL: nil) })
         #expect(session is any Observable)
         #expect(!(session is any ObservableObject))
     }

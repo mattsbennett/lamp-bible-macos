@@ -603,8 +603,14 @@ final class LibraryModel: ObservableObject {
         return enabled
     }
 
-    /// Where the helper's descriptor is published, or nil for none.
-    private let agentApplicationSupportURL: URL?
+    /// Where the helper's descriptor is published, and where what this Mac
+    /// alone keeps about its writings lives, or nil for none.
+    let agentApplicationSupportURL: URL?
+
+    /// The restores still to be written down, in any window.
+    lazy var reviewObligations = WritingReviewObligations(
+        fileURL: agentApplicationSupportURL?.appendingPathComponent("owed-restores.json")
+    )
 
     lazy var writingRecoveries = WorkspaceRecoveryQueue(writes: .shared) { [weak self] message in
         self?.errorMessage = message

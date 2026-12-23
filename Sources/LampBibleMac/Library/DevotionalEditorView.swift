@@ -980,6 +980,7 @@ struct WritingEditorWindow: View {
     @Environment(\.dismissWindow) private var dismissWindow
     /// The editor's toolbar, kept from one writing to the next.
     @State private var chrome = WritingEditorChrome()
+    @State private var places = WritingPlaces()
 
     /// The way back, named: the writing is saved as it is typed, so being
     /// done is closing the window, back to the library.
@@ -1020,6 +1021,7 @@ struct WritingEditorWindow: View {
             WritingEditor(request: shown)
                 .id(LampExactID(shown.editorIdentity))
                 .environment(chrome)
+                .environment(\.writingPlaces, places)
                 .environment(\.writingEditorDone, done)
         }
         .sharesWritingPaneRows()
@@ -1476,6 +1478,13 @@ struct DevotionalEditorView: View, Equatable {
     /// own (`LibraryReading`), which is all a change to them draws again.
     let model: LibraryModel
 
+    init(request: DevotionalEditorRequest, model: LibraryModel, windowStarted: ContinuousClock.Instant = .now) {
+        self.request = request
+        self.model = model
+        _windowStarted = State(initialValue: windowStarted)
+        _reviewSession = State(initialValue: WritingReviewSession(obligations: { model.reviewObligations }))
+    }
+
     /// Equal for the same writing in the same library: all the rest is the
     /// editor's own state and environment, which draw it again themselves.
     /// Left to SwiftUI's own compare, a new copy of the editor always
@@ -1504,6 +1513,8 @@ struct DevotionalEditorView: View, Equatable {
     @AppStorage("devotional.editor.detailsWidth") private var detailsWidth = 320.0
     @AppStorage("devotional.editor.agentWidth") private var agentWidth = 480.0
     @State private var showingAgentWorkspace = false
+    /// Where this window left each writing, for its next editor to take up.
+    @Environment(\.writingPlaces) private var places
 
     private static let assistantAsked = NotificationCenter.default.publisher(for: .lampShowWritingAssistant)
 
@@ -1531,7 +1542,7 @@ struct DevotionalEditorView: View, Equatable {
     @Environment(\.writingEditorDone) private var done
     @Environment(\.writingEditorMinimumWidth) private var minimumWidth
     @Environment(\.writingEditorStarted) private var editorStarted
-    @State var windowStarted = ContinuousClock.now
+    @State private var windowStarted: ContinuousClock.Instant
     /// Whether AI features are shown (`AIFeatures`): off, the editor has no
     /// Agent button and no agent pane. The workspace on disk is kept.
     @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
@@ -1776,7 +1787,7 @@ struct DevotionalEditorView: View, Equatable {
     @State private var keptEdits: LampDevotional?
     /// What the assistant changed that the writer has not yet read, where
     /// they keep marks (`WritingReviewMarks`).
-    @State private var reviewSession = WritingReviewSession()
+    @State private var reviewSession: WritingReviewSession
     @AppStorage(WritingReviewMarks.key) private var reviewMarksEnabled = LampPreferenceDefaults.writingReviewMarksEnabled
     /// A restore the writer has been shown and not yet taken: what would
     /// change, before anything does.
@@ -2328,6 +2339,7 @@ struct DevotionalEditorView: View, Equatable {
             LampPendingWrites.shared.register(pendingWritesID) { leaveEditor() }
         }
         .onDisappear {
+            leavePlace()
             // The closure holds this view's state, which holds the opener.
             chatPlaceOpener.open = nil
             // The toolbar's closures hold it too; the next editor may have
@@ -2368,7 +2380,11 @@ struct DevotionalEditorView: View, Equatable {
                 documentIDs: { workspaceDocuments.map(\.id) },
                 tabs: { (shownTabs, selectedWorkspaceDocumentID) },
                 select: { selectWorkspaceDocument($0) },
-                showMarkdown: { switchEditorMode(to: .markdown) }
+                showMarkdown: { switchEditorMode(to: .markdown) },
+                showsAssistant: { showingAgentWorkspace },
+                showsMarkdown: { editorMode == .markdown },
+                folds: $foldedOpen,
+                text: { prose.currentText }
             )
             model.writings.summaries.testRecording?.editorAppeared?(controls)
             LampMeasure.writingEditorAppeared(controls)
@@ -4407,13 +4423,13 @@ struct DevotionalEditorView: View, Equatable {
         // is owed for ever.
         var owing = WritingReviewSession.OwedRestore(restore: restore, held: held)
         owing.document = reviewKey?.document
-        WritingReviewObligations.shared.beginRestore(owing.id, for: reviewKey)
+        model.reviewObligations.beginRestore(owing.id, for: reviewKey)
         // Counted, so quitting waits for it: this is the half of a restore
         // that is not yet written anywhere.
         LampPendingWrites.shared.begin()
         Task {
             defer {
-                WritingReviewObligations.shared.endRestore(owing.id)
+                model.reviewObligations.endRestore(owing.id)
                 LampPendingWrites.shared.end()
                 isRestoring = false
             }
@@ -4428,7 +4444,7 @@ struct DevotionalEditorView: View, Equatable {
                 refusedRestore = "That passage couldn’t be put back: the writing had moved on. Nothing was changed."
                 return
             }
-            WritingReviewObligations.shared.stillOwed(owing, for: identifier)
+            model.reviewObligations.stillOwed(owing, for: identifier)
             if owing.document == nil { restoresMadeHere.insert(owing.id) }
             // The writing's save, which is the one that commits the prose.
             // A restore made in a document is saved by that document's own
@@ -4446,7 +4462,7 @@ struct DevotionalEditorView: View, Equatable {
             // one they made was not recorded.
             await settling?.value
             guard let key = reviewKey,
-                  WritingReviewObligations.shared.owing(for: key)
+                  model.reviewObligations.owing(for: key)
                     .contains(where: { $0.id == owing.id })
             else { return }
             restoreNotRecorded = true
@@ -4481,7 +4497,7 @@ struct DevotionalEditorView: View, Equatable {
     /// another would otherwise leave the first one's owed for ever.
     private func settleOwedRestores(in saved: String, for key: WritingReviewKey?, held: String) {
         guard let key else { return }
-        let owing = WritingReviewObligations.shared.owing(for: key)
+        let owing = model.reviewObligations.owing(for: key)
         guard !owing.isEmpty else { return }
         // One settle at a time, in the order the saves committed.
         //
@@ -4548,12 +4564,12 @@ struct DevotionalEditorView: View, Equatable {
         // for may have written some of it down, or all, and a retry may be
         // writing it now. Its passages written again would record the
         // restore twice.
-        guard let owing = WritingReviewObligations.shared.takeForWriting(taken, for: key) else {
+        guard let owing = model.reviewObligations.takeForWriting(taken, for: key) else {
             return done()
         }
         let key = WritingReviewKey(writingID: key.writingID, document: owing.document)
         func finish() {
-            WritingReviewObligations.shared.wrote(owing.id)
+            model.reviewObligations.wrote(owing.id)
             done()
         }
         // Core's decision, which the phone makes too
@@ -4596,7 +4612,7 @@ struct DevotionalEditorView: View, Equatable {
         let owed = waiting
         guard !stands.isEmpty else {
             if owed.count != pending.count {
-                WritingReviewObligations.shared.stillOwed(owing.pending(owed), for: key.writingID)
+                model.reviewObligations.stillOwed(owing.pending(owed), for: key.writingID)
             }
             return finish()
         }
@@ -4606,7 +4622,7 @@ struct DevotionalEditorView: View, Equatable {
         // cleared while it ran cleared these passages, and a record
         // written with the captured flag would make fresh marks their
         // clear could not have retired.
-        let cleared = owing.cleared || WritingReviewObligations.shared
+        let cleared = owing.cleared || model.reviewObligations
             .owing(for: key).first { $0.id == owing.id }?.cleared == true
         reviewSession.recordRestore(
             owing.restore, held: owing.held, for: key, only: stands,
@@ -4619,7 +4635,7 @@ struct DevotionalEditorView: View, Equatable {
             // that body's commit. Do not make the two agree on
             // symmetry grounds.
             if kept, owed.isEmpty {
-                WritingReviewObligations.shared.settled(owing.id, for: key.writingID)
+                model.reviewObligations.settled(owing.id, for: key.writingID)
             } else {
                 // Not committed where anything is still waiting: a
                 // passage the words could not answer for needs a save
@@ -4635,7 +4651,7 @@ struct DevotionalEditorView: View, Equatable {
                 var again = owing.pending(kept ? owed : owed.union(stands))
                 again.bodyCommitted = waiting.isEmpty
                 again.cleared = cleared
-                WritingReviewObligations.shared.stillOwed(again, for: key.writingID)
+                model.reviewObligations.stillOwed(again, for: key.writingID)
                 if !kept {
                     refusedRestore = "The wording was put back, but Lamp couldn’t record it. It will try again."
                 }
@@ -4659,7 +4675,7 @@ struct DevotionalEditorView: View, Equatable {
         // or a save's settle: the way out calls this twice, and the same
         // restore written twice can push an unrelated one out of a full
         // history.
-        WritingReviewObligations.shared.retryCommitted(for: key) { owing, done in
+        model.reviewObligations.retryCommitted(for: key) { owing, done in
             reviewSession.recordRestore(
                 owing.restore, held: owing.held, for: key, only: owing.pendingMarks,
                 remarkingUnread: !owing.cleared, then: done
@@ -4775,13 +4791,13 @@ struct DevotionalEditorView: View, Equatable {
         LampPendingWrites.shared.begin()
         let askedIn = reviewKey
         let request = UUID()
-        WritingReviewObligations.shared.beginRestore(request, for: askedIn)
+        model.reviewObligations.beginRestore(request, for: askedIn)
         tipTapCoordinator.restoreWording(restored, expected: base) { made in
             // Let go only once whatever comes next has taken its own
             // count: at zero, quitting goes, and between the two there
             // would be nothing to wait for.
             defer {
-                WritingReviewObligations.shared.endRestore(request)
+                model.reviewObligations.endRestore(request)
                 LampPendingWrites.shared.end()
             }
             // Another document opened while the page worked: its text can
@@ -4801,7 +4817,7 @@ struct DevotionalEditorView: View, Equatable {
                 // restored words in what was saved.
                 var owing = WritingReviewSession.OwedRestore(id: request, restore: restore, held: held)
                 owing.document = askedIn?.document
-                WritingReviewObligations.shared.stillOwed(owing, for: identifier)
+                model.reviewObligations.stillOwed(owing, for: identifier)
                 // Made here, as `keepRestore`'s are, so a newer copy arriving
                 // before the save carries one made in the prose with the
                 // writer's own edits.
@@ -4834,7 +4850,7 @@ struct DevotionalEditorView: View, Equatable {
                     isRestoring = false
                     var owing = WritingReviewSession.OwedRestore(restore: restore, held: held)
                     owing.document = reviewKey?.document
-                    WritingReviewObligations.shared.stillOwed(owing, for: identifier)
+                    model.reviewObligations.stillOwed(owing, for: identifier)
                     if owing.document == nil { restoresMadeHere.insert(owing.id) }
                     return
                 }
@@ -5431,7 +5447,7 @@ struct DevotionalEditorView: View, Equatable {
 
     private func reconcileReviews(_ listing: WorkspaceListing) {
         listing.reconcileReviews(
-            writingID: identifier, store: LampWritingReviewStore(rootURL: model.library.rootURL), obligations: .shared
+            writingID: identifier, store: LampWritingReviewStore(rootURL: model.library.rootURL), obligations: model.reviewObligations
         )
     }
 
@@ -5982,6 +5998,21 @@ struct DevotionalEditorView: View, Equatable {
             devotional.id, revision: devotional.lastModified ?? .distantPast,
             digest: load.digest
         )
+        if let place = places?.place(of: devotional.id) {
+            foldedOpen = place.folds
+            if place.showsMarkdown { editorMode = .markdown }
+        }
+    }
+
+    /// Notes how the writing is left, for the window's next editor of it.
+    private func leavePlace() {
+        guard hasLoaded, !isTurnedAway else { return }
+        places?.leave(identifier, at: WritingPlace(
+            // Not where the page failed: that is no choice of the writer's.
+            showsMarkdown: (requestedEditorMode ?? editorMode) == .markdown
+                && !visualPage.failed(selectedWorkspaceDocumentID),
+            folds: foldedOpen
+        ), isUnsaved: request.devotionalID == nil && heldRevision == nil)
     }
 
     /// A hold on the writing that, while this editor is open, answers
@@ -6201,7 +6232,7 @@ struct DevotionalEditorView: View, Equatable {
 
     /// The prose restores this editor made that are not yet written down.
     private var proseRestoresOwedHere: [WritingReviewSession.OwedRestore] {
-        WritingReviewObligations.shared.owing(for: WritingReviewKey(writingID: identifier))
+        model.reviewObligations.owing(for: WritingReviewKey(writingID: identifier))
             .filter { restoresMadeHere.contains($0.id) }
     }
 
@@ -6243,7 +6274,7 @@ struct DevotionalEditorView: View, Equatable {
                 // A clear still being made goes first: its write to the
                 // writing's record, which the pass reads, and what it read of
                 // the owed restores' own marks.
-                await WritingReviewObligations.shared.clearsMade(for: identifier)
+                await model.reviewObligations.clearsMade(for: identifier)
                 // On the way out the page's text has been taken already, and a
                 // stalled page would spend quitting's five seconds being asked
                 // again.
@@ -6252,7 +6283,7 @@ struct DevotionalEditorView: View, Equatable {
                 // At the same moment as the snapshot, so each restore given
                 // to the carry is one the snapshot's text could hold.
                 taken = proseRestoresOwedHere
-                clears = WritingReviewObligations.shared.clears(for: identifier).made
+                clears = model.reviewObligations.clears(for: identifier).made
                 // The copy's id is chosen before it is written, so a retry
                 // after any failure writes to the same copy.
                 let id = keptCopyID ?? UUID().uuidString
@@ -6290,13 +6321,13 @@ struct DevotionalEditorView: View, Equatable {
                 // marks. With no restore owed, a clear landing after the last
                 // pass read the writing's record would otherwise never reach
                 // the copy.
-                || WritingReviewObligations.shared.clears(for: identifier).asked != clears
+                || model.reviewObligations.clears(for: identifier).asked != clears
             // From that check to the newer version being shown there is no
             // suspension, so nothing is filed in between: what the last pass
             // was given leaves this writing now, and what its text could not
             // answer for is owed to the copy.
             if let kept {
-                WritingReviewObligations.shared.keptAsCopy(
+                model.reviewObligations.keptAsCopy(
                     Set(taken.map(\.id)), of: identifier, as: kept.id, waiting: waiting
                 )
             }
@@ -6408,7 +6439,7 @@ struct DevotionalEditorView: View, Equatable {
             // Remembered, with the obligation, for a cleared restore to go on
             // retiring the marks an earlier pass may have filed for them.
             next.keptLetGo = (owed.keptLetGo ?? []).union(gone)
-            WritingReviewObligations.shared.stillOwed(next, for: identifier)
+            model.reviewObligations.stillOwed(next, for: identifier)
         }
     }
 
@@ -6757,7 +6788,7 @@ struct DevotionalEditorView: View, Equatable {
                     if !isLeaving { done?.recovered?(saved.id) }
                     workspace = workspace.forRecoveredCopy(
                         from: devotional.id, files: recoveryFiles, queue: model.writingRecoveries,
-                        obligations: .shared, restores: restoresMadeHere)
+                        obligations: model.reviewObligations, restores: restoresMadeHere)
                     resetWorkspace()
                     // An outstanding chat callback holds the old prose.
                     prose = prose.forRecoveredCopy()
@@ -8981,6 +9012,7 @@ struct WorkspaceRead: Sendable {
             reopened.append(snapshot)
         }
         #if DEBUG || LAMP_MEASURE
+        if Thread.isMainThread { MainActor.assumeIsolated { WritingOpenTally.current?.workspacesReadOnMain.append(workspace) } }
         WritingOpenTally.count(\.wholeFileReads, by: ((try? companions.get())?.count ?? 0) + reopened.count)
         #endif
         return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted,

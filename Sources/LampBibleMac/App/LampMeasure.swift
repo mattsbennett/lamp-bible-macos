@@ -888,6 +888,11 @@ struct WritingOpenTally {
         var mounted: [WritingEditorMount] = []
         var mountedModuleName: String?
         var revisionsButtonAppeared = false
+        /// Each text handed to a page, by the media scope of its document,
+        /// and each workspace read whole on the main thread. Named, since
+        /// `measurement` hears of every editor in the process.
+        var loads: [String] = []
+        var workspacesReadOnMain: [URL] = []
         var deckMonitors: [String] = []
         var workspaceMonitors: [String] = []
     }
@@ -2797,6 +2802,12 @@ extension LampMeasure {
         let select: @MainActor (String?) -> Void
         /// Switches the surface to the Markdown view, as its picker does.
         let showMarkdown: @MainActor () -> Void
+        let showsAssistant: @MainActor () -> Bool
+        let showsMarkdown: @MainActor () -> Bool
+        /// The Details groups folded or opened by hand, by title.
+        let folds: Binding<[String: Bool]>
+        /// The writing's text as the editor holds it.
+        let text: @MainActor () -> String
     }
 
     /// Called by a writing editor as it appears.

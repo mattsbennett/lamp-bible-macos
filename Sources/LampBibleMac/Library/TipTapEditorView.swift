@@ -980,6 +980,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
         opening = nil
         #if DEBUG || LAMP_MEASURE
+        WritingOpenTally.current?.loads.append(mediaScopeID)
         WritingOpenTally.count(needsFreshHistory ? \.pageLoads : \.setContentCalls)
         WritingOpenTally.count(\.bytesHanded, by: byteCount)
         WritingOpenTally.count(\.readBacks)
@@ -2507,7 +2508,8 @@ final class TipTapEditorPool {
     /// Takes back a page its editor no longer shows. Kept only when the bundle
     /// can give it the next document on a fresh undo history and nothing is
     /// waiting already; emptied first, so no note's text sits in a spare, and
-    /// its search ended, since a search lasts from one document to the next.
+    /// its search ended and its scroll at the top, since both last from one
+    /// document to the next.
     func giveBack(_ page: TipTapEditorPage) {
         page.webView.isHidden = true
         page.owner = nil
@@ -2515,7 +2517,7 @@ final class TipTapEditorPool {
             page.tearDown()
             return
         }
-        page.webView.evaluateJavaScript("window.editorAPI.clearSearch?.(); window.editorAPI.load('')")
+        page.webView.evaluateJavaScript("window.editorAPI.clearSearch?.(); window.editorAPI.load(''); window.scrollTo(0, 0)")
         spares[page.key] = page
     }
 

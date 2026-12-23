@@ -173,7 +173,7 @@ struct LampMeasureTests {
         func list() -> some View {
             DevotionalsView(
                 requestedWriting: .constant(nil), requestedNewWriting: .constant(nil),
-                showImporter: {}, openReference: { _ in }, listOnly: true, rowDrawn: { _, _ in drawn += 1 }
+                showImporter: {}, openReference: { _ in }, places: WritingPlaces(), listOnly: true, rowDrawn: { _, _ in drawn += 1 }
             ).environmentObject(model).defaultAppStorage(defaults)
         }
         let host = NSHostingView(rootView: list())
@@ -243,7 +243,7 @@ struct LampMeasureTests {
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: Binding(get: { draft }, set: { draft = $0 }),
-            showImporter: {}, openReference: { _ in },
+            showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
             rowDrawn: { id, _ in hostedIDs.insert(id) },
             paneProbe: .init(editor: { request in
                 shown.append(request.devotionalID)
@@ -341,7 +341,7 @@ struct LampMeasureTests {
         let watch = LampMeasure.TurnWatch()
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
-            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
             paneProbe: .init(editor: { request in
                 // End the warm observation at construction, before another
                 // idle can rescue a late frame notification.
@@ -476,7 +476,7 @@ struct LampMeasureTests {
         var table: NSTableView?
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
-            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
             paneProbe: .init(editor: { request in
                 let surface = choice == .details
                     ? AnyView(TextField("Title", text: .constant("Outgoing title")))
@@ -590,7 +590,7 @@ struct LampMeasureTests {
         let instant = ContinuousClock.now - .seconds(1)
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
-            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in },
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
             paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { _, _ in },
                              choiceTime: instant, commands: { frame, _, _, selection, _ in
                 switch frame.stage {
@@ -741,7 +741,7 @@ struct LampMeasureTests {
         var filled = [String: WritingRowSummaries.Entry]()
         let list = DevotionalsView(
             requestedWriting: .constant(nil), requestedNewWriting: .constant(nil),
-            showImporter: {}, openReference: { _ in }, listOnly: true,
+            showImporter: {}, openReference: { _ in }, places: WritingPlaces(), listOnly: true,
             rowDrawn: { id, entry in
                 if let entry { filled[id] = entry } else { pending.insert(id) }
             }

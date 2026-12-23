@@ -336,7 +336,7 @@ private struct WritingListRow: View, Equatable {
 
 /// A body search's answer: which writings held the query, and what it was
 /// asked of.
-private struct BodyMatches: Equatable {
+struct BodyMatches: Equatable {
     let query: String
     /// The list this was found in, so a stale answer can be told apart from a
     /// current one even when the query is unchanged.
@@ -605,7 +605,10 @@ struct DevotionalsView: View {
     /// the writing is saved: the key window by then may be another.
     @State private var paneVisibility = PaneVisibility()
     @State private var editorFocus = WritingEditorFocusViews()
-    @State private var layout = WritingInPlaceLayout()
+    private var layout: WritingInPlaceLayout {
+        get { places.list.layout }
+        nonmutating set { places.list.layout = newValue }
+    }
     /// The editor's toolbar, declared here and kept from one writing to the
     /// next (`WritingEditorChrome`).
     @State private var editorChrome = WritingEditorChrome()
@@ -622,9 +625,11 @@ struct DevotionalsView: View {
     /// comfortable width, as `WritingColumns` last measured it
     /// (`WritingPaneRoom`).
     @State private var listFitsBesideAnEditor = true
-    /// The list's width, as the reader dragged it.
-    @State private var preferredWritingListWidth = 340.0
-    @State private var filters = WritingFilters()
+    private var filters: WritingFilters {
+        get { places.list.filters }
+        nonmutating set { places.list.filters = newValue }
+    }
+    private var list: Bindable<WritingListState> { Bindable(places.list) }
     @AppStorage(LampReadingMode.defaultsKey) private var readingModeRawValue = LampReadingMode.silent.rawValue
     @AppStorage(LampReadingMode.silent.wordsPerMinuteKey)
     private var silentWordsPerMinute = LampReadingMode.silent.defaultWordsPerMinute
@@ -646,7 +651,10 @@ struct DevotionalsView: View {
     @State private var otherFiles: (writingID: String, files: [WorkspaceTextFileSnapshot])?
     @State private var presentationDecksByDevotionalID: [String: [LampPresentationDeck]] = [:]
     /// Which writings hold the query in their body, found off the main actor.
-    @State private var bodyMatches: BodyMatches?
+    private var bodyMatches: BodyMatches? {
+        get { places.list.bodyMatches }
+        nonmutating set { places.list.bodyMatches = newValue }
+    }
     private var rowSummaries: WritingRowSummaries { model.writings.summaries }
 
     /// A writing a search result asked for. Cleared once taken, so coming
@@ -657,6 +665,9 @@ struct DevotionalsView: View {
     @Binding var requestedNewWriting: DevotionalEditorRequest?
     let showImporter: () -> Void
     let openReference: (Int) -> Void
+    /// How Writing was left, the window's to keep: this view goes with the
+    /// section.
+    let places: WritingPlaces
 
     /// Edits the new writing asked for, and forgets the request.
     private func takeRequestedNewWriting() {
@@ -681,8 +692,8 @@ struct DevotionalsView: View {
                 LampExactID($0.id) == destination.id
                     && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
             }) else { return }
-        let bodies = matchingBodies
-        filters.reveal(destination, in: model.devotionals, bodyMatches: bodies, precedes: devotionalPrecedes)
+        readBodyAgain(of: destination.id)
+        filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
         choose(destination.id.string)
         requestedWriting = nil
     }
@@ -693,6 +704,27 @@ struct DevotionalsView: View {
 
     private var matchingBodies: Set<WritingRowSummaries.Key>? {
         bodyMatches.flatMap { $0.query == trimmedQuery ? $0.rows : nil }
+    }
+
+    /// Looks for the query in the body of the writing asked for, and corrects
+    /// the matches by it: they can be from before it was last changed, or not
+    /// found yet. A search it still answers is then kept, with it in the list,
+    /// and one it answers no more is cleared. One body is read, and the rest
+    /// as ever, away from here.
+    private func readBodyAgain(of id: LampExactID) {
+        let needle = trimmedQuery
+        guard !needle.isEmpty else { return }
+        let found = bodyMatches.flatMap { $0.query == needle ? $0 : nil }
+        var rows = found?.rows ?? []
+        for row in model.devotionals where LampExactID(row.id) == id {
+            if row.content.localizedCaseInsensitiveContains(needle) {
+                rows.insert(WritingRowSummaries.Key(row))
+            } else {
+                rows.remove(WritingRowSummaries.Key(row))
+            }
+        }
+        guard rows != found?.rows ?? [] else { return }
+        bodyMatches = BodyMatches(query: needle, revision: found?.revision ?? model.devotionalsRevision, rows: rows)
     }
 
     /// The list as it is shown.
@@ -794,7 +826,7 @@ struct DevotionalsView: View {
                 // shrank when a click on its empty space cleared the
                 // selection and the page beside it changed.
                 WritingColumns(
-                    preferredListWidth: $preferredWritingListWidth,
+                    preferredListWidth: list.width,
                     showsList: layout.showsList(saved: showsWritingList),
                     isEditing: reservesEditor,
                     listFloats: reservesEditor && !layout.hasRoomForList,
@@ -820,6 +852,7 @@ struct DevotionalsView: View {
                             .allowsHitTesting(!covered)
                             .accessibilityHidden(covered)
                             .environment(editorChrome)
+                            .environment(\.writingPlaces, places)
                             .environment(\.writingEditorMinimumWidth, nil)
                             .environment(\.writingEditorStarted, editorStarted)
                             .onPreferenceChange(WritingAssistantOpenKey.self) { open in
@@ -950,14 +983,12 @@ struct DevotionalsView: View {
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
         .onChange(of: model.writings.readState) { _, _ in takeRequestedDevotional() }
         .onChange(of: model.devotionals) { _, _ in
+            // Not the module: its writings can be listed before it is.
+            dropGoneCategory()
             takeRequestedDevotional()
             selectFirstIfNeeded()
         }
-        .onChange(of: model.writingModuleIDs) { _, ids in
-            if let moduleFilter = filters.module, !ids.contains(LampExactID(moduleFilter)) {
-                self.filters.module = nil
-            }
-        }
+        .onChange(of: model.writingModuleIDs) { _, _ in dropGoneFilters() }
         .onChange(of: filters.query) { _, _ in selectFirstIfNeeded() }
         // And again when the bodies have been read: a query that matches no
         // title finds nothing at first, so the selection was cleared and the
@@ -981,6 +1012,7 @@ struct DevotionalsView: View {
             }
         }
         .onDisappear {
+            places.list.leave()
             // Keep the displayed copy. A draft may first save as the editor
             // leaves, before there is a row to supply its module.
             let chosen = opening.frame.stage == .highlight ? selection : nil
@@ -1090,7 +1122,7 @@ struct DevotionalsView: View {
     ) -> some View {
         Menu {
             if collections.count > 1 || filters.module != nil {
-                Picker(Self.moduleFilterTitle, selection: $filters.module) {
+                Picker(Self.moduleFilterTitle, selection: list.filters.module) {
                     Text("All Modules").tag(String?.none)
                     ForEach(collections, id: \.id) { collection in
                         Text(collection.name).tag(Optional(collection.id))
@@ -1100,7 +1132,7 @@ struct DevotionalsView: View {
                 .accessibilityLabel("Filter writing by module")
             }
             if !series.isEmpty {
-                Picker("Series", selection: $filters.series) {
+                Picker("Series", selection: list.filters.series) {
                     Text("All Series").tag(String?.none)
                     ForEach(series, id: \.self) { name in
                         Text(name).tag(Optional(name))
@@ -1227,7 +1259,8 @@ struct DevotionalsView: View {
             // more, on the thread taking keystrokes.
             let counts = devotionalCategoryCounts
             let categories = counts.order
-            if categories.count > 1 {
+            // And a filter in use can always be cleared.
+            if categories.count > 1 || filters.category != nil {
                 // One line that scrolls, not a row that wraps: wrapped, the
                 // last chip sat alone on a line of its own.
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1301,7 +1334,7 @@ struct DevotionalsView: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search writing", text: $filters.query)
+            TextField("Search writing", text: list.filters.query)
                 .textFieldStyle(.plain)
             if !filters.query.isEmpty {
                 Button("Clear Search", systemImage: "xmark.circle.fill") { filters.query = "" }
@@ -1371,6 +1404,7 @@ struct DevotionalsView: View {
         }
         // Inset, as Books' list is: a sidebar list draws under the toolbar.
         .listStyle(.inset)
+        .background(WritingListScroll(list: places.list))
         // A `List` paints a ground of its own, which covered the pane's step
         // from the rows down and left only the header above them carrying it.
         // The pane behind decides the colour; the rows just sit on it.
@@ -1989,6 +2023,8 @@ struct DevotionalsView: View {
             if next == .list {
                 // Mount List with its highlight already chosen, before
                 // its first layout can write to the selection binding.
+                dropGoneFilters()
+                takeUpSavedDraft()
                 takeRequestedNewWriting()
                 takeRequestedDevotional()
                 selectFirstIfNeeded()
@@ -1996,17 +2032,47 @@ struct DevotionalsView: View {
                 editorStarted = now
                 if let draft = pendingDraft {
                     pendingDraft = nil
+                    // Left before its first save, the draft is what is gone
+                    // back to, not the writing before it.
+                    lastPaneWritingID = nil
                     openElsewhere = nil
                     editing = draft
                 } else if let selection {
                     open(selection)
                 }
+                // Said by the editor, where one opens. One waited for is about
+                // to: the writing's last editor is still saving it.
+                let waits = blockedChoice != nil && openElsewhere == nil
+                if editing == nil, !waits { layout.setAssistantOpen(false) }
             }
             #if DEBUG || LAMP_MEASURE
             LampMeasure.writingStage(next, selection: selection, pending: true)
             #endif
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
+    }
+
+    /// A module can go, and the last writing of a series or a category, while
+    /// another section is shown.
+    private func dropGoneFilters() {
+        dropGoneCategory()
+        if let module = filters.module, !model.writingModuleIDs.contains(LampExactID(module)) { filters.module = nil }
+        if filters.series != nil, devotionalSeries.isEmpty { filters.series = nil }
+    }
+
+    private func dropGoneCategory() {
+        if let category = LampWritingCategory.foldedKey(filters.category), !model.devotionals.isEmpty,
+           !model.devotionals.contains(where: { LampWritingCategory.foldedKey($0.category) == category }) {
+            filters.category = nil
+        }
+    }
+
+    /// Goes back to a new writing whose first save was made as Writing was
+    /// left: this section never learned its id.
+    private func takeUpSavedDraft() {
+        guard let draft = places.takeDraft(), requestedWriting == nil, requestedNewWriting == nil,
+              model.devotionals.contains(where: { $0.isEditable && LampExactID.same($0.id, draft) }) else { return }
+        requestedWriting = WritingDestination(id: LampExactID(draft))
     }
 
     /// Puts the chosen writing in the pane, as `WritingPaneChoice` says.

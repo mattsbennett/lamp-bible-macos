@@ -216,11 +216,11 @@ enum WritingChatTurns {
 
     /// The reconciler for a writing's workspace, marking what it takes in
     /// where the writer keeps marks.
-    static func reconciler(writingID: String, workspace: URL, libraryRootURL: URL) -> DevotionalAgentDraftReconciler {
+    static func reconciler(writingID: String, workspace: URL, libraryModel: LibraryModel) -> DevotionalAgentDraftReconciler {
         DevotionalAgentDraftReconciler(
             workspace: workspace,
             writingID: writingID,
-            applicationSupportURL: LampAgentDescriptorStore.defaultApplicationSupportURL()
+            applicationSupportURL: libraryModel.agentApplicationSupportURL
         )
     }
 
@@ -664,7 +664,7 @@ enum WritingChatTurns {
         guard !isWatched(writingID) else { return .unchanged }
         let (writing, workspace, root) = try located(writingID, in: libraryModel)
         let current = writing.displayMarkdown
-        let pass = try await reconciler(writingID: writingID, workspace: workspace, libraryRootURL: root)
+        let pass = try await reconciler(writingID: writingID, workspace: workspace, libraryModel: libraryModel)
             .prepare(writing: current, turnID: turnID)
         var taking: String?
         if case .take(let draft) = pass.outcome, draft != current { taking = draft }
@@ -703,7 +703,7 @@ enum WritingChatTurns {
         guard !isWatched(writingID) else { return .unchanged }
         let (writing, workspace, root) = try located(writingID, in: libraryModel)
         let current = writing.displayMarkdown
-        let pass = try await reconciler(writingID: writingID, workspace: workspace, libraryRootURL: root)
+        let pass = try await reconciler(writingID: writingID, workspace: workspace, libraryModel: libraryModel)
             .reconcileUnwatched(writing: current, turnID: turnID)
         var taking: String?
         if case .take(let draft) = pass.outcome, draft != current { taking = draft }

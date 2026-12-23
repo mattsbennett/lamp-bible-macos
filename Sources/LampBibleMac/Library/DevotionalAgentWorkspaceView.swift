@@ -3216,7 +3216,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// The deciding, which lives in `DevotionalAgentDraftReconciler` so a
     /// test can run it. Everything here is what to do with its answer.
     private func reconciler(for workspace: URL) -> DevotionalAgentDraftReconciler {
-        WritingChatTurns.reconciler(writingID: devotionalID, workspace: workspace, libraryRootURL: libraryRootURL)
+        WritingChatTurns.reconciler(writingID: devotionalID, workspace: workspace, libraryModel: libraryModel)
     }
 
     /// Takes up what a pass decided, on the main actor.

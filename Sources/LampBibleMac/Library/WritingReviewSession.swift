@@ -23,21 +23,16 @@ import LampBibleMacSupport
 /// again whenever that writing is open.
 @MainActor
 final class WritingReviewObligations {
-    static let shared = WritingReviewObligations(
-        fileURL: (LampAgentDescriptorStore.defaultApplicationSupportURL()
-            ?? FileManager.default.temporaryDirectory)
-            .appendingPathComponent("owed-restores.json")
-    )
-
-    private let fileURL: URL
+    /// Nil keeps them for this run alone.
+    private let fileURL: URL?
     // Byte keys also survive encoding. JSON object keys decoded as Swift
     // strings would coalesce two distinct writing folders.
     private typealias Restores = [WritingReviewSession.OwedRestore]
     private var owed: [Data: Restores]
 
-    init(fileURL: URL) {
+    init(fileURL: URL?) {
         self.fileURL = fileURL
-        let data = (try? Data(contentsOf: fileURL)) ?? Data()
+        let data = fileURL.flatMap { try? Data(contentsOf: $0) } ?? Data()
         let decoder = JSONDecoder()
         if let saved = try? decoder.decode([Data: Restores].self, from: data) {
             owed = saved
@@ -300,6 +295,7 @@ final class WritingReviewObligations {
     /// has not been written yet: quitting took the lot.
     private func write() {
         owed = owed.filter { !$0.value.isEmpty }
+        guard let fileURL else { return }
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -425,9 +421,8 @@ final class WritingReviewSession {
     static let checkInterval = LampWritingReviewSession.checkInterval
     static let settleDelay = LampWritingReviewSession.settleDelay
 
-    convenience init() {
-        self.init(work: WritingReviewWork.shared, texts: WritingReviewTexts.shared,
-                  obligations: { WritingReviewObligations.shared })
+    convenience init(obligations: @escaping @MainActor () -> WritingReviewObligations) {
+        self.init(work: WritingReviewWork.shared, texts: WritingReviewTexts.shared, obligations: obligations)
     }
 
     init(

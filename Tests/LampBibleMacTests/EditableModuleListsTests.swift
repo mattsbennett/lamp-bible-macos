@@ -1126,7 +1126,7 @@ extension EditableModuleListsTests {
             let row = try #require(model.devotionals.first)
             let view = HStack(alignment: .top, spacing: 0) {
                 DevotionalsView(requestedWriting: .constant(nil), requestedNewWriting: .constant(nil),
-                                showImporter: {}, openReference: { _ in }, listOnly: true)
+                                showImporter: {}, openReference: { _ in }, places: WritingPlaces(), listOnly: true)
                     .frame(width: 430)
                 Divider()
                 WritingModuleLine(name: row.moduleName).padding().frame(width: 320)

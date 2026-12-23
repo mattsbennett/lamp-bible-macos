@@ -620,19 +620,45 @@ struct WritingReviewSessionTests {
         #expect(owed.map { !($0.remarksRead ?? []).isEmpty } == [true, false, false])
     }
 
-    @Test func anObligationWrittenBeforeTheMoveStillDecodes() throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("owed.json")
-        // The byte key is Data("w".utf8). Keep the old field names literal.
-        let json = """
+    // The byte key is Data("w".utf8). Keep the old field names literal.
+    private static let json = """
         ["dw==", [{"id":"00000000-0000-0000-0000-000000000001",
         "held":"dog","bodyCommitted":true,"cleared":false,
         "restore":{"base":"cat","restored":"dog","plan":{"edits":[{
         "markID":"00000000-0000-0000-0000-000000000002","location":0,"length":3,
         "replacement":"dog","discarded":"cat","unread":false}]}}}]]
         """
-        try Data(json.utf8).write(to: file)
+
+    /// A test's library has none, and must find nothing of the owner's.
+    @Test func whatThisMacKeepsOfAWritingIsInTheLibrarysOwnSupportFolder() throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let temporary = TemporaryDefaults("lamp.support.")
+        defer { temporary.remove() }
+        func model(_ support: URL?) -> LibraryModel {
+            LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: support)
+        }
+        let key = WritingReviewKey(writingID: "w")
+        for support in [nil, root.appendingPathComponent("Support", isDirectory: true)] {
+            let made = model(support)
+            #expect(WritingChatTurns.reconciler(writingID: "w", workspace: root, libraryModel: made).applicationSupportURL == support)
+            #expect(made.reviewObligations.owing(for: key).isEmpty)
+            guard let support else { continue }
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            let file = support.appendingPathComponent("owed-restores.json")
+            try Data(Self.json.utf8).write(to: file)
+            let kept = model(support).reviewObligations
+            let owed = try #require(kept.owing(for: key).first)
+            kept.settled(owed.id, for: "w")
+            #expect(WritingReviewObligations(fileURL: file).owing(for: key).isEmpty)
+        }
+    }
+
+    @Test func anObligationWrittenBeforeTheMoveStillDecodes() throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("owed.json")
+        try Data(Self.json.utf8).write(to: file)
         let obligations = WritingReviewObligations(fileURL: file)
         let owed = try #require(obligations.owing(for: WritingReviewKey(writingID: "w")).first)
         #expect(owed.restore.base == "cat")

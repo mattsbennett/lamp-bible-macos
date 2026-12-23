@@ -1099,7 +1099,7 @@ extension TipTapReviewMarksPageTests {
         let before = LampWritingReview(writingID: id).markingAssistantChange(from: turn.old, to: new)
         try store.save(before)
         let counted = before.passageCount(in: new)
-        let session = WritingReviewSession()
+        let session = WritingReviewSession(obligations: { WritingReviewObligations(fileURL: nil) })
         let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
         defer { following.cancel() }
         try await waitUntil("\(turn.name): the marks are counted") { session.count == counted }

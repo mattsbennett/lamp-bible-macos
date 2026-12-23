@@ -85,6 +85,9 @@ struct LibraryRootView: View {
     /// it. Cleared by that view once taken, so returning later does not jump
     /// back to it.
     @State private var requestedWriting: WritingDestination?
+    /// How this window left Writing, whose views last only while it is the
+    /// section shown.
+    @State private var writingPlaces = WritingPlaces()
     @State private var requestedPlanID: String?
     @State private var isMakingPlan = false
     @State private var requestedQuizModuleID: String?
@@ -1788,7 +1791,8 @@ struct LibraryRootView: View {
                 openReference: { reference in
                     workspace.openReference(reference)
                     select(.reader)
-                }
+                },
+                places: writingPlaces
             )
         case .section(.presentations):
             PresentationsLibraryView(openWriting: { id in
