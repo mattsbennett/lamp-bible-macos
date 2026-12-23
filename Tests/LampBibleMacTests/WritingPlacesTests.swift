@@ -37,6 +37,7 @@ private final class WritingLibrary {
         recording.assistantPane = nil
         recording.beforeFirstSave = nil
         recording.firstSaved = nil
+        recording.beforeBodySearch = nil
         WritingOpenTally.measurement = nil
         temporary.remove()
         try? FileManager.default.removeItem(at: root)
@@ -100,6 +101,9 @@ private final class WritingWindow {
     }
 
     func close() {
+        // What is drawn holds this window by its bindings.
+        host.rootView = AnyView(EmptyView())
+        editor = nil
         window.contentView = nil
         window.close()
     }
@@ -382,25 +386,22 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
-    /// Holds a new writing's first save from `library` until it is opened.
+    /// Holds what waits on it until it is let go.
     @MainActor
-    private final class FirstSave {
+    private final class Held {
         private(set) var isWaiting = false
-        var fails = false
         private var isOpen = false
-        private var held: CheckedContinuation<Void, Never>?
+        private var waiting: [CheckedContinuation<Void, Never>] = []
 
-        init(in library: WritingLibrary) {
-            library.recording.beforeFirstSave = { [self] in
-                if !isOpen { await withCheckedContinuation { held = $0; isWaiting = true } }
-                if fails { throw CocoaError(.fileWriteUnknown) }
-            }
+        func wait() async {
+            guard !isOpen else { return }
+            await withCheckedContinuation { waiting.append($0); isWaiting = true }
         }
 
         func letGo() {
             isOpen = true
-            held?.resume()
-            held = nil
+            waiting.forEach { $0.resume() }
+            waiting = []
         }
     }
 
@@ -412,8 +413,13 @@ extension TipTapReviewMarksPageTests {
             let first = try await library.add("A first row")
             let window = WritingWindow(library)
             defer { window.close() }
-            let save = FirstSave(in: library)
+            let save = Held()
             defer { save.letGo() }
+            let fails = meanwhile == "the save fails"
+            library.recording.beforeFirstSave = {
+                await save.wait()
+                if fails { throw CocoaError(.fileWriteUnknown) }
+            }
             window.newWriting = DevotionalEditorRequest()
             _ = try await comeBack(to: window)
             let page = try #require(window.page)
@@ -442,7 +448,6 @@ extension TipTapReviewMarksPageTests {
                 try await reach("another new one is open") { window.isMounted }
                 #expect(window.places.newWriting == nil)
             case "the save fails":
-                save.fails = true
                 save.letGo()
                 try await reach("the first is open") { window.isMounted }
                 #expect(window.opened == [first] && library.model.devotionals.count == 1)
@@ -570,9 +575,11 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
-    /// Its title no longer holds the query, and its body now does.
-    @Test func aSearchAnsweredByTheBodyAloneIsKept() async throws {
+    /// The writing is opened with the bodies still to be read: they were last
+    /// searched as they stood before it was changed.
+    @Test(arguments: [true, false]) func aSearchIsKeptWhereTheWritingStillAnswersIt(stillAnswers: Bool) async throws {
         try await withLibrary { library in
+            // By its title alone at first, then by its body alone or not at all.
             let id = try await library.add("Of grace", "Words")
             try await library.add("B", "Words")
             let window = WritingWindow(library)
@@ -581,31 +588,53 @@ extension TipTapReviewMarksPageTests {
             window.places.list.filters.query = "grace"
             try await reach("the list is filtered") { window.writingsListed == 1 && window.places.list.bodyMatches != nil }
             try await leave(window, id)
-            try await library.add("Renamed", "A body with grace in it", id: id)
-            let editor = try await comeBack(to: window)
-            #expect(editor.writingID == id)
-            #expect(window.places.list.filters.query == "grace" && library.recording.bodiesReadOnReturn == 1)
-            try await reach("it is the one listed") { window.writingsListed == 1 }
+            try await library.add("Renamed", stillAnswers ? "A body with grace in it" : "Words", id: id)
+            let search = Held()
+            defer { search.letGo() }
+            library.recording.beforeBodySearch = { await search.wait() }
+            #expect(try await comeBack(to: window).writingID == id)
+            try await reach("the search begins") { search.isWaiting }
+            #expect(window.places.list.filters.query == "grace" && window.writingsListed == 1)
+            search.letGo()
+            try await reach("the bodies are read") {
+                window.places.list.bodyMatches?.revision == library.model.devotionalsRevision
+                    || window.places.list.filters.query.isEmpty
+            }
+            #expect(window.places.list.filters.query == (stillAnswers ? "grace" : ""))
+            try await reach("the list follows the search") { window.writingsListed == (stillAnswers ? 1 : 2) }
+            #expect(window.opened == [id], "and its editor is left alone")
         }
     }
 
-    @Test func aSearchTheWritingNoLongerAnswersIsCleared() async throws {
+    /// With no writing to come back to, the first is the first the search
+    /// finds now.
+    @Test func aSearchThatNoLongerHoldsOpensNoWriting() async throws {
         try await withLibrary { library in
-            let id = try await library.add("A", "A body with grace in it")
-            try await library.add("B", "Words")
+            let old = try await library.add("A", "A body with grace in it")
+            let new = try await library.add("B", "Words")
             let window = WritingWindow(library)
             defer { window.close() }
-            _ = try await open(id, in: window)
-            for body in ["A body with grace in it still", "A body without"] {
-                window.places.list.filters.query = "grace"
-                try await reach("the bodies are read") { window.writingsListed == 1 }
-                try await leave(window, id)
-                try await library.add("A", body, id: id)
-                let editor = try await comeBack(to: window)
-                #expect(editor.writingID == id)
-                #expect(window.places.list.filters.query == (body.contains("grace") ? "grace" : ""))
-                try await reach("the list follows the search") { window.writingsListed == (body.contains("grace") ? 1 : 2) }
+            _ = try await open(old, in: window)
+            window.places.list.filters.query = "grace"
+            try await reach("the bodies are read") { window.writingsListed == 1 }
+            window.newWriting = DevotionalEditorRequest()
+            window.show()
+            try await reach("the new writing is open") { window.opened == [old, nil] && window.isMounted }
+            window.leave()
+            try await reach("Writing is left") { window.table == nil && window.places.newWriting == nil }
+            try await library.add("A", "Words", id: old)
+            try await library.add("B", "A body with grace in it", id: new)
+            let search = Held()
+            defer { search.letGo() }
+            library.recording.beforeBodySearch = { await search.wait() }
+            window.enter()
+            try await reach("the pane has taken up what to open") {
+                library.recording.paneStages.last == .editor && search.isWaiting
             }
+            #expect(window.opened.isEmpty)
+            search.letGo()
+            try await reach("the one it finds is open") { window.isMounted }
+            #expect(window.opened == [new] && window.writingsListed == 1)
         }
     }
 
@@ -629,10 +658,10 @@ extension TipTapReviewMarksPageTests {
             clip.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: 14).minY + 7))
             try await leave(window, id)
 
+            let searches = library.recording.bodySearches
             let editor = try await comeBack(to: window)
             let back = try #require(window.table)
             #expect(back !== table)
-            #expect(library.recording.bodiesReadOnReturn == 0, "the last search still holds")
             try await reach("the list is scrolled back") {
                 back.enclosingScrollView?.contentView.bounds.minY == back.rect(ofRow: 14).minY + 7
             }
@@ -640,6 +669,7 @@ extension TipTapReviewMarksPageTests {
             // Found by its body alone, so still in the list as it is chosen.
             #expect(window.places.list.filters.query == "grace" && back.numberOfRows == 32)
             #expect(back.frame.width <= 300)
+            #expect(library.recording.bodySearches == searches, "nothing changed, so the last still holds")
 
             // Its module gone while another section is shown, and the writing
             // with it: the first row left opens, not an empty list.

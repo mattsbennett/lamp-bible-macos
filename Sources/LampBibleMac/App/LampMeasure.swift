@@ -894,7 +894,8 @@ struct WritingOpenTally {
         /// Awaited by a new writing's first save, before it is written.
         var beforeFirstSave: (() async throws -> Void)?
         var firstSaved: (() -> Void)?
-        var bodiesReadOnReturn = 0
+        var beforeBodySearch: (() async -> Void)?
+        var bodySearches = 0
         var paneStages: [WritingPaneOpening.Stage] = []
         /// Each text handed to a page, by the media scope of its document,
         /// and each workspace read whole on the main thread. Named, since

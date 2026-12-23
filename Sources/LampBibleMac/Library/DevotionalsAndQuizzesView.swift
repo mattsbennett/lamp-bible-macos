@@ -522,7 +522,7 @@ struct WritingFilters: Equatable {
         series == nil || LampWritingSeries.foldedKey(row.seriesName) == LampWritingSeries.foldedKey(series)
     }
 
-    private func matchesSearch(
+    func matchesSearch(
         _ row: LampDevotional, needle: String, bodies: Set<WritingRowSummaries.Key>?
     ) -> Bool {
         needle.isEmpty || DevotionalsView.matchesWhatTheRowShows(row, needle)
@@ -535,11 +535,13 @@ struct WritingFilters: Equatable {
             && matchesSearch(row, needle: needle, bodies: bodies)
     }
 
+    /// - Returns: the copy revealed.
+    @discardableResult
     mutating func reveal(
         _ destination: WritingDestination, in writings: [LampDevotional],
         bodyMatches: Set<WritingRowSummaries.Key>?,
         precedes: (LampDevotional, LampDevotional) -> Bool = { _, _ in false }
-    ) {
+    ) -> WritingRowSummaries.Key? {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let copies = writings.filter { LampExactID($0.id) == destination.id }
         // A moved writing, like a link with only an id, prefers the writer's
@@ -547,7 +549,7 @@ struct WritingFilters: Equatable {
         let exact = copies.first { LampExactID($0.moduleID) == destination.module }
         guard let row = exact ?? copies.first(where: { $0.isEditable })
             ?? copies.first(where: { includes($0, needle: needle, bodies: bodyMatches) })
-            ?? copies.first else { return }
+            ?? copies.first else { return nil }
         if !includesCategory(of: row) { category = nil }
         if !includesSeries(of: row) { series = nil }
         if !matchesSearch(row, needle: needle, bodies: bodyMatches) { query = "" }
@@ -559,6 +561,7 @@ struct WritingFilters: Equatable {
         }), !LampExactID.same(first.moduleID, row.moduleID) {
             module = row.moduleID
         }
+        return WritingRowSummaries.Key(row)
     }
 }
 
@@ -663,6 +666,8 @@ struct DevotionalsView: View {
         get { places.list.bodyMatches }
         nonmutating set { places.list.bodyMatches = newValue }
     }
+    /// Opened as an answer to the search before the bodies were read for it.
+    @State private var takenAsFound: WritingRowSummaries.Key?
     private var rowSummaries: WritingRowSummaries { model.writings.summaries }
 
     /// A writing a search result asked for. Cleared once taken, so coming
@@ -700,8 +705,9 @@ struct DevotionalsView: View {
                 LampExactID($0.id) == destination.id
                     && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
             }) else { return }
-        readBodyAgain(of: destination.id)
-        filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
+        let isTaken = takeAsFound(destination.id)
+        let shown = filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
+        takenAsFound = isTaken ? shown : nil
         choose(destination.id.string)
         requestedWriting = nil
     }
@@ -714,29 +720,21 @@ struct DevotionalsView: View {
         bodyMatches.flatMap { $0.query == trimmedQuery ? $0.rows : nil }
     }
 
-    /// Looks for the query in the body of the writing asked for, and corrects
-    /// the matches by it: they can be from before it was last changed, or not
-    /// found yet. A search it still answers is then kept, with it in the list,
-    /// and one it answers no more is cleared. One body is read, where the last
-    /// search was not of the writings as they are, and the rest away from here.
-    private func readBodyAgain(of id: LampExactID) {
+    /// The search shown is of the writings as they were, or of only some.
+    private var awaitsSearch: Bool {
+        guard let bodyMatches, !trimmedQuery.isEmpty else { return false }
+        return bodyMatches.query == trimmedQuery && bodyMatches.revision != model.devotionalsRevision
+    }
+
+    /// Takes the writing asked for as an answer to the search, where the
+    /// bodies have yet to be read for it, so opening it waits for none.
+    private func takeAsFound(_ id: LampExactID) -> Bool {
         let needle = trimmedQuery
-        guard !needle.isEmpty else { return }
         let found = bodyMatches.flatMap { $0.query == needle ? $0 : nil }
-        guard found?.revision != model.devotionalsRevision else { return }
-        var rows = found?.rows ?? []
-        for row in model.devotionals where LampExactID(row.id) == id {
-            #if DEBUG
-            model.writings.summaries.testRecording?.bodiesReadOnReturn += 1
-            #endif
-            if row.content.localizedCaseInsensitiveContains(needle) {
-                rows.insert(WritingRowSummaries.Key(row))
-            } else {
-                rows.remove(WritingRowSummaries.Key(row))
-            }
-        }
-        guard rows != found?.rows ?? [] else { return }
-        bodyMatches = BodyMatches(query: needle, revision: found?.revision, rows: rows)
+        guard !needle.isEmpty, found?.revision != model.devotionalsRevision else { return false }
+        let asked = model.devotionals.filter { LampExactID($0.id) == id }.map(WritingRowSummaries.Key.init)
+        bodyMatches = BodyMatches(query: needle, revision: found?.revision, rows: (found?.rows ?? []).union(asked))
+        return true
     }
 
     /// The list as it is shown.
@@ -766,7 +764,15 @@ struct DevotionalsView: View {
             bodyMatches = nil
             return
         }
+        // Come back to with nothing changed: the last search still holds.
+        guard bodyMatches?.query != needle || awaitsSearch else { return }
+        #if DEBUG
+        model.writings.summaries.testRecording?.bodySearches += 1
+        #endif
         try? await Task.sleep(for: .milliseconds(150))
+        #if DEBUG
+        await model.writings.summaries.testRecording?.beforeBodySearch?()
+        #endif
         guard !Task.isCancelled else { return }
         let writings = model.devotionals
         let revision = model.devotionalsRevision
@@ -774,6 +780,14 @@ struct DevotionalsView: View {
             Set(writings.lazy.filter { $0.content.localizedCaseInsensitiveContains(needle) }.map(WritingRowSummaries.Key.init))
         }.value
         guard !Task.isCancelled else { return }
+        // The open one is kept in the list: a search it doesn't answer is
+        // cleared, in one step, so its row is never gone in between.
+        if let key = takenAsFound, LampExactID.same(selection, key.id.string),
+           let row = writings.first(where: { WritingRowSummaries.Key($0) == key }),
+           !filters.matchesSearch(row, needle: needle, bodies: found) {
+            filters.query = ""
+        }
+        takenAsFound = nil
         bodyMatches = BodyMatches(query: needle, revision: revision, rows: found)
     }
 
@@ -879,7 +893,7 @@ struct DevotionalsView: View {
                         devotionalDetail(devotional, in: listSections)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
-                    } else if selectedDevotional != nil || awaitsNewWriting {
+                    } else if selectedDevotional != nil || awaitsNewWriting || awaitsSearch {
                         // The writer's own, its editor not open yet: the
                         // bare ground, never the read view, so choosing it
                         // does not flash a page it never shows.
@@ -2420,9 +2434,10 @@ struct DevotionalsView: View {
         // Not while an editor is open: a save that takes the writing out of the
         // filter would otherwise move the editor to another, or to a draft.
         // Nor while a request is held, whose writing is the one to open, or a
-        // new writing's first save is waited for.
+        // new writing's first save is waited for, or a search that may no
+        // longer hold: the first writing is the first it finds.
         guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil, requestedWriting == nil,
-              !awaitsNewWriting else { return }
+              !awaitsNewWriting, !awaitsSearch else { return }
         if !filteredDevotionals.contains(where: { LampExactID.same($0.id, selection) }) {
             choose(filteredDevotionals.first?.id)
         }
