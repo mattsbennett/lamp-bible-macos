@@ -102,14 +102,17 @@ struct ClientCheckVerdictTests {
     /// fixtures, with one change, judged by `Result.verdict`. Printed as the
     /// numbers of the observations each fails.
     static let rows = #"""
-        import copy, importlib.util, json, shutil, sys, tempfile
+        import atexit, copy, importlib.util, json, shutil, sys, tempfile
         from pathlib import Path
         spec = importlib.util.spec_from_file_location("check_mcp_clients", sys.argv[1])
         check = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = check
         spec.loader.exec_module(check)
         # The fixtures, each end given `outputComplete` (see above), in a folder of their own.
-        fixtures = Path(tempfile.mkdtemp()) / "ClientCheck"
+        # Removed however the rows end, a failed assertion included.
+        scratch = tempfile.mkdtemp()
+        atexit.register(shutil.rmtree, scratch, True)
+        fixtures = Path(scratch) / "ClientCheck"
         shutil.copytree(sys.argv[2], fixtures)
         for path in fixtures.glob("*/end.*.json"):
             end = json.loads(path.read_text())
