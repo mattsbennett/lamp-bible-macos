@@ -113,6 +113,20 @@ struct CommandPaletteScopeTests {
         #expect(filters.module == "Alpha")
     }
 
+    /// A twin the search hasn't found yet would be listed first once it has.
+    @Test func aTwinASearchMayYetFindIsKeptFromTakingItsPlace() {
+        let rows = ["Zulu", "Alpha"].map {
+            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: $0, content: "grace")
+        }
+        let target = WritingDestination(id: LampExactID("shared"), module: LampExactID("Zulu"))
+        for isCurrent in [true, false] {
+            var filters = WritingFilters(query: "grace")
+            filters.reveal(target, in: rows, bodyMatches: [WritingRowSummaries.Key(rows[0])], isCurrent: isCurrent,
+                           precedes: { $0.title < $1.title })
+            #expect(filters == WritingFilters(query: "grace", module: isCurrent ? nil : "Zulu"))
+        }
+    }
+
     @Test func movingAWritingLeavesTheOldModulesOtherRowsAlone() {
         let rows = [
             LampDevotional(id: "other", moduleID: "old", moduleName: "Old", title: "Other", content: ""),

@@ -605,24 +605,30 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
-    /// With no writing to come back to, the first is the first the search
-    /// finds now.
-    @Test func aSearchThatNoLongerHoldsOpensNoWriting() async throws {
+    /// With no writing to come back to, or one deleted since, the first is
+    /// the first the search finds now.
+    @Test(arguments: [true, false]) func aSearchThatNoLongerHoldsOpensNoWriting(leftIsDeleted: Bool) async throws {
         try await withLibrary { library in
             let old = try await library.add("A", "A body with grace in it")
             let new = try await library.add("B", "Words")
+            let left = try await library.add("C", "And grace again")
             let window = WritingWindow(library)
             defer { window.close() }
-            _ = try await open(old, in: window)
+            _ = try await open(left, in: window)
             window.places.list.filters.query = "grace"
-            try await reach("the bodies are read") { window.writingsListed == 1 }
-            window.newWriting = DevotionalEditorRequest()
-            window.show()
-            try await reach("the new writing is open") { window.opened == [old, nil] && window.isMounted }
-            window.leave()
-            try await reach("Writing is left") { window.table == nil && window.places.newWriting == nil }
+            try await reach("the bodies are read") { window.writingsListed == 2 }
+            if leftIsDeleted {
+                try await leave(window, left)
+            } else {
+                window.newWriting = DevotionalEditorRequest()
+                window.show()
+                try await reach("the new writing is open") { window.opened == [left, nil] && window.isMounted }
+                window.leave()
+                try await reach("Writing is left") { window.table == nil && window.places.newWriting == nil }
+            }
             try await library.add("A", "Words", id: old)
             try await library.add("B", "A body with grace in it", id: new)
+            try await library.delete(left)
             let search = Held()
             defer { search.letGo() }
             library.recording.beforeBodySearch = { await search.wait() }

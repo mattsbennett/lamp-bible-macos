@@ -534,9 +534,11 @@ struct WritingFilters: Equatable {
             && matchesSearch(row, needle: needle, bodies: bodies)
     }
 
+    /// - Parameter isCurrent: `bodyMatches` is of the writings as they are.
+    ///   Else any copy of the one asked for may yet be found beside it.
     mutating func reveal(
         _ destination: WritingDestination, in writings: [LampDevotional],
-        bodyMatches: Set<WritingRowSummaries.Key>?,
+        bodyMatches: Set<WritingRowSummaries.Key>?, isCurrent: Bool = true,
         precedes: (LampDevotional, LampDevotional) -> Bool = { _, _ in false }
     ) {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -553,8 +555,9 @@ struct WritingFilters: Equatable {
         if !LampExactID.same(module, row.moduleID) { module = nil }
         // Selection by id opens the first matching row in the list's sort order.
         let remaining = query.isEmpty ? "" : needle
+        let mayMatch = isCurrent ? bodyMatches : (bodyMatches ?? []).union(copies.map(WritingRowSummaries.Key.init))
         if copies.count > 1, let first = copies.sorted(by: precedes).first(where: {
-            includes($0, needle: remaining, bodies: bodyMatches)
+            includes($0, needle: remaining, bodies: mayMatch)
         }), !LampExactID.same(first.moduleID, row.moduleID) {
             module = row.moduleID
         }
@@ -699,7 +702,17 @@ struct DevotionalsView: View {
                 LampExactID($0.id) == destination.id
                     && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
             }) else { return }
-        filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
+        guard model.devotionals.isEmpty
+            || model.devotionals.contains(where: { LampExactID($0.id) == destination.id }) else {
+            // Deleted since: as if nothing had been asked for. In a library
+            // still empty, it may be about to be read.
+            requestedWriting = nil
+            return selectFirstIfNeeded()
+        }
+        filters.reveal(
+            destination, in: model.devotionals, bodyMatches: matchingBodies, isCurrent: searchIsCurrent,
+            precedes: devotionalPrecedes
+        )
         choose(destination.id.string)
         requestedWriting = nil
     }
