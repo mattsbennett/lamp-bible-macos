@@ -6,6 +6,8 @@ public typealias WritingWorkspaceFiles = LampWritingWorkspaceFiles
 
 public typealias WorkspaceTextFileSnapshot = LampWorkspaceTextFileSnapshot
 public typealias WorkspaceTextFileStore = LampWorkspaceTextFileStore
+/// A document just made, and what the library took down of it.
+public typealias WorkspaceNewDocument = (snapshot: WorkspaceTextFileSnapshot, outcome: LampDocumentSaveOutcome)
 public typealias WorkspaceContextFileStore = LampWorkspaceContextFileStore
 
 /// The name a writing's file is shown by. Core's, because the phone names

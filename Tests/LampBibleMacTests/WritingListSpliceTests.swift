@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMac
@@ -365,6 +365,17 @@ struct WritingListSpliceTests {
         return (WritingChatTurns.hold(saved.id, revision: revision, digest: nil), revision)
     }
 
+    /// As a pass applies another device's deletion, made a second after the
+    /// writing was saved.
+    private func deleteElsewhere(_ id: String, in model: LibraryModel) async throws {
+        let saved = try #require(try await model.library.personalDevotional(id: id)?.lastModified)
+        var ledger = LampPersonalDeletionLedger()
+        ledger.set(.init(deletedAt: Int64(saved.timeIntervalSince1970 * 1_000) + 1_000), kind: .devotional, key: id)
+        try await model.library.mergePersonalDeletionLedger(ledger)
+        try await model.library.applyPersonalDeletionLedger()
+        try #require(try await model.library.personalDevotional(id: id) == nil)
+    }
+
     private func freshID() -> String { "held-\(UUID().uuidString)" }
 
     /// Deleted on another device — by sync, behind the model — an editor's
@@ -377,7 +388,7 @@ struct WritingListSpliceTests {
         let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
         defer { held.release() }
 
-        try await model.library.deletePersonalDevotional(id: id)
+        try await deleteElsewhere(id, in: model)
         let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, mayPutBack: { true })
 
         guard case .saved(let saved, putBack: true) = outcome else { Issue.record("not put back: \(outcome)"); return }
@@ -401,7 +412,7 @@ struct WritingListSpliceTests {
         let saved = try await model.savePersonalDevotional(writing(id, title: "Altar"))
         let (held, revision) = try hold(saved)
         defer { held.release() }
-        try await model.library.deletePersonalDevotional(id: id)
+        try await deleteElsewhere(id, in: model)
         let newer = LampDevotional(
             id: id, moduleID: LampPersonalModule.writing.id, moduleName: LampPersonalModule.writing.name,
             title: "Altar, from the phone", content: "Its body.", created: saved.created,
@@ -496,7 +507,7 @@ struct WritingListSpliceTests {
         let id = freshID()
         let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
         held.release()
-        try await model.library.deletePersonalDevotional(id: id)
+        try await deleteElsewhere(id, in: model)
 
         let outcome = try await model.saveHeldWriting(
             writing(id, title: "Altar, late"), heldAt: revision, mayPutBack: { [held] in !held.isReleased }

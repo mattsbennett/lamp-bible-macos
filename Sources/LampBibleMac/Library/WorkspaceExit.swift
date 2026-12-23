@@ -279,7 +279,7 @@ final class WorkspaceExit {
 
     func leave(
         queue: WorkspaceRecoveryQueue, documents: WritingWorkspaceDocuments, files: WorkspaceRecoveryFiles,
-        turn: UUID? = nil, save: @escaping (String) -> Void,
+        turn: UUID? = nil, keepsOnlyLocally: @escaping () -> Bool = { false }, save: @escaping (String) -> Void,
         saveReported: () -> Void,
         whenPageTextIsIn: (@escaping () -> Void) -> Void,
         saveProse: @escaping () async -> Void,
@@ -290,7 +290,7 @@ final class WorkspaceExit {
         func saveCompanions() {
             let before = documents.all
             documents.saveDirty(save)
-            capture(documents.all, before: before, files: files, queue: queue)
+            capture(documents.all, before: before, inHistory: !keepsOnlyLocally(), files: files, queue: queue)
         }
         queue.writes.leave(
             saveReported: {
@@ -322,20 +322,48 @@ final class WorkspaceExit {
         )
     }
 
+    /// The text of documents saved beside a writing deleted here, by path.
+    func keepLocally(_ documents: [String: String], files: WorkspaceRecoveryFiles, queue: WorkspaceRecoveryQueue) {
+        capture(documents.map { (path: $0.key, before: "", after: $0.value) }, inHistory: false, files: files, queue: queue)
+    }
+
+    /// `inHistory` also files each copy in the workspace's history, which
+    /// sync carries to other devices. The prose's never are, nor any of a
+    /// writing deleted here, whose workspace goes with it.
     func capture(
         _ documents: [DevotionalWorkspaceEditorDocument], before: [DevotionalWorkspaceEditorDocument],
-        files: WorkspaceRecoveryFiles,
+        prose: (before: String, after: String)? = nil, inHistory: Bool = true, files: WorkspaceRecoveryFiles,
         queue: WorkspaceRecoveryQueue
     ) {
+        var texts: [(path: String, before: String, after: String)] = []
+        if let prose { texts.append((DevotionalAgentRevisionStore.primaryDocumentPath, prose.before, prose.after)) }
+        for document in documents where document.isDirty {
+            let baseline = document.wasRemovedExternally ? "" : document.externalText ?? document.persistedText
+            // The last save can be the first to notice a replacement or removal.
+            // Keep the original separately so either copy can recover it too.
+            let original = before.first { $0.id == document.id }?.persistedText ?? document.persistedText
+            if !baseline.utf8.elementsEqual(original.utf8) {
+                texts.append((document.relativePath, baseline, original))
+            }
+            texts.append((document.relativePath, baseline, document.text))
+        }
+        capture(texts, inHistory: inHistory, files: files, queue: queue)
+    }
+
+    private func capture(
+        _ texts: [(path: String, before: String, after: String)], inHistory: Bool,
+        files: WorkspaceRecoveryFiles, queue: WorkspaceRecoveryQueue
+    ) {
         let writes = queue.writes
-        func keep(path: String, before: String, after: String) {
+        for (path, before, after) in texts {
             guard !recoveries.contains(where: {
                 $0.revision.resolvedDocumentPath.utf8.elementsEqual(path.utf8)
                     && $0.revision.beforeMarkdown.utf8.elementsEqual(before.utf8)
                     && $0.revision.afterMarkdown.utf8.elementsEqual(after.utf8)
-            }) else { return }
+            }) else { continue }
             let recovery = Recovery(path: path, before: before, after: after)
             recoveries.append(recovery)
+            guard inHistory else { continue }
 
             // File each snapshot once, in capture order. The independent
             // copy and its retries never wait on the history folder.
@@ -362,17 +390,6 @@ final class WorkspaceExit {
             }
         }
 
-        for document in documents where document.isDirty {
-            let baseline = document.wasRemovedExternally ? "" : document.externalText ?? document.persistedText
-            // The last save can be the first to notice a replacement or removal.
-            // Keep the original separately so either copy can recover it too.
-            let original = before.first { $0.id == document.id }?.persistedText ?? document.persistedText
-            if !baseline.utf8.elementsEqual(original.utf8) {
-                keep(path: document.relativePath, before: baseline, after: original)
-            }
-            keep(path: document.relativePath, before: baseline, after: document.text)
-        }
-
         let outstanding = recoveries.filter { $0.localURL == nil }
         if !outstanding.isEmpty {
             lastWrite = queue.store(outstanding, files: files)
@@ -394,11 +411,13 @@ enum WorkspaceRecoveryHistory {
 
     @WritingWorkspaceFiles
     static func saveAsNewDocument(
-        _ copy: DevotionalAgentRevision, named name: String, in workspace: URL
-    ) throws -> WorkspaceTextFileSnapshot {
+        _ copy: DevotionalAgentRevision, named name: String, in workspace: URL, savedBy saver: LampDocumentSaver
+    ) throws -> WorkspaceNewDocument {
         // The sheet explains this removal before the writer confirms it.
         // The original recovery copy stays byte-for-byte available.
         let text = copy.afterMarkdown.replacingOccurrences(of: "\0", with: "", options: .literal)
-        return try WorkspaceTextFileStore.createMarkdownDocument(named: name, in: workspace, initialContents: text)
+        return try WorkspaceTextFileStore.createMarkdownDocument(
+            named: name, in: workspace, initialContents: text, savedBy: saver
+        )
     }
 }

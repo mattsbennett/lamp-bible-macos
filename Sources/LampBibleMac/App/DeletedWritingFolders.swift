@@ -2,6 +2,27 @@ import LampCore
 import LampModuleKit
 import SwiftUI
 
+/// Somebody still needs a writing's files: an editor is open on it, one is on
+/// its way out and can still put the writing back, or a document's save is
+/// still to be recorded. Each holds one of these for exactly as long, and
+/// every sweep of files asks here.
+@MainActor
+final class WritingFilesUse {
+    private static let uses = NSHashTable<WritingFilesUse>.weakObjects()
+    private let writingID: String
+
+    init(_ writingID: String) {
+        self.writingID = writingID
+        Self.uses.add(self)
+    }
+
+    /// The table's temporary array would otherwise keep a finished use alive
+    /// through the next read on this turn.
+    static var writingIDs: Set<String> {
+        autoreleasepool { Set(uses.allObjects.map(\.writingID)) }
+    }
+}
+
 /// A weak registration follows the work through suspension, cancellation and
 /// overlapping uses of the same writing. It never blocks an editor or a save.
 @MainActor
@@ -24,7 +45,7 @@ final class WritingActivity {
 
     static func reader() -> @MainActor @Sendable () -> Set<String>? {
         return {
-            var ids = OpenWritingEditors.writingIDs
+            var ids = WritingFilesUse.writingIDs
             ids.formUnion(WritingChatAsked.ids)
             ids.formUnion(WritingPaneVisibility.writingIDs)
             ids.formUnion(WritingChatTurns.busyWritingIDs)

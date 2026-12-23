@@ -405,10 +405,10 @@ enum WritingPaneVisibility {
 enum OpenWritingEditors {
     /// By exact id: two ids that differ only in their Unicode form are
     /// two writings, as everywhere else.
-    private static var editors: [LampExactID: [UUID: PaneVisibility]] = [:]
+    private static var editors: [LampExactID: [UUID: (visibility: PaneVisibility, files: WritingFilesUse)]] = [:]
 
     static func register(_ visibility: PaneVisibility, writingID: String, token: UUID) {
-        editors[LampExactID(writingID), default: [:]][token] = visibility
+        editors[LampExactID(writingID), default: [:]][token] = (visibility, WritingFilesUse(writingID))
     }
 
     /// Registers the editor `token` on `writingID`, unless another editor
@@ -472,12 +472,12 @@ enum OpenWritingEditors {
     /// `shown` is where a pane is drawn: a test says it for panes it has
     /// put in no window.
     static func showsAWriting(in window: NSWindow, shown: ((PaneVisibility) -> NSWindow?)? = nil) -> Bool {
-        editors.values.contains { $0.values.contains { (shown?($0) ?? $0.shownWindow) === window } }
+        editors.values.contains { $0.values.contains { (shown?($0.visibility) ?? $0.visibility.shownWindow) === window } }
     }
 
     /// The key window if it shows the writing, else the frontmost that does.
     static func window(showing writingID: String) -> NSWindow? {
-        let shown = (editors[LampExactID(writingID)]?.values).map { $0.compactMap(\.shownWindow) } ?? []
+        let shown = (editors[LampExactID(writingID)]?.values).map { $0.compactMap(\.visibility.shownWindow) } ?? []
         guard !shown.isEmpty else { return nil }
         if let key = NSApp.keyWindow, shown.contains(key) { return key }
         return NSApp.orderedWindows.first { shown.contains($0) } ?? shown.first
@@ -487,7 +487,7 @@ enum OpenWritingEditors {
     /// editor's own window where it isn't drawn at the moment. A library
     /// window not showing it has gone on to something else.
     static func window(having writingID: String) -> NSWindow? {
-        window(showing: writingID) ?? editors[LampExactID(writingID)]?.values.lazy.compactMap(\.window)
+        window(showing: writingID) ?? editors[LampExactID(writingID)]?.values.lazy.compactMap(\.visibility.window)
             .first { CommandPaletteWindows.registry.host(of: $0)?.kind != .library }
     }
 

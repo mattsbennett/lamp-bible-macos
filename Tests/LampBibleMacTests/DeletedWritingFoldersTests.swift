@@ -831,8 +831,13 @@ extension LibrarySyncControllerPassTests {
         last.release()
         await waiting.value
         try #require(ran)
+        // Held through the pass, it is in use, and nobody's leftover.
+        let folder = h.workspace(id).lastPathComponent
+        #expect(h.controller.writingFolders?.days[folder] == nil)
+        #expect(h.controller.writingFolders?.deleted.contains { $0.name == folder } != true)
+        try #require(await h.controller.sync(library: h.library))
         let report = try #require(h.controller.writingFolders)
-        #expect(report.days[h.workspace(id).lastPathComponent] == nil)
+        #expect(report.deleted.map(\.name) == [folder])
         #expect(WritingChatTurns.waitingToOpen(id) == 0)
         #expect(WritingActivity.reader()()?.contains(id) == false)
     }

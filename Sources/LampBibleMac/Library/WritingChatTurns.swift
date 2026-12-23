@@ -448,6 +448,7 @@ enum WritingChatTurns {
         store: (@MainActor () async -> WritingStored)? = nil
     ) -> WritingHold {
         let hold = WritingHold()
+        hold.files = WritingFilesUse(writingID)
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
         holders[ObjectIdentifier(hold)] = hold
         if let store { answerers[ObjectIdentifier(hold)] = store }
@@ -882,6 +883,9 @@ final class WritingHold {
     /// no writing deleted meanwhile (`LibraryModel.saveHeldWriting`).
     private(set) var isReleased = false
 
+    /// Kept through the way out, whose last save can put the writing back.
+    fileprivate var files: WritingFilesUse?
+
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
     }
@@ -904,6 +908,7 @@ final class WritingHold {
         guard !isReleased else { return }
         leftUnstored = leaving
         isReleased = true
+        files = nil
         WritingChatTurns.release(self)
     }
 }

@@ -2480,6 +2480,7 @@ extension LibrarySyncController {
         let deviceName = await Self.deviceNameForPass()
         let before = await AdoptionSnapshot(library)
         let foldsBefore = await library.highlightSetFoldCount
+        await UnrecordedDocumentSaves.shared.retryAll()
         let pass = LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
             workspace: workspace, defaults: defaults,
@@ -2488,7 +2489,7 @@ extension LibrarySyncController {
             readingState: readingState, fileManager: fileManager,
             deviceName: deviceName, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
             adoptsEditableModules: true,
-            openWritings: { OpenWritingEditors.writingIDs },
+            openWritings: { WritingFilesUse.writingIDs },
             openNotes: { LampSyncOpenNotes(verses: OpenNoteEditors.verses) },
             workspaceAccount: account, workspaceHolds: WritingActivity.reader(),
             digests: digestCache(forLibraryAt: root),

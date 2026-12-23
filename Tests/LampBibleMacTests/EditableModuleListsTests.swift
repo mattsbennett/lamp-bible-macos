@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import class GRDB.DatabaseQueue
 import LampCore
 import LampModuleKit
 import SwiftUI
@@ -871,6 +872,11 @@ extension EditableModuleListsTests {
             try await model.library.deleteEditableModule(id: module.id)
             #expect(WritingGoneElsewhereNotice.message(moduleGone: true).contains("My Writing"))
             #expect(WritingGoneElsewhereNotice.message(moduleGone: false).contains("brings it back"))
+            for moduleGone in [true, false] {
+                let here = WritingGoneElsewhereNotice.message(moduleGone: moduleGone, deletedHere: true)
+                #expect(here.contains("deleted on this Mac") && here.contains("Recovery Copies"))
+                #expect(!here.contains("brings it back") && !here.contains("My Writing"))
+            }
             do {
                 try await model.deletePersonalDevotional(id: "entry", moduleID: module.id)
                 Issue.record("Expected a missing module")
@@ -952,12 +958,21 @@ extension EditableModuleListsTests {
         }
     }
 
+    /// As a deletion on another device leaves it. Nothing deleted on this Mac
+    /// is recovered.
+    private func deleteElsewhere(_ module: LampEditableModule, in model: LibraryModel) async throws {
+        try await model.library.deleteEditableModule(id: module.id)
+        try await DatabaseQueue(path: model.library.rootURL.appendingPathComponent("UserData.sqlite").path).write {
+            try $0.execute(sql: "UPDATE absent_writings SET deleted_here = 0")
+        }
+    }
+
     @Test func recoveredWritingFollowsTheNewWindowValueWithoutReloading() async throws {
         try await withLibrary { model, _, _, module in
             let id = UUID().uuidString
             let request = DevotionalEditorRequest(devotionalID: id, moduleID: module.id)
             let original = try await model.library.savePersonalDevotional(writing(module, id: id))
-            try await model.library.deleteEditableModule(id: module.id)
+            try await deleteElsewhere(module, in: model)
             var recovery: LampWritingRecovery?
             let result = try await model.saveHeldWriting(original, heldAt: original.lastModified,
                                                          onRecovery: { recovery = $0 }, mayPutBack: { true })
@@ -981,7 +996,7 @@ extension EditableModuleListsTests {
             let id = UUID().uuidString
             let saved = try await model.library.savePersonalDevotional(writing(module, id: id))
             await model.refreshNow()
-            try await model.library.deleteEditableModule(id: module.id)
+            try await deleteElsewhere(module, in: model)
             var edits = writing(module, id: id, text: "Edited ![Light](media/sun) ![](lamp-media://\(id)/sun.jpg)")
             edits.mediaJSON = #"[{"id":"sun","filename":"sun.jpg","type":"image"}]"#
             let result = try await model.saveHeldWriting(edits, heldAt: saved.lastModified, mayPutBack: { true })

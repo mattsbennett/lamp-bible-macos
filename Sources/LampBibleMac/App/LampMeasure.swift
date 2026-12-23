@@ -2816,6 +2816,15 @@ extension LampMeasure {
         /// Brings a document to the front, as its tab does; nil is the
         /// writing's own prose.
         let select: @MainActor (String?) -> Void
+        /// Saves what is in front, as ⌘S does.
+        let save: @MainActor () -> Void
+        /// The way out it takes as Lamp quits, with its window still open.
+        let quit: @MainActor () -> Void
+        /// Makes a document beside the writing, as New Markdown File does,
+        /// and answers why it could not.
+        let create: @MainActor (String) -> String?
+        /// What Recovery Copies saves a copy as a new document through.
+        let recoverySource: @MainActor () -> WorkspaceRecoverySheet.Source
         /// Switches the surface to the Markdown view, as its picker does.
         let showMarkdown: @MainActor () -> Void
         let showsAssistant: @MainActor () -> Bool

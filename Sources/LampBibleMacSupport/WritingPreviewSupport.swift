@@ -584,7 +584,8 @@ public enum WritingStored: Equatable, Sendable {
     /// The verdict of an editor that has read its page and saved what it
     /// could.
     /// - Parameters:
-    ///   - isDirty: what the editor has differs from what it last stored.
+    ///   - isDirty: what the editor has differs from what it last stored,
+    ///     or its writing is still to be put back after a deletion.
     ///   - savedHere: a save made after the page was read landed in this
     ///     writing. Typing on after it leaves the editor dirty again, and
     ///     what was on the page when the writer asked is stored.

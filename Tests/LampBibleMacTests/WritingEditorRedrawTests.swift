@@ -175,7 +175,7 @@ struct WritingEditorRedrawTests {
             "the editor is compared by SwiftUI's own compare, at which it always differs from itself"
         )
         let editor = try declaration(of: "DevotionalEditorView", in: source)
-        for state in ["saveState", "savedFields", "statistics", "selectedWordCount"] {
+        for state in ["saveState", "savedFields", "putBackOwed", "statistics", "selectedWordCount"] {
             #expect(!editor.contains("@State private var \(state)"), "\(state) is the editor's own state again")
         }
         #expect(editor.contains("OwnObservationScope { visualFormattingToolbar }"))
@@ -215,24 +215,41 @@ struct WritingEditorRedrawTests {
         // Its own row, by exact id: an installed writing can share the id.
         #expect(!editor.contains(".id == identifier"), "a loose match for the editor's own row")
         #expect(editor.components(separatedBy: "done?.gone?()").count == 3, "an editor closed by something else")
-        #expect(editor.contains("WritingGoneElsewhereNotice(model: model, moduleID: moduleID) { done?.gone?() }"))
+        #expect(editor.contains("moduleID: moduleID, deletedHere: isDeletedHere) { done?.gone?() }"))
         let model = try source("LibraryModel.swift"), turns = try source("WritingChatTurns.swift")
         let support = try source("WritingPreviewSupport.swift", in: "LampBibleMacSupport")
         for removed in [
             "writingGone", "keepGoneEdits", "wasDeletedHere", "deletionCountAtLoad", "lookForTheWritingGone",
             "isBusyForTheGoneLook", "keepMayGoOn", "localDelete", "beginDelete", "endDelete",
             "deletingHeldWriting", "answerOfADeleteHere", "writingBeforeADeleteHere", "unsavedEdits",
-            "holdsUnsavedEdits", "WritingGoneLook", "WritingKeepGate", "WritingLocalDelete", "deletedHere",
+            "holdsUnsavedEdits", "WritingGoneLook", "WritingKeepGate", "WritingLocalDelete",
         ] {
             #expect(![editor, model, turns, support].contains { $0.contains(removed) }, "\(removed) is back")
         }
-        // The put-back never writes over a copy restored after the held save
-        // found the writing gone: it is conditional on the copy held (core
-        // `LampWritingSaveOverNewerTests`).
-        #expect(model.contains("self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)"))
-        // An edit of a companion document puts a writing deleted elsewhere
-        // back too.
-        #expect(editor.contains("if isGoneElsewhere { save() }"))
+        // Core decides a put-back as it writes: never over a copy restored
+        // meanwhile, nor after a deletion here.
+        #expect(model.contains("self.library.putBackWriting(devotional, heldAt: revision)"))
+        // So can the person's save of a document beside it, or one they
+        // make there. Each names them, and what core answers is taken.
+        #expect(editor.components(separatedBy: "savedBy: documentSaver").count == 3)
+        #expect(editor.contains("take(saved.outcome, of:") && editor.contains("take(created.outcome, of:"))
+        // Asked for the writing it was made beside, not the copy the editor
+        // has followed since.
+        #expect(editor.contains(
+            "if LampExactID.same(identifier, saved), writingHold?.isReleased == false {\n                status.putBackOwed = UUID()\n"))
+        #expect(editor.contains("UnrecordedDocumentSaves.shared.retrySoon(devotional.id)"))
+        #expect(editor.contains("await UnrecordedDocumentSaves.shared.retry(identifier)"))
+        // Everything it could leave unsaved is counted in one place, which
+        // the way out waits on, and is kept if it still lands nowhere.
+        #expect(editor.components(separatedBy: "wordsInFlight.begin()").count == 11)
+        #expect(editor.contains("await wordsInFlight.settled(within: .seconds(120))\n                "
+            + "// Words that landed nowhere by now have only this.\n                keepUnsavedProse(finishing: true)\n                "
+            + "await workspace.exit.waitForRecovery()"))
+        // Nor does a wait that gave up leave without them.
+        #expect(editor.contains(
+            "guard await wordsInFlight.settled(within: .seconds(120)) else { return keepUnsavedProse() }"))
+        // A document made beside a writing deleted here would go with it.
+        #expect(editor.contains("guard !isDeletedHere else { return Self.deletedHere }"))
         // An import's undo asks the editors nothing: plain stores.
         #expect(model.contains("in: LampMacWritingImportStore(library: library),"))
         #expect(model.contains("workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)\n"))

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
+import LampCore
 
 /// Holding the app open until what was typed has been written.
 ///
@@ -654,6 +655,33 @@ struct PendingWritesTests {
         #expect(other.isEmpty)
     }
 
+    /// One piece of work begins the next before it ends.
+    @Test func anEditorsWordsSettleOnceTheLastOfThemEnds() async {
+        let words = WritingWordsInFlight()
+        #expect(await words.settled(within: .zero))
+        words.begin()
+        words.begin()
+        words.end()
+        #expect(await words.settled(within: .zero) == false)
+        words.end()
+        #expect(await words.settled(within: .zero))
+    }
+
+    /// The history syncs to other devices. A copy that isn't for it stays here.
+    @Test func aCopyKeptOutOfTheHistoryIsOnlyLocal() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        try editor.open("outline.md", typed: "Unsaved")
+        let documents = editor.documents.all
+        editor.exit.capture(documents, before: documents, inHistory: false, files: editor.files, queue: editor.queue)
+        editor.exit.keepLocally(["notes.md": "Saved"], files: editor.files, queue: editor.queue)
+        await editor.exit.waitForRecovery()
+        #expect(try await editor.copies("outline.md") == ["Unsaved"])
+        #expect(try await editor.copies("notes.md") == ["Saved"])
+        #expect(try editor.history("outline.md").isEmpty && editor.history("notes.md").isEmpty)
+        #expect(editor.issues.isEmpty)
+    }
+
     @Test func failedHistoryAndLocalCopyReportOnlyHowToCopyFromMemory() async throws {
         let editor = try ExitEditor()
         defer { editor.remove() }
@@ -805,7 +833,7 @@ struct PendingWritesTests {
         let copies = await editor.files.copies(for: path) { Issue.record(Comment(rawValue: $0)) }
         let copy = try await #require(copies.first).load()
         #expect(copy.afterMarkdown == "One\0Two")
-        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(copy, named: "Recovered", in: editor.workspace)
+        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(copy, named: "Recovered", in: editor.workspace, savedBy: saver).snapshot
         #expect(try WorkspaceTextFileStore.openableSnapshot(at: new.url, in: editor.workspace).contents == "OneTwo")
         #expect(try await editor.copies(path) == ["One\0Two"])
         editor.documents.takeFromSurface("Corrected", in: path)
@@ -832,7 +860,7 @@ struct PendingWritesTests {
         var issues: [String] = []
         WorkspaceRecoverySheet.copyText(recovery, issues: &issues) { $0 == "a\0b" }
         #expect(issues.isEmpty)
-        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(recovery, named: "Before", in: editor.workspace)
+        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(recovery, named: "Before", in: editor.workspace, savedBy: saver).snapshot
         #expect(try Data(contentsOf: new.url) == Data("ab".utf8))
         #expect(try Data(contentsOf: url) == Data("Replaced again".utf8))
         #expect(try editor.history(path).first?.beforeMarkdown == "a\0b")
@@ -858,7 +886,7 @@ struct PendingWritesTests {
         var issues: [String] = []
         WorkspaceRecoverySheet.copyText(recovery, issues: &issues) { $0 == "One\0Two" }
         #expect(issues.isEmpty)
-        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(recovery, named: "New", in: editor.workspace)
+        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(recovery, named: "New", in: editor.workspace, savedBy: saver).snapshot
         #expect(try Data(contentsOf: new.url) == Data("OneTwo".utf8))
         #expect(try editor.history(path).first?.afterMarkdown == "One\0Two")
     }
@@ -915,10 +943,10 @@ struct PendingWritesTests {
         let copy = try await #require(copies.first { $0.preview == "One" }).load()
         for name in ["invalid.md", "directory.md"] {
             await #expect(throws: CocoaError.self) {
-                try await WorkspaceRecoveryHistory.saveAsNewDocument(copy, named: name, in: files.workspace)
+                _ = try await WorkspaceRecoveryHistory.saveAsNewDocument(copy, named: name, in: files.workspace, savedBy: saver)
             }
         }
-        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(copy, named: "Found", in: files.workspace)
+        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(copy, named: "Found", in: files.workspace, savedBy: saver).snapshot
         #expect(try Data(contentsOf: new.url) == Data("One".utf8))
         #expect(try Data(contentsOf: invalid) == Data([0xff]))
         #expect(try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
@@ -1017,7 +1045,7 @@ struct PendingWritesTests {
         let copy = DevotionalAgentRevision(kind: .userEdit, beforeMarkdown: "", afterMarkdown: "Recovered")
         var failed = false
         await editor.documents.createFromRecovery(
-            copy, named: name, in: editor.workspace, writes: editor.writes
+            copy, named: name, in: editor.workspace, savedBy: saver, writes: editor.writes
         ) { result in
             if case .failure = result { failed = true }
         }.value
@@ -1033,10 +1061,10 @@ struct PendingWritesTests {
         let copy = DevotionalAgentRevision(kind: .userEdit, beforeMarkdown: "", afterMarkdown: "My words")
         let observer = documents.observe(in: editor.workspace)
         let creation = documents.createFromRecovery(
-            copy, named: "  Found  ", in: editor.workspace, writes: editor.writes
+            copy, named: "  Found  ", in: editor.workspace, savedBy: saver, writes: editor.writes
         ) { result in
             do {
-                let file = try result.get()
+                let file = try result.get().snapshot
                 let published = try WorkspaceRead.of(editor.workspace, handOpened: []).companions.get()
                 #expect(published.map(\.id) == [file.id])
                 #expect(published.map(\.contents) == [file.contents])
@@ -1062,7 +1090,7 @@ struct PendingWritesTests {
         try Data("The assistant".utf8).write(to: url)
         let copy = DevotionalAgentRevision(kind: .userEdit, beforeMarkdown: "", afterMarkdown: "My words")
         let creation = documents.createFromRecovery(
-            copy, named: "Found", in: editor.workspace, writes: editor.writes
+            copy, named: "Found", in: editor.workspace, savedBy: saver, writes: editor.writes
         ) { result in
             if case .success = result { Issue.record("Creation overwrote the file") }
         }
@@ -1082,7 +1110,7 @@ struct PendingWritesTests {
         let copy = DevotionalAgentRevision(kind: .userEdit, beforeMarkdown: "", afterMarkdown: "My words")
         var completed = false
         let creation = editor.documents.createFromRecovery(
-            copy, named: "Found", in: editor.workspace, writes: editor.writes
+            copy, named: "Found", in: editor.workspace, savedBy: saver, writes: editor.writes
         ) { result in
             #expect(!editor.writes.isQuiet)
             #expect(((try? result.get()) == nil) == exists)
@@ -1215,6 +1243,11 @@ private final class Gate {
         for continuation in resumed { continuation.resume() }
     }
 }
+
+/// There is no library here to tell of these.
+private let saver = LampDocumentSaver.person(
+    writingID: "w", inLibraryAt: URL(fileURLWithPath: "/nonexistent"), waitingUpTo: 0
+)
 
 /// The editor's actual document collection, comparison, write and way out.
 /// No view, preferences, window or real library required.

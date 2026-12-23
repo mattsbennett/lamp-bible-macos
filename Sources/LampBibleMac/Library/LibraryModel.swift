@@ -2524,21 +2524,6 @@ final class LibraryModel: ObservableObject {
         return saved
     }
 
-    /// The same, unless the stored copy was saved after `revision`, the one
-    /// the editor began from: a copy from another device, brought in by sync
-    /// while the editor was open. Nil then, having written nothing, and the
-    /// writings read again so the editor can see the newer one. With no copy
-    /// stored it writes one: the put-back of `saveHeldWriting`.
-    func savePersonalDevotional(
-        _ devotional: LampDevotional, reviewTexts: [String] = [], ifNotNewerThan revision: Date
-    ) async throws -> LampDevotional? {
-        let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
-            try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision).map { .saved($0) } ?? .newer
-        }
-        guard case .saved(let saved) = outcome else { return nil }
-        return saved
-    }
-
     /// What an editor's save of the writing it holds came to.
     enum HeldWritingSave: Equatable {
         /// Written; `putBack` when the writing had been deleted on another
@@ -2546,8 +2531,16 @@ final class LibraryModel: ObservableObject {
         case saved(LampDevotional, putBack: Bool)
         /// A newer copy is stored, from another device; nothing was written.
         case newer
+        /// It, or the module it was in, was deleted on this Mac: nothing was
+        /// written, and no later save can be.
+        case deletedHere
         case discarded
     }
+
+    #if DEBUG
+    /// A test's answer for an editor's save, where nil leaves it to the library.
+    var testHeldSave: (() async throws -> HeldWritingSave?)?
+    #endif
 
     /// An editor's save of the writing it holds, from the copy saved at
     /// `revision`. If its module disappeared, the editor follows the recovered
@@ -2555,19 +2548,23 @@ final class LibraryModel: ObservableObject {
     /// its own id: an edit made after a deletion arrived wins, as sync's own
     /// rule has it (`LampPersonalDeletionLedger.recordPresence`), and the
     /// owner deletes it again if they meant to (decisions 8 and 9 of the
-    /// always-edit plan). A copy restored meanwhile, newer than `revision`,
-    /// is not written over. Never refused for a Delete here: a Delete closes
-    /// the writing's editors and waits for their way out before it deletes
-    /// (`deletePersonalDevotional`). Only a save made while the editor
-    /// still holds the writing puts it back (`mayPutBack`, asked at that
-    /// moment): one from work that outlived the editor, after a Delete here
-    /// or not, writes nothing, as `.newer`.
+    /// always-edit plan). Core decides that as it writes
+    /// (`LampLibrary.putBackWriting`): a copy restored meanwhile, newer than
+    /// `revision`, is not written over, and a writing deleted on this Mac is
+    /// not put back (`.deletedHere`). A Delete here closes the writing's
+    /// editors and waits for their way out before it deletes
+    /// (`deletePersonalDevotional`). Only a save made while the editor still
+    /// holds the writing puts it back (`mayPutBack`, asked at that moment):
+    /// one from work that outlived the editor writes nothing, as `.newer`.
     func saveHeldWriting(
         _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date?,
         draftEditors: ModuleEditors? = nil, editor: WritingEditorClaim? = nil,
         onRecovery: (LampWritingRecovery) -> Void = { _ in },
         mayPutBack: @escaping () -> Bool
     ) async throws -> HeldWritingSave {
+        #if DEBUG
+        if let answer = try await testHeldSave?() { return answer }
+        #endif
         let saving = WritingActivity([devotional.id])
         defer { withExtendedLifetime(saving) {} }
         // The way out can finish reading a draft's page after the module
@@ -2581,7 +2578,10 @@ final class LibraryModel: ObservableObject {
                                                  mayPutBack: mayPutBack)
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.writing.id
             && LampExactID.same(id, devotional.moduleID) {
-            guard mayPutBack() else { return .newer }
+            guard mayPutBack() else {
+                await absorbDevotional(id: devotional.id, orElse: nil)
+                return .newer
+            }
             return try await recoverWriting(devotional, savedAt: revision, editor: editor, onRecovery: onRecovery)
         } catch LampLibraryError.invalidPersonalContent(let reason) {
             // Core validates the draft before looking up its module. Never
@@ -2611,7 +2611,13 @@ final class LibraryModel: ObservableObject {
         defer { if !handOffToEditor { claim.cancelReservation() } }
         guard let recovery = try await library.recoverWriting(draft, savedAt: savedAt, reserving: { id in
             await claim.reserve(id)
-        }) else { return try Self.emptyWritingRecovery(savedAt: savedAt) }
+        }) else {
+            // The row went with its module, whichever device deleted that.
+            await absorbDevotional(id: draft.id, orElse: nil)
+            // Core recovers nothing that was deleted on this Mac.
+            if LampLibrary.hasAuthoredContent(draft) { return .deletedHere }
+            return try Self.emptyWritingRecovery(savedAt: savedAt)
+        }
         let saved = recovery.writing
         if recovery.destination != .rescuedCopy {
             claim.cancelReservation()
@@ -2655,12 +2661,21 @@ final class LibraryModel: ObservableObject {
             let held = try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
             guard held == .notStored else { return held }
             guard mayPutBack() else { return .newer }
-            guard let restored = try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
-            else { return .newer }
-            putBack = true
-            return .saved(restored)
+            // Core puts nothing back over a newer copy, nor after a deletion here.
+            switch try await self.library.putBackWriting(devotional, heldAt: revision) {
+            case .saved(let restored):
+                putBack = true
+                return .saved(restored)
+            case .newer: return .newer
+            case .deletedHere: return .notStored
+            }
         }
-        guard case .saved(let saved) = outcome else { return .newer }
+        let saved: LampDevotional
+        switch outcome {
+        case .saved(let stored): saved = stored
+        case .newer: return .newer
+        case .notStored: return .deletedHere
+        }
         guard putBack else { return .saved(saved, putBack: false) }
         // Said in the library window, where the writing is listed again.
         let notice = "\u{201C}\(saved.title)\u{201D} was deleted on another device while it was "
@@ -2731,7 +2746,7 @@ final class LibraryModel: ObservableObject {
         //
         // What is *not* skipped: a copy that arrived from another device
         // while the editor was open is caught by the save itself refusing
-        // (`ifNotNewerThan`), which reads the list again below, and a pass
+        // (`overCopySavedAt`), which reads the list again below, and a pass
         // that brings writings in calls `refresh()` when it finishes.
         // The notes follow the copy the list now holds, which is the latest
         // save's if another landed while this one was being put in the list:
@@ -2821,6 +2836,24 @@ final class LibraryModel: ObservableObject {
 
     private func publishDevotionals(quiet: Bool = false) async throws {
         try await writings.read(quiet: quiet, using: readWritings)
+    }
+
+    /// Takes a writing out of the list that something else deleted on this
+    /// Mac, once a save beside it has found that out. Nothing read the list
+    /// again for the deletion, so the row can still be there.
+    ///
+    /// Answers the writing if the library holds it again, as after sync
+    /// brought it back: its row then stays. The row stays too where the
+    /// library can't be read, which says nothing of the writing.
+    func dropWritingDeletedHere(id: String) async -> LampDevotional? {
+        do {
+            _ = try await library.heldWriting(id: id)
+        } catch {
+            return nil
+        }
+        let key = LampExactID(id)
+        let listed = devotionals.first { $0.isEditable && LampExactID($0.id) == key }
+        return await absorbDevotional(id: id, orElse: listed)
     }
 
     /// What a save needs to carry the writing's review marks across its
@@ -2952,7 +2985,7 @@ final class LibraryModel: ObservableObject {
         // a writing that is gone.
         // The ledger also names unrelated deletions whose editors may
         // still put their writings back.
-        try await library.sweepWritingDecks(open: OpenWritingEditors.writingIDs)
+        try await library.sweepWritingDecks(open: WritingFilesUse.writingIDs)
     }
 
     nonisolated static func canNameModule(_ name: String) -> Bool {
@@ -3068,6 +3101,7 @@ final class LibraryModel: ObservableObject {
             group.closedHere = false
             throw error
         }
+        UnrecordedDocumentSaves.shared.forget(ids)
         for pane in group.notes.allObjects { pane.closeNotes(in: group, model: self) }
         defer { moduleEditors[key] = nil }
         var sweepFailed = false
@@ -3102,10 +3136,12 @@ final class LibraryModel: ObservableObject {
             do {
                 try await library.deleteEditableModuleWriting(moduleID: moduleID, id: id)
             } catch LampLibraryError.moduleNotFound(let missing) where LampExactID.same(missing, moduleID) {
+                UnrecordedDocumentSaves.shared.forget([id])
                 await absorbDevotional(id: id, orElse: nil)
                 throw LampLibraryError.invalidPersonalContent("This writing’s module was already deleted.")
             }
         }
+        UnrecordedDocumentSaves.shared.forget([id])
         try? await sweepWritingDecks()
         // Gone from the library, so gone from the list: one row again rather
         // than a read of all of them. Asked of the library rather than

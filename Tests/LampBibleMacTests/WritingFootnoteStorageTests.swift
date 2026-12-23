@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import SwiftUI
 import Testing
@@ -323,8 +323,8 @@ struct WritingFootnoteStorageTests {
         }
     }
 
-    /// The writing's module was deleted, so the save goes to a copy in My
-    /// Writing and the editor follows it, with the note still on its page.
+    /// The writing's module was deleted on another device, so the save goes to
+    /// a copy in My Writing and the editor follows it, with the note still on its page.
     @Test func aNoteOutlivesARecoveryAndTheSaveAfterIt() async throws {
         try await withModel { model, root, temporary in
             try await model.createEditableModule(kind: .devotional, name: "Sunday Talks")
@@ -335,7 +335,8 @@ struct WritingFootnoteStorageTests {
             let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
             defer { editor.close() }
             try editor.type("[^2]\n\n" + Self.note)
-            try await model.library.deleteEditableModule(id: module.id)
+            try #require(try await model.library.removeEditableModuleDeletedElsewhere(
+                id: module.id, kind: .devotional, ifUnchangedSince: nil))
             // The way the first is asked answers for the writing that went.
             _ = try await editor.save(id)
             let recovered = try #require(try await model.library.personalDevotionals().first)
