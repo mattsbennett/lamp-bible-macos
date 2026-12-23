@@ -46,10 +46,10 @@ private final class WritingLibrary {
     @discardableResult
     func add(
         _ title: String, _ content: String = long, id: String = UUID().uuidString,
-        module: (id: String, name: String) = ("personal-devotionals", "My Writing"), category: String? = nil, files: [String] = []
+        module: (id: String, name: String) = ("personal-devotionals", "My Writing"), category: String? = nil, series: String? = nil, files: [String] = []
     ) async throws -> String {
         _ = try await model.library.savePersonalDevotional(LampDevotional(
-            id: id, moduleID: module.id, moduleName: module.name, title: title, category: category, content: content, isEditable: true))
+            id: id, moduleID: module.id, moduleName: module.name, title: title, category: category, seriesName: series, content: content, isEditable: true))
         let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
         for name in files {
             let file = workspace.appendingPathComponent(name)
@@ -380,7 +380,7 @@ extension TipTapReviewMarksPageTests {
             try await reach("it is saved, and left") { library.model.devotionals.count == 2 && window.table == nil }
             let id = try #require(library.model.devotionals.first { $0.content == "A new one" }?.id)
             try await reach("it is let go") { !WritingChatTurns.isHeld(id) }
-            #expect(window.requested == nil && window.places.known == nil)
+            #expect(window.places.left == nil && window.places.known == nil)
             #expect(try await comeBack(to: window).writingID == id)
             #expect(window.places.newWriting == nil)
         }
@@ -605,6 +605,54 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    /// Open beside a search and a filter that don't find it, and so not in
+    /// the list to begin with.
+    @Test func aWritingTheListLeavesOutIsComeBackToWithTheListAsItWas() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A", "Words", category: "study")
+            try await library.add("B", "A body with grace in it", category: "sermon")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(id, in: window)
+            window.places.list.filters.query = "grace"
+            window.places.list.filters.category = "sermon"
+            try await reach("the list is filtered") { window.writingsListed == 1 }
+            let left = window.places.list.filters
+            for _ in 0..<2 {
+                try await leave(window, id)
+                #expect(window.requested == nil, "coming back is no request")
+                #expect(try await comeBack(to: window).writingID == id)
+                #expect(window.places.list.filters == left && window.writingsListed == 1 && window.opened == [id])
+            }
+        }
+    }
+
+    /// Come back to while its last editor still holds it, it is waited for,
+    /// though the search lands meanwhile and no longer finds it.
+    @Test func aWritingStillHeldIsWaitedForAsTheSearchLands() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A", "A body with grace in it")
+            try await library.add("B", "And grace again")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(id, in: window)
+            window.places.list.filters.query = "grace"
+            try await reach("the bodies are read") { window.writingsListed == 2 }
+            try await leave(window, id)
+            try await library.add("A", "A body without", id: id)
+            let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil, store: nil)
+            window.enter()
+            try await reach("the search lands") {
+                window.places.list.bodyMatches?.revision == library.model.devotionalsRevision
+                    && window.writingsListed == 1 && library.recording.paneStages.last == .editor
+            }
+            #expect(window.opened.isEmpty && window.editor == nil)
+            hold.release(leaving: nil)
+            try await reach("it is open") { window.isMounted }
+            #expect(window.opened == [id] && window.places.list.filters.query == "grace")
+        }
+    }
+
     /// With no writing to come back to, or one deleted since, the first is
     /// the first the search finds now.
     @Test(arguments: [true, false]) func aSearchThatNoLongerHoldsOpensNoWriting(leftIsDeleted: Bool) async throws {
@@ -648,7 +696,7 @@ extension TipTapReviewMarksPageTests {
             for i in 10..<70 { try await library.model.library.savePersonalDevotional(LampDevotional(
                 id: UUID().uuidString, moduleID: "personal-devotionals", moduleName: "My Writing",
                 title: "Row \(i)", content: i % 2 == 0 ? "A body with grace in it" : "Words", isEditable: true)) }
-            let id = try await library.add("Row 40b", "And grace again")
+            let id = try await library.add("Row 40b", "And grace again", series: "Another series")
             let window = WritingWindow(library)
             defer { window.close() }
             _ = try await open(id, in: window)
@@ -679,7 +727,7 @@ extension TipTapReviewMarksPageTests {
             // Its module gone while another section is shown, and the writing
             // with it: the first row left opens, not an empty list.
             try await leave(window, id)
-            window.requested = nil
+            window.places.left = nil
             window.places.list.filters.module = "no-such-module"
             window.places.list.filters.series = "No such series"
             _ = try await comeBack(to: window)

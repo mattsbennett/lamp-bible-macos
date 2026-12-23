@@ -84,8 +84,15 @@ struct WritingListScroll: NSViewRepresentable {
         }
 
         private var nearestTable: NSTableView? {
+            // The window's sidebar is a table too, and can be there first.
+            let place = convert(bounds, to: nil)
             func table(in view: NSView) -> NSTableView? {
-                (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
+                if let table = view as? NSTableView {
+                    guard let scroll = table.enclosingScrollView,
+                          scroll.convert(scroll.bounds, to: nil).insetBy(dx: 1, dy: 1).intersects(place) else { return nil }
+                    return table
+                }
+                return view.subviews.lazy.compactMap(table).first
             }
             var view = superview
             while let current = view {
@@ -125,6 +132,9 @@ final class WritingPlaces {
     @ObservationIgnored let list = WritingListState()
     /// The one to come back to, until it is, or something else is chosen.
     private(set) var newWriting: NewWriting?
+    /// The writing shown as Writing was left. Apart from what a link asks for:
+    /// coming back to it changes no search or filter.
+    @ObservationIgnored var left: WritingDestination?
     /// The writing the pane last knew it had open.
     @ObservationIgnored var known: LampExactID?
     /// By module as well: an id can be another writing's in another module.

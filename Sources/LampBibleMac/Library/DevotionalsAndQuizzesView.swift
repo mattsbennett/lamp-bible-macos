@@ -534,11 +534,15 @@ struct WritingFilters: Equatable {
             && matchesSearch(row, needle: needle, bodies: bodies)
     }
 
-    /// - Parameter isCurrent: `bodyMatches` is of the writings as they are.
-    ///   Else any copy of the one asked for may yet be found beside it.
+    /// However the series is spelled there now.
+    mutating func dropSeries(unlessIn held: [String]) {
+        guard let key = LampWritingSeries.foldedKey(series) else { return }
+        if !held.contains(where: { LampWritingSeries.foldedKey($0) == key }) { series = nil }
+    }
+
     mutating func reveal(
         _ destination: WritingDestination, in writings: [LampDevotional],
-        bodyMatches: Set<WritingRowSummaries.Key>?, isCurrent: Bool = true,
+        bodyMatches: Set<WritingRowSummaries.Key>?,
         precedes: (LampDevotional, LampDevotional) -> Bool = { _, _ in false }
     ) {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -555,9 +559,8 @@ struct WritingFilters: Equatable {
         if !LampExactID.same(module, row.moduleID) { module = nil }
         // Selection by id opens the first matching row in the list's sort order.
         let remaining = query.isEmpty ? "" : needle
-        let mayMatch = isCurrent ? bodyMatches : (bodyMatches ?? []).union(copies.map(WritingRowSummaries.Key.init))
         if copies.count > 1, let first = copies.sorted(by: precedes).first(where: {
-            includes($0, needle: remaining, bodies: mayMatch)
+            includes($0, needle: remaining, bodies: bodyMatches)
         }), !LampExactID.same(first.moduleID, row.moduleID) {
             module = row.moduleID
         }
@@ -665,6 +668,9 @@ struct DevotionalsView: View {
         get { places.list.bodyMatches }
         nonmutating set { places.list.bodyMatches = newValue }
     }
+    /// Come back to, and shown until another is chosen or the list is
+    /// searched or filtered anew, though the list may not have it.
+    @State private var returned: (writing: WritingRowSummaries.Key, under: WritingFilters)?
     private var rowSummaries: WritingRowSummaries { model.writings.summaries }
 
     /// A writing a search result asked for. Cleared once taken, so coming
@@ -702,19 +708,38 @@ struct DevotionalsView: View {
                 LampExactID($0.id) == destination.id
                     && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
             }) else { return }
-        guard model.devotionals.isEmpty
-            || model.devotionals.contains(where: { LampExactID($0.id) == destination.id }) else {
-            // Deleted since: as if nothing had been asked for. In a library
-            // still empty, it may be about to be read.
-            requestedWriting = nil
-            return selectFirstIfNeeded()
-        }
-        filters.reveal(
-            destination, in: model.devotionals, bodyMatches: matchingBodies, isCurrent: searchIsCurrent,
-            precedes: devotionalPrecedes
-        )
+        filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
         choose(destination.id.string)
         requestedWriting = nil
+    }
+
+    /// Shows the writing Writing was left with, whether or not the list, as
+    /// it was left, still has it.
+    private func comeBack() {
+        guard opening.frame.stage != .ground, requestedWriting == nil, requestedNewWriting == nil,
+              let left = places.left else { return }
+        let copies = model.devotionals.filter { LampExactID($0.id) == left.id }
+        // Not read yet, rather than deleted since.
+        guard !copies.isEmpty || model.writings.readState == .ready else { return }
+        places.left = nil
+        guard let row = copies.first(where: { LampExactID($0.moduleID) == left.module })
+            ?? copies.first(where: \.isEditable) ?? copies.first else { return }
+        choose(row.id)
+        returned = (WritingRowSummaries.Key(row), filters)
+    }
+
+    /// The writing come back to, while it is the one chosen.
+    private var returnedWriting: LampDevotional? {
+        guard let returned = returned?.writing, LampExactID.same(selection, returned.id.string) else { return nil }
+        return model.devotionals.first { WritingRowSummaries.Key($0) == returned }
+    }
+
+    /// The search or a filter was changed: what it shows leads again. Not
+    /// for one that was dropped as its writings were found gone, before the
+    /// writing was come back to.
+    private func filtersChanged() {
+        if returned?.under != filters { returned = nil }
+        selectFirstIfNeeded()
     }
 
     private var trimmedQuery: String {
@@ -826,7 +851,7 @@ struct DevotionalsView: View {
         // Strictly what the list says is selected. Falling back to the first entry
         // put a document in the preview that no row was highlighting, and pointed
         // the Present button at it too.
-        let selectedDevotional = visibleDevotionals.first { LampExactID.same($0.id, selection) }
+        let selectedDevotional = returnedWriting ?? visibleDevotionals.first { LampExactID.same($0.id, selection) }
         let listSections = ground ? [] : writingListSections(from: visibleDevotionals)
         let preparing = pendingDraft != nil || selectedDevotional?.isEditable == true
         let toolbar = editing != nil || (stage == .toolbar && preparing)
@@ -997,12 +1022,19 @@ struct DevotionalsView: View {
         #endif
         .onChange(of: requestedWriting) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
-        .onChange(of: model.writings.readState) { _, _ in takeRequestedDevotional() }
+        .onChange(of: model.writings.readState) { _, _ in
+            takeRequestedDevotional()
+            if places.left != nil {
+                comeBack()
+                selectFirstIfNeeded()
+            }
+        }
         .onChange(of: model.devotionals) { _, _ in
             // Not the module: its writings can be listed before it is.
             dropGoneCategory()
             takeUpNewWriting()
             takeRequestedDevotional()
+            comeBack()
             selectFirstIfNeeded()
         }
         .onChange(of: places.newWriting) { _, _ in
@@ -1010,7 +1042,7 @@ struct DevotionalsView: View {
             selectFirstIfNeeded()
         }
         .onChange(of: model.writingModuleIDs) { _, _ in dropGoneFilters() }
-        .onChange(of: filters.query) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: filters.query) { _, _ in filtersChanged() }
         // And again when the bodies have been read: a query that matches no
         // title finds nothing at first, so the selection was cleared and the
         // rows then arrived with the preview still saying nothing was chosen.
@@ -1022,6 +1054,7 @@ struct DevotionalsView: View {
         // Found by a Codex review.
         .onChange(of: editing == nil) { _, reading in
             guard reading else { return }
+            returned = nil
             layout.setAssistantOpen(false)
             guard opening.frame.stage == .editor else { return }
             selectFirstIfNeeded()
@@ -1041,10 +1074,11 @@ struct DevotionalsView: View {
             // leaves, before there is a row to supply its module.
             let chosen = opening.frame.stage == .highlight ? selection : nil
             if let id = chosen ?? lastPaneWritingID ?? selection, requestedWriting == nil {
-                let module = selectedDevotional.flatMap { row in
-                    LampExactID.same(row.id, id) ? LampExactID(row.moduleID) : nil
-                }
-                requestedWriting = WritingDestination(id: LampExactID(id), module: module)
+                // An editor's is the writer's own, whichever copy is listed.
+                let row = chosen == nil && lastPaneWritingID != nil
+                    ? model.devotionals.first { $0.isEditable && LampExactID.same($0.id, id) } : selectedDevotional
+                let module = row.flatMap { LampExactID.same($0.id, id) ? LampExactID($0.moduleID) : nil }
+                places.left = WritingDestination(id: LampExactID(id), module: module)
             }
             quietTimer?.invalidate()
             openingWriting = nil
@@ -1081,9 +1115,9 @@ struct DevotionalsView: View {
             editorFocus.resignFirstResponderInside()
             opening.request()
         }
-        .onChange(of: filters.category) { _, _ in selectFirstIfNeeded() }
-        .onChange(of: filters.module) { _, _ in selectFirstIfNeeded() }
-        .onChange(of: filters.series) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: filters.category) { _, _ in filtersChanged() }
+        .onChange(of: filters.module) { _, _ in filtersChanged() }
+        .onChange(of: filters.series) { _, _ in filtersChanged() }
         // A series renamed or emptied away takes its filter with it, or the
         // list would stand empty under a menu with nothing to untick.
         .onChange(of: ground ? [] : devotionalSeries) { _, series in
@@ -1404,6 +1438,8 @@ struct DevotionalsView: View {
     private var listSelection: Binding<String?> {
         Binding(get: { selection }, set: { id in
             if id == nil, opening.frame.stage != .editor { return }
+            // Nor is a writing the list doesn't have the list's to clear.
+            if id == nil, let shown = returnedWriting, !filteredDevotionals.contains(shown) { return }
             choose(id)
         })
     }
@@ -1981,6 +2017,8 @@ struct DevotionalsView: View {
         if chosen != nil {
             if requestedWriting != nil { requestedWriting = nil }
             places.forgetNewWriting()
+            places.left = nil
+            returned = nil
         }
         openingWriting = chosen.map { WritingActivity([$0]) }
         selection = chosen
@@ -2003,10 +2041,12 @@ struct DevotionalsView: View {
     }
 
     private func startDraft(_ request: DevotionalEditorRequest) {
-        // Over a request still held, and over the writing handed back when
-        // Writing was left: a new one comes first.
+        // Over a request still held, and over the writing Writing was left
+        // with: a new one comes first.
         requestedWriting = nil
         places.forgetNewWriting()
+        places.left = nil
+        returned = nil
         editorFocus.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
@@ -2056,6 +2096,7 @@ struct DevotionalsView: View {
                 takeUpNewWriting()
                 takeRequestedNewWriting()
                 takeRequestedDevotional()
+                comeBack()
                 selectFirstIfNeeded()
             } else if next == .editor {
                 editorStarted = now
@@ -2089,7 +2130,7 @@ struct DevotionalsView: View {
     private func dropGoneFilters() {
         dropGoneCategory()
         if let module = filters.module, !model.writingModuleIDs.contains(LampExactID(module)) { filters.module = nil }
-        if filters.series != nil, devotionalSeries.isEmpty { filters.series = nil }
+        filters.dropSeries(unlessIn: devotionalSeries)
     }
 
     private func dropGoneCategory() {
@@ -2104,7 +2145,7 @@ struct DevotionalsView: View {
     /// else is opened in its place.
     private func takeUpNewWriting() {
         guard opening.frame.stage != .ground, let left = places.newWriting else { return }
-        guard awaitsNewWriting, requestedWriting == nil, requestedNewWriting == nil else {
+        guard awaitsNewWriting, requestedWriting == nil, requestedNewWriting == nil, places.left == nil else {
             return places.forgetNewWriting()
         }
         let isListed = model.devotionals.contains {
@@ -2112,7 +2153,10 @@ struct DevotionalsView: View {
         }
         guard isListed || !left.isSaving else { return }
         places.forgetNewWriting()
-        if isListed { requestedWriting = left.writing }
+        if isListed {
+            places.left = left.writing
+            comeBack()
+        }
     }
 
     /// A new writing is still being saved from when Writing was left, and
@@ -2126,7 +2170,7 @@ struct DevotionalsView: View {
         let key = LampExactID(chosen)
         // The row shown, as the pane finds it (`selectedDevotional`): an
         // installed copy of a writing of the same id is another row.
-        let listed = filteredDevotionals.first { LampExactID($0.id) == key }
+        let listed = returnedWriting ?? filteredDevotionals.first { LampExactID($0.id) == key }
             ?? model.devotionals.first { LampExactID($0.id) == key }
         let choice = WritingPaneChoice.of(
             chosen: chosen,
@@ -2424,9 +2468,10 @@ struct DevotionalsView: View {
         // Not while an editor is open: a save that takes the writing out of the
         // filter would otherwise move the editor to another, or to a draft.
         // Nor while a request is held, whose writing is the one to open, or a
-        // new writing's first save or a search is waited for.
+        // new writing's first save or a search is waited for, nor over the
+        // writing come back to.
         guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil, requestedWriting == nil,
-              !awaitsNewWriting, !awaitsSearch else { return }
+              places.left == nil, returnedWriting == nil, !awaitsNewWriting, !awaitsSearch else { return }
         if !filteredDevotionals.contains(where: { LampExactID.same($0.id, selection) }) {
             choose(filteredDevotionals.first?.id)
         }

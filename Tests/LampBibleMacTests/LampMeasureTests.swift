@@ -338,10 +338,11 @@ struct LampMeasureTests {
         var frames: [WritingPaneOpening.Stage] = []
         var mounted: String?
         var warm = false
+        let places = WritingPlaces()
         let watch = LampMeasure.TurnWatch()
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
-            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: places,
             paneProbe: .init(editor: { request in
                 // End the warm observation at construction, before another
                 // idle can rescue a late frame notification.
@@ -383,7 +384,7 @@ struct LampMeasureTests {
             warm = visit == 1
             host.rootView = section(.books)
             await commit()
-            if warm { #expect(requested?.id.string == writing.id) }
+            if warm { #expect(places.left?.id.string == writing.id && requested == nil) }
             requested = WritingDestination(id: LampExactID(writing.id))
             mounted = nil
             frames = []

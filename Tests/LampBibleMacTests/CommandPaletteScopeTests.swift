@@ -113,18 +113,12 @@ struct CommandPaletteScopeTests {
         #expect(filters.module == "Alpha")
     }
 
-    /// A twin the search hasn't found yet would be listed first once it has.
-    @Test func aTwinASearchMayYetFindIsKeptFromTakingItsPlace() {
-        let rows = ["Zulu", "Alpha"].map {
-            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: $0, content: "grace")
-        }
-        let target = WritingDestination(id: LampExactID("shared"), module: LampExactID("Zulu"))
-        for isCurrent in [true, false] {
-            var filters = WritingFilters(query: "grace")
-            filters.reveal(target, in: rows, bodyMatches: [WritingRowSummaries.Key(rows[0])], isCurrent: isCurrent,
-                           precedes: { $0.title < $1.title })
-            #expect(filters == WritingFilters(query: "grace", module: isCurrent ? nil : "Zulu"))
-        }
+    @Test func aSeriesFilterGoesWithItsSeriesThoughAnotherIsLeft() {
+        var filters = WritingFilters(series: "Romans")
+        filters.dropSeries(unlessIn: ["Psalms", "ROMANS"])
+        #expect(filters.series == "Romans")
+        filters.dropSeries(unlessIn: ["Psalms"])
+        #expect(filters.series == nil)
     }
 
     @Test func movingAWritingLeavesTheOldModulesOtherRowsAlone() {
@@ -203,9 +197,10 @@ struct CommandPaletteScopeTests {
         var requested: WritingDestination? = destination
         var selected: LampDevotional?
         var mountedList = false
+        let places = WritingPlaces()
         let pane = DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
-            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: WritingPlaces(),
+            requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: places,
             paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { stage, _ in if stage == .list { mountedList = true } },
                              selected: { selected = $0 }, choiceTime: .now - WritingChoiceSettle.quietPeriod)
         ).environmentObject(model).defaultAppStorage(temporary.defaults)
@@ -232,7 +227,7 @@ struct CommandPaletteScopeTests {
         try #require(requested == nil)
         host.rootView = section(.reader)
         await commit()
-        #expect(requested == destination)
+        #expect(places.left == destination && requested == nil)
         selected = nil
         host.rootView = section(.devotionals)
         for _ in 0..<20 where selected == nil { await commit() }

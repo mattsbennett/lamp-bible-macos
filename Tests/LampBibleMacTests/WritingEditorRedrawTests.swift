@@ -261,13 +261,13 @@ struct WritingEditorRedrawTests {
         // edited there (always-edit plan, decision 1). The window keeps its.
         #expect(section.contains("WritingEditorToolbar(chrome: editorChrome, done: nil, covered: covered)"))
         #expect(!section.contains("Stop editing and read the writing"))
-        // Leaving Writing hands the open writing back, so coming back opens
-        // it again (always-edit plan, item 6).
+        // Leaving Writing keeps the open writing for the window, so coming
+        // back opens it again (always-edit plan, item 6).
         let leaving = try #require(section.range(of: ".onDisappear {"))
-        #expect(section[leaving.upperBound...].prefix(800).contains("requestedWriting = WritingDestination("))
+        #expect(section[leaving.upperBound...].prefix(1000).contains("places.left = WritingDestination("))
         // A new writing asked for comes first.
         let taking = try #require(section.range(of: "private func startDraft("))
-        #expect(section[taking.upperBound...].prefix(400).contains("requestedWriting = nil"))
+        #expect(section[taking.upperBound...].prefix(400).contains("places.left = nil"))
     }
 
     /// SwiftUI makes every toolbar item declared inside an editor again with
