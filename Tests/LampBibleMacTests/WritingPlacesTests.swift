@@ -15,6 +15,9 @@ private final class WritingLibrary {
     let temporary = TemporaryDefaults("lamp.places.")
     let model: LibraryModel
     let recording = WritingOpenTally.Recording()
+    /// The assistants on screen. None is real: a provider's own view reads
+    /// the owner's permissions, wherever the library is.
+    private(set) var assistants = 0
     nonisolated static let paragraphs = (1...120).map { "Paragraph \($0) of the writing, long enough to be read." }
     nonisolated static let long = paragraphs.joined(separator: "\n\n")
 
@@ -23,11 +26,16 @@ private final class WritingLibrary {
         temporary.defaults.set(true, forKey: AIFeatures.key)
         model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
         model.writings.summaries.testRecording = recording
+        recording.assistantPane = { [weak self] in
+            AnyView(Color.clear.onAppear { self?.assistants += 1 }.onDisappear { self?.assistants -= 1 })
+        }
     }
 
     func remove() {
         recording.editorAppeared = nil
         recording.mountCommitted = nil
+        recording.assistantPane = nil
+        recording.beforeFirstSave = nil
         WritingOpenTally.measurement = nil
         temporary.remove()
         try? FileManager.default.removeItem(at: root)
@@ -35,10 +43,11 @@ private final class WritingLibrary {
 
     @discardableResult
     func add(
-        _ title: String, _ content: String = long, id: String = UUID().uuidString, category: String? = nil, files: [String] = []
+        _ title: String, _ content: String = long, id: String = UUID().uuidString,
+        module: (id: String, name: String) = ("personal-devotionals", "My Writing"), category: String? = nil, files: [String] = []
     ) async throws -> String {
         _ = try await model.library.savePersonalDevotional(LampDevotional(
-            id: id, moduleID: "personal-devotionals", moduleName: "My Writing", title: title, category: category, content: content, isEditable: true))
+            id: id, moduleID: module.id, moduleName: module.name, title: title, category: category, content: content, isEditable: true))
         let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
         for name in files {
             let file = workspace.appendingPathComponent(name)
@@ -72,6 +81,8 @@ private final class WritingWindow {
     var requested: WritingDestination?
     var newWriting: DevotionalEditorRequest?
     private(set) var editor: LampMeasure.EditorControls?
+    /// Every editor drawn since Writing was last entered, by its writing.
+    private(set) var opened: [String?] = []
     /// What the editor's first frame showed.
     private(set) var firstDrawn: (markdown: Bool, folds: [String: Bool])?
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
@@ -94,7 +105,11 @@ private final class WritingWindow {
 
     func enter() {
         forgetEditor()
-        library.recording.editorAppeared = { [weak self] in self?.editor = $0 }
+        opened = []
+        library.recording.editorAppeared = { [weak self] in
+            self?.editor = $0
+            self?.opened.append($0.writingID)
+        }
         library.recording.mountCommitted = { [weak self] _, advance in
             if let self, let editor = self.editor, self.firstDrawn == nil {
                 self.firstDrawn = (editor.showsMarkdown(), editor.folds.wrappedValue)
@@ -155,20 +170,32 @@ extension TipTapReviewMarksPageTests {
         try await reach("the editor lets the writing go") { !WritingChatTurns.isHeld(id) }
     }
 
-    /// Waits as long as a slow machine may need for what is expected next,
-    /// and no longer, so that a broken one fails here.
-    private func settles(_ condition: () async -> Bool) async throws -> Bool {
-        for _ in 0..<800 {
-            if await condition() { return true }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        return false
-    }
-
     private struct NotReached: Error {}
 
-    private func reach(_ what: String, _ condition: () async -> Bool) async throws {
-        guard try await !settles(condition) else { return }
+    /// Waits for `condition`, asked each time the main thread has done all it
+    /// was given and drawn it: whatever brings the condition about ends there.
+    /// The time limit is only for one that never comes.
+    private func reach(_ what: String, _ condition: @escaping @MainActor () -> Bool) async throws {
+        let isReached = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
+            var observer: CFRunLoopObserver?
+            var limit: Timer?
+            func end(_ reached: Bool) {
+                guard let asked = observer else { return }
+                observer = nil
+                CFRunLoopRemoveObserver(CFRunLoopGetMain(), asked, .commonModes)
+                limit?.invalidate()
+                answer.resume(returning: reached)
+            }
+            observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) { _, _ in
+                MainActor.assumeIsolated { if condition() { end(true) } }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            let timer = Timer(timeInterval: 20, repeats: false) { _ in MainActor.assumeIsolated { end(false) } }
+            RunLoop.main.add(timer, forMode: .common)
+            limit = timer
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        guard !isReached else { return }
         Issue.record("Never reached: \(what)")
         throw NotReached()
     }
@@ -234,19 +261,25 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
-    @Test func theAssistantStaysClosedOnTheWayBack() async throws {
+    /// The side is then as it is under the assistant: the details, or
+    /// nothing where they were closed.
+    @Test(arguments: [true, false]) func theAssistantStaysClosedOnTheWayBack(withDetails: Bool) async throws {
         try await withLibrary { library in
+            library.temporary.defaults.set(withDetails, forKey: "devotional.editor.showsDetails")
             let id = try await library.add("A")
             let window = WritingWindow(library)
             defer { window.close() }
             let editor = try await open(id, in: window)
+            #expect(editor.showsDetails() == withDetails)
             NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
-            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen && WritingChatTurns.isWatched(id) }
-            #expect(editor.showsAssistant())
+            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen && library.assistants == 1 }
+            #expect(editor.showsAssistant() && !editor.showsDetails())
             try await leave(window, id)
+            try await reach("the assistant has gone") { library.assistants == 0 }
             let back = try await comeBack(to: window)
-            #expect(try await settles { !window.places.list.layout.assistantIsOpen })
-            #expect(!back.showsAssistant() && !WritingChatTurns.isWatched(id))
+            try await reach("the list is unfolded") { !window.places.list.layout.assistantIsOpen }
+            #expect(!back.showsAssistant() && library.assistants == 0)
+            #expect(back.showsDetails() == withDetails)
         }
     }
 
@@ -279,7 +312,7 @@ extension TipTapReviewMarksPageTests {
             left.showMarkdown()
             try await reach("the Markdown view") { window.markdown != nil }
             try await leave(window, gone)
-            #expect(window.places.place(of: gone)?.showsMarkdown == true)
+            #expect(window.places.place(of: gone, in: "personal-devotionals")?.showsMarkdown == true)
             try await library.delete(gone)
             let editor = try await comeBack(to: window)
             // Nothing of how the other was left.
@@ -295,16 +328,21 @@ extension TipTapReviewMarksPageTests {
             defer { window.close() }
             _ = try await open(first, in: window)
             NotificationCenter.default.post(name: .lampShowWritingAssistant, object: first)
-            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen }
+            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen && library.assistants == 1 }
+            WritingOpenTally.measurement = library.recording
             if fromElsewhere { try await leave(window, first) }
             window.newWriting = DevotionalEditorRequest()
             if fromElsewhere {
                 _ = try await comeBack(to: window)
             } else {
                 window.forgetEditor()
+                library.recording.loads = []
                 window.show()
-                try await reach("the new writing is open") { window.isMounted && !WritingChatTurns.isHeld(first) }
-                try await reach("its page shows") { await self.text(of: window.page) == "" }
+                // The page is the first writing's until it is given another text.
+                try await reach("the new writing is open") {
+                    window.isMounted && window.page != nil && !WritingChatTurns.isHeld(first) && !library.recording.loads.isEmpty
+                }
+                #expect(await text(of: window.page) == "")
             }
             #expect(!window.places.list.layout.assistantIsOpen)
             let page = try #require(window.page)
@@ -319,7 +357,114 @@ extension TipTapReviewMarksPageTests {
             #expect(window.requested == nil)
             let editor = try await comeBack(to: window)
             #expect(editor.writingID == id)
-            #expect(window.places.takeDraft() == nil)
+            #expect(window.places.newWriting == nil)
+        }
+    }
+
+    /// Holds a new writing's first save from `library` until it is opened.
+    @MainActor
+    private final class FirstSave {
+        private(set) var isWaiting = false
+        private var held: CheckedContinuation<Void, Never>?
+
+        init(in library: WritingLibrary) {
+            library.recording.beforeFirstSave = { [self] in
+                await withCheckedContinuation { held = $0; isWaiting = true }
+            }
+        }
+
+        func letGo() {
+            held?.resume()
+            held = nil
+        }
+    }
+
+    /// Come back to while its first save still runs, a new writing is opened
+    /// once it is saved, and nothing in its place before then.
+    @Test(arguments: ["waiting", "left again", "chose another", "started another"])
+    func aNewWritingIsComeBackToOnceItsFirstSaveIsMade(meanwhile: String) async throws {
+        try await withLibrary { library in
+            let first = try await library.add("A first row")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            let save = FirstSave(in: library)
+            defer { save.letGo() }
+            window.newWriting = DevotionalEditorRequest()
+            _ = try await comeBack(to: window)
+            let page = try #require(window.page)
+            try await holdingReports(of: page) {
+                await type("A new one", in: page)
+                window.leave()
+                try await reach("its first save begins") { save.isWaiting }
+            }
+            for _ in 0..<(meanwhile == "left again" ? 2 : 1) {
+                window.leave()
+                try await reach("Writing is left") { window.table == nil }
+                window.enter()
+                try await reach("the list is back") { window.writingsListed == 1 }
+            }
+            #expect(window.opened.isEmpty && library.model.devotionals.count == 1)
+            switch meanwhile {
+            case "chose another":
+                window.table?.selectRowIndexes([1], byExtendingSelection: false)
+                try await reach("the first is open") { window.isMounted }
+            case "started another":
+                window.newWriting = DevotionalEditorRequest()
+                window.show()
+                try await reach("another new one is open") { window.isMounted }
+            default: break
+            }
+            save.letGo()
+            try await reach("it is saved") { library.model.devotionals.count == 2 && window.writingsListed == 2 }
+            let id = try #require(library.model.devotionals.first { $0.content == "A new one" }?.id)
+            if ["chose another", "started another"].contains(meanwhile) {
+                try await reach("it is let go") { !WritingChatTurns.isHeld(id) }
+                let isFirst = meanwhile == "chose another"
+                #expect(window.opened == (isFirst ? [first] : [nil]))
+                // Listed after the first. Nothing is chosen for a new one.
+                #expect(window.table?.selectedRow == (isFirst ? 1 : -1))
+            } else {
+                try await reach("it is open") { window.isMounted }
+                #expect(window.opened == [id])
+            }
+            #expect(window.places.newWriting == nil && window.requested == nil)
+        }
+    }
+
+    /// Nothing was typed, so no save is coming.
+    @Test func anEmptyNewWritingGivesWayToTheFirst() async throws {
+        try await withLibrary { library in
+            let first = try await library.add("A first row")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            window.newWriting = DevotionalEditorRequest()
+            _ = try await comeBack(to: window)
+            window.leave()
+            try await reach("Writing is left") { window.table == nil }
+            #expect(try await comeBack(to: window).writingID == first)
+            #expect(library.model.devotionals.count == 1 && window.places.newWriting == nil)
+        }
+    }
+
+    /// Moved to another module, or another writing there with its id: how
+    /// this one was left says nothing of that.
+    @Test func aWritingRemadeInAnotherModuleIsNotGivenTheOldOnesPlace() async throws {
+        try await withLibrary { library in
+            let study = try await library.model.library.createEditableModule(kind: .devotional, name: "Study")
+            let id = try await library.add("A")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            let left = try await open(id, in: window)
+            left.folds.wrappedValue["Summary"] = true
+            left.showMarkdown()
+            try await reach("the Markdown view") { window.markdown != nil }
+            try await leave(window, id)
+            try await library.delete(id)
+            try await library.add("A", id: id, module: (study.id, study.name))
+            let editor = try await comeBack(to: window)
+            #expect(editor.writingID == id)
+            #expect(try #require(window.firstDrawn) == (false, [:]))
+            #expect(window.markdown == nil && !editor.showsMarkdown())
         }
     }
 
@@ -341,7 +486,7 @@ extension TipTapReviewMarksPageTests {
                 } else {
                     // Made a study in place.
                     try await library.add("A sermon", id: sermon, category: "study")
-                    #expect(try await settles { window.writingsListed == 2 })
+                    try await reach("both are listed") { window.writingsListed == 2 }
                 }
                 #expect(window.places.list.filters.category == nil)
                 try await leave(window, away ? study : sermon)
@@ -357,11 +502,11 @@ extension TipTapReviewMarksPageTests {
             defer { window.close(); other.close() }
             _ = try await open(id, in: window)
             NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
-            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen }
+            try await reach("the assistant opens") { window.places.list.layout.assistantIsOpen && library.assistants == 1 }
             try await leave(window, id)
             _ = try await open(id, in: other)
             window.enter()
-            #expect(try await settles { !window.places.list.layout.assistantIsOpen })
+            try await reach("the list is unfolded") { !window.places.list.layout.assistantIsOpen }
             #expect(window.editor == nil && WritingChatTurns.isHeld(id))
         }
     }
@@ -381,7 +526,7 @@ extension TipTapReviewMarksPageTests {
             let editor = try await comeBack(to: window)
             #expect(editor.writingID == id)
             #expect(window.places.list.filters.query == "grace")
-            #expect(try await settles { window.writingsListed == 1 })
+            try await reach("it is the one listed") { window.writingsListed == 1 }
         }
     }
 
@@ -400,7 +545,7 @@ extension TipTapReviewMarksPageTests {
                 let editor = try await comeBack(to: window)
                 #expect(editor.writingID == id)
                 #expect(window.places.list.filters.query == (body.contains("grace") ? "grace" : ""))
-                #expect(try await settles { window.writingsListed == (body.contains("grace") ? 1 : 2) })
+                try await reach("the list follows the search") { window.writingsListed == (body.contains("grace") ? 1 : 2) }
             }
         }
     }
@@ -426,15 +571,15 @@ extension TipTapReviewMarksPageTests {
             try await leave(window, id)
 
             let editor = try await comeBack(to: window)
-            window.layOut()
             let back = try #require(window.table)
             #expect(back !== table)
+            try await reach("the list is scrolled back") {
+                back.enclosingScrollView?.contentView.bounds.minY == back.rect(ofRow: 14).minY + 7
+            }
             #expect(editor.writingID == id)
             // Found by its body alone, so still in the list as it is chosen.
             #expect(window.places.list.filters.query == "grace" && back.numberOfRows == 32)
             #expect(back.frame.width <= 300)
-            let top = try #require(back.enclosingScrollView?.contentView.bounds.minY)
-            #expect(top == back.rect(ofRow: 14).minY + 7)
 
             // Its module gone while another section is shown, and the writing
             // with it: the first row left opens, not an empty list.

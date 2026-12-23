@@ -2199,7 +2199,15 @@ struct DevotionalEditorView: View, Equatable {
                     if showingAgentWorkspace, !isTurnedAway {
                         // In a scope of its own: it is handed the text, and
                         // only it draws again for the page's report.
+                        #if DEBUG
+                        if let standIn = model.writings.summaries.testRecording?.assistantPane {
+                            standIn()
+                        } else {
+                            OwnObservationScope { agentWorkspacePane }
+                        }
+                        #else
                         OwnObservationScope { agentWorkspacePane }
+                        #endif
                     }
                     // Kept in the view tree whether it is shown or not.
                     // Taking it out had AppKit validate the toolbar and draw
@@ -2354,6 +2362,7 @@ struct DevotionalEditorView: View, Equatable {
             let keepingAtLeaving = newerCopy != nil
             // Asked no more what is stored: what it leaves is waited for.
             writingHold?.leave()
+            let places = places, left = identifier
             // What the page has reported is saved at once, so it never waits
             // on a page that stalls. What the page's last read brings is
             // saved once it is in, and the hold is given up after that save.
@@ -2368,6 +2377,9 @@ struct DevotionalEditorView: View, Equatable {
                 }
                 // What it leaves unstored is said to a Share or Export
                 // waiting on its way out.
+                places?.finishedLeaving(left, savedAs: heldRevision == nil ? nil : WritingDestination(
+                    id: LampExactID(identifier), module: LampExactID(moduleID)
+                ))
                 let kept = keepingAtLeaving || keepsBegun != keepsAtLeaving
                 writingHold?.release(leaving: kept ? .newerCopy : leavingVerdict)
             }
@@ -2382,6 +2394,7 @@ struct DevotionalEditorView: View, Equatable {
                 select: { selectWorkspaceDocument($0) },
                 showMarkdown: { switchEditorMode(to: .markdown) },
                 showsAssistant: { showingAgentWorkspace },
+                showsDetails: { showsDetails && !showingAgentWorkspace },
                 showsMarkdown: { editorMode == .markdown },
                 folds: $foldedOpen,
                 text: { prose.currentText }
@@ -5998,7 +6011,7 @@ struct DevotionalEditorView: View, Equatable {
             devotional.id, revision: devotional.lastModified ?? .distantPast,
             digest: load.digest
         )
-        if let place = places?.place(of: devotional.id) {
+        if let place = places?.place(of: devotional.id, in: devotional.moduleID) {
             foldedOpen = place.folds
             if place.showsMarkdown { editorMode = .markdown }
         }
@@ -6007,7 +6020,7 @@ struct DevotionalEditorView: View, Equatable {
     /// Notes how the writing is left, for the window's next editor of it.
     private func leavePlace() {
         guard hasLoaded, !isTurnedAway else { return }
-        places?.leave(identifier, at: WritingPlace(
+        places?.leave(identifier, in: moduleID, at: WritingPlace(
             // Not where the page failed: that is no choice of the writer's.
             showsMarkdown: (requestedEditorMode ?? editorMode) == .markdown
                 && !visualPage.failed(selectedWorkspaceDocumentID),
@@ -6731,6 +6744,9 @@ struct DevotionalEditorView: View, Equatable {
             if heldRevision == nil, writingHold == nil {
                 writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
             }
+            #if DEBUG
+            if heldRevision == nil { await model.writings.summaries.testRecording?.beforeFirstSave?() }
+            #endif
             do {
                 var recovery: LampWritingRecovery?
                 let outcome = try await model.saveHeldWriting(

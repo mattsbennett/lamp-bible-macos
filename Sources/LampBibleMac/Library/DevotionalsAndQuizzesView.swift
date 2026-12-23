@@ -818,7 +818,7 @@ struct DevotionalsView: View {
         let reservesEditor = editing != nil || ground || stage == .list || (covered && preparing)
 
         return Group {
-            if !ground, model.devotionals.isEmpty, editing == nil, pendingDraft == nil {
+            if !ground, model.devotionals.isEmpty, editing == nil, pendingDraft == nil, !awaitsNewWriting {
                 WritingEmptyState(newWriting: beginEditing)
             } else {
                 // Columns as Books lays them out: a list of a width the
@@ -867,7 +867,7 @@ struct DevotionalsView: View {
                         devotionalDetail(devotional, in: listSections)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
-                    } else if selectedDevotional != nil {
+                    } else if selectedDevotional != nil || awaitsNewWriting {
                         // The writer's own, its editor not open yet: the
                         // bare ground, never the read view, so choosing it
                         // does not flash a page it never shows.
@@ -985,7 +985,12 @@ struct DevotionalsView: View {
         .onChange(of: model.devotionals) { _, _ in
             // Not the module: its writings can be listed before it is.
             dropGoneCategory()
+            takeUpNewWriting()
             takeRequestedDevotional()
+            selectFirstIfNeeded()
+        }
+        .onChange(of: places.newWriting) { _, _ in
+            takeUpNewWriting()
             selectFirstIfNeeded()
         }
         .onChange(of: model.writingModuleIDs) { _, _ in dropGoneFilters() }
@@ -2024,7 +2029,7 @@ struct DevotionalsView: View {
                 // Mount List with its highlight already chosen, before
                 // its first layout can write to the selection binding.
                 dropGoneFilters()
-                takeUpSavedDraft()
+                takeUpNewWriting()
                 takeRequestedNewWriting()
                 takeRequestedDevotional()
                 selectFirstIfNeeded()
@@ -2068,11 +2073,25 @@ struct DevotionalsView: View {
     }
 
     /// Goes back to a new writing whose first save was made as Writing was
-    /// left: this section never learned its id.
-    private func takeUpSavedDraft() {
-        guard let draft = places.takeDraft(), requestedWriting == nil, requestedNewWriting == nil,
-              model.devotionals.contains(where: { $0.isEditable && LampExactID.same($0.id, draft) }) else { return }
-        requestedWriting = WritingDestination(id: LampExactID(draft))
+    /// left: this section never learned its id. While that save runs, nothing
+    /// else is opened in its place.
+    private func takeUpNewWriting() {
+        guard opening.frame.stage != .ground, let left = places.newWriting else { return }
+        guard awaitsNewWriting, requestedWriting == nil, requestedNewWriting == nil else {
+            return places.forgetNewWriting()
+        }
+        let isListed = model.devotionals.contains {
+            $0.isEditable && LampExactID($0.id) == left.writing.id && LampExactID($0.moduleID) == left.writing.module
+        }
+        guard isListed || !left.isSaving else { return }
+        places.forgetNewWriting()
+        if isListed { requestedWriting = left.writing }
+    }
+
+    /// A new writing is still being saved from when Writing was left, and
+    /// nothing has been chosen since.
+    private var awaitsNewWriting: Bool {
+        places.newWriting != nil && selection == nil && editing == nil && pendingDraft == nil
     }
 
     /// Puts the chosen writing in the pane, as `WritingPaneChoice` says.
@@ -2377,8 +2396,10 @@ struct DevotionalsView: View {
     private func selectFirstIfNeeded() {
         // Not while an editor is open: a save that takes the writing out of the
         // filter would otherwise move the editor to another, or to a draft.
-        // Nor while a request is held, whose writing is the one to open.
-        guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil, requestedWriting == nil else { return }
+        // Nor while a request is held, whose writing is the one to open, or a
+        // new writing's first save is waited for.
+        guard opening.frame.stage != .ground, editing == nil, pendingDraft == nil, requestedWriting == nil,
+              !awaitsNewWriting else { return }
         if !filteredDevotionals.contains(where: { LampExactID.same($0.id, selection) }) {
             choose(filteredDevotionals.first?.id)
         }

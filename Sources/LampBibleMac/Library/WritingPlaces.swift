@@ -105,28 +105,48 @@ struct WritingListScroll: NSViewRepresentable {
 /// How one window left Writing: its list, and each writing opened in it. Held
 /// by the window for as long as it is open, since Writing's views last only
 /// while Writing is the section shown.
-@MainActor
+@MainActor @Observable
 final class WritingPlaces {
-    let list = WritingListState()
+    /// A new writing left before its first save, which Writing never learned
+    /// the id of.
+    struct NewWriting: Equatable {
+        let writing: WritingDestination
+        /// Its editor's way out is still running, and may yet save it.
+        fileprivate(set) var isSaving = true
+    }
 
-    private var places: [LampExactID: WritingPlace] = [:]
-    private var draft: String?
+    private struct Key: Hashable {
+        let module: LampExactID
+        let writing: LampExactID
+    }
 
-    func place(of writingID: String?) -> WritingPlace? {
-        writingID.flatMap { places[LampExactID($0)] }
+    @ObservationIgnored let list = WritingListState()
+    /// The one to come back to, until it is, or something else is chosen.
+    private(set) var newWriting: NewWriting?
+    /// By module as well: an id can be another writing's in another module.
+    @ObservationIgnored private var places: [Key: WritingPlace] = [:]
+
+    func place(of writingID: String, in moduleID: String) -> WritingPlace? {
+        places[Key(module: LampExactID(moduleID), writing: LampExactID(writingID))]
     }
 
     /// - Parameter isUnsaved: a new writing with no save yet. One made on the
     ///   way out is the first the library hears of it.
-    func leave(_ writingID: String, at place: WritingPlace, isUnsaved: Bool) {
-        places[LampExactID(writingID)] = place
-        if isUnsaved { draft = writingID }
+    func leave(_ writingID: String, in moduleID: String, at place: WritingPlace, isUnsaved: Bool) {
+        let key = Key(module: LampExactID(moduleID), writing: LampExactID(writingID))
+        places[key] = place
+        if isUnsaved { newWriting = NewWriting(writing: WritingDestination(id: key.writing, module: key.module)) }
     }
 
-    /// The new writing last left before its first save, given once.
-    func takeDraft() -> String? {
-        defer { draft = nil }
-        return draft
+    /// The way out of `writingID`'s editor has ended.
+    /// - Parameter saved: what it is stored as, or nil where it never was.
+    func finishedLeaving(_ writingID: String, savedAs saved: WritingDestination?) {
+        guard let left = newWriting, left.writing.id == LampExactID(writingID) else { return }
+        newWriting = saved.map { NewWriting(writing: $0, isSaving: false) }
+    }
+
+    func forgetNewWriting() {
+        if newWriting != nil { newWriting = nil }
     }
 }
 

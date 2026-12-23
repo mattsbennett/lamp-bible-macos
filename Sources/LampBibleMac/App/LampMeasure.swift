@@ -888,6 +888,11 @@ struct WritingOpenTally {
         var mounted: [WritingEditorMount] = []
         var mountedModuleName: String?
         var revisionsButtonAppeared = false
+        /// Shown in place of the assistant's pane, which runs a provider's
+        /// own views and reads what this Mac keeps for them.
+        var assistantPane: (() -> AnyView)?
+        /// Awaited by a new writing's first save, before it is written.
+        var beforeFirstSave: (() async -> Void)?
         /// Each text handed to a page, by the media scope of its document,
         /// and each workspace read whole on the main thread. Named, since
         /// `measurement` hears of every editor in the process.
@@ -2803,6 +2808,7 @@ extension LampMeasure {
         /// Switches the surface to the Markdown view, as its picker does.
         let showMarkdown: @MainActor () -> Void
         let showsAssistant: @MainActor () -> Bool
+        let showsDetails: @MainActor () -> Bool
         let showsMarkdown: @MainActor () -> Bool
         /// The Details groups folded or opened by hand, by title.
         let folds: Binding<[String: Bool]>
