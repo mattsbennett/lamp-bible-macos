@@ -1323,6 +1323,7 @@ struct LampWindowRegistryTests {
         desk.bringForward(window)
         // As AppKit asks before it closes a window by any route.
         let delegate = try #require(window.delegate)
+        #expect(delegate === own)
         library.hasUnsavedNote = true
         #expect(delegate.windowShouldClose?(window) == false && library.asksToKeep == 1)
         library.hasUnsavedNote = false
@@ -1370,12 +1371,41 @@ struct LampWindowRegistryTests {
         let other = ClosingWindow(contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: true)
         other.isReleasedWhenClosed = false
         defer { other.close() }
-        own.closes = true
         other.delegate = own
         other.performClose(nil)
-        #expect(other.answers == [true] && asked == 2)
+        own.closes = true
+        let before = own.asked
+        other.performClose(nil)
+        #expect(other.answers == [false, true] && asked == 2 && own.asked == before + 1)
+        // A second library window, with the class hooked already.
+        CommandPaletteWindows.LibraryWindowClosing.attach(to: other) { _ in asked += 1; return false }
+        other.performClose(nil)
+        #expect(other.answers == [false, true, false] && asked == 3 && own.asked == before + 2)
         #expect(window.delegate?.windowWillReturnUndoManager?(window) === own.undo)
         #expect(window.delegate?.responds(to: #selector(NSWindowDelegate.windowWillMiniaturize(_:))) == false)
+    }
+
+    /// While something observes an object, it has a stand-in for its class,
+    /// which goes when the observer does.
+    @Test func aWindowIsAskedAfterItsDelegateIsNoLongerObserved() {
+        final class Observed: NSObject, NSWindowDelegate { @objc dynamic var value = 0 }
+        final class VetoingWindow: NSWindow {
+            var closes = false
+            @objc func windowShouldClose(_ window: NSWindow) -> Bool { closes }
+        }
+        let own = Observed(), window = VetoingWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.delegate = own
+        var asked = 0
+        let observer = own.observe(\.value) { _, _ in }
+        CommandPaletteWindows.LibraryWindowClosing.attach(to: window) { _ in asked += 1; return false }
+        observer.invalidate()
+        // With no answer of its delegate's own, the window's comes first.
+        #expect(window.delegate?.windowShouldClose?(window) == false && asked == 0)
+        window.closes = true
+        #expect(window.delegate?.windowShouldClose?(window) == false && asked == 1)
     }
 
     /// The system's own Close, which asks a window whether it should: never

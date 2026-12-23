@@ -3098,7 +3098,9 @@ enum CommandPaletteWindows {
 
         static func attach(to window: NSWindow, canClose: @escaping (NSWindow) -> Bool) {
             guard closing(of: window) == nil, let delegate = window.delegate else { return }
-            hook(object_getClass(delegate))
+            // The class it says it has: while something observes it, its real
+            // one is a stand-in that goes when the observer does.
+            hook((delegate as? NSObject)?.classForCoder ?? object_getClass(delegate))
             objc_setAssociatedObject(
                 window, &key, LibraryWindowClosing(canClose: canClose), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
@@ -3117,19 +3119,25 @@ enum CommandPaletteWindows {
 
         private static func hook(_ delegate: AnyClass?) {
             let selector = #selector(NSWindowDelegate.windowShouldClose(_:))
-            let own = class_getInstanceMethod(delegate, selector).map(method_getImplementation)
+            let method = class_getInstanceMethod(delegate, selector), own = method.map(method_getImplementation)
             if let own, hooked.contains(own) { return }
-            let answer: @convention(block) (AnyObject, NSWindow) -> Bool = { delegate, window in
-                typealias Own = @convention(c) (AnyObject, Selector, NSWindow) -> Bool
-                if let own, !unsafeBitCast(own, to: Own.self)(delegate, selector, window) { return false }
+            let answer: @convention(block) (AnyObject, NSWindow) -> ObjCBool = { delegate, window in
+                typealias Own = @convention(c) (AnyObject, Selector, NSWindow) -> ObjCBool
+                // AppKit asks the window itself where its delegate has no answer.
+                let asked: AnyObject = own == nil ? window : delegate
+                let first = own ?? class_getMethodImplementation(object_getClass(window), selector)
+                if own != nil || window.responds(to: selector), let first,
+                   !unsafeBitCast(first, to: Own.self)(asked, selector, window).boolValue { return false }
                 return MainActor.assumeIsolated {
                     guard let closing = closing(of: window) else { return true }
-                    return closing.isClear || closing.canClose(window)
+                    return ObjCBool(closing.isClear || closing.canClose(window))
                 }
             }
             let implementation = imp_implementationWithBlock(answer)
             hooked.insert(implementation)
-            class_replaceMethod(delegate, selector, implementation, "B@:@")
+            let types = method.flatMap(method_getTypeEncoding)
+                ?? protocol_getMethodDescription(NSWindowDelegate.self, selector, false, true).types.map { UnsafePointer($0) }
+            class_replaceMethod(delegate, selector, implementation, types)
         }
     }
 
