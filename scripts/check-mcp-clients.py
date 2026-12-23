@@ -24,8 +24,9 @@ recorders' logs after the check and its cleanup are over; one not seen is a fail
 5. With --call, `list_modules` was called, and every reply is complete, not an error, and
    made only of text blocks.
 6. The client got as far as Lamp itself requires: a CLI exits 0 in time; agy passes the
-   conditions Lamp fails a turn on (`runACPSynchronously`), offers allow-once for Lamp's
-   tool, and ends its turn with `end_turn`. agy's own exit is printed, not judged, since
+   conditions Lamp fails a turn on (`runACPSynchronously`), asks permission to call Lamp's
+   tool, so Lamp's permission path is exercised, offers allow-once for it, and ends its
+   turn with `end_turn`. agy's own exit is printed, not judged, since
    Lamp doesn't judge it.
 
 A pass does not mean that the client accepted the result, that agy exited cleanly, or that
@@ -69,6 +70,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -105,6 +107,23 @@ def noted(note: str, extra: str) -> str:
     return type(note)(f"{note}; {extra}" if note else extra)
 
 
+def parse(text: str):
+    """JSON as a client must read it: NaN, Infinity and -Infinity are not JSON."""
+    def refuse(constant):
+        raise ValueError(f"{constant} is not JSON")
+    return json.loads(text, parse_constant=refuse)
+
+
+def transcript_lines(path: Path) -> list[str]:
+    """A transcript's lines, split where its writer ended them: at newlines only, never at
+    the other separators `splitlines` takes (U+2028, form feed and the like), which a JSON
+    string may hold."""
+    if not path.exists():
+        return []
+    lines = path.read_text(errors="replace").split("\n")
+    return lines[:-1] if lines and lines[-1] == "" else lines
+
+
 def line_key(value) -> str:
     """A JSON-RPC id as a key: 1 and "1" are different ids."""
     return json.dumps(value, sort_keys=True)
@@ -133,7 +152,7 @@ class Exchange:
         found = {}
         for line in self.received_lines:
             try:
-                message = json.loads(line)
+                message = parse(line)
             except ValueError:
                 continue
             if isinstance(message, dict) and "method" not in message and "id" in message:
@@ -189,22 +208,24 @@ class Exchange:
 
     def only_replies(self) -> str | None:
         """2. Every line lamp-mcp wrote is the one reply to a request sent to this process."""
-        asked = {line_key(r["id"]) for r in self.requests()}
-        seen: set[str] = set()
+        asked = Counter(line_key(r["id"]) for r in self.requests())
+        seen: Counter[str] = Counter()
         for line in self.received_lines:
             try:
-                message = json.loads(line)
+                message = parse(line)
             except ValueError:
                 return f"lamp-mcp wrote a line that is not JSON: {line[:120]}"
+            error = message.get("error") if isinstance(message, dict) else None
             if not (isinstance(message, dict) and message.get("jsonrpc") == "2.0" and "method" not in message
-                    and "id" in message and ("result" in message) != ("error" in message)):
+                    and "id" in message and ("result" in message) != ("error" in message)
+                    and ("error" not in message or (isinstance(error, dict) and type(error.get("code")) is int))):
                 return f"lamp-mcp wrote something that is not a reply: {line[:120]}"
             key = line_key(message["id"])
             if key not in asked:
                 return f"lamp-mcp replied to id {key}, which was never asked"
-            if key in seen:
-                return f"lamp-mcp replied to id {key} twice"
-            seen.add(key)
+            seen[key] += 1
+            if seen[key] > asked[key]:
+                return f"lamp-mcp replied to id {key} more often than it was asked"
         return None
 
     def all_answered(self) -> str | None:
@@ -212,9 +233,18 @@ class Exchange:
         object. Methods it doesn't serve, which clients probe (`resources/list`), may be
         answered with an error."""
         replies = self.replies()
+        asked = Counter(line_key(r["id"]) for r in self.requests())
+        answered = Counter()
+        for line in self.received_lines:
+            try:
+                message = parse(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and "method" not in message and "id" in message:
+                answered[line_key(message["id"])] += 1
         for request in self.requests():
             reply = replies.get(line_key(request["id"]))
-            if reply is None:
+            if reply is None or answered[line_key(request["id"])] < asked[line_key(request["id"])]:
                 return f'UNANSWERED: {request["method"]} (id {line_key(request["id"])})'
             if request["method"] in SERVED_METHODS and not isinstance(reply.get("result"), dict):
                 said_ = said(reply["error"]) if "error" in reply else "no result object"
@@ -293,7 +323,8 @@ class Result:
         def listed(exchange: Exchange, request: dict) -> int:
             result = (exchange.reply(request["id"]) or {}).get("result")
             tools = result.get("tools") if isinstance(result, dict) else None
-            return len(tools) if isinstance(tools, list) else 0
+            return sum(isinstance(t, dict) and isinstance(t.get("name"), str) for t in tools) \
+                if isinstance(tools, list) else 0
         listings = [listed(e, r) for e in processes for r in e.requests() if r["method"] == "tools/list"]
         found[4] = None if listings and all(listings) else \
             ("never given the tools" if not any(listings) else "a tools/list gave no tools")
@@ -331,13 +362,11 @@ class Result:
 
 def read_lines(path: Path) -> list[tuple[str, dict]]:
     """Each JSON line with the text it was read from."""
-    if not path.exists():
-        return []
     lines = []
-    for line in path.read_text(errors="replace").splitlines():
+    for line in transcript_lines(path):
         try:
-            lines.append((line, json.loads(line)))
-        except json.JSONDecodeError:
+            lines.append((line, parse(line)))
+        except ValueError:
             pass
     return lines
 
@@ -366,9 +395,10 @@ def record(arguments: list[str]) -> int:
     bytes between it and the client unbuffered and unchanged both ways, and keeping each
     direction in DIR (`sent.<pid>.jsonl`, `received.<pid>.jsonl`, `stderr.<pid>.log`).
 
-    The moment lamp-mcp exits it writes `end.<pid>.json`: its exit status or the signal it
-    died by, whether the client had closed its input by then, and the signals this process
-    received and passed on. Then it closes its output, so a client sees a server that died
+    When lamp-mcp exits, and what it wrote is passed on and recorded, it writes
+    `end.<pid>.json`: its exit status or the signal it died by, whether the client had closed
+    its input by then, and the signals this process received and passed on while lamp-mcp
+    ran. Then it closes its output, so a client sees a server that died
     close rather than hang, and exits with lamp-mcp's status, whether or not the client
     still holds its input open."""
     directory, helper, home = Path(arguments[0]), arguments[1], arguments[2]
@@ -381,6 +411,9 @@ def record(arguments: list[str]) -> int:
     forwarded: list[str] = []
 
     def forward(number, _frame) -> None:
+        # `poll` reaps lamp-mcp if it has ended; one that has can't be ended by this signal.
+        if child.poll() is not None:
+            return
         forwarded.append(signal.Signals(number).name)
         try:
             child.send_signal(number)
@@ -425,23 +458,22 @@ def record(arguments: list[str]) -> int:
                     try:
                         write_all(1, data)
                     except OSError:
-                        # The client closed its end: lamp-mcp's next write fails, as it would
-                        # have without a recorder between them.
+                        # The client closed its end: nothing more reaches it, but everything
+                        # lamp-mcp writes is still recorded.
                         delivering = False
-                        child.stdout.close()
-                        break
 
     threading.Thread(target=client_to_lamp, daemon=True).start()
     output = threading.Thread(target=lamp_to_client, daemon=True)
     output.start()
     status = child.wait()
+    # What lamp-mcp wrote before it exited is still in the pipe: pass it on and record it,
+    # then write the end, then close.
+    output.join(timeout=5)
     end = {"exit": status if status >= 0 else None, "signal": -status if status < 0 else None,
            "inputEnded": input_ended.is_set(), "signalsForwarded": forwarded}
     written = directory / f"end.{pid}.json.partial"
     written.write_text(json.dumps(end))
     written.rename(directory / f"end.{pid}.json")
-    # What lamp-mcp wrote before it exited is still in the pipe: pass it on, then close.
-    output.join(timeout=5)
     os.close(1)
     os._exit(status if status >= 0 else 128 - status)
 
@@ -456,7 +488,7 @@ def exchanges(directory: Path) -> list[Exchange]:
         received = directory / f"received.{pid}.jsonl"
         found.append(Exchange(
             [m for _, m in lines], [l for l, _ in lines],
-            received.read_text(errors="replace").splitlines() if received.exists() else [],
+            transcript_lines(received),
             read_end(directory / f"end.{pid}.json")))
     return found
 
@@ -476,7 +508,7 @@ def read_end(path: Path) -> dict | None:
     """The end the recorder wrote for one lamp-mcp process, or None if it wrote none, or
     one that isn't the recorder's."""
     try:
-        end = json.loads(path.read_text())
+        end = parse(path.read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(end, dict):
@@ -757,6 +789,8 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
     asked: list[str] = []
     # Requests for Lamp's own tool that could not be allowed: agy offered no "allow once".
     unallowed: list[str] = []
+    # Requests for Lamp's own tool, allowed or not.
+    lamps: list[str] = []
 
     def write(message: dict) -> None:
         """Sends one message, and never raises, as Lamp's `sendDecided` doesn't: an agy that
@@ -795,8 +829,10 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
                 if message["method"] == "session/request_permission":
                     answer = permission_answer(params_)
                     tool = params_.get("toolCall") if isinstance(params_.get("toolCall"), dict) else {}
-                    if asks_for_lamps_tool(params_) and answer["outcome"]["outcome"] != "selected":
-                        unallowed.append(str(tool.get("name")))
+                    if asks_for_lamps_tool(params_):
+                        lamps.append(str(tool.get("name")))
+                        if answer["outcome"]["outcome"] != "selected":
+                            unallowed.append(str(tool.get("name")))
                     asked.append(f'{tool.get("name")} {json.dumps(tool.get("rawInput"))[:120]} → '
                                  f'{answer["outcome"].get("optionId") or answer["outcome"]["outcome"]}')
                     write({"id": message["id"], "result": answer})
@@ -847,6 +883,9 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
         return noted(turn, asked_note)
     if unallowed:
         return Failure(f"agy asked to call Lamp's tool with no way to allow it once; {asked_note}")
+    if not lamps:
+        return Failure("agy never asked permission to call Lamp's tool, so Lamp's permission path "
+                       f"wasn't exercised; {asked_note}")
     # The turn must end as asked: one that ran out, was refused or cancelled did not finish
     # the check, whatever was recorded before it stopped.
     if turn.get("stopReason") != "end_turn":

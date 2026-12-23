@@ -39,12 +39,20 @@ struct ClientCheckVerdictTests {
         "a reply written twice": [2],
         "a reply to an id never asked": [2],
         "a request written to the client": [2],
+        "an error that is not an object": [2],
+        "an error whose code is not an integer": [2],
+        "a reply holding NaN": [2, 3],
+        "two replies on one line split by U+2028": [2, 3],
+        "a request holding U+2028 in a string": [],
         // 3. Every request answered, a served one with a result.
         "a request never answered": [3],
+        "an id asked twice and answered once": [3],
+        "an id asked twice and answered twice": [],
         "prompts/list answered with an error": [3],
         "an unserved method answered with an error": [],
         // 4. The tools.
         "tools/list gave no tools": [4],
+        "tools/list gave only null": [4],
         // 5. The call.
         "list_modules answered isError": [5],
         "list_modules answered input_required": [5],
@@ -84,7 +92,7 @@ struct ClientCheckVerdictTests {
     /// fixtures, with one change, judged by `Result.verdict`. Printed as the
     /// numbers of the observations each fails.
     static let rows = #"""
-        import copy, importlib.util, json, sys
+        import copy, importlib.util, json, shutil, sys, tempfile
         from pathlib import Path
         spec = importlib.util.spec_from_file_location("check_mcp_clients", sys.argv[1])
         check = importlib.util.module_from_spec(spec)
@@ -138,6 +146,56 @@ struct ClientCheckVerdictTests {
             exchange.end = None
             return [exchange]
 
+        def unserved_error(error):
+            exchange = asked_unserved()[0]
+            exchange.received_lines[-1] = json.dumps({"jsonrpc": "2.0", "id": 7, "error": error})
+            return [exchange]
+
+        def asked_again(answers):
+            """Claude's run with its prompts/list sent again under the same id, and answered
+            `answers` times in all."""
+            exchange = claude()
+            index = next(i for i, m in enumerate(exchange.sent) if m.get("method") == "prompts/list")
+            exchange.sent.insert(index + 1, copy.deepcopy(exchange.sent[index]))
+            reply = next(l for l in exchange.received_lines if json.loads(l).get("id") == prompts_list)
+            exchange.received_lines += [reply] * (answers - 1)
+            return [exchange]
+
+        def with_nan():
+            """Claude's run with its reply to prompts/list holding NaN, which Python reads
+            and a client's JSON parser does not."""
+            exchange = claude()
+            exchange.received_lines = [line.replace('"cacheScope":"private"', '"cacheScope":NaN', 1)
+                                       if json.loads(line).get("id") == prompts_list else line
+                                       for line in exchange.received_lines]
+            assert any("NaN" in line for line in exchange.received_lines)
+            return [exchange]
+
+        def as_written(change):
+            """Claude's run read back from disk after `change` rewrote its two transcripts,
+            each given and returned as text."""
+            with tempfile.TemporaryDirectory() as folder:
+                copied = Path(folder) / "claude"
+                shutil.copytree(fixtures / "claude", copied)
+                sent, received = next(copied.glob("sent.*")), next(copied.glob("received.*"))
+                texts = change(sent.read_text(), received.read_text())
+                sent.write_text(texts[0])
+                received.write_text(texts[1])
+                return check.exchanges(copied)
+
+        def joined(sent, received):
+            lines = received.split("\n")
+            return sent, "\n".join([lines[0] + "\u2028" + lines[1]] + lines[2:])
+
+        def separated(sent, received):
+            lines = sent.split("\n")
+            index = next(i for i, l in enumerate(lines) if '"prompts/list"' in l)
+            message = json.loads(lines[index])
+            message["params"]["note"] = "a\u2028b"
+            lines[index] = json.dumps(message, ensure_ascii=False)
+            assert "\u2028" in lines[index]
+            return "\n".join(lines), received
+
         def twice():
             first, second = claude(), claude()
             second.end = None
@@ -170,11 +228,19 @@ struct ClientCheckVerdictTests {
             "a reply written twice": (wrote(claude().received_lines[-1]), True, reached),
             "a reply to an id never asked": (wrote({"jsonrpc": "2.0", "id": 99, "result": {}}), True, reached),
             "a request written to the client": (wrote({"jsonrpc": "2.0", "id": 5, "method": "roots/list"}), True, reached),
+            "an error that is not an object": (unserved_error("Method not found"), True, reached),
+            "an error whose code is not an integer": (unserved_error({"code": "-32601", "message": "x"}), True, reached),
+            "a reply holding NaN": (with_nan(), True, reached),
+            "two replies on one line split by U+2028": (as_written(joined), True, reached),
+            "a request holding U+2028 in a string": (as_written(separated), True, reached),
             "a request never answered": (replied(prompts_list, lambda reply: None), True, reached),
+            "an id asked twice and answered once": (asked_again(1), True, reached),
+            "an id asked twice and answered twice": (asked_again(2), True, reached),
             "prompts/list answered with an error": (replied(prompts_list, lambda reply: {
                 "jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32603, "message": "Internal error"}}), True, reached),
             "an unserved method answered with an error": (asked_unserved(), True, reached),
             "tools/list gave no tools": (replied(tools_list, result(tools=[])), True, reached),
+            "tools/list gave only null": (replied(tools_list, result(tools=[None])), True, reached),
             "list_modules answered isError": (replied(tools_call, result(isError=True)), True, reached),
             "list_modules answered input_required": (replied(tools_call, result(resultType="input_required")), True, reached),
             "list_modules answered with a task": (replied(tools_call, result(task={"taskId": "t1"})), True, reached),
