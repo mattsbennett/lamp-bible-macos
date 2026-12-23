@@ -7,7 +7,7 @@ import LampCore
 struct NotesAtQuit {
     enum Answer { case keepMine, keepOther, cancel }
 
-    /// A note that quitting would lose.
+    /// A note that quitting would lose, or where something else failed meanwhile.
     struct Unsaved {
         let window: NSWindow
         let tab: UUID
@@ -74,8 +74,13 @@ struct NotesAtQuit {
 
     private static func ask(about notes: [Unsaved]) -> Answer {
         NSApp.activate()
-        return switch alert(about: notes).runModal() {
-        case .alertFirstButtonReturn: .keepMine
+        return answer(alert(about: notes).runModal(), about: notes)
+    }
+
+    /// The first button tries again, or shows the note where nothing here can be.
+    static func answer(_ response: NSApplication.ModalResponse, about notes: [Unsaved]) -> Answer {
+        switch response {
+        case .alertFirstButtonReturn: notes.contains(where: \.draft.isLostByQuitting) ? .keepMine : .cancel
         case .alertSecondButtonReturn: .keepOther
         default: .cancel
         }
@@ -87,8 +92,21 @@ struct NotesAtQuit {
             notes.reduce(into: []) { names, note in if !names.contains(note.name) { names.append(note.name) } }
         }
         func list(_ names: [String]) -> String { "\(names.count == 1 ? "note" : "notes") on \(names.formatted(.list(type: .and)))" }
-        let changed = notes.filter(\.draft.changedElsewhere), failed = notes.filter { !$0.draft.changedElsewhere }
-        let all = names(notes), alert = NSAlert()
+        let unsaved = notes.filter(\.draft.isLostByQuitting)
+        let changed = unsaved.filter(\.draft.changedElsewhere), failed = unsaved.filter { !$0.draft.changedElsewhere }
+        // What can't be tried again, such as a picture that couldn't be copied, is said and no more.
+        let finished = notes.filter { !$0.draft.isLostByQuitting || $0.draft.changedElsewhere && $0.draft.errorMessage != nil }
+        let said = finished.compactMap { note in
+            note.draft.errorMessage.map { names(notes).count == 1 ? $0 : "\(note.name): \($0)" }
+        }
+        let all = names(unsaved), alert = NSAlert()
+        if unsaved.isEmpty {
+            alert.messageText = "Something went wrong with your \(list(names(notes)))."
+            alert.informativeText = said.joined(separator: " ")
+            alert.addButton(withTitle: "Show Note")
+            alert.addButton(withTitle: "Quit Anyway")
+            return alert
+        }
         if failed.isEmpty {
             alert.messageText = "Your \(list(all)) \(all.count == 1 ? "was" : "were") changed elsewhere."
             alert.informativeText = all.count == 1
@@ -108,6 +126,7 @@ struct NotesAtQuit {
             alert.addButton(withTitle: changed.isEmpty ? "Try Again" : "Keep Mine")
             alert.addButton(withTitle: "Quit Without Saving")
         }
+        alert.informativeText = ([alert.informativeText] + said).joined(separator: " ")
         alert.buttons[1].hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         return alert

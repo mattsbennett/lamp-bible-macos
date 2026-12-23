@@ -1333,10 +1333,9 @@ extension ReaderTabPool {
         then answer: @escaping ([NoteDraftKey]) -> Void
     ) {
         guard let pane = studyPane(for: tab) else { return answer([]) }
-        let reader = workspace(for: tab)
-        pane.saveNotes(for: exit, preferring: reader?.selectedVerseReference, save: { [weak pane] draft in
+        pane.saveNotes(for: exit, preferring: workspace(for: tab)?.selectedVerseReference, save: { [weak pane] draft in
             guard let pane else { return }
-            draft.submit(verses: draft.coveredVerses(leaving: reader?.chapter), studyPane: pane, model: model, unasked: true)
+            draft.submit(studyPane: pane, model: model, unasked: true)
         }, then: answer)
     }
 

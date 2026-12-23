@@ -435,7 +435,7 @@ struct NotesInspectorTests {
                 #expect(held() == [six, seven])
                 #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)])
                 if ending == "save" {
-                    await draft.submit(verses: [six], studyPane: shown.pane, model: shown.model).value
+                    await draft.submit(studyPane: shown.pane, model: shown.model).value
                 } else {
                     draft.revert()
                 }
@@ -548,7 +548,7 @@ struct NotesInspectorTests {
         try await withPane { shown in
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
             let before = draft.finishedWrites
-            let save = draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+            let save = draft.submit(studyPane: shown.pane, model: shown.model)
             draft.take(nil, readAfter: before)
             #expect(draft.current.content == "Typed")
             await save.value
@@ -564,7 +564,7 @@ struct NotesInspectorTests {
             let draft = try await open(six, shown)
             draft.current.content = "Typed"
             var answer: (() -> Void)?
-            let save = draft.save(reading: { answer = $0 }, in: shown.reader, studyPane: shown.pane, model: shown.model)
+            let save = draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
             shown.reader.focusVerse(seven)
             try await wait(shown.host) { titles(in: shown.host) == ["Note 7"] && answer != nil }
             #expect(held() == [six, seven])
@@ -582,9 +582,9 @@ struct NotesInspectorTests {
     @Test func aSaveKeepsItsOwnChaptersVerses() async throws {
         try await withPane { shown in
             let draft = try await open(six, shown)
-            draft.current.rangeEndVerse = 8
+            draft.cover(through: 8, in: try #require(shown.reader.chapter))
             var answer: (() -> Void)?
-            let save = draft.save(reading: { answer = $0 }, in: shown.reader, studyPane: shown.pane, model: shown.model)
+            let save = draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
             shown.reader.openReference(62_005_001)
             #expect(shown.reader.chapter?.number != 4)
             try await wait(shown.host) { answer != nil }
@@ -609,7 +609,7 @@ struct NotesInspectorTests {
             there.current.content = "For the study"
             #expect(here.current.content.isEmpty && next.current.content.isEmpty)
             #expect(shown.pane.unsavedNotes == [NoteDraftKey(eight, study.id)])
-            await there.submit(verses: [eight], studyPane: shown.pane, model: shown.model).value
+            await there.submit(studyPane: shown.pane, model: shown.model).value
             #expect(try await shown.model.personalNote(for: eight, moduleID: study.id)?.content == "For the study")
             #expect(try await shown.model.personalNote(for: eight) == nil)
         }
@@ -767,6 +767,36 @@ struct NotesInspectorTests {
         }
     }
 
+    /// The page is given another spelling as any other change, and hands it
+    /// back as it was: a note only looked at isn't an edited one.
+    @Test func aRespelledNoteReachesItsPageAndStaysUnedited() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web) = try await openPage(on: six, shown)
+            for text in ["Caf\u{e9}", "Cafe\u{301}"] {
+                try await shown.model.library.setPersonalVerseNote(reference: six, title: text, content: text)
+                shown.reloads.token = UUID()
+                try await wait(shown.host) { draft.isLoading }
+                try await wait(shown.host) { !draft.isLoading }
+                await pages.pageHasAnswered(web)
+                let onPage = await pages.evaluate(web, "window.editorAPI.getContent()") as? String
+                #expect(onPage.map { Array($0.utf8) } == Array(text.utf8))
+                let title = try #require(titleField(in: shown.host))
+                shown.host.window?.makeFirstResponder(title)
+                shown.host.window?.makeFirstResponder(nil)
+                var isRead = false
+                try #require(page(in: shown.host)).flush { isRead = true }
+                try await wait(shown.host) { isRead }
+                #expect(!draft.hasUnsavedEdits && Array(draft.current.title.utf8) == Array(text.utf8))
+                // As the field has it once something is typed and taken out again.
+                draft.titleField = "Caf\u{e9}s"
+                #expect(draft.hasUnsavedEdits)
+                draft.titleField = "Caf\u{e9}"
+                #expect(!draft.hasUnsavedEdits)
+            }
+            await pages.runHeldTimers(web)
+        }
+    }
+
     @Test func aKeystrokeAfterAReloadsReadIsKept() async throws {
         try await withPane(editorOnly: true) { shown in
             let draft = try #require(shown.pane.noteDraft(on: six, in: mine))
@@ -790,12 +820,15 @@ struct NotesInspectorTests {
                   return true;
                 })()
                 """)
-            try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
+            try await shown.model.library.setPersonalVerseNote(reference: six, title: "Theirs", content: "From elsewhere",
+                                                                      verseReferences: [six, seven])
             shown.reloads.token = UUID()
             try await wait(shown.host) { draft.isLoading }
             try await wait(shown.host) { !draft.isLoading }
             await pages.pageHasAnswered(web)
             #expect(draft.current.content.contains("Body 6") && draft.current.content.contains("---"))
+            // Typed in the note from before, it keeps the rest of that one.
+            #expect(draft.current.title == "Note 6" && draft.current.verseReferences == [six])
             #expect(draft.changedElsewhere && draft.saved.content == "From elsewhere")
             shown.host.layoutSubtreeIfNeeded()
             let onPage = await pages.evaluate(web, "window.editorAPI.getContent()") as? String
@@ -1027,7 +1060,7 @@ struct NotesInspectorTests {
             let media = try #require(draft.mediaReferences.first)
             #expect(draft.current.content == "Body 6\n\n![Dawn 1](media/\(media.id))")
             #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)] && held().contains(six))
-            await draft.submit(verses: [six], studyPane: shown.pane, model: shown.model).value
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
             #expect(try await shown.model.personalNote(for: six)?.content.contains(media.id) == true)
             #expect(shown.pane.noteDraft(on: six, in: mine) == nil)
         }
@@ -1147,7 +1180,7 @@ struct NotesInspectorTests {
         try await withPane(tabs: tabs) { shown in
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
             holdNow(shown.model.library, until: saving)
-            draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+            draft.submit(studyPane: shown.pane, model: shown.model)
             let giveUps = tabs.pressCommandW()
             await turn()
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
@@ -1211,7 +1244,7 @@ struct NotesInspectorTests {
             defer { web.coordinator = nil }
             draft.current.title = "Typed"
             holdNow(shown.model.library, until: saving)
-            draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+            draft.submit(studyPane: shown.pane, model: shown.model)
             tabs.pressCommandW()
             for reply in web.answers { reply("As loaded") }
             web.answers = []
@@ -1458,7 +1491,7 @@ struct NotesInspectorTests {
             var giveUps: [() -> Void] = []
             let save = draft.save(reading: { [weak page] then in
                 giveUps = pages.holdingGiveUps { page?.flush(then: then) }
-            }, in: shown.reader, studyPane: shown.pane, model: shown.model)
+            }, studyPane: shown.pane, model: shown.model)
             try await wait(shown.host) { !web.answers.isEmpty }
             page = nil
             #expect(kept != nil)
@@ -1552,11 +1585,19 @@ struct NotesInspectorTests {
                 await pages.pageHasAnswered(try #require(page(in: shown.host)?.webView))
                 try draw(shown.host, to: out, "another-module", dark)
 
-                // What quitting asks, for a note changed elsewhere, one that couldn't be saved, and both.
+                // What quitting asks, for a note changed elsewhere, one that couldn't be saved, both, and one that lost its pictures.
                 let failure = try #require(shown.pane.noteDraft(on: 62_005_002, in: mine))
                 failure.fail("The disk is full.")
-                let unsaved = [open, failure].map { NotesAtQuit.Unsaved(window: NSWindow(), tab: UUID(), draft: $0) }
-                for (name, notes) in [("quit-changed", [unsaved[0]]), ("quit-failed", [unsaved[1]]), ("quit-both", unsaved)] {
+                let finished = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
+                finished.load(nil)
+                finished.fail("Study was deleted, so this note was saved in My Notes. Its pictures could not be kept.")
+                defer {
+                    finished.load(nil)
+                    shown.pane.closeNoteDraft(finished)
+                }
+                let unsaved = [open, failure, finished].map { NotesAtQuit.Unsaved(window: NSWindow(), tab: UUID(), draft: $0) }
+                for (name, notes) in [("quit-changed", [unsaved[0]]), ("quit-failed", [unsaved[1]]), ("quit-both", Array(unsaved.prefix(2))),
+                                      ("quit-lost-pictures", [unsaved[2]])] {
                     let alert = NotesAtQuit.alert(about: notes)
                     alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                     alert.layout()

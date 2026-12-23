@@ -43,7 +43,7 @@ struct PersonalNoteDeletionTests {
             let note = try #require(try await model.personalNote(for: reference))
             let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
             draft.load(note)
-            try #require(draft.saved.rangeEndVerse == 2 && draft.saved.mediaJSON == media)
+            try #require(draft.saved.verseReferences == [reference, reference + 1] && draft.saved.mediaJSON == media)
             try #require(draft.saved.footnotes.count == 1 && draft.saved.title == "Light")
             draft.current.content = "Unfinished"
             draft.seed = .init(reference: reference, text: "Light")
@@ -64,9 +64,9 @@ struct PersonalNoteDeletionTests {
             #expect(draft.editorID != original)
             #expect(draft.seed == nil && draft.seededContent.isEmpty)
             #expect(!draft.hasUnsavedEdits && !draft.isSavedNote)
-            #expect(draft.current == .init(rangeEndVerse: 1))
+            #expect(draft.current == .init(on: reference))
             draft.revert()
-            #expect(draft.current == .init(rangeEndVerse: 1))
+            #expect(draft.current == .init(on: reference))
         }
     }
 
@@ -270,7 +270,7 @@ struct PersonalNoteDeletionTests {
             let work = try #require(deletion.confirm(in: model))
             await work.value
             #expect(try await model.personalNote(for: reference) == nil)
-            #expect(draft.current == .init(rangeEndVerse: 1))
+            #expect(draft.current == .init(on: reference))
         }
     }
 
@@ -378,15 +378,15 @@ struct PersonalNoteDeletionTests {
             draft.load(try await model.personalNote(for: reference))
             let page = draft.editorID
             draft.current.content = ""
-            draft.current.rangeEndVerse = 2
-            let work = draft.submit(verses: draft.coveredVerses(in: nil), studyPane: pane, model: model)
+            draft.current.verseReferences = [reference, reference + 1]
+            let work = draft.submit(studyPane: pane, model: model)
             draft.current.content = "Still typing"
             await work.value
             #expect(draft.editorID == page)
             #expect(draft.current.content == "Still typing")
             #expect(draft.hasUnsavedEdits)
-            #expect(draft.current.rangeEndVerse == 1)
-            #expect(draft.saved == .init(rangeEndVerse: 1))
+            #expect(draft.rangeEndVerse == 1)
+            #expect(draft.saved == .init(on: reference))
         }
     }
 
@@ -397,14 +397,14 @@ struct PersonalNoteDeletionTests {
                                              verseReferences: [reference, reference + 1], footnotes: [], mediaJSON: media)
             let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
             draft.load(try await model.personalNote(for: reference))
-            try #require(draft.current.rangeEndVerse == 2 && draft.current.mediaJSON == media)
+            try #require(draft.rangeEndVerse == 2 && draft.current.mediaJSON == media)
             draft.current.content = ""
-            await draft.submit(verses: draft.coveredVerses(in: nil), studyPane: pane, model: model).value
+            await draft.submit(studyPane: pane, model: model).value
             #expect(try await model.personalNote(for: reference) == nil)
-            #expect(draft.current.rangeEndVerse == 1)
+            #expect(draft.rangeEndVerse == 1)
             #expect(draft.current.mediaJSON == nil)
             draft.revert()
-            #expect(draft.current == .init(rangeEndVerse: 1))
+            #expect(draft.current == .init(on: reference))
         }
     }
 

@@ -1,6 +1,7 @@
 import AppKit
 import LampBibleMacSupport
 import LampCore
+import LampModuleKit
 import SQLite3
 import Testing
 @testable import LampBibleMac
@@ -106,7 +107,7 @@ extension NotesInspectorTests {
             }
             #expect(try await stored(eight, shown)?.content == "Saved")
             // A save the reader chooses still replaces it.
-            await draft.submit(verses: [six], studyPane: shown.pane, model: shown.model).value
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
             #expect(try await stored(six, shown)?.content == "Mine")
             #expect(try await close(route, tabs, shown))
         }
@@ -234,6 +235,247 @@ extension NotesInspectorTests {
         }
     }
 
+    private func writeElsewhere(_ note: LampVerseNote, _ shown: Shown) async throws {
+        try await LampLibrary(rootURL: shown.model.library.rootURL).setPersonalVerseNote(
+            reference: note.reference, title: note.title, content: note.content, verseReferences: note.verseReferences,
+            footnotes: note.footnotes, mediaJSON: note.mediaJSON)
+    }
+
+    /// The verses are the draft's own, whatever became of the stored note:
+    /// they are asked about as its words are, and saved with them.
+    @Test(arguments: ["deleted", "on fewer verses", "the same words on other verses"])
+    func aDraftKeepsEveryVerseOfItsNote(_ then: String) async throws {
+        let tabs = Tabs(), quitting = Quitting()
+        quitting.answer = .keepMine
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let own = [six, seven, eight]
+            try await writeElsewhere(LampVerseNote(reference: six, content: "Held", verseReferences: own), shown)
+            let draft = try await leave("Mine", on: six, in: shown.pane, shown.model)
+            // Its reader goes on to a chapter that has none of them.
+            shown.reader.openReference(far)
+            let theirs = switch then {
+            case "deleted": LampVerseNote(reference: six, content: "")
+            case "on fewer verses": LampVerseNote(reference: six, content: "Theirs", verseReferences: [six])
+            default: LampVerseNote(reference: six, content: "Mine", verseReferences: [six, eight])
+            }
+            try await writeElsewhere(theirs, shown)
+            #expect(try await !close(.tab, tabs, shown))
+            #expect(draft.changedElsewhere && draft.hasUnsavedEdits && draft.current.verseReferences == own)
+            #expect(try await stored(six, shown)?.verseReferences == (then == "deleted" ? nil : theirs.verseReferences))
+            #expect(await quitting.notes(tabs).save())
+            #expect(quitting.asked == [["1 John 4:6"]])
+            #expect(try await stored(six, shown)?.content == "Mine")
+            #expect(try await stored(six, shown)?.verseReferences == own)
+        } }
+    }
+
+    /// A chosen save keeps them too, and only another end to the range replaces them.
+    @Test func onlyChoosingAnotherRangeChangesTheVerses() async throws {
+        try await withPane { shown in
+            let chapter = try #require(shown.reader.chapter)
+            try await writeElsewhere(LampVerseNote(reference: six, content: "Held", verseReferences: [six, eight]), shown)
+            let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
+            draft.cover(through: 8, in: chapter)
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            #expect(try await stored(six, shown)?.verseReferences == [six, eight])
+            draft.cover(through: 9, in: chapter)
+            #expect(draft.hasUnsavedEdits && draft.current.verseReferences == [six, seven, eight, eight + 1])
+        }
+    }
+
+    /// No pictures in a draft leaves the stored ones, as core has it, so they aren't a difference.
+    @Test func aDraftWithoutPicturesTakesTheStoredOnes() async throws {
+        let media = #"[{"id":"dawn"}]"#
+        try await withPane { shown in
+            let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
+            var theirs = LampVerseNote(reference: six, title: "Note 6", content: "Typed", verseReferences: [six], mediaJSON: media)
+            draft.take(theirs, readAfter: draft.finishedWrites)
+            #expect(!draft.changedElsewhere && !draft.hasUnsavedEdits && draft.current.mediaJSON == media)
+            // And where a save finds them there.
+            theirs = LampVerseNote(reference: seven, content: "Theirs", mediaJSON: media)
+            try await writeElsewhere(theirs, shown)
+            let other = shown.pane.typeNote("Mine", at: seven, in: shown.model)
+            await other.submit(studyPane: shown.pane, model: shown.model).value
+            #expect(other.current.mediaJSON == media && other.saved.mediaJSON == media && !other.hasUnsavedEdits)
+        }
+    }
+
+    enum Part: CaseIterable { case title, content, footnote }
+
+    /// Core tells two spellings of an accent apart, so the draft does.
+    @Test(arguments: Part.allCases) func anEditOfSpellingAloneIsKept(_ part: Part) async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            func note(_ text: String) -> LampVerseNote {
+                LampVerseNote(reference: six, title: part == .title ? text : "Title", content: part == .content ? text : "Body",
+                              verseReferences: [six],
+                              footnotes: [LampVerseFootnote(id: "1", content: part == .footnote ? text : "One")])
+            }
+            func bytes(_ note: LampVerseNote?) -> [[UInt8]]? {
+                note.map { [$0.title ?? "", $0.content, $0.footnotes.first?.content ?? ""].map { Array($0.utf8) } }
+            }
+            let composed = note("Caf\u{e9}"), decomposed = note("Cafe\u{301}")
+            try await writeElsewhere(composed, shown)
+            let draft = shown.pane.openNoteDraft(on: six, in: NoteTarget(mine, in: shown.model))
+            draft.load(try await stored(six, shown))
+            // The same words from their text fields are no edit.
+            draft.current.footnotes[0].contentField = draft.current.footnotes[0].content.decomposedStringWithCanonicalMapping
+            draft.titleField = draft.current.title.decomposedStringWithCanonicalMapping
+            #expect(!draft.hasUnsavedEdits)
+            switch part {
+            case .title: draft.current.title = "Cafe\u{301}"
+            case .content: draft.current.content = "Cafe\u{301}"
+            case .footnote: draft.current.footnotes[0].content = "Cafe\u{301}"
+            }
+            #expect(draft.hasUnsavedEdits)
+            // Refused over a third version, it is still an edit beside the one it only respells.
+            try await writeElsewhere(note("Coffee"), shown)
+            try await writeElsewhere(composed, shown)
+            draft.take(note("Coffee"), readAfter: draft.finishedWrites)
+            draft.take(composed, readAfter: draft.finishedWrites)
+            #expect(draft.changedElsewhere && draft.hasUnsavedEdits)
+            #expect(shown.pane.unsavedNotes == [NoteDraftKey(six, mine)])
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            let saved = try await stored(six, shown)
+            #expect(bytes(saved) == bytes(decomposed) && !draft.hasUnsavedEdits)
+        }
+    }
+
+    /// A page that doesn't answer holds up its own note, not the others.
+    @Test(arguments: [StudyPaneState.NoteExit.closing, .quitting])
+    func aSilentPageHoldsUpNoOtherNote(_ exit: StudyPaneState.NoteExit) async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
+            let (silent, web) = openSlowPage(on: eight, shown)
+            let (open, answering) = openSlowPage(on: eight + 1, shown, isNew: true)
+            defer { (web.coordinator, answering.coordinator) = (nil, nil) }
+            answering.holds = "On its page"
+            var lost: [NoteDraftKey]?
+            let giveUps = pages.holdingGiveUps {
+                tabs.pool.saveNotes(in: tabs.ids[0], for: exit, model: shown.model) { lost = $0 }
+            }
+            try await wait(shown.host) { [draft, open].allSatisfy { $0.isSavedNote && !$0.hasUnsavedEdits && !$0.isSaving } }
+            #expect(lost == nil)
+            for giveUp in giveUps { giveUp() }
+            #expect(lost == (exit == .closing ? [silent.key] : []))
+            #expect(try await stored(six, shown)?.content == "Typed")
+            #expect(try await stored(eight + 1, shown)?.content == "On its page")
+            web.answers = []
+        }
+    }
+
+    /// The pictures of a deleted module are gone. The tab stays once to say so,
+    /// with the note where it was saved.
+    private func leaveLosingPictures(_ shown: Shown) async throws {
+        let study = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
+        await shown.model.refreshNow()
+        let draft = try await leave("See ![Dawn](media/lost).", on: eight, in: shown.pane, shown.model, module: study.id)
+        draft.current.mediaJSON = try LampPortableDevotionalMedia.appending(
+            LampMediaReference(id: "lost", type: .image, filename: "lost.png", mimeType: "image/png"), to: nil)
+        try await LampLibrary(rootURL: shown.model.library.rootURL).deleteEditableModule(id: study.id)
+    }
+
+    private var lostPictures: String {
+        "Study was deleted, so this note was saved in My Notes. Its pictures could not be kept."
+    }
+
+    @Test(arguments: Route.allCases)
+    func closingSaysPicturesCouldNotBeKept(_ route: Route) async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            try await leaveLosingPictures(shown)
+            // Saved after it, which says nothing of the pictures.
+            try await leave("Typed", on: eight + 1, in: shown.pane, shown.model)
+            #expect(try await !close(route, tabs, shown))
+            #expect(tabs.kept == [NoteDraftKey(eight, mine)])
+            #expect(try await stored(eight, shown)?.content == "See Dawn.")
+            try await wait(shown.host) { shown.pane.noteToBringIntoView == nil && shown.reader.selectedVerseReference == eight }
+            let draft = try #require(shown.pane.noteDraft(on: eight, in: mine))
+            try await wait(shown.host) { draft.hasLoaded && !draft.isLoading && draft.isOnAPage }
+            #expect(draft.errorMessage == lostPictures && shown.pane.noteNotice == nil && !draft.hasUnsavedEdits)
+            #expect(try await close(route, tabs, shown) && tabs.kept.count == 1)
+        }
+    }
+
+    /// ⌘S and then ⌘Q, or ⌘Q alone, says so before Lamp goes.
+    @Test(arguments: [NotesAtQuit.Answer.keepOther, .cancel])
+    func quittingSaysPicturesCouldNotBeKept(_ answer: NotesAtQuit.Answer) async throws {
+        let tabs = Tabs(), quitting = Quitting()
+        quitting.answer = answer
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            try await leaveLosingPictures(shown)
+            #expect(await quitting.notes(tabs).save() == (answer == .keepOther))
+            #expect(quitting.asked == [["1 John 4:8"]])
+            let alert = try #require(quitting.alerts.first)
+            #expect(alert.messageText == "Something went wrong with your note on 1 John 4:8." && alert.informativeText == lostPictures)
+            #expect(alert.buttons.map(\.title) == ["Show Note", "Quit Anyway"])
+            #expect(quitting.shown.map(\.note) == (answer == .cancel ? [NoteDraftKey(eight, mine)] : []))
+            #expect(try await stored(eight, shown)?.content == "See Dawn.")
+        } }
+    }
+
+    /// The words are saved, so there is nothing to try again but the picture, which only the reader can.
+    @Test func quittingOffersNoRetryOfAPicture() async throws {
+        let tabs = Tabs(), quitting = Quitting(), copying = DispatchSemaphore(value: 0)
+        defer { copying.signal() }
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
+            holdNow(shown.model.library, until: copying)
+            draft.attachPicture(shown.model.library.rootURL.appendingPathComponent("Missing.png"), in: shown.model.library)
+            let notes = quitting.notes(tabs)
+            var quits: Bool?
+            Task { quits = await notes.save() }
+            await turn()
+            #expect(quits == nil)
+            copying.signal()
+            try await wait(shown.host) { quits != nil }
+            #expect(quits == false && quitting.shown.map(\.note) == [NoteDraftKey(six, mine)])
+            #expect(quitting.alerts.first?.buttons.map(\.title) == ["Show Note", "Quit Anyway"])
+            #expect(quitting.answers(to: .alertFirstButtonReturn) == [.cancel])
+            #expect(quitting.answers(to: .alertSecondButtonReturn) == [.keepOther])
+            #expect(try await stored(six, shown)?.content == "Typed")
+        } }
+    }
+
+    /// Word of a picture isn't lost to a failed save, nor to the one that then succeeds.
+    @Test func aSaveTriedAgainLeavesWordOfThePicture() async throws {
+        let tabs = Tabs(), picture = "The picture could not be copied."
+        try await withPane(tabs: tabs) { shown in
+            let draft = try await leave("Typed", on: six, in: shown.pane, shown.model)
+            draft.fail(picture)
+            // Nor to another that hasn't been seen.
+            let two = try await leave("Typed", on: eight, in: shown.pane, shown.model)
+            two.fail(picture)
+            two.fail("Nor could the next.")
+            #expect(two.errorMessage == picture + " Nor could the next.")
+            refuseSaves(shown)
+            #expect(try await !close(.tab, tabs, shown))
+            let both = try #require(draft.errorMessage)
+            #expect(both.hasPrefix(picture + " ") && both.count > picture.count + 1)
+            allowSaves(shown)
+            _ = try await close(.tab, tabs, shown)
+            #expect(draft.errorMessage == picture && !draft.hasUnsavedEdits)
+        }
+    }
+
+    /// What `LampMeasure` has ⌘W keep a tab for, which leaves the library's own note alone.
+    @Test func theMeasuredNoteKeepsItsTab() async throws {
+        let tabs = Tabs()
+        try await withPane(tabs: tabs) { shown in
+            for verse in [eight, six] {
+                let before = try await stored(verse, shown)
+                let draft = LampMeasure.typeOverAChangedNote(on: verse, in: shown.pane, model: shown.model)
+                #expect(try await !close(.tab, tabs, shown))
+                #expect(tabs.kept.last == NoteDraftKey(verse, mine))
+                #expect(try await stored(verse, shown) == before)
+                draft.load(nil)
+                shown.pane.closeNoteDraft(draft)
+            }
+            #expect(try await close(.tab, tabs, shown))
+        }
+    }
+
     /// ⌘S and then ⌘Q: the save is counted, so quitting waits for it.
     @Test func aChosenSaveHoldsQuitting() async throws {
         let saving = DispatchSemaphore(value: 0)
@@ -243,7 +485,7 @@ extension NotesInspectorTests {
             shown.pane.pendingWrites = writes
             let draft = shown.pane.typeNote("Typed", at: eight, in: shown.model)
             holdNow(shown.model.library, until: saving)
-            let save = draft.submit(verses: [eight], studyPane: shown.pane, model: shown.model)
+            let save = draft.submit(studyPane: shown.pane, model: shown.model)
             var isQuiet = false
             #expect(!writes.flushAll { isQuiet = true })
             await turn()
@@ -260,13 +502,20 @@ extension NotesInspectorTests {
     /// A second window's tabs, and what quitting asks and shows.
     @MainActor private final class Quitting {
         let front = NSWindow(), behind = NSWindow(), other = ReaderTabPool()
-        var asked: [[String]] = [], shown: [(window: NSWindow, tab: UUID, note: NoteDraftKey)] = []
+        var asked: [[String]] = [], alerts: [NSAlert] = [], shown: [(window: NSWindow, tab: UUID, note: NoteDraftKey)] = []
         var answer = NotesAtQuit.Answer.cancel
         var whileAsked: () -> Void = {}
+        private var askedAbout: [[NotesAtQuit.Unsaved]] = []
+
+        func answers(to response: NSApplication.ModalResponse) -> [NotesAtQuit.Answer] {
+            askedAbout.map { NotesAtQuit.answer(response, about: $0) }
+        }
 
         func notes(_ tabs: Tabs) -> NotesAtQuit {
             NotesAtQuit(model: tabs.model, readers: [(front, tabs.pool), (behind, other)], ask: { [self] notes in
                 asked.append(notes.map(\.name))
+                alerts.append(NotesAtQuit.alert(about: notes))
+                askedAbout.append(notes)
                 whileAsked()
                 return answer
             }, show: { [self] in shown.append(($0.window, $0.tab, $0.draft.key)) })
@@ -427,6 +676,15 @@ extension NotesInspectorTests {
             #expect(both.messageText == "Lamp couldn’t save your notes on 1 John 4:6 and 1 John 4:7 in Study.")
             #expect(both.informativeText.contains("Your note on 1 John 4:6 was changed elsewhere."))
             #expect(both.buttons.map(\.title) == ["Keep Mine", "Quit Without Saving", "Cancel"])
+            #expect(NotesAtQuit.answer(.alertFirstButtonReturn, about: [unsaved(changed), unsaved(failed)]) == .keepMine)
+            // What is no longer unsaved is said after, by its verse.
+            let picture = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
+            picture.load(nil)
+            picture.fail("The picture could not be copied.")
+            let also = NotesAtQuit.alert(about: [unsaved(changed), unsaved(picture)])
+            #expect(also.messageText == one.messageText)
+            #expect(also.informativeText == one.informativeText + " 1 John 4:8: The picture could not be copied.")
+            #expect(also.buttons.map(\.title) == ["Keep Mine", "Keep the Other Version", "Cancel"])
         }
     }
 

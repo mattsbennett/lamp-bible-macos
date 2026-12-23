@@ -1959,9 +1959,9 @@ extension LampMeasure {
         try await pressClosing("⇧⌘W", "with one tab, the window closed") { libraries.isEmpty }
     }
 
-    /// ⌘W with a note typed and not saved in the tab in front: the tab stays,
-    /// with the note in place of the tool that was there. The note is then as
-    /// it was stored, so the next ⌘W closes the tab.
+    /// ⌘W with a note in the tab in front that can't be saved unasked: the tab
+    /// stays, with the note in place of the tool that was there. The note is
+    /// then as it was stored, so the next ⌘W closes the tab.
     private static func keepUnsavedNote(model: LibraryModel, isKept: () -> Bool) async throws {
         let registry = CommandPaletteWindows.registry
         guard let pane = registry.front?.pane else { throw MeasureError("no study pane in front") }
@@ -1970,17 +1970,24 @@ extension LampMeasure {
         registry.beep = { beeps += 1 }
         defer { registry.beep = beep }
         pane.tool = LampStudyPane.Tool.commentary.rawValue
-        let draft = pane.openNoteDraft(on: john11, in: pane.target(in: model))
-        draft.load(nil)
-        draft.current.content = "Typed"
+        let draft = typeOverAChangedNote(on: john11, in: pane, model: model)
         defer {
             draft.load(nil)
             pane.closeNoteDraft(draft)
         }
-        try await pressClosing("⌘W", "a tab with an unsaved note kept, with the note") {
+        try await pressClosing("⌘W", "a tab with a note changed elsewhere kept, with the note") {
             isKept() && beeps == 1 && pane.column == .study && pane.study.showing == .tool(.notes)
                 && pane.noteToBringIntoView == nil && draft.isOnAPage
         }
+    }
+
+    /// Words begun from a note that isn't the one stored, so closing neither
+    /// saves nor loses them, and the clone's own note is left alone.
+    static func typeOverAChangedNote(on verse: Int, in pane: StudyPaneState, model: LibraryModel) -> PersonalNoteDraft {
+        let draft = pane.openNoteDraft(on: verse, in: pane.target(in: model))
+        draft.load(LampVerseNote(reference: verse, content: "As it was, before it changed elsewhere"))
+        draft.current.content = "Typed"
+        return draft
     }
 
     /// Presses a key a turn after the row it is for came on, with the menus

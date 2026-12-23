@@ -467,7 +467,7 @@ extension EditableModuleListsTests {
             #expect(pane.openNoteDraft(on: reference, in: pane.target(in: model)) === draft)
             // Back in My Notes, the draft still saves to its own module.
             pane.chooseNoteModule(personal, in: model)
-            await draft.submit(verses: [reference], studyPane: pane, model: model).value
+            await draft.submit(studyPane: pane, model: model).value
             #expect(!draft.hasUnsavedEdits && pane.target(in: model).id == personal)
             let saved = try await model.personalNote(for: reference, moduleID: notes.id)
             #expect(saved?.content == "Edited")
@@ -1469,7 +1469,7 @@ extension EditableModuleListsTests {
             let closing = model.writingsToClose.sink { _ in
                 meanwhile = Task {
                     #expect(group.closedHere)
-                    await draft.submit(verses: [reference], studyPane: pane, model: model).value
+                    await draft.submit(studyPane: pane, model: model).value
                     #expect(draft.errorMessage == "“Gospel Study” is being deleted, so this note was not saved.")
                     // The way Read's Edit asks. Refused, it stays where it is.
                     #expect(!pane.chooseNoteModule(notes.id, in: model))
@@ -1496,7 +1496,7 @@ extension EditableModuleListsTests {
             #expect(pane.target(in: model).id == notes.id)
             #expect(pane.noteDraft(on: reference, in: notes.id) === draft && OpenNoteEditors.verses.contains(reference))
             #expect(draft.current.content == "Typed" && draft.hasUnsavedEdits)
-            await draft.submit(verses: [reference], studyPane: pane, model: model).value
+            await draft.submit(studyPane: pane, model: model).value
             let home = because == "changed" ? notes.id : LampPersonalModule.notes.id
             #expect(try await model.personalNote(for: reference, moduleID: home)?.content == "Typed")
         }
@@ -1513,13 +1513,13 @@ extension EditableModuleListsTests {
             pane.closeNoteDraft(second)
             try await model.library.deleteEditableModule(id: notes.id)
             await model.refreshNow()
-            await first.submit(verses: [reference], studyPane: pane, model: model).value
+            await first.submit(studyPane: pane, model: model).value
             // Its words are in My Notes now. Saving them again here would add them twice.
             #expect(!first.isSavedNote && !first.hasUnsavedEdits)
             #expect(pane.target(in: model).id == notes.id)
             #expect(second.current.content == "Second")
             #expect(pane.unsavedNotes == [NoteDraftKey(reference + 1, notes.id)])
-            await second.submit(verses: [reference + 1], studyPane: pane, model: model).value
+            await second.submit(studyPane: pane, model: model).value
             #expect(pane.target(in: model).id == personal)
             #expect(try await model.personalNote(for: reference)?.content == "First")
             #expect(try await model.personalNote(for: reference + 1)?.content == "Second")

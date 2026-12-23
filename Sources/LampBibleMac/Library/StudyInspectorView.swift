@@ -395,10 +395,10 @@ final class StudyPaneState {
     }
 
     /// Has every page hand over its words and waits for every save and
-    /// picture on its way, then has `save` write each unsaved note. Answers
-    /// with the notes that would still be lost, `verse`'s first: at once
-    /// where there is nothing to wait for. A page or a save that takes too
-    /// long counts as one that would be lost.
+    /// picture on its way. `save` writes each unsaved note, without waiting
+    /// for another that takes long. Answers with the notes that would still
+    /// be lost, `verse`'s first: at once where there is nothing to wait for.
+    /// A page or a save that takes too long counts as one that would be lost.
     ///
     /// Asked again by a key or a click before the first is answered, it does
     /// nothing more. Quitting always has its answer.
@@ -430,32 +430,36 @@ final class StudyPaneState {
         guard let closing else { return }
         if !isLate {
             if noteDrafts.values.contains(where: { $0.draft.isAtWork }) { self.closing?.readsAgain = true }
-            guard !noteDrafts.values.contains(where: { $0.draft.isSettling }) else { return }
-            if closing.readsAgain {
+            let isWaiting = noteDrafts.values.contains { $0.draft.isSettling }
+            if !isWaiting, closing.readsAgain {
                 self.closing?.readsAgain = false
                 readNotePages()
                 return answerClosing()
             }
-            let unsaved = noteDrafts.filter { $0.value.draft.hasWordsToSave && closing.tried[$0.key] != $0.value.draft.current }
-            if !unsaved.isEmpty {
-                for (key, kept) in unsaved.sorted(by: { $0.key < $1.key }) {
+            let ready = noteDrafts.filter { key, kept in
+                kept.draft.hasWordsToSave && !kept.draft.isSettling && closing.tried[key] != kept.draft.current
+            }
+            if !ready.isEmpty {
+                for (key, kept) in ready.sorted(by: { $0.key < $1.key }) {
                     self.closing?.tried[key] = kept.draft.current
                     closing.save(kept.draft)
                 }
                 // Each save comes back here as it ends (`noteDraftChanged`).
                 return
             }
+            guard !isWaiting else { return }
         }
         self.closing = nil
         for (exit, answer) in closing.answers {
-            let lost = noteDrafts.filter { key, kept in
+            var lost = noteDrafts.filter { key, kept in
                 let draft = kept.draft
                 if closing.failed.contains(key), draft.errorMessage != nil { return true }
-                switch exit {
-                case .closing: return draft.isLostByClosing || closing.readsAgain && draft.isOnAPage
-                case .quitting: return draft.isLostByQuitting
-                }
+                return exit == .closing ? draft.isLostByClosing : draft.isLostByQuitting
             }.keys.sorted()
+            // Any page not read again since the wait may have been typed in.
+            if lost.isEmpty, exit == .closing, closing.readsAgain {
+                lost = noteDrafts.filter { $0.value.draft.isOnAPage }.keys.sorted()
+            }
             let onVerse = lost.filter { $0.reference == closing.preferred }
             let first = onVerse.first { $0.module == noteTarget.map { LampExactID($0.id) } } ?? onVerse.first
             answer((first.map { [$0] } ?? []) + lost.filter { $0 != first })
@@ -626,7 +630,15 @@ final class StudyPaneState {
                 ? "\(destination.name) was deleted, so this note was saved in My Notes."
                 : "\(destination.name) was deleted, so the empty note was discarded."
             let addition = recovery.appended ? " It was added under the existing note." : ""
-            noteNotice = message + addition + (recovery.droppedPictures ? " Its pictures could not be kept." : "")
+            let notice = message + addition + (recovery.droppedPictures ? " Its pictures could not be kept." : "")
+            if recovery.droppedPictures, isClosing {
+                // This line would go with the pane, so the note itself says it, and keeps the pane until it has.
+                let recovered = openNoteDraft(on: reference, in: NoteTarget(LampPersonalModule.notes.id, in: model))
+                recovered.fail(notice)
+                closeNoteDraft(recovered)
+            } else {
+                noteNotice = notice
+            }
             return .recovered
         }
     }
@@ -2089,36 +2101,55 @@ private struct WithOpenNoteDraft<Content: View>: View {
 /// it (`StudyPaneState.openNoteDraft`), so it outlives the editor's row.
 @MainActor @Observable
 final class PersonalNoteDraft {
+    /// Everything a save writes. Two are equal only when spelled the same,
+    /// byte for byte, as core tells notes apart.
     struct Fields: Equatable {
         var title = ""
         var content = ""
-        var rangeEndVerse = 0
+        /// Every verse the note covers: a stored note's own list, whatever chapter or translation is open.
+        var verseReferences: [Int]
         var footnotes: [NoteFootnoteDraft] = []
         // Keeping the original JSON preserves fields written by newer versions.
         var mediaJSON: String?
 
-        init(rangeEndVerse: Int = 0) {
-            self.rangeEndVerse = rangeEndVerse
-        }
+        /// An empty note on one verse.
+        init(on reference: Int) { verseReferences = [reference] }
 
         init(_ note: LampVerseNote?, on reference: Int) {
-            title = note?.title ?? ""
-            content = note?.content ?? ""
-            rangeEndVerse = (note?.verseReferences ?? [])
-                .map { LampBibleReferenceFormatter.components(of: $0).verse }.max()
-                ?? LampBibleReferenceFormatter.components(of: reference).verse
-            footnotes = note?.footnotes.map(NoteFootnoteDraft.init) ?? []
-            mediaJSON = note?.mediaJSON
+            self.init(on: reference)
+            guard let note else { return }
+            title = note.title ?? ""
+            content = note.content
+            verseReferences = note.verseReferences
+            footnotes = note.footnotes.map(NoteFootnoteDraft.init)
+            mediaJSON = note.mediaJSON
         }
 
-        /// By what they would save, as core compares notes.
-        func saysTheSame(as other: Fields) -> Bool {
-            rangeEndVerse == other.rangeEndVerse && (try? LampLibrary.saysTheSame(note, other.note)) == true
+        static func == (a: Fields, b: Fields) -> Bool {
+            a.verseReferences == b.verseReferences && a.title.isSpelled(like: b.title) && a.content.isSpelled(like: b.content)
+                && LampExactID.same(a.mediaJSON, b.mediaJSON) && a.footnotes == b.footnotes
+        }
+
+        /// Takes each of `new`'s fields where this one is still `old`'s.
+        mutating func replace(_ old: Fields, with new: Fields) {
+            if title.isSpelled(like: old.title) { title = new.title }
+            if content.isSpelled(like: old.content) { content = new.content }
+            if verseReferences == old.verseReferences { verseReferences = new.verseReferences }
+            if footnotes == old.footnotes { footnotes = new.footnotes }
+            if LampExactID.same(mediaJSON, old.mediaJSON) { mediaJSON = new.mediaJSON }
+        }
+
+        /// Whether saving these over `stored` would change nothing, as core compares notes.
+        func saysTheSame(as stored: Fields) -> Bool {
+            var edit = self
+            // A save with no pictures leaves the stored ones.
+            edit.mediaJSON = mediaJSON ?? stored.mediaJSON
+            return (try? LampLibrary.saysTheSame(stored.note, edit.note)) == true
         }
 
         /// These fields alone as a note, for that comparison.
         private var note: LampVerseNote {
-            LampVerseNote(reference: 0, title: title, content: content,
+            LampVerseNote(reference: 0, title: title, content: content, verseReferences: verseReferences,
                           footnotes: footnotes.compactMap(\.lampFootnote), mediaJSON: mediaJSON)
         }
 
@@ -2139,14 +2170,12 @@ final class PersonalNoteDraft {
     /// The pages showing this draft, each until it has handed over its last words.
     @ObservationIgnored private var openPages: Set<ObjectIdentifier> = []
 
-    var current = Fields() { didSet { changed() } }
-    private(set) var saved = Fields()
+    var current: Fields { didSet { changed() } }
+    private(set) var saved: Fields
     /// The stored note this draft was last in step with, or was last told of.
     @ObservationIgnored private var base: LampVerseNote?
     /// The stored note these words were begun from, the only one a save nobody asked for may replace.
     @ObservationIgnored private var origin: LampVerseNote?
-    /// The verses chosen for the note to cover, for a save made once the reader is in another chapter.
-    @ObservationIgnored private var chosenRange: (end: Int, verses: [Int])?
     /// What a save in flight is writing.
     @ObservationIgnored private var submitted: Fields?
     /// Counts the saves and deletions that have ended, so a read begun before one can be told from a later one.
@@ -2155,19 +2184,22 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var takes = 0
     var seed: StudyPaneState.NoteQuote?
     var seededContent = ""
+    /// Why a save failed, until one doesn't.
+    private var saveError: String? { didSet { errorChanged() } }
+    /// What else failed: a picture, a deletion or a read.
+    private var otherError: String? { didSet { errorChanged() } }
     var errorMessage: String? {
-        didSet {
-            guard errorMessage == nil else { return }
-            failedToSave = false
-            guard hasUnseenError else { return }
-            hasUnseenError = false
-            changed()
+        get {
+            let said = [otherError, saveError].compactMap { $0 }
+            return said.isEmpty ? nil : said.joined(separator: " ")
+        }
+        set {
+            otherError = newValue
+            saveError = nil
         }
     }
     /// Something failed out of sight. True until an editor that shows the message goes out of sight.
     private(set) var hasUnseenError = false
-    /// Whether what `errorMessage` says failed was a save.
-    @ObservationIgnored private var failedToSave = false
     /// The editor rows that have this draft and are scrolled into sight.
     @ObservationIgnored fileprivate var rowsInSight: Set<UUID> = [] { didSet { sightChanged() } }
     /// Whether an editor in sight, in the tab on screen, has this draft.
@@ -2203,10 +2235,18 @@ final class PersonalNoteDraft {
     init(reference: Int, target: NoteTarget) {
         self.reference = reference
         self.target = target
+        current = Fields(on: reference)
+        saved = Fields(on: reference)
     }
 
     private func changed() {
         pane?.noteDraftChanged(self)
+    }
+
+    private func errorChanged() {
+        guard hasUnseenError, errorMessage == nil else { return }
+        hasUnseenError = false
+        changed()
     }
 
     fileprivate func sightChanged() {
@@ -2220,8 +2260,13 @@ final class PersonalNoteDraft {
     /// Says that something asked for here failed. A note that can't be read
     /// isn't told this way: it is read again whenever its editor returns.
     func fail(_ message: String, toSave: Bool = false) {
-        errorMessage = message
-        failedToSave = toSave
+        if toSave {
+            saveError = message
+        } else if hasUnseenError, let otherError, otherError != message {
+            self.otherError = "\(otherError) \(message)"
+        } else {
+            otherError = message
+        }
         hasUnseenError = !isShown
         pane?.noteFailed(self)
         changed()
@@ -2245,7 +2290,7 @@ final class PersonalNoteDraft {
     }
     /// A page that doesn't answer holds nothing that waiting would bring, and
     /// an older failure is no reason to stop someone quitting.
-    fileprivate var isLostByQuitting: Bool { hasWordsToSave || isSaving || isAttaching }
+    var isLostByQuitting: Bool { hasWordsToSave || isSaving || isAttaching }
     /// Whether a page may still hold words it hasn't reported. SwiftUI can
     /// close the editor before it takes the page down, so that alone doesn't tell.
     var isOnAPage: Bool { !openPages.isEmpty }
@@ -2298,6 +2343,12 @@ final class PersonalNoteDraft {
         })
     }
 
+    /// The title as its text field has it.
+    var titleField: String {
+        get { current.title }
+        set { current.title = current.title.taking(newValue, orAsSaved: saved.title) }
+    }
+
     var isSeededOnly: Bool {
         !seededContent.isEmpty
             && current.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2337,13 +2388,14 @@ final class PersonalNoteDraft {
 
     /// Has these words stand beside another stored note, which Save would replace and Revert would show.
     private func learn(_ note: LampVerseNote?) {
-        var stored = Fields(note, on: reference)
-        // Unchanged footnotes keep their rows, so typing undone by hand still counts as nothing unsaved.
-        if note?.footnotes ?? [] == base?.footnotes ?? [] { stored.footnotes = saved.footnotes }
+        let stored = Fields(note, on: reference)
         base = note
         if current.saysTheSame(as: stored) {
+            var same = current
+            same.mediaJSON = same.mediaJSON ?? stored.mediaJSON
             origin = note
-            saved = current
+            saved = same
+            current = same
             changedElsewhere = false
         } else {
             saved = stored
@@ -2367,15 +2419,21 @@ final class PersonalNoteDraft {
         await withCheckedContinuation { read in page.flush { read.resume() } }
         // A later read of the note may have been taken meanwhile.
         guard take == takes else { return }
-        let replacesText = canTake(note, readAfter: writes) && !hasUnsavedEdits && (note?.content ?? "") != current.content
-        let begunFrom = origin
+        let replacesText = canTake(note, readAfter: writes) && !hasUnsavedEdits
+            && !(note?.content ?? "").isSpelled(like: current.content)
+        let begunFrom = origin, before = current
         self.take(note, readAfter: writes)
         guard replacesText else { return }
         // In the same turn, so no redraw gives the page this text outright.
         page.replaceIfUnchanged(current.content) { [weak self] replaced in
-            guard !replaced else { return }
-            self?.origin = begunFrom
-            self?.changedElsewhere = true
+            guard let self, !replaced else { return }
+            // What was typed belongs to the note from before, so the rest of that note stays with it.
+            var kept = current
+            kept.replace(saved, with: before)
+            kept.content = current.content
+            current = kept
+            origin = begunFrom
+            changedElsewhere = true
         }
     }
 
@@ -2410,25 +2468,18 @@ final class PersonalNoteDraft {
         confirmingDeletion = false
     }
 
-    /// The verse itself always, though the translation being read may leave
-    /// it out, then the verses the range runs on through.
-    func coveredVerses(in chapter: LampChapter?) -> [Int] {
-        [reference] + (chapter?.verses
-            .filter { $0.id > reference && $0.id / 1_000 == reference / 1_000 && $0.number <= current.rangeEndVerse }
-            .map(\.id) ?? [])
+    var rangeEndVerse: Int {
+        (current.verseReferences.isEmpty ? [reference] : current.verseReferences)
+            .map { LampBibleReferenceFormatter.components(of: $0).verse }.max()!
     }
 
+    /// Has the note cover the verse itself, though the translation being read
+    /// may leave it out, and the verses on through `end`. Choosing the range
+    /// it has changes nothing.
     func cover(through end: Int, in chapter: LampChapter) {
-        current.rangeEndVerse = end
-        chosenRange = (end, coveredVerses(in: chapter))
-    }
-
-    /// The verses to save when nobody asked. The reader may have gone on to
-    /// another chapter, which says nothing of this note's.
-    func coveredVerses(leaving chapter: LampChapter?) -> [Int] {
-        if let chapter, reference / 1_000 == chapter.book.id * 1_000 + chapter.number { return coveredVerses(in: chapter) }
-        if let chosenRange, chosenRange.end == current.rangeEndVerse { return chosenRange.verses }
-        return base?.verseReferences ?? [reference]
+        guard end != rangeEndVerse else { return }
+        current.verseReferences = [reference] + chapter.verses
+            .filter { $0.id > reference && $0.id / 1_000 == reference / 1_000 && $0.number <= end }.map(\.id)
     }
 
     /// The note's media, decoded for the editor. A reference it cannot read
@@ -2503,30 +2554,25 @@ final class PersonalNoteDraft {
     /// save straight after a keystroke has the page bring its words here first.
     /// A page that can't answer brings none, which is not an emptied note.
     @discardableResult
-    func save(reading page: PageRead?, in reader: ReaderWorkspace, studyPane: StudyPaneState,
-              model: LibraryModel) -> Task<Void, Never> {
-        // The reader can turn to another chapter before the page answers.
-        let verses = coveredVerses(in: reader.chapter)
-        guard let page else { return submit(verses: verses, studyPane: studyPane, model: model) }
+    func save(reading page: PageRead?, studyPane: StudyPaneState, model: LibraryModel) -> Task<Void, Never> {
+        guard let page else { return submit(studyPane: studyPane, model: model) }
         isSaving = true
         return OpenNoteEditors.Hold(reference).run { [self] in
             await withCheckedContinuation { read in page { read.resume() } }
-            await submit(verses: verses, studyPane: studyPane, model: model).value
+            await submit(studyPane: studyPane, model: model).value
         }
     }
 
     /// `unasked` is a save Lamp makes by itself. It writes nothing blank, and
     /// nothing over a note changed since these words were begun.
     @discardableResult
-    func submit(
-        verses: [Int], studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false
-    ) -> Task<Void, Never> {
+    func submit(studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false) -> Task<Void, Never> {
         let submitted = current
         let footnotes = submitted.footnotes.compactMap(\.lampFootnote)
         self.submitted = submitted
         isSaving = true
         // Nobody has just looked at the note, so word of anything else that failed stays.
-        if !unasked || failedToSave { errorMessage = nil }
+        if unasked { saveError = nil } else { errorMessage = nil }
         let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen
         return OpenNoteEditors.Hold(reference).run { [self] in
             defer {
@@ -2538,7 +2584,7 @@ final class PersonalNoteDraft {
                     in: model, to: target, reference: reference,
                     title: submitted.title,
                     content: submitted.content,
-                    verseReferences: verses,
+                    verseReferences: submitted.verseReferences,
                     footnotes: footnotes,
                     mediaJSON: submitted.mediaJSON,
                     saving: saving
@@ -2553,21 +2599,11 @@ final class PersonalNoteDraft {
                 changedElsewhere = false
                 seededContent = ""
                 seed = nil
-                if LampLibrary.VerseNoteEdit(title: submitted.title, content: submitted.content,
-                                              footnotes: footnotes).isEmpty {
-                    // The focused page may already hold more typing than it has reported.
-                    // Keep it mounted and clear only what was actually submitted.
-                    saved = Fields(nil, on: reference)
-                    if current.title == submitted.title { current.title = "" }
-                    if !current.content.isEmpty, current.content == submitted.content { current.content = "" }
-                    if current.rangeEndVerse == submitted.rangeEndVerse { current.rangeEndVerse = saved.rangeEndVerse }
-                    if current.footnotes == submitted.footnotes { current.footnotes = [] }
-                    if current.mediaJSON == submitted.mediaJSON { current.mediaJSON = nil }
-                    return
-                }
-                saved = submitted
-                saved.footnotes = footnotes.map(NoteFootnoteDraft.init)
-                if current.footnotes == submitted.footnotes { current.footnotes = saved.footnotes }
+                // As it was stored, or empty where a blank save removed it. The
+                // focused page may already hold more typing than it has reported,
+                // so it stays mounted, and only what was submitted is replaced.
+                saved = Fields(note, on: reference)
+                current.replace(submitted, with: saved)
             } catch {
                 fail(target.message(for: error), toSave: true)
             }
@@ -2703,7 +2739,7 @@ private struct NoteDraftEditor: View {
     @FocusState private var focusedField: NoteEditorField?
 
     private var verseNumber: Int { LampBibleReferenceFormatter.components(of: reference).verse }
-    private var rangeEndReference: Int { reference - verseNumber + max(draft.current.rangeEndVerse, verseNumber) }
+    private var rangeEndReference: Int { reference - verseNumber + max(draft.rangeEndVerse, verseNumber) }
     private var hasUnsavedEdits: Bool { draft.hasUnsavedEdits }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -2721,7 +2757,7 @@ private struct NoteDraftEditor: View {
                     showFallback: moduleID != LampPersonalModule.notes.id || studyPane.noteNotice != nil
                 )
                 .disabled(draft.isBusy)
-                TextField("Title (optional)", text: $draft.current.title)
+                TextField("Title (optional)", text: $draft.titleField)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -2749,7 +2785,7 @@ private struct NoteDraftEditor: View {
                         .foregroundStyle(Color.lampSecondaryText)
                     LampMenuPicker(
                         "Verses the note covers",
-                        selection: Binding(get: { draft.current.rangeEndVerse }, set: { draft.cover(through: $0, in: chapter) }),
+                        selection: Binding(get: { draft.rangeEndVerse }, set: { draft.cover(through: $0, in: chapter) }),
                         items: ([verseNumber] + chapter.verses.map(\.number).filter { $0 > verseNumber })
                             .map {
                                 .init(
@@ -2773,9 +2809,9 @@ private struct NoteDraftEditor: View {
                         .lampSectionHeading()
                     ForEach($draft.current.footnotes) { $footnote in
                         HStack(alignment: .top, spacing: 8) {
-                            TextField("ID", text: $footnote.footnoteID)
+                            TextField("ID", text: $footnote.idField)
                                 .frame(width: 52)
-                            TextField("Footnote", text: $footnote.content, axis: .vertical)
+                            TextField("Footnote", text: $footnote.contentField, axis: .vertical)
                                 .lineLimit(2...5)
                                 .focused($focusedField, equals: .footnote(footnote.id))
                             Button("Remove", systemImage: "minus.circle", role: .destructive) {
@@ -2965,7 +3001,7 @@ private struct NoteDraftEditor: View {
 
     private func save() {
         draft.save(reading: editorCoordinator.map { page in { page.flush(then: $0) } },
-                   in: reader, studyPane: studyPane, model: model)
+                   studyPane: studyPane, model: model)
     }
 
     /// The same visual editor the devotional editor uses, in its compact layout so
@@ -3159,7 +3195,7 @@ private enum NoteEditorMetrics {
 /// edited it saves exactly as loaded: an imported footnote can have no text,
 /// and a save that dropped it would write back less than it read. Rows are
 /// keyed by `id`, not the footnote ID the user types, which an import doesn't
-/// keep unique.
+/// keep unique. Two rows are equal when they say the same, spelled the same.
 struct NoteFootnoteDraft: Identifiable, Equatable {
     let id = UUID()
     let loaded: LampVerseFootnote
@@ -3172,12 +3208,45 @@ struct NoteFootnoteDraft: Identifiable, Equatable {
         content = footnote.content
     }
 
+    /// The ID and the words as their text fields have them.
+    var idField: String {
+        get { footnoteID }
+        set { footnoteID = footnoteID.taking(newValue, orAsSaved: loaded.id) }
+    }
+    var contentField: String {
+        get { content }
+        set { content = content.taking(newValue, orAsSaved: loaded.content) }
+    }
+
     var lampFootnote: LampVerseFootnote? {
-        guard footnoteID != loaded.id || content != loaded.content else { return loaded }
+        guard !footnoteID.isSpelled(like: loaded.id) || !content.isSpelled(like: loaded.content) else { return loaded }
         let trimmedID = footnoteID.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty, !trimmedContent.isEmpty else { return nil }
         return LampVerseFootnote(id: trimmedID, kind: loaded.kind, content: content)
+    }
+
+    static func == (a: NoteFootnoteDraft, b: NoteFootnoteDraft) -> Bool {
+        a.footnoteID.isSpelled(like: b.footnoteID) && a.content.isSpelled(like: b.content)
+            && LampExactID.same(a.loaded.kind, b.loaded.kind)
+    }
+}
+
+private extension String {
+    /// Whether `other` has the same bytes: `==` takes two spellings of an
+    /// accent for one. Asked at each keystroke, so it compares whole texts at once.
+    func isSpelled(like other: String) -> Bool {
+        utf8.withContiguousStorageIfAvailable { mine in
+            other.utf8.withContiguousStorageIfAvailable {
+                mine.count == $0.count && (mine.isEmpty || memcmp(mine.baseAddress!, $0.baseAddress!, mine.count) == 0)
+            }
+        }.flatMap { $0 } ?? utf8.elementsEqual(other.utf8)
+    }
+
+    /// What a text field's words make of this one. A field composes its
+    /// accents when it is only clicked in, and that alone is no edit.
+    func taking(_ typed: String, orAsSaved saved: String) -> String {
+        typed == self ? self : typed == saved ? saved : typed
     }
 }
 
