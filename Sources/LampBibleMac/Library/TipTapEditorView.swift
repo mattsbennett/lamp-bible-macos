@@ -889,7 +889,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             onContentHeightChanged?(height)
 
         case "focusChanged":
-            onFocusChanged?(body["focused"] as? Bool ?? false)
+            hasCaret = body["focused"] as? Bool ?? false
+            if hasCaret { mayHoldTyping = true }
+            onFocusChanged?(hasCaret)
 
         case "footnoteTapped":
             // Only the writing case is the host's: reading a devotional, the
@@ -1131,6 +1133,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         flush { _ in then() }
     }
 
+    private var hasCaret = false
+    /// Whether the page has had the caret, or been given a picture, since it
+    /// was last read. One that hasn't holds nothing it has yet to report.
+    private(set) var mayHoldTyping = false
+
     /// As above, and says whether the host now has the page's words: false
     /// from a page that didn't answer, or whose answer wasn't delivered.
     func flush(answered: @escaping (Bool) -> Void) {
@@ -1160,6 +1167,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             guard waiting, let editorMarkdown = result as? String, generation == self.loadGeneration,
                   !self.hostHasUnseenText else { return proceed(false) }
             self.deliver(pageMarkdown: editorMarkdown)
+            self.mayHoldTyping = self.hasCaret
             proceed(true)
         }
     }
@@ -1294,6 +1302,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     func insertImage(mediaID: String, caption: String, localURL: URL) {
         guard isReady else { return }
+        mayHoldTyping = true
         evaluate("window.editorAPI.insertImage(\(Self.javascriptString(mediaID)), \(Self.javascriptString(caption)), \(Self.javascriptString(localURL.absoluteString)))")
     }
 
@@ -2420,11 +2429,18 @@ final class PageReleaseReads {
     func begin(_ key: String) -> UUID {
         let token = UUID()
         owed[key, default: []].insert(token)
+        unanswered.remove(key)
         afterPatience { [weak self] in
+            if self?.isOwed(key, token) == true { self?.unanswered.insert(key) }
             self?.end(key, token)
         }
         return token
     }
+
+    private var unanswered: Set<String> = []
+
+    /// Whether the last page let go under `key` was given up on.
+    func wasGivenUpOn(_ key: String) -> Bool { unanswered.contains(key) }
 
     /// A read answered, or given up on. A late answer for a read already
     /// given up on settles nothing.

@@ -22,6 +22,10 @@ public final class LampPendingWrites {
     private var lasting = 0
     private var lastingHandler: (() -> Void)?
 
+    /// How long quitting waits for a write, unless it is a lasting one. After
+    /// that it isn't expected to land. A test makes it longer.
+    public var patience: TimeInterval = 5
+
     public init() {}
 
     /// Registers something holding unwritten work, keyed so that a view can

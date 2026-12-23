@@ -1761,14 +1761,15 @@ final class LibraryModel: ObservableObject {
         return save
     }
 
-    func recoverNote(_ draft: LampVerseNote) async throws -> (saved: Bool, appended: Bool, droppedPictures: Bool) {
+    /// `note` is the one now in My Notes, or nil where the draft was empty.
+    func recoverNote(_ draft: LampVerseNote) async throws -> (note: LampVerseNote?, appended: Bool, droppedPictures: Bool) {
         let recovery = try await library.recoverNote(draft)
         await publishNotesAndHighlightsIfChanged()
         recordNote(nil, reference: draft.reference, moduleID: draft.moduleID)
-        guard let recovery else { return (false, false, false) }
+        guard let recovery else { return (nil, false, false) }
         recordNote(recovery.note, reference: draft.reference, moduleID: LampPersonalModule.notes.id)
         await refreshHeldItemCaptions()
-        return (true, recovery.appended, recovery.droppedPictures)
+        return (recovery.note, recovery.appended, recovery.droppedPictures)
     }
 
     private func recordNote(_ note: LampVerseNote?, reference: Int, moduleID: String) {
@@ -2731,6 +2732,8 @@ final class LibraryModel: ObservableObject {
         let notes = NSHashTable<StudyPaneState>.weakObjects()
         var drafts: Set<LampExactID> = []
         var closedHere = false
+        /// By verse, the words last saved in My Notes because the module had gone.
+        var recoveredNotes: [Int: LampVerseNote] = [:]
     }
 
     func editors(in id: String) -> ModuleEditors {

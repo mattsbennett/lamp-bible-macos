@@ -1326,17 +1326,11 @@ final class ReaderTabPool: ObservableObject {
 
 /// A tab or a window saves its notes as it closes, and stays where one can't be saved.
 extension ReaderTabPool {
-    /// Saves a tab's unsaved notes, then answers with those that would still
-    /// be lost (`StudyPaneState.saveNotes`).
-    func saveNotes(
-        in tab: UUID, for exit: StudyPaneState.NoteExit, model: LibraryModel,
-        then answer: @escaping ([NoteDraftKey]) -> Void
-    ) {
-        guard let pane = studyPane(for: tab) else { return answer([]) }
-        pane.saveNotes(for: exit, preferring: workspace(for: tab)?.selectedVerseReference, save: { [weak pane] draft in
-            guard let pane else { return }
-            draft.submit(studyPane: pane, model: model, unasked: true)
-        }, then: answer)
+    /// Each kept tab's pane and the verse it is on, the tab on screen first: its note is the one to show.
+    var notePanes: [(tab: UUID, pane: StudyPaneState, verse: Int?)] {
+        ([currentID] + keptIDs.filter { $0 != currentID }).compactMap { tab in
+            studyPane(for: tab).map { (tab, $0, workspace(for: tab)?.selectedVerseReference) }
+        }
     }
 
     /// Runs `close` once the tab's notes are saved, or `keep` with its pane
@@ -1347,34 +1341,35 @@ extension ReaderTabPool {
         keep: @escaping (StudyPaneState, NoteDraftKey) -> Void
     ) {
         guard let pane = studyPane(for: tab) else { return close() }
-        saveNotes(in: tab, for: .closing, model: model) { [weak self] lost in
+        NotesClosing.save([(pane, workspace(for: tab)?.selectedVerseReference)], for: .closing, model: model) { [weak self] lost in
             // Closed meanwhile.
             guard self?.studyPane(for: tab) === pane else { return }
-            if let note = lost.first { keep(pane, note) } else { close() }
+            if let note = lost.first { keep(pane, note.draft.key) } else { close() }
         }
     }
 
     /// Whether the window can close, as far as is known at once: nothing in
-    /// any of its tabs has to be saved. `closeLater` runs where everything is
-    /// saved only later, and not once another tab has been shown: a tab asked
-    /// already can be typed in again, and a new one was never asked. `keep`
-    /// runs for the first tab that would lose a note.
+    /// any of its tabs has to be saved. Its tabs' notes are saved together, as
+    /// they go together. `closeLater` runs where everything is saved only later,
+    /// and not once another tab has been shown: a tab asked already can be
+    /// typed in again, and a new one was never asked. `keep` runs for the
+    /// first note that would be lost.
     func canCloseWindow(
         model: LibraryModel, closeLater: @escaping () -> Void,
         keep: @escaping (UUID, StudyPaneState, NoteDraftKey) -> Void
     ) -> Bool {
         var isAsking = true, isClear = false
-        let asked = changes
-        func ask(_ tabs: ArraySlice<UUID>) {
-            guard changes == asked else { return }
-            guard let tab = tabs.first else {
-                if isAsking { isClear = true } else { closeLater() }
-                return
+        let asked = changes, panes = notePanes
+        NotesClosing.save(panes.map { ($0.pane, $0.verse) }, for: .closing, model: model) { [weak self] lost in
+            guard self?.changes == asked else { return }
+            if let note = lost.first, let tab = panes.first(where: { $0.pane === note.pane })?.tab {
+                keep(tab, note.pane, note.draft.key)
+            } else if isAsking {
+                isClear = true
+            } else {
+                closeLater()
             }
-            closeKeepingNotes(tab, model: model) { ask(tabs.dropFirst()) } keep: { keep(tab, $0, $1) }
         }
-        // The one that can be typed in last, so that its words are the newest.
-        ask(ArraySlice(keptIDs.filter { $0 != currentID } + [currentID]))
         isAsking = false
         return isClear
     }

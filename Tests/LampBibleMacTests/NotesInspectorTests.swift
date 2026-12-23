@@ -118,18 +118,23 @@ struct NotesInspectorTests {
         /// Its waits end only where the test runs what this returns.
         @discardableResult
         func pressCommandW() -> [() -> Void] {
-            TipTapReviewMarksPageTests().holdingGiveUps { registry?.closeTab() }
+            TipTapReviewMarksPageTests().holdingGiveUps(pressCommandWNow)
         }
+
+        /// As above, its waits left to end by themselves or by the test.
+        func pressCommandWNow() { registry?.closeTab() }
 
         /// As the window does, asked by ⌘W with one tab or from another place.
         func closeWindow() {
-            _ = TipTapReviewMarksPageTests().holdingGiveUps {
-                if pool.canCloseWindow(model: model, closeLater: { self.windowsClosed += 1 }, keep: { tab, pane, note in
-                    pane.bringIntoView(note)
-                    self.kept.append(note)
-                    self.keptIn = tab
-                }) { windowsClosed += 1 }
-            }
+            _ = TipTapReviewMarksPageTests().holdingGiveUps(closeWindowNow)
+        }
+
+        func closeWindowNow() {
+            if pool.canCloseWindow(model: model, closeLater: { self.windowsClosed += 1 }, keep: { tab, pane, note in
+                pane.bringIntoView(note)
+                self.kept.append(note)
+                self.keptIn = tab
+            }) { windowsClosed += 1 }
         }
         var keptIn: UUID?
 
@@ -244,7 +249,7 @@ struct NotesInspectorTests {
         views(in: view).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "Title (optional)" }
     }
 
-    private func page(in view: NSView) -> TipTapEditorCoordinator? {
+    func page(in view: NSView) -> TipTapEditorCoordinator? {
         views(in: view).lazy.compactMap { ($0 as? TipTapWebView)?.page?.owner }.first
     }
 
@@ -1105,7 +1110,7 @@ struct NotesInspectorTests {
         } }
     }
 
-    @Test(arguments: ["typed", "nothing typed", "never answers"])
+    @Test(arguments: ["typed", "nothing typed", "never answers", "never answers, having had the caret"])
     func aTabLeftIsKeptWhileItsPageIsRead(page answer: String) async throws {
         try await withPane { shown in
             let pool = ReaderTabPool(), tab = pool.currentID, web = SlowPage()
@@ -1120,19 +1125,22 @@ struct NotesInspectorTests {
             page.becomeReady()
             draft.pageOpened(page)
             try #require(page.hasLoadedContent && !draft.hasUnsavedEdits)
+            if answer.hasSuffix("caret") {
+                page.userContentController(WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
+            }
             // On screen for days, so it is past the limit as soon as it is left.
             let later = Date() + 3 * ReaderTabPool.unseenLimit
             let giveUps = pages.holdingGiveUps { _ = pool.show(UUID(), now: later) }
             try #require(pool.keptIDs.contains(tab))
             pool.releaseHidden()
             try #require(pool.keptIDs.contains(tab))
-            if answer == "never answers" {
+            if answer.hasPrefix("never answers") {
                 for giveUp in giveUps { giveUp() }
             } else {
                 for reply in web.answers { reply(answer == "typed" ? "Typed to the end" : "As loaded") }
             }
             pool.releaseHidden()
-            #expect(pool.keptIDs.contains(tab) == (answer == "typed"))
+            #expect(pool.keptIDs.contains(tab) == (answer == "typed" || answer.hasSuffix("caret")))
             #expect(draft.current.content == (answer == "typed" ? "Typed to the end" : "As loaded"))
             web.answers = []
         }
@@ -1202,6 +1210,7 @@ struct NotesInspectorTests {
             let giveUps = tabs.pressCommandW() + tabs.pressCommandW()
             #expect(web.answers.count == 1)
             for giveUp in giveUps { giveUp() }
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
             #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
             web.answers = []
             tabs.pressCommandW()
@@ -1295,8 +1304,8 @@ struct NotesInspectorTests {
         }
     }
 
-    /// The wait can end just as the save does, before the page is read again.
-    @Test func closingByKeysKeepsATabSavedAsItsWaitEnds() async throws {
+    /// A save that takes too long keeps the tab, which can be asked to close again.
+    @Test func closingByKeysKeepsATabWhoseSaveTakesTooLong() async throws {
         let tabs = Tabs()
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
@@ -1304,10 +1313,17 @@ struct NotesInspectorTests {
             draft.isSaving = true
             let giveUps = tabs.pressCommandW()
             for reply in web.answers { reply("As loaded") }
-            draft.isSaving = false
-            for giveUp in giveUps { giveUp() }
-            #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
             web.answers = []
+            await turn()
+            #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
+            web.holds = "As loaded"
+            for giveUp in giveUps { giveUp() }
+            try await wait(shown.host) { !tabs.closed.isEmpty || !tabs.kept.isEmpty }
+            #expect(tabs.closed.isEmpty && tabs.kept == [NoteDraftKey(eight, mine)])
+            draft.isSaving = false
+            tabs.pressCommandW()
+            try await wait(shown.host) { !tabs.closed.isEmpty || tabs.kept.count > 1 }
+            #expect(tabs.closed == [tabs.ids[0]])
         }
     }
 
@@ -1587,7 +1603,7 @@ struct NotesInspectorTests {
 
                 // What quitting asks, for a note changed elsewhere, one that couldn't be saved, both, and one that lost its pictures.
                 let failure = try #require(shown.pane.noteDraft(on: 62_005_002, in: mine))
-                failure.fail("The disk is full.")
+                failure.fail("The disk is full.", toSave: true)
                 let finished = shown.pane.openNoteDraft(on: eight, in: NoteTarget(mine, in: shown.model))
                 finished.load(nil)
                 finished.fail("Study was deleted, so this note was saved in My Notes. Its pictures could not be kept.")
@@ -1604,6 +1620,41 @@ struct NotesInspectorTests {
                     try draw(try #require(alert.window.contentView), to: out, name, dark)
                 }
 
+                // Those only the reader can settle: the same note in two tabs, a footnote without its ID, a page that
+                // didn't answer and a picture still being copied. Then the first two and the page as the note says them.
+                @MainActor func ask(_ name: String, _ drafts: [PersonalNoteDraft]) throws {
+                    let alert = NotesAtQuit.alert(about: drafts.map { .init(window: NSWindow(), tab: UUID(), draft: $0) })
+                    alert.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    alert.layout()
+                    try draw(try #require(alert.window.contentView), to: out, name, dark)
+                }
+                shown.pane.chooseNoteModule(mine, in: shown.model)
+                open.replaceOtherVersion()
+                open.refuse(.differsInAnotherTab)
+                try ask("quit-two-tabs", [open, open])
+                failure.refuse(.footnoteWithoutID)
+                try ask("quit-footnote", [failure])
+                try ask("quit-two-tabs-footnote-pictures", [open, open, failure, finished])
+                let copying = PersonalNoteDraft(reference: seven, target: NoteTarget(mine, in: shown.model))
+                copying.isAttaching = true
+                try ask("quit-copying", [copying])
+                let unread = PersonalNoteDraft(reference: eight, target: NoteTarget(mine, in: shown.model))
+                unread.failToRead()
+                try ask("quit-unread", [unread])
+                for name in ["note-two-tabs", "note-footnote", "note-unread"] {
+                    open.errorMessage = nil
+                    switch name {
+                    case "note-two-tabs": open.refuse(.differsInAnotherTab)
+                    case "note-footnote": open.refuse(.footnoteWithoutID)
+                    default: open.failToRead()
+                    }
+                    try await wait(shown.host) {
+                        titles(in: shown.host) == ["Note 6"] && page(in: shown.host)?.webView?.isHidden == false
+                            && page(in: shown.host)?.lastKnownMarkdown == open.current.content
+                    }
+                    await pages.pageHasAnswered(try #require(page(in: shown.host)?.webView))
+                    try draw(shown.host, to: out, name, dark)
+                }
                 let window = try #require(shown.host.window)
                 let other = StudyPaneState(defaults: shown.defaults, scrollDefaults: shown.defaults)
                 for name in ["delete-question", "delete-question-pictures"] {

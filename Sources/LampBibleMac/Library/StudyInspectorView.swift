@@ -340,7 +340,7 @@ final class StudyPaneState {
         }
         if kept.editors == 0, !draft.wouldLoseWork, !draft.isOnAPage { noteDrafts[key] = nil }
         // On the next turn, since a tab isn't closed from inside a draft's own change.
-        if closing != nil { DispatchQueue.main.async { [weak self] in self?.answerClosing() } }
+        for closing in closings { DispatchQueue.main.async { closing.step() } }
     }
 
     private func forgetNoteDraft(_ key: NoteDraftKey) {
@@ -367,103 +367,19 @@ final class StudyPaneState {
 
     // MARK: Closing and quitting
 
-    /// What is going: this pane's tab or its window, or Lamp itself.
-    enum NoteExit { case closing, quitting }
+    /// The closings that take this pane, one for its tab or window and one for Lamp.
+    @ObservationIgnored var closings: [NotesClosing] = []
 
-    /// The saves made as this pane goes, and what they still wait to hear.
-    private struct Closing {
-        let id = UUID()
-        let preferred: Int?
-        let save: (PersonalNoteDraft) -> Void
-        var answers: [(exit: NoteExit, answer: ([NoteDraftKey]) -> Void)]
-        /// Waiting for more than the pages it read, it reads them again: any
-        /// may have been typed in since.
-        var readsAgain = false
-        /// What each draft held when it was last saved here. The same words
-        /// aren't tried twice.
-        var tried: [NoteDraftKey: PersonalNoteDraft.Fields] = [:]
-        /// The drafts where something failed meanwhile.
-        var failed: Set<NoteDraftKey> = []
-    }
-    @ObservationIgnored private var closing: Closing?
+    var isClosing: Bool { !closings.isEmpty }
 
-    var isClosing: Bool { closing != nil }
+    /// Every draft the pane keeps, by verse and module.
+    var keptNoteDrafts: [PersonalNoteDraft] { noteDrafts.sorted { $0.key < $1.key }.map(\.value.draft) }
 
-    /// Whether any note has words to save, or a page or a save to wait for.
-    var hasNotesToSettle: Bool {
-        noteDrafts.values.contains { $0.draft.hasWordsToSave || $0.draft.isSettling || $0.draft.isOnAPage }
-    }
-
-    /// Has every page hand over its words and waits for every save and
-    /// picture on its way. `save` writes each unsaved note, without waiting
-    /// for another that takes long. Answers with the notes that would still
-    /// be lost, `verse`'s first: at once where there is nothing to wait for.
-    /// A page or a save that takes too long counts as one that would be lost.
-    ///
-    /// Asked again by a key or a click before the first is answered, it does
-    /// nothing more. Quitting always has its answer.
-    func saveNotes(
-        for exit: NoteExit, preferring verse: Int?, save: @escaping (PersonalNoteDraft) -> Void,
-        then answer: @escaping ([NoteDraftKey]) -> Void
-    ) {
-        guard closing == nil else {
-            guard exit == .quitting else { return }
-            closing?.answers.append((exit, answer))
-            closing?.readsAgain = true
-            return answerClosing()
-        }
-        let asked = Closing(preferred: verse, save: save, answers: [(exit, answer)])
-        // Asked for before the pages are read, so it comes before they are given up on.
-        PageReleaseReads.shared.afterPatience { [weak self, id = asked.id] in
-            if self?.closing?.id == id { self?.answerClosing(isLate: true) }
-        }
-        readNotePages()
-        closing = asked
-        answerClosing()
-    }
+    /// Whether any note has words to save, a page or a save to wait for, or a failure nobody has seen.
+    var hasNotesToSettle: Bool { noteDrafts.values.contains { $0.draft.hasWorkToSettle } }
 
     fileprivate func noteFailed(_ draft: PersonalNoteDraft) {
-        closing?.failed.insert(draft.key)
-    }
-
-    private func answerClosing(isLate: Bool = false) {
-        guard let closing else { return }
-        if !isLate {
-            if noteDrafts.values.contains(where: { $0.draft.isAtWork }) { self.closing?.readsAgain = true }
-            let isWaiting = noteDrafts.values.contains { $0.draft.isSettling }
-            if !isWaiting, closing.readsAgain {
-                self.closing?.readsAgain = false
-                readNotePages()
-                return answerClosing()
-            }
-            let ready = noteDrafts.filter { key, kept in
-                kept.draft.hasWordsToSave && !kept.draft.isSettling && closing.tried[key] != kept.draft.current
-            }
-            if !ready.isEmpty {
-                for (key, kept) in ready.sorted(by: { $0.key < $1.key }) {
-                    self.closing?.tried[key] = kept.draft.current
-                    closing.save(kept.draft)
-                }
-                // Each save comes back here as it ends (`noteDraftChanged`).
-                return
-            }
-            guard !isWaiting else { return }
-        }
-        self.closing = nil
-        for (exit, answer) in closing.answers {
-            var lost = noteDrafts.filter { key, kept in
-                let draft = kept.draft
-                if closing.failed.contains(key), draft.errorMessage != nil { return true }
-                return exit == .closing ? draft.isLostByClosing : draft.isLostByQuitting
-            }.keys.sorted()
-            // Any page not read again since the wait may have been typed in.
-            if lost.isEmpty, exit == .closing, closing.readsAgain {
-                lost = noteDrafts.filter { $0.value.draft.isOnAPage }.keys.sorted()
-            }
-            let onVerse = lost.filter { $0.reference == closing.preferred }
-            let first = onVerse.first { $0.module == noteTarget.map { LampExactID($0.id) } } ?? onVerse.first
-            answer((first.map { [$0] } ?? []) + lost.filter { $0 != first })
-        }
+        for closing in closings { closing.failed(draft, in: self) }
     }
 
     /// The note to go to and scroll to, until the notes have done so.
@@ -590,6 +506,19 @@ final class StudyPaneState {
         case unasked(over: LampVerseNote?)
     }
 
+    /// Tells the other tabs' and windows' drafts of a note just stored, so that
+    /// one with unsaved words says it was changed elsewhere before its Save
+    /// replaces it. This pane's own draft hears from its save.
+    private func tellDrafts(
+        of note: LampVerseNote?, on reference: Int, in target: NoteTarget, besideOwn: Bool = true, onlyUnsaved: Bool = false,
+        holdsRecovery: Bool = false
+    ) {
+        for pane in target.editors.notes.allObjects where !besideOwn || pane !== self {
+            guard let draft = pane.noteDraft(on: reference, in: target.id), draft.hasUnsavedEdits || !onlyUnsaved else { continue }
+            draft.hear(of: note, holdsRecovery: holdsRecovery)
+        }
+    }
+
     @discardableResult
     func saveNote(
         in model: LibraryModel, to destination: NoteTarget, reference: Int, title: String?, content: String,
@@ -602,6 +531,8 @@ final class StudyPaneState {
                                                      footnotes: footnotes, mediaJSON: mediaJSON)
                 switch try await model.savePersonalNote(edit, reference: reference, moduleID: destination.id, over: held) {
                 case .saved(let note):
+                    destination.editors.recoveredNotes = [:]
+                    tellDrafts(of: note, on: reference, in: destination)
                     noteNotice = nil
                     return .stored(note)
                 case .changed(let stored): return .changed(stored)
@@ -611,33 +542,64 @@ final class StudyPaneState {
             let note = try await model.savePersonalNote(
                 reference: reference, moduleID: destination.id, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON)
+            destination.editors.recoveredNotes = [:]
+            tellDrafts(of: note, on: reference, in: destination)
             noteNotice = nil
             return .stored(note)
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.notes.id
             && LampExactID.same(id, destination.id) {
-            guard !destination.editors.closedHere else { return .discarded }
-            let recovery = try await model.recoverNote(LampVerseNote(
+            let editors = destination.editors, myNotes = NoteTarget(LampPersonalModule.notes.id, in: model)
+            guard !editors.closedHere else { return .discarded }
+            let note = LampVerseNote(
                 moduleID: id, reference: reference, title: title, content: content,
-                verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON))
-            noteDraft(on: reference, in: destination.id)?.movedToMyNotes()
+                verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON)
+            let earlier = editors.recoveredNotes[reference]
+            var isThere = false
+            if case .unasked(let held) = saving, let earlier {
+                isThere = try LampLibrary.saysTheSame(earlier, note)
+                // A recovery replaces the one before it. Another tab's may only be
+                // replaced by a draft that has been told of it.
+                let isHeld = try held.map { try LampLibrary.saysTheSame(earlier, $0) } ?? false
+                guard isThere || isHeld else { return .changed(earlier) }
+            }
+            var recovery: (note: LampVerseNote?, appended: Bool, droppedPictures: Bool)?
+            if !isThere {
+                editors.recoveredNotes[reference] = note
+                do {
+                    recovery = try await model.recoverNote(note)
+                } catch {
+                    editors.recoveredNotes[reference] = earlier
+                    throw error
+                }
+                if let stored = recovery?.note {
+                    tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true)
+                    tellDrafts(of: stored, on: reference, in: myNotes, besideOwn: false, holdsRecovery: true)
+                } else {
+                    editors.recoveredNotes[reference] = earlier
+                }
+            }
+            let unsaid = noteDraft(on: reference, in: destination.id)?.movedToMyNotes(as: note)
             // Another unsaved note keeps the pane on the missing module until it is saved too,
             // since it may be the one being typed in.
             // Announce recovery even if the pane has since made another choice.
             if LampExactID.same(target(in: model).id, destination.id), !hasUnsavedNotes(in: destination.id) {
                 chooseNoteModule(LampPersonalModule.notes.id, in: model)
             }
-            let message = recovery.saved
+            let isSaved = isThere || recovery?.note != nil
+            let message = isSaved
                 ? "\(destination.name) was deleted, so this note was saved in My Notes."
                 : "\(destination.name) was deleted, so the empty note was discarded."
-            let addition = recovery.appended ? " It was added under the existing note." : ""
-            let notice = message + addition + (recovery.droppedPictures ? " Its pictures could not be kept." : "")
-            if recovery.droppedPictures, isClosing {
-                // This line would go with the pane, so the note itself says it, and keeps the pane until it has.
-                let recovered = openNoteDraft(on: reference, in: NoteTarget(LampPersonalModule.notes.id, in: model))
-                recovered.fail(notice)
+            let addition = recovery?.appended == true ? " It was added under the existing note." : ""
+            let lostPictures = recovery?.droppedPictures == true
+            let notice = message + addition + (lostPictures ? " Its pictures could not be kept." : "")
+            // The pane's own line would go with it, so the note itself says what was lost, and keeps the pane until it has.
+            let isSaidByNote = isClosing && (lostPictures || unsaid != nil)
+            if !isSaidByNote, recovery != nil { noteNotice = notice }
+            let said = [isSaidByNote ? notice : nil, unsaid].compactMap { $0 }
+            if !said.isEmpty {
+                let recovered = openNoteDraft(on: reference, in: myNotes)
+                recovered.fail(said.joined(separator: " "))
                 closeNoteDraft(recovered)
-            } else {
-                noteNotice = notice
             }
             return .recovered
         }
@@ -2144,7 +2106,12 @@ final class PersonalNoteDraft {
             var edit = self
             // A save with no pictures leaves the stored ones.
             edit.mediaJSON = mediaJSON ?? stored.mediaJSON
-            return (try? LampLibrary.saysTheSame(stored.note, edit.note)) == true
+            return !hasFootnoteWithoutID && (try? LampLibrary.saysTheSame(stored.note, edit.note)) == true
+        }
+
+        /// Whether either of two drafts could be saved over the other without changing it.
+        func isSameNote(as other: Fields) -> Bool {
+            self == other || saysTheSame(as: other) && other.saysTheSame(as: self)
         }
 
         /// These fields alone as a note, for that comparison.
@@ -2153,15 +2120,24 @@ final class PersonalNoteDraft {
                           footnotes: footnotes.compactMap(\.lampFootnote), mediaJSON: mediaJSON)
         }
 
-        /// Whether core would find no words to save in them.
+        /// Whether a footnote has words and no ID. It can't be stored, so a save leaves its words out.
+        var hasFootnoteWithoutID: Bool {
+            footnotes.contains {
+                $0.lampFootnote == nil && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+
+        /// Whether they hold no words, as core finds none in a blank edit.
         var isBlank: Bool {
-            LampLibrary.VerseNoteEdit(title: title, content: content, footnotes: footnotes.compactMap(\.lampFootnote)).isEmpty
+            !hasFootnoteWithoutID && LampLibrary.VerseNoteEdit(
+                title: title, content: content, footnotes: footnotes.compactMap(\.lampFootnote)).isEmpty
         }
     }
 
     let reference: Int
     let target: NoteTarget
     var key: NoteDraftKey { NoteDraftKey(reference, target.id) }
+    var isInMyNotes: Bool { target.id == LampPersonalModule.notes.id }
     var destination: NoteMediaDestination { NoteMediaDestination(reference: reference, moduleID: target.id) }
     // Weak, because the pane keeps its drafts.
     @ObservationIgnored fileprivate weak var pane: StudyPaneState?
@@ -2185,9 +2161,29 @@ final class PersonalNoteDraft {
     var seed: StudyPaneState.NoteQuote?
     var seededContent = ""
     /// Why a save failed, until one doesn't.
-    private var saveError: String? { didSet { errorChanged() } }
+    private(set) var saveError: String? {
+        didSet {
+            if saveError == nil { refusal = nil }
+            errorChanged()
+        }
+    }
     /// What else failed: a picture, a deletion or a read.
-    private var otherError: String? { didSet { errorChanged() } }
+    private(set) var otherError: String? { didSet { errorChanged() } }
+
+    /// Why a save nobody asked for wasn't tried: only the reader can settle these.
+    enum Refusal {
+        case differsInAnotherTab, footnoteWithoutID
+
+        var message: String {
+            switch self {
+            case .differsInAnotherTab:
+                "This note is open in another tab with different words, so neither was saved. Save the one you want to keep."
+            case .footnoteWithoutID:
+                "A footnote in this note has words but no ID, so the note was not saved. Give the footnote an ID or remove it, then save."
+            }
+        }
+    }
+    @ObservationIgnored private(set) var refusal: Refusal?
     var errorMessage: String? {
         get {
             let said = [otherError, saveError].compactMap { $0 }
@@ -2210,6 +2206,9 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var pageIsUnread = false
     /// The stored note has changed since these words were begun, and Save would replace that change.
     private(set) var changedElsewhere = false
+    /// That change added the reader's own words, from a module that has gone.
+    /// Quitting then doesn't offer to replace it.
+    @ObservationIgnored private(set) var otherHoldsRecovery = false
     /// False until the stored note is first read. Nothing may be typed before then.
     private(set) var hasLoaded = false
     var isLoading = true
@@ -2231,6 +2230,10 @@ final class PersonalNoteDraft {
     var isAttaching = false { didSet { changed() } }
     var confirmingDeletion = false
     private(set) var editorID = UUID()
+    /// What was last saved in My Notes because the module had gone, and the
+    /// pages that showed it. One can still be typed in until it is taken down.
+    /// `begun` is what the draft held when one gave more.
+    @ObservationIgnored private var moved: (words: Fields, note: LampVerseNote, pages: Set<UUID>, begun: String?)?
 
     init(reference: Int, target: NoteTarget) {
         self.reference = reference
@@ -2262,8 +2265,8 @@ final class PersonalNoteDraft {
     func fail(_ message: String, toSave: Bool = false) {
         if toSave {
             saveError = message
-        } else if hasUnseenError, let otherError, otherError != message {
-            self.otherError = "\(otherError) \(message)"
+        } else if hasUnseenError, let otherError {
+            if !otherError.contains(message) { self.otherError = "\(otherError) \(message)" }
         } else {
             otherError = message
         }
@@ -2272,25 +2275,47 @@ final class PersonalNoteDraft {
         changed()
     }
 
+    /// Leaves the words unsaved, and says why.
+    func refuse(_ refusal: Refusal) {
+        fail(refusal.message, toSave: true)
+        self.refusal = refusal
+    }
+
+    /// Says that a page may have held words it never gave.
+    func failToRead() { fail(Self.unreadPage) }
+    private static let unreadPage = "Lamp couldn’t read what was last typed in this note, so some of it may be missing."
+
     var isSavedNote: Bool {
         !saved.title.isEmpty || !saved.content.isEmpty || !saved.footnotes.isEmpty || saved.mediaJSON != nil
     }
 
     var isBusy: Bool { isLoading || isSaving || isAttaching }
     // The stored note's read isn't counted: one cancelled as its editor closed never ends.
-    var wouldLoseWork: Bool { hasUnsavedEdits || hasUnseenError || isSettling }
+    var wouldLoseWork: Bool { hasUnsavedEdits || hasUnseenError || isSettling || mayMissTyping }
     /// Unsaved, and not blank: a note whose words were cleared is left as it is stored.
-    fileprivate var hasWordsToSave: Bool { hasUnsavedEdits && !current.isBlank }
-    /// Whether a page still owes its words, or a save or a picture is on its way.
-    fileprivate var isSettling: Bool { isAtWork || pageReads > 0 }
-    fileprivate var isAtWork: Bool { isSaving || isAttaching || PageReleaseReads.shared.isOwed(pageKey) }
-    /// A failure that is in sight has been told.
-    fileprivate var isLostByClosing: Bool {
-        hasWordsToSave || isSettling || (pageIsUnread && isOnAPage) || (hasUnseenError && !isShown)
+    var hasWordsToSave: Bool { hasUnsavedEdits && !current.isBlank }
+    /// Whether a page, open or let go, was asked for its words and hasn't answered.
+    var owesWords: Bool { pageReads > 0 || isPageOwed }
+    private var isPageOwed: Bool {
+        PageReleaseReads.shared.isOwed(pageKey)
+            || moved?.pages.contains { PageReleaseReads.shared.isOwed(Self.pageKey($0)) } == true
     }
-    /// A page that doesn't answer holds nothing that waiting would bring, and
-    /// an older failure is no reason to stop someone quitting.
-    var isLostByQuitting: Bool { hasWordsToSave || isSaving || isAttaching }
+    /// Whether a page still owes its words, or a save or a picture is on its way.
+    private var isSettling: Bool { isSaving || isAttaching || owesWords }
+    var hasWorkToSettle: Bool { hasWordsToSave || isSettling || isOnAPage || isFailureUnseen }
+    /// Whether its open page, last asked for its words, didn't give them.
+    var isUnread: Bool { pageIsUnread && isOnAPage }
+    /// A failure that is in sight has been told.
+    private var isFailureUnseen: Bool { hasUnseenError && !isShown }
+    var isLostByClosing: Bool { hasWordsToSave || isSettling || isUnread || isFailureUnseen }
+    /// A save on its way is waited for, since quitting can't take it back.
+    var isLostByQuitting: Bool { hasWordsNotBeingSaved || isAttaching || mayMissTyping || isFailureUnseen }
+    /// Whether the page that didn't answer may have been typed in. One that never had the caret wasn't.
+    var mayMissTyping: Bool { isUnread && page?.mayHoldTyping == true }
+    /// Whether it has words that no save on its way will write.
+    var hasWordsNotBeingSaved: Bool {
+        hasWordsToSave && !(isSaving && submitted.map { $0 == current } != false)
+    }
     /// Whether a page may still hold words it hasn't reported. SwiftUI can
     /// close the editor before it takes the page down, so that alone doesn't tell.
     var isOnAPage: Bool { !openPages.isEmpty }
@@ -2301,7 +2326,8 @@ final class PersonalNoteDraft {
 
     /// Names this draft's page, which is read into these words, and no other
     /// verse's, as it is let go (`TipTapEditorView.documentKey`).
-    var pageKey: String { "note/\(editorID)" }
+    var pageKey: String { Self.pageKey(editorID) }
+    private static func pageKey(_ page: UUID) -> String { "note/\(page)" }
 
     /// `letGo` runs once the page is taken down, which isn't when its row
     /// scrolls out of sight: a lazy stack keeps the page of a row it hides.
@@ -2309,23 +2335,26 @@ final class PersonalNoteDraft {
         self.page = page
         let id = ObjectIdentifier(page), key = page.documentKey ?? pageKey
         openPages.insert(id)
-        page.onDetached = { [weak self] in
+        page.onDetached = { [weak self, weak page] in
             letGo()
+            let mayHoldTyping = page?.mayHoldTyping == true
             // It was asked for its last words as it was let go. One that never answers is given up on.
             PageReleaseReads.shared.whenSettled(key) { [weak self] in
                 self?.openPages.remove(id)
+                if mayHoldTyping, PageReleaseReads.shared.wasGivenUpOn(key) { self?.failToRead() }
                 self?.changed()
             }
         }
     }
 
     /// Brings the words the page hasn't reported here, for as long as it takes or until it is given up on.
-    fileprivate func readPage() {
+    func readPage() {
         guard let page, isOnAPage else { return }
         pageReads += 1
         page.flush(answered: { [weak self] isKnown in
             self?.pageReads -= 1
             self?.pageIsUnread = !isKnown
+            if isKnown, self?.otherError == Self.unreadPage { self?.otherError = nil }
             self?.changed()
         })
     }
@@ -2338,9 +2367,29 @@ final class PersonalNoteDraft {
     }
 
     func editorContent(for page: UUID) -> Binding<String> {
-        Binding(get: { self.current.content }, set: { text in
-            if page == self.editorID { self.current.content = text }
+        Binding(get: {
+            page != self.editorID && self.moved?.pages.contains(page) == true ? self.moved!.words.content : self.current.content
+        }, set: { text in
+            if page == self.editorID { self.current.content = text } else { self.takeLate(text, from: page) }
         })
+    }
+
+    /// Takes what was typed in a page after its words were sent to My Notes.
+    /// The draft has all its words again, to be saved over those.
+    private func takeLate(_ text: String, from page: UUID) {
+        guard let moved, moved.pages.contains(page), !text.isSpelled(like: moved.words.content) else { return }
+        var words = moved.words
+        words.content = text
+        // What was begun here since stays, above it.
+        let begun = moved.begun ?? (hasUnsavedEdits ? [current.title, current.content] : [])
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        self.moved = (words, moved.note, moved.pages, begun)
+        if !begun.isEmpty { words.content = begun + "\n\n" + text }
+        base = moved.note
+        origin = moved.note
+        saved = Fields(moved.note, on: reference)
+        changedElsewhere = false
+        current = words
     }
 
     /// The title as its text field has it.
@@ -2406,8 +2455,24 @@ final class PersonalNoteDraft {
     /// Lets the next save nobody asks for replace the other version too, once the reader has said to keep these words.
     func replaceOtherVersion() { origin = base }
 
+    /// Takes the stored note as another draft has just saved it. A read begun before then is older.
+    fileprivate func hear(of note: LampVerseNote?, holdsRecovery: Bool) {
+        guard !isSaving else { return }
+        if holdsRecovery, hasUnsavedEdits { otherHoldsRecovery = true }
+        finishedWrites += 1
+        let writes = finishedWrites
+        if let page, isOnAPage, !hasUnsavedEdits {
+            Task { await take(note, readAfter: writes, into: page) }
+        } else {
+            take(note, readAfter: writes)
+        }
+    }
+
     private func canTake(_ note: LampVerseNote?, readAfter writes: Int) -> Bool {
-        !isSaving && writes == finishedWrites && isNews(note)
+        // Its module has gone and its words are in My Notes, so finding no note in the module is no news.
+        if note == nil, let recovered = target.editors.recoveredNotes[reference], let base,
+           (try? LampLibrary.saysTheSame(recovered, base)) == true { return false }
+        return !isSaving && writes == finishedWrites && isNews(note)
     }
 
     /// Takes the stored note while a page shows this draft. The page is read
@@ -2456,6 +2521,7 @@ final class PersonalNoteDraft {
 
     private func takeSaved() {
         origin = base
+        otherHoldsRecovery = false
         changedElsewhere = false
         current = saved
     }
@@ -2531,7 +2597,7 @@ final class PersonalNoteDraft {
                 current.mediaJSON = try LampPortableDevotionalMedia.appending(media, to: current.mediaJSON)
                 // Its link would otherwise go in ahead of the last words of a page just let go, which are then refused.
                 await lastPageSettled()
-                if let page, page.page != nil {
+                if let page, page.page != nil, page.hasLoadedContent {
                     page.updateRichMediaIDs(Set(mediaReferences.map(\.id)))
                     page.insertImage(mediaID: media.id, caption: label, localURL: stored)
                 } else {
@@ -2567,6 +2633,10 @@ final class PersonalNoteDraft {
     /// nothing over a note changed since these words were begun.
     @discardableResult
     func submit(studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false) -> Task<Void, Never> {
+        if unasked, current.hasFootnoteWithoutID {
+            refuse(.footnoteWithoutID)
+            return Task {}
+        }
         let submitted = current
         let footnotes = submitted.footnotes.compactMap(\.lampFootnote)
         self.submitted = submitted
@@ -2597,6 +2667,7 @@ final class PersonalNoteDraft {
                 base = note
                 origin = note
                 changedElsewhere = false
+                otherHoldsRecovery = false
                 seededContent = ""
                 seed = nil
                 // As it was stored, or empty where a blank save removed it. The
@@ -2610,14 +2681,28 @@ final class PersonalNoteDraft {
         }
     }
 
-    /// Its module had gone, so its words were saved in My Notes. Anything
-    /// typed since they were submitted stays here.
-    fileprivate func movedToMyNotes() {
-        if let submitted, current != submitted { return }
+    /// Its module had gone, so its words were saved in My Notes, as `note`.
+    /// With more typed since they were submitted, or a picture on its way, the
+    /// draft stays, and its next save replaces them. Otherwise it is cleared,
+    /// and returns what else failed and hasn't been said.
+    fileprivate func movedToMyNotes(as note: LampVerseNote) -> String? {
+        let words = submitted ?? current
+        guard current == words, !isAttaching else {
+            base = note
+            origin = note
+            saved = words
+            changedElsewhere = false
+            return nil
+        }
+        let unsaid = hasUnseenError || pane?.closings.contains { $0.hasFailed(self) } == true ? otherError : nil
+        let pages = (moved?.pages ?? []).union([editorID])
         clearAfterDeletion()
+        moved = (words, note, pages, nil)
+        return unsaid
     }
 
     func clearAfterDeletion() {
+        moved = nil
         // A new web editor drops undo history and rejects late typing from the deleted note.
         editorID = UUID()
         errorMessage = nil
