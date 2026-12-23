@@ -793,11 +793,23 @@ struct AgentACPContainmentTests {
         }
     }
 
+    @Test func aProgramThatReadsNothingEndsNoTestRun() throws {
+        let process = Process(), input = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        process.standardInput = input
+        try process.run()
+        // More than a pipe holds, so the write is still going as it exits.
+        input.send(Data(count: 1 << 20))
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
     @Test func redactionStaysFastOnInputThatAlmostMatches() {
         for input in [String(repeating: "a-", count: 8000), String(repeating: "a:", count: 8000)] {
-            let started = Date()
+            // This thread's own work, which a busy machine doesn't lengthen.
+            let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             _ = AgentChatSecrets.redacted(input)
-            #expect(Date().timeIntervalSince(started) < 0.5)
+            #expect(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started < 500_000_000)
         }
     }
 
@@ -1086,8 +1098,7 @@ struct AgentSpawnedProcessTests {
         process.standardInput = stdin
         try process.run()
         if let stdin, let input {
-            try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            try stdin.fileHandleForWriting.close()
+            stdin.send(Data(input.utf8))
         }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -1396,5 +1407,15 @@ struct AgentRunMembersTests {
         try process.run()
         defer { process.signalGroup(SIGKILL); process.waitUntilExit(); process.release() }
         #expect(AgentRunMembers.arguments(of: process.processIdentifier) == ["/bin/sleep", "30"])
+    }
+}
+
+extension Pipe {
+    /// Writes all of `data` and closes the pipe. A program that has exited,
+    /// or never reads, would otherwise end the whole test run with SIGPIPE.
+    func send(_ data: Data) {
+        _ = fcntl(fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try? fileHandleForWriting.write(contentsOf: data)
+        try? fileHandleForWriting.close()
     }
 }

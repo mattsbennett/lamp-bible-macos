@@ -624,8 +624,7 @@ private func run(
         let input = Pipe()
         process.standardInput = input
         try process.run()
-        input.fileHandleForWriting.write(Data(stdin.utf8))
-        try input.fileHandleForWriting.close()
+        input.send(Data(stdin.utf8))
     } else {
         try process.run()
     }

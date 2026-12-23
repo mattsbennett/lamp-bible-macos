@@ -293,8 +293,7 @@ struct AgentToolApprovalSupportTests {
         try hook.process.run()
         let outcome: Result<T, any Error>
         do {
-            input.fileHandleForWriting.write(payload)
-            try input.fileHandleForWriting.close()
+            input.send(payload)
             outcome = .success(try await body(hook))
         } catch {
             outcome = .failure(error)
