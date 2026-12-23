@@ -3,6 +3,7 @@ import Foundation
 import LampBibleMacSupport
 @testable import LampCore
 import LampModuleKit
+import os
 import Testing
 @testable import LampBibleMac
 
@@ -23,7 +24,7 @@ extension LibrarySyncControllerPassTests {
         private var watches: Set<AnyCancellable> = []
 
         final class State: @unchecked Sendable {
-            enum Health { case well, unreachable, failsPasses, refusesNotes, refusesProbes, garblesProbes }
+            enum Health { case well, unreachable, failsPasses, refusesNotes, refusesProbes, garblesProbes, dropsProbes }
             private let lock = NSLock()
             private var _health = Health.well
             var health: Health {
@@ -61,6 +62,9 @@ extension LibrarySyncControllerPassTests {
                 // As one whose answer to HEAD can't be read.
                 case .garblesProbes:
                     if request.method == .revision { throw URLError(.cannotParseResponse) }
+                // As one behind a proxy that lets HEAD through to nobody.
+                case .dropsProbes:
+                    if request.method == .revision { throw URLError(.timedOut) }
                 case .refusesNotes:
                     if request.method == .put, request.path == "Notes/notes.lamp" {
                         throw URLError(.networkConnectionLost)
@@ -302,23 +306,40 @@ extension LibrarySyncControllerPassTests {
         #expect(try await outage.noteElsewhere() == ["So loved"])
     }
 
-    /// Two windows check at the same moment. One pass is started, not one
-    /// and another queued behind it.
+    /// Two windows check at once. One pass is started, not one and another
+    /// queued behind it.
     @Test func twoWindowsStartOnePass() async throws {
         let (harness, outage) = try await outage()
         defer { harness.tearDown() }
-        outage.server(.failsPasses)
         try await outage.write("So loved")
+        // The other window looks while the first one's pass is asking.
+        let requests = Counter()
+        harness.server.onRequest { _ in
+            if requests.next() == 1 { await outage.pollLocal() }
+            throw URLError(.badServerResponse)
+        }
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        try #require(harness.controller.errorMessage != nil)
+
+        // Both windows' probes are out before either is answered.
+        let probes = Counter()
+        let (bothAsked, second) = AsyncStream.makeStream(of: Void.self)
+        let other = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        harness.server.onRequest { request in
+            guard request.method == .revision else { throw URLError(.badServerResponse) }
+            switch probes.next() {
+            case 1:
+                other.withLock { $0 = Task { await outage.pollRemote() } }
+                for await _ in bothAsked { break }
+            case 2: second.yield()
+            default: break
+            }
+        }
         #expect(await outage.passes {
-            async let one: Void = outage.pollLocal()
-            async let two: Void = outage.pollLocal()
-            _ = await (one, two)
+            await outage.pollRemote()
+            await other.withLock { $0 }?.value
         } == 1)
-        #expect(await outage.passes {
-            async let one: Void = outage.pollRemote()
-            async let two: Void = outage.pollRemote()
-            _ = await (one, two)
-        } == 1)
+        #expect(probes.next() == 3, "each window asked once")
     }
 
     /// What needs the person shows its error and keeps it, and goes on by
@@ -530,16 +551,23 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes { await outage.pollRemote() } == 1)
     }
 
-    /// A server can refuse the probe for good, or garble its answer, and
-    /// still allow a pass. The owed pass is tried at the longest spacing.
-    @Test(arguments: [false, true])
-    func aServerThatRefusesTheProbeIsStillTriedAgain(garbled: Bool) async throws {
+    private enum ProbeFault: CaseIterable { case refused, garbled, dropped }
+
+    /// A server can refuse the probe for good, garble its answer or never
+    /// give one, and still allow a pass. The owed pass is tried at the
+    /// longest spacing.
+    @Test(arguments: ProbeFault.allCases)
+    private func aServerThatRefusesTheProbeIsStillTriedAgain(_ fault: ProbeFault) async throws {
         let (harness, outage) = try await outage()
         defer { harness.tearDown() }
         try await outage.write("So loved")
         outage.server(.unreachable)
         #expect(await outage.passes() == 1)
-        outage.server(garbled ? .garblesProbes : .refusesProbes)
+        switch fault {
+        case .refused: outage.server(.refusesProbes)
+        case .garbled: outage.server(.garblesProbes)
+        case .dropped: outage.server(.dropsProbes)
+        }
         #expect(await outage.passes(polls: 5) == 0)
         outage.wait(1_799)
         #expect(await outage.passes(polls: 5) == 0)
@@ -587,7 +615,7 @@ extension LibrarySyncControllerPassTests {
     /// iCloud delivered two versions of the bundle. The probe can name no
     /// revision for it, and a pass merges them: an owed one, under its own
     /// spacing, or one started for them.
-    @Test(arguments: [false, true])
+    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"), arguments: [false, true])
     func aBundleICloudHoldsTwiceIsMergedByAPass(owed: Bool) async throws {
         let versions = BundleVersions()
         let harness = try SyncHarness(makeFolderStore: {
@@ -749,7 +777,8 @@ extension LibrarySyncControllerPassTests {
 
     /// A folder has no server to probe: one that can't be read is asked for
     /// its bundle, and the same spacing holds.
-    @Test func aFolderThatCouldNotBeReadIsTriedAgain() async throws {
+    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"))
+    func aFolderThatCouldNotBeReadIsTriedAgain() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
         let folder = try syncFolder(in: harness)

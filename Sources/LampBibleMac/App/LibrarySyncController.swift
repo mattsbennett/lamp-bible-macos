@@ -1686,10 +1686,10 @@ final class LibrarySyncController: ObservableObject {
 
     /// Whether a probe's error means the server wasn't reached. Any other can
     /// be the probe's alone: a malformed answer to its HEAD, or a server that
-    /// hangs up on one.
+    /// hangs up on one or never answers it.
     private static func saysNothingAnswered(_ error: any Error) -> Bool {
         switch (error as? URLError)?.code {
-        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut,
+        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
              .dataNotAllowed, .internationalRoamingOff, .callIsActive: true
         default: false
         }
