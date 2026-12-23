@@ -534,10 +534,10 @@ struct WritingFilters: Equatable {
             && matchesSearch(row, needle: needle, bodies: bodies)
     }
 
-    /// However the series is spelled there now.
-    mutating func dropSeries(unlessIn held: [String]) {
+    /// Keeps the series as `held` spells it, and drops one not there.
+    mutating func keepSeries(from held: [String]) {
         guard let key = LampWritingSeries.foldedKey(series) else { return }
-        if !held.contains(where: { LampWritingSeries.foldedKey($0) == key }) { series = nil }
+        series = held.first { LampWritingSeries.foldedKey($0) == key }
     }
 
     mutating func reveal(
@@ -709,6 +709,9 @@ struct DevotionalsView: View {
                     && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
             }) else { return }
         filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
+        // It may ask for another copy of the writing come back to, which
+        // `choose` takes for the one chosen.
+        returned = nil
         choose(destination.id.string)
         requestedWriting = nil
     }
@@ -719,11 +722,13 @@ struct DevotionalsView: View {
         guard opening.frame.stage != .ground, requestedWriting == nil, requestedNewWriting == nil,
               let left = places.left else { return }
         let copies = model.devotionals.filter { LampExactID($0.id) == left.id }
+        // Another module's copy is another writing.
+        let row = left.module == nil ? copies.first(where: \.isEditable) ?? copies.first
+            : copies.first { LampExactID($0.moduleID) == left.module }
         // Not read yet, rather than deleted since.
-        guard !copies.isEmpty || model.writings.readState == .ready else { return }
+        guard row != nil || model.writings.readState == .ready else { return }
         places.left = nil
-        guard let row = copies.first(where: { LampExactID($0.moduleID) == left.module })
-            ?? copies.first(where: \.isEditable) ?? copies.first else { return }
+        guard let row else { return }
         choose(row.id)
         returned = (WritingRowSummaries.Key(row), filters)
     }
@@ -734,9 +739,18 @@ struct DevotionalsView: View {
         return model.devotionals.first { WritingRowSummaries.Key($0) == returned }
     }
 
-    /// The search or a filter was changed: what it shows leads again. Not
-    /// for one that was dropped as its writings were found gone, before the
-    /// writing was come back to.
+    /// Changes a filter whose writings, or their spelling, have changed. The
+    /// writing come back to stays: nobody filtered anew.
+    private func tidyFilters(_ change: (inout WritingFilters) -> Void) {
+        var tidied = filters
+        change(&tidied)
+        guard tidied != filters else { return }
+        returned?.under = tidied
+        filters = tidied
+    }
+
+    /// The search or a filter was changed: what it shows leads again, unless
+    /// `tidyFilters` changed it.
     private func filtersChanged() {
         if returned?.under != filters { returned = nil }
         selectFirstIfNeeded()
@@ -1121,11 +1135,7 @@ struct DevotionalsView: View {
         // A series renamed or emptied away takes its filter with it, or the
         // list would stand empty under a menu with nothing to untick.
         .onChange(of: ground ? [] : devotionalSeries) { _, series in
-            // Kept, under the spelling now shown, where the series is still
-            // there in another case.
-            guard let key = LampWritingSeries.foldedKey(filters.series) else { return }
-            let held = series.first { LampWritingSeries.foldedKey($0) == key }
-            if held != filters.series { self.filters.series = held }
+            tidyFilters { $0.keepSeries(from: series) }
         }
         .task(id: ground) {
             if !ground { await monitorLinkedPresentationDecks() }
@@ -2129,14 +2139,16 @@ struct DevotionalsView: View {
     /// another section is shown.
     private func dropGoneFilters() {
         dropGoneCategory()
-        if let module = filters.module, !model.writingModuleIDs.contains(LampExactID(module)) { filters.module = nil }
-        filters.dropSeries(unlessIn: devotionalSeries)
+        tidyFilters {
+            if let module = $0.module, !model.writingModuleIDs.contains(LampExactID(module)) { $0.module = nil }
+            $0.keepSeries(from: devotionalSeries)
+        }
     }
 
     private func dropGoneCategory() {
         if let category = LampWritingCategory.foldedKey(filters.category), !model.devotionals.isEmpty,
            !model.devotionals.contains(where: { LampWritingCategory.foldedKey($0.category) == category }) {
-            filters.category = nil
+            tidyFilters { $0.category = nil }
         }
     }
 

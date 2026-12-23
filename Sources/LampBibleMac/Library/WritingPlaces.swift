@@ -18,7 +18,10 @@ struct WritingPlace {
 /// outlasts the list.
 @MainActor @Observable
 final class WritingListState {
-    var filters = WritingFilters()
+    var filters = WritingFilters() {
+        // How far down was in the rows it had.
+        didSet { if filters != oldValue { top = nil } }
+    }
     /// Which writings hold the query in their body. Kept with the query: a
     /// writing found by its body alone would otherwise look filtered out on
     /// the way back, until the bodies are read again.
@@ -37,7 +40,8 @@ final class WritingListState {
     /// By row, since the table only guesses the heights of rows it has not
     /// drawn.
     func leave() {
-        guard let table, let clip = table.enclosingScrollView?.contentView else { return }
+        // Left again before its rows came: still as it was.
+        guard top == nil, let table, let clip = table.enclosingScrollView?.contentView else { return }
         let y = clip.bounds.minY
         let row = table.row(at: NSPoint(x: table.bounds.midX, y: max(y, 0)))
         top = row > 0 ? Top(row: row, offset: y - table.rect(ofRow: row).minY) : nil
@@ -84,18 +88,13 @@ struct WritingListScroll: NSViewRepresentable {
         }
 
         private var nearestTable: NSTableView? {
-            // The window's sidebar is a table too, and can be there first.
-            let place = convert(bounds, to: nil)
             func table(in view: NSView) -> NSTableView? {
-                if let table = view as? NSTableView {
-                    guard let scroll = table.enclosingScrollView,
-                          scroll.convert(scroll.bounds, to: nil).insetBy(dx: 1, dy: 1).intersects(place) else { return nil }
-                    return table
-                }
-                return view.subviews.lazy.compactMap(table).first
+                (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
             }
             var view = superview
-            while let current = view {
+            // The window's sidebar is a table too, across the split, and can
+            // be there first.
+            while let current = view, !(current is NSSplitView) {
                 if let found = table(in: current) { return found }
                 view = current.superview
             }

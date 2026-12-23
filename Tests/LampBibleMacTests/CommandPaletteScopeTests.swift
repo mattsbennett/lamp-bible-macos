@@ -115,9 +115,9 @@ struct CommandPaletteScopeTests {
 
     @Test func aSeriesFilterGoesWithItsSeriesThoughAnotherIsLeft() {
         var filters = WritingFilters(series: "Romans")
-        filters.dropSeries(unlessIn: ["Psalms", "ROMANS"])
-        #expect(filters.series == "Romans")
-        filters.dropSeries(unlessIn: ["Psalms"])
+        filters.keepSeries(from: ["Psalms", "ROMANS"])
+        #expect(filters.series == "ROMANS")
+        filters.keepSeries(from: ["Psalms"])
         #expect(filters.series == nil)
     }
 
@@ -159,7 +159,7 @@ struct CommandPaletteScopeTests {
     @Test(.serialized, arguments: [false, true])
     func choosingTheSecondWritingOpensItsModule(beforeRead: Bool) async throws {
         let writings = ["first", "second"].map {
-            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: "Morning", content: $0)
+            LampDevotional(id: "shared", moduleID: $0, moduleName: $0, title: "Morning", content: $0, isEditable: $0 == "first")
         }
         var opened: WritingDestination?
         let items = writings.map { LibraryRootView.writingItem($0) { opened = $0 } }
@@ -198,15 +198,16 @@ struct CommandPaletteScopeTests {
         var selected: LampDevotional?
         var mountedList = false
         let places = WritingPlaces()
-        let pane = DevotionalsView(
+        // Made anew each time, so that what is asked of it is seen.
+        func pane() -> some View { DevotionalsView(
             requestedWriting: Binding(get: { requested }, set: { requested = $0 }),
             requestedNewWriting: .constant(nil), showImporter: {}, openReference: { _ in }, places: places,
             paneProbe: .init(editor: { _ in AnyView(EmptyView()) }, committed: { stage, _ in if stage == .list { mountedList = true } },
                              selected: { selected = $0 }, choiceTime: .now - WritingChoiceSettle.quietPeriod)
-        ).environmentObject(model).defaultAppStorage(temporary.defaults)
+        ).environmentObject(model).defaultAppStorage(temporary.defaults) }
         func section(_ section: LibrarySection) -> some View {
             Group {
-                if section == .reader { EmptyView() } else { pane }
+                if section == .reader { EmptyView() } else { pane() }
             }.transaction { $0.disablesAnimations = true }
         }
         let host = NSHostingView(rootView: section(.devotionals))
@@ -232,6 +233,32 @@ struct CommandPaletteScopeTests {
         host.rootView = section(.devotionals)
         for _ in 0..<20 where selected == nil { await commit() }
         #expect(selected?.content == "second")
+
+        // With no filter to tell the two apart, the first is another choice.
+        host.rootView = section(.reader)
+        await commit()
+        places.list.filters = WritingFilters()
+        selected = nil
+        host.rootView = section(.devotionals)
+        for _ in 0..<20 where selected == nil { await commit() }
+        #expect(selected?.content == "second")
+        requested = WritingDestination(id: LampExactID("shared"), module: LampExactID("first"))
+        host.rootView = section(.devotionals)
+        for _ in 0..<20 where selected?.content != "first" { await commit() }
+        #expect(selected?.content == "first" && requested == nil)
+
+        // Gone meanwhile, the one left gives way to what the list shows, not
+        // to the other's copy.
+        host.rootView = section(.reader)
+        await commit()
+        places.left = destination
+        places.list.filters.query = "Evening"
+        let other = LampDevotional(id: "other", moduleID: "first", moduleName: "first", title: "Evening", content: "third")
+        try await model.writings.read(quiet: false) { [writings[0], other] }
+        selected = nil
+        host.rootView = section(.devotionals)
+        for _ in 0..<20 where selected == nil { await commit() }
+        #expect(selected?.content == "third")
     }
 
     @Test func choosingATranslationKeepsTheVerse() throws {

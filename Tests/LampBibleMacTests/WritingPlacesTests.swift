@@ -627,6 +627,99 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    /// Nobody filtered anew: a filter that follows its series leaves the
+    /// writing come back to alone, and one whose series is gone goes.
+    @Test func aFilterThatFollowsItsSeriesOpensNoOtherWriting() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let other = try await library.add("B", series: "Romans")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            _ = try await open(id, in: window)
+            window.places.list.filters.series = "Romans"
+            try await reach("the list is filtered") { window.writingsListed == 1 }
+            try await leave(window, id)
+            try await library.add("B", id: other, series: "ROMANS")
+            #expect(try await comeBack(to: window).writingID == id)
+            #expect(window.places.list.filters.series == "ROMANS" && window.opened == [id])
+
+            // And while it is still waited for.
+            try await leave(window, id)
+            let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil, store: nil)
+            defer { hold.release(leaving: nil) }
+            window.enter()
+            try await reach("it is waited for") {
+                library.recording.paneStages.last == .editor && window.writingsListed == 1
+            }
+            try await library.add("B", id: other, series: "romans")
+            try await reach("the filter follows") { window.places.list.filters.series == "romans" }
+            hold.release(leaving: nil)
+            try await reach("it is open") { window.isMounted }
+            #expect(window.opened == [id])
+
+            try await leave(window, id)
+            try await library.delete(other)
+            window.places.left = nil
+            #expect(try await comeBack(to: window).writingID == id)
+            #expect(window.places.list.filters.series == nil && window.opened == [id])
+        }
+    }
+
+    @Test func theListsPlaceIsItsOwnTables() {
+        final class Rows: NSObject, NSTableViewDataSource {
+            var count = 40
+            func numberOfRows(in tableView: NSTableView) -> Int { count }
+        }
+        func table(_ rows: Rows) -> (NSScrollView, NSTableView) {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200)), table = NSTableView()
+            table.addTableColumn(NSTableColumn(identifier: .init("c")))
+            table.dataSource = rows
+            scroll.documentView = table
+            return (scroll, table)
+        }
+        let rows = Rows(), sidebar = table(Rows()), own = table(rows)
+        let split = NSSplitView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
+        split.isVertical = true
+        let detail = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        split.addArrangedSubview(sidebar.0)
+        split.addArrangedSubview(detail)
+        let window = NSWindow(contentRect: split.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = split
+        // Where a folded list lies: over the sidebar.
+        let list = WritingListState(), finder = WritingListScroll.Finder(frame: NSRect(x: -200, y: 0, width: 200, height: 200))
+        finder.list = list
+        detail.addSubview(finder)
+        finder.layout()
+        #expect(list.table == nil, "the sidebar was taken for the list")
+        detail.addSubview(own.0)
+        finder.layout()
+        #expect(list.table === own.1)
+
+        let clip = own.0.contentView
+        own.1.scrollRowToVisible(30)
+        let place = clip.bounds.minY
+        #expect(place > 0)
+        // Left again before its rows come, it is still held.
+        list.leave()
+        rows.count = 0
+        own.1.reloadData()
+        own.1.layoutSubtreeIfNeeded()
+        clip.scroll(to: .zero)
+        list.leave()
+        rows.count = 40
+        own.1.reloadData()
+        list.scrollBack()
+        #expect(clip.bounds.minY == place)
+        // Filtered anew, there are other rows.
+        list.leave()
+        clip.scroll(to: .zero)
+        list.filters.query = "grace"
+        list.scrollBack()
+        #expect(clip.bounds.minY == 0)
+    }
+
     /// Come back to while its last editor still holds it, it is waited for,
     /// though the search lands meanwhile and no longer finds it.
     @Test func aWritingStillHeldIsWaitedForAsTheSearchLands() async throws {
@@ -641,6 +734,7 @@ extension TipTapReviewMarksPageTests {
             try await leave(window, id)
             try await library.add("A", "A body without", id: id)
             let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil, store: nil)
+            defer { hold.release(leaving: nil) }
             window.enter()
             try await reach("the search lands") {
                 window.places.list.bodyMatches?.revision == library.model.devotionalsRevision
@@ -696,7 +790,7 @@ extension TipTapReviewMarksPageTests {
             for i in 10..<70 { try await library.model.library.savePersonalDevotional(LampDevotional(
                 id: UUID().uuidString, moduleID: "personal-devotionals", moduleName: "My Writing",
                 title: "Row \(i)", content: i % 2 == 0 ? "A body with grace in it" : "Words", isEditable: true)) }
-            let id = try await library.add("Row 40b", "And grace again", series: "Another series")
+            let id = try await library.add("Row 40b", "And grace again")
             let window = WritingWindow(library)
             defer { window.close() }
             _ = try await open(id, in: window)
@@ -729,9 +823,8 @@ extension TipTapReviewMarksPageTests {
             try await leave(window, id)
             window.places.left = nil
             window.places.list.filters.module = "no-such-module"
-            window.places.list.filters.series = "No such series"
             _ = try await comeBack(to: window)
-            #expect(window.places.list.filters.module == nil && window.places.list.filters.series == nil)
+            #expect(window.places.list.filters.module == nil)
         }
     }
 }
