@@ -6,7 +6,9 @@ import Testing
 /// Codex 0.177.1 and OpenCode 2.5.1, each with `--call`, kept verbatim in
 /// `Tests/Fixtures/ClientCheck`. They ended lamp-mcp three ways (agy closed
 /// its input, Claude Code sent SIGINT, Codex SIGTERM), and OpenCode never
-/// called, stopped at its free-usage limit.
+/// called, stopped at its free-usage limit. Their recorder predates the end
+/// record's `outputComplete`; each is read as complete, since every request in
+/// it was answered.
 ///
 /// Each row takes one of those runs and changes one thing, and names the
 /// observations the verdict must then fail, by their numbers in the script's
@@ -33,6 +35,7 @@ struct ClientCheckVerdictTests {
         "died by KILL": [],
         "died by PIPE": [],
         "one of two processes not recorded": [1],
+        "its output still open when the recorder stopped waiting": [1],
         // 2. What lamp-mcp wrote.
         "a line that is not JSON": [2],
         "a bare JSON number": [2],
@@ -41,6 +44,9 @@ struct ClientCheckVerdictTests {
         "a request written to the client": [2],
         "an error that is not an object": [2],
         "an error whose code is not an integer": [2],
+        "an error with no message": [2],
+        "a line that is not UTF-8": [2],
+        "a line ended by a carriage return and a newline": [2],
         "a reply holding NaN": [2, 3],
         "two replies on one line split by U+2028": [2, 3],
         "a request holding U+2028 in a string": [],
@@ -48,11 +54,14 @@ struct ClientCheckVerdictTests {
         "a request never answered": [3],
         "an id asked twice and answered once": [3],
         "an id asked twice and answered twice": [],
+        "an id asked twice and answered with an error the second time": [3],
         "prompts/list answered with an error": [3],
         "an unserved method answered with an error": [],
         // 4. The tools.
         "tools/list gave no tools": [4],
         "tools/list gave only null": [4],
+        "tools/list gave a tool with an empty name": [4],
+        "tools/list asked twice and the second reply gave no tools": [4],
         // 5. The call.
         "list_modules answered isError": [5],
         "list_modules answered input_required": [5],
@@ -60,6 +69,7 @@ struct ClientCheckVerdictTests {
         "list_modules answered with an image block": [5],
         "list_modules answered with no content": [5],
         "list_modules answered with a JSON-RPC error": [3, 5],
+        "list_modules asked twice and the second reply isError": [5],
         // 6. How far the client got.
         "the client exited 1": [6],
         "the check said nothing of how far it got": [6],
@@ -98,7 +108,13 @@ struct ClientCheckVerdictTests {
         check = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = check
         spec.loader.exec_module(check)
-        fixtures = Path(sys.argv[2])
+        # The fixtures, each end given `outputComplete` (see above), in a folder of their own.
+        fixtures = Path(tempfile.mkdtemp()) / "ClientCheck"
+        shutil.copytree(sys.argv[2], fixtures)
+        for path in fixtures.glob("*/end.*.json"):
+            end = json.loads(path.read_text())
+            assert "outputComplete" not in end
+            path.write_text(json.dumps({**end, "outputComplete": True}))
         recorded = {client: check.exchanges(fixtures / client) for client in ["agy", "claude", "codex", "opencode"]}
         assert all(len(found) == 1 and found[0].end for found in recorded.values()), "a fixture did not read whole"
 
@@ -107,7 +123,8 @@ struct ClientCheckVerdictTests {
 
         def ended(**fields):
             exchange = claude()
-            exchange.end = {"exit": None, "signal": None, "inputEnded": False, "signalsForwarded": [], **fields}
+            exchange.end = {"exit": None, "signal": None, "inputEnded": False, "signalsForwarded": [],
+                            "outputComplete": True, **fields}
             return [exchange]
 
         def wrote(*lines):
@@ -151,14 +168,15 @@ struct ClientCheckVerdictTests {
             exchange.received_lines[-1] = json.dumps({"jsonrpc": "2.0", "id": 7, "error": error})
             return [exchange]
 
-        def asked_again(answers):
-            """Claude's run with its prompts/list sent again under the same id, and answered
-            `answers` times in all."""
+        def asked_again(answers, method="prompts/list", change=lambda reply: reply):
+            """Claude's run with its `method` request sent again under the same id, and
+            answered `answers` times in all, the later replies changed by `change`."""
             exchange = claude()
-            index = next(i for i, m in enumerate(exchange.sent) if m.get("method") == "prompts/list")
+            index = next(i for i, m in enumerate(exchange.sent) if m.get("method") == method)
             exchange.sent.insert(index + 1, copy.deepcopy(exchange.sent[index]))
-            reply = next(l for l in exchange.received_lines if json.loads(l).get("id") == prompts_list)
-            exchange.received_lines += [reply] * (answers - 1)
+            reply = next(json.loads(l) for l in exchange.received_lines
+                         if json.loads(l).get("id") == exchange.sent[index]["id"])
+            exchange.received_lines += [json.dumps(change(reply))] * (answers - 1)
             return [exchange]
 
         def with_nan():
@@ -173,28 +191,38 @@ struct ClientCheckVerdictTests {
 
         def as_written(change):
             """Claude's run read back from disk after `change` rewrote its two transcripts,
-            each given and returned as text."""
+            each given and returned as bytes."""
             with tempfile.TemporaryDirectory() as folder:
                 copied = Path(folder) / "claude"
                 shutil.copytree(fixtures / "claude", copied)
                 sent, received = next(copied.glob("sent.*")), next(copied.glob("received.*"))
-                texts = change(sent.read_text(), received.read_text())
-                sent.write_text(texts[0])
-                received.write_text(texts[1])
+                data = change(sent.read_bytes(), received.read_bytes())
+                sent.write_bytes(data[0])
+                received.write_bytes(data[1])
                 return check.exchanges(copied)
 
         def joined(sent, received):
-            lines = received.split("\n")
-            return sent, "\n".join([lines[0] + "\u2028" + lines[1]] + lines[2:])
+            lines = received.split(b"\n")
+            return sent, b"\n".join([lines[0] + "\u2028".encode() + lines[1]] + lines[2:])
 
         def separated(sent, received):
-            lines = sent.split("\n")
-            index = next(i for i, l in enumerate(lines) if '"prompts/list"' in l)
+            lines = sent.split(b"\n")
+            index = next(i for i, l in enumerate(lines) if b'"prompts/list"' in l)
             message = json.loads(lines[index])
             message["params"]["note"] = "a\u2028b"
-            lines[index] = json.dumps(message, ensure_ascii=False)
-            assert "\u2028" in lines[index]
-            return "\n".join(lines), received
+            lines[index] = json.dumps(message, ensure_ascii=False).encode()
+            assert "\u2028".encode() in lines[index]
+            return b"\n".join(lines), received
+
+        def in_a_reply(old, new):
+            """Changes the bytes `old`, once, in Claude's reply to prompts/list."""
+            def change(sent, received):
+                lines = received.split(b"\n")
+                index = next(i for i, l in enumerate(lines) if l and json.loads(l).get("id") == prompts_list)
+                assert old in lines[index]
+                lines[index] = lines[index].replace(old, new, 1)
+                return sent, b"\n".join(lines)
+            return change
 
         def twice():
             first, second = claude(), claude()
@@ -230,17 +258,29 @@ struct ClientCheckVerdictTests {
             "a request written to the client": (wrote({"jsonrpc": "2.0", "id": 5, "method": "roots/list"}), True, reached),
             "an error that is not an object": (unserved_error("Method not found"), True, reached),
             "an error whose code is not an integer": (unserved_error({"code": "-32601", "message": "x"}), True, reached),
+            "an error with no message": (unserved_error({"code": -32601}), True, reached),
+            "a line that is not UTF-8": (as_written(in_a_reply(b'"private"', b'"priv\xffte"')), True, reached),
+            "a line ended by a carriage return and a newline": (as_written(in_a_reply(b'"ttlMs":0}}', b'"ttlMs":0}}\r')), True, reached),
+            "its output still open when the recorder stopped waiting": (ended(signal=2, signalsForwarded=["SIGINT"],
+                                                                               outputComplete=False), True, reached),
             "a reply holding NaN": (with_nan(), True, reached),
             "two replies on one line split by U+2028": (as_written(joined), True, reached),
             "a request holding U+2028 in a string": (as_written(separated), True, reached),
             "a request never answered": (replied(prompts_list, lambda reply: None), True, reached),
             "an id asked twice and answered once": (asked_again(1), True, reached),
             "an id asked twice and answered twice": (asked_again(2), True, reached),
+            "an id asked twice and answered with an error the second time": (asked_again(2, change=lambda reply: {
+                "jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32603, "message": "Internal error"}}), True, reached),
+            "tools/list asked twice and the second reply gave no tools": (
+                asked_again(2, "tools/list", result(tools=[])), True, reached),
+            "list_modules asked twice and the second reply isError": (
+                asked_again(2, "tools/call", result(isError=True)), True, reached),
             "prompts/list answered with an error": (replied(prompts_list, lambda reply: {
                 "jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32603, "message": "Internal error"}}), True, reached),
             "an unserved method answered with an error": (asked_unserved(), True, reached),
             "tools/list gave no tools": (replied(tools_list, result(tools=[])), True, reached),
             "tools/list gave only null": (replied(tools_list, result(tools=[None])), True, reached),
+            "tools/list gave a tool with an empty name": (replied(tools_list, result(tools=[{"name": ""}])), True, reached),
             "list_modules answered isError": (replied(tools_call, result(isError=True)), True, reached),
             "list_modules answered input_required": (replied(tools_call, result(resultType="input_required")), True, reached),
             "list_modules answered with a task": (replied(tools_call, result(task={"taskId": "t1"})), True, reached),

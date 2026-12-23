@@ -42,11 +42,12 @@ public enum LampMCPServerFactory {
             // while the helper runs, since every tool stays listed and
             // refuses by its own setting.
             capabilities: [.prompts, .tools],
-            // Both protocol eras. Claude Code and agy open with MCP
-            // 2026-07-28's `server/discover` and are served at that revision,
-            // each request standing alone; Codex and OpenCode `initialize`
-            // and are served as before. Not `.strict`: a handshake-era client
-            // that asks before it initializes is answered, not dropped.
+            // Both protocol eras. agy, Claude Code, Codex and OpenCode all
+            // open with MCP 2026-07-28's `server/discover` and are served at
+            // that revision, each request standing alone; `initialize` comes
+            // from older clients, or from these when they fall back, and is
+            // served as before. Not `.strict`: a handshake-era client that
+            // asks before it initializes is answered, not dropped.
             configuration: .default
         )
         await server.setHandler(for: ListTools.self) { _, _ in

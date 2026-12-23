@@ -115,13 +115,24 @@ def parse(text: str):
 
 
 def transcript_lines(path: Path) -> list[str]:
-    """A transcript's lines, split where its writer ended them: at newlines only, never at
-    the other separators `splitlines` takes (U+2028, form feed and the like), which a JSON
-    string may hold."""
+    """A transcript's lines, split where its writer ended them: at newline bytes only, never
+    at the other separators `splitlines` takes (U+2028, form feed and the like), which a JSON
+    string may hold. Each is read as UTF-8; a byte that isn't is kept as a lone surrogate
+    (`surrogateescape`), which `not_utf8` finds."""
     if not path.exists():
         return []
-    lines = path.read_text(errors="replace").split("\n")
-    return lines[:-1] if lines and lines[-1] == "" else lines
+    lines = path.read_bytes().split(b"\n")
+    lines = lines[:-1] if lines and lines[-1] == b"" else lines
+    return [line.decode("utf-8", "surrogateescape") for line in lines]
+
+
+def not_utf8(line: str) -> bool:
+    """Whether a transcript line held bytes that are not UTF-8 (`transcript_lines`)."""
+    try:
+        line.encode("utf-8")
+        return False
+    except UnicodeEncodeError:
+        return True
 
 
 def line_key(value) -> str:
@@ -146,21 +157,25 @@ class Exchange:
         """What the client asked: every message it sent with a method and an id."""
         return [m for m in self.sent if isinstance(m, dict) and isinstance(m.get("method"), str) and "id" in m]
 
-    def replies(self) -> dict[str, dict]:
-        """Each reply lamp-mcp wrote, by its id. Only well-formed replies are here;
+    def replies(self) -> dict[str, list[dict]]:
+        """Every reply lamp-mcp wrote, by its id, in order. Only well-formed replies are here;
         observation 2 says what else it wrote."""
-        found = {}
+        found: dict[str, list[dict]] = {}
         for line in self.received_lines:
             try:
                 message = parse(line)
             except ValueError:
                 continue
             if isinstance(message, dict) and "method" not in message and "id" in message:
-                found.setdefault(line_key(message["id"]), message)
+                found.setdefault(line_key(message["id"]), []).append(message)
         return found
 
     def reply(self, request_id) -> dict | None:
-        return self.replies().get(line_key(request_id))
+        """The first reply to `request_id`, for what the check prints and keeps."""
+        return next(iter(self.replies_to(request_id)), None)
+
+    def replies_to(self, request_id) -> list[dict]:
+        return self.replies().get(line_key(request_id), [])
 
     def tool_count(self) -> int | None:
         for request in self.requests():
@@ -193,6 +208,8 @@ class Exchange:
         end = self.end
         if end is None:
             return "lamp-mcp's end was not recorded"
+        if end["outputComplete"] is not True:
+            return "lamp-mcp's output was still open when its recorder gave up waiting for it"
         if end["exit"] == 0:
             return None if end["inputEnded"] or end["signalsForwarded"] else \
                 "lamp-mcp exited 0 while its input was open and no signal had reached it"
@@ -211,6 +228,8 @@ class Exchange:
         asked = Counter(line_key(r["id"]) for r in self.requests())
         seen: Counter[str] = Counter()
         for line in self.received_lines:
+            if not_utf8(line) or "\r" in line:
+                return f"lamp-mcp wrote a line that is not UTF-8 ended by a newline alone: {line[:120]!r}"
             try:
                 message = parse(line)
             except ValueError:
@@ -218,7 +237,8 @@ class Exchange:
             error = message.get("error") if isinstance(message, dict) else None
             if not (isinstance(message, dict) and message.get("jsonrpc") == "2.0" and "method" not in message
                     and "id" in message and ("result" in message) != ("error" in message)
-                    and ("error" not in message or (isinstance(error, dict) and type(error.get("code")) is int))):
+                    and ("error" not in message or (isinstance(error, dict) and type(error.get("code")) is int
+                                                    and isinstance(error.get("message"), str)))):
                 return f"lamp-mcp wrote something that is not a reply: {line[:120]}"
             key = line_key(message["id"])
             if key not in asked:
@@ -232,23 +252,15 @@ class Exchange:
         """3. Every request has a reply, and a reply to a method lamp-mcp serves is a result
         object. Methods it doesn't serve, which clients probe (`resources/list`), may be
         answered with an error."""
-        replies = self.replies()
         asked = Counter(line_key(r["id"]) for r in self.requests())
-        answered = Counter()
-        for line in self.received_lines:
-            try:
-                message = parse(line)
-            except ValueError:
-                continue
-            if isinstance(message, dict) and "method" not in message and "id" in message:
-                answered[line_key(message["id"])] += 1
         for request in self.requests():
-            reply = replies.get(line_key(request["id"]))
-            if reply is None or answered[line_key(request["id"])] < asked[line_key(request["id"])]:
+            replies = self.replies_to(request["id"])
+            if len(replies) < asked[line_key(request["id"])]:
                 return f'UNANSWERED: {request["method"]} (id {line_key(request["id"])})'
-            if request["method"] in SERVED_METHODS and not isinstance(reply.get("result"), dict):
-                said_ = said(reply["error"]) if "error" in reply else "no result object"
-                return f'lamp-mcp answered {request["method"]} (id {line_key(request["id"])}): {said_}'
+            for reply in replies if request["method"] in SERVED_METHODS else []:
+                if not isinstance(reply.get("result"), dict):
+                    said_ = said(reply["error"]) if "error" in reply else "no result object"
+                    return f'lamp-mcp answered {request["method"]} (id {line_key(request["id"])}): {said_}'
         return None
 
 
@@ -320,19 +332,21 @@ class Result:
         found[3] = "lamp-mcp was never started" if not processes else next(
             (problem for problem in (e.all_answered() for e in processes) if problem), None)
         # 4. tools/list gave at least one tool, every time it was asked.
-        def listed(exchange: Exchange, request: dict) -> int:
-            result = (exchange.reply(request["id"]) or {}).get("result")
+        def listed(reply: dict) -> int:
+            result = reply.get("result")
             tools = result.get("tools") if isinstance(result, dict) else None
-            return sum(isinstance(t, dict) and isinstance(t.get("name"), str) for t in tools) \
+            return sum(isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] != "" for t in tools) \
                 if isinstance(tools, list) else 0
-        listings = [listed(e, r) for e in processes for r in e.requests() if r["method"] == "tools/list"]
+        listings = [listed(reply) for e in processes for r in e.requests() if r["method"] == "tools/list"
+                    for reply in e.replies_to(r["id"])]
         found[4] = None if listings and all(listings) else \
             ("never given the tools" if not any(listings) else "a tools/list gave no tools")
         # 5. With --call: list_modules was called, and every reply passes.
         if calls:
-            answers = [call_problem(e.reply(r["id"])) for e in processes for r in e.requests()
+            answers = [call_problem(reply) for e in processes for r in e.requests()
                        if r["method"] == "tools/call" and isinstance(r.get("params"), dict)
-                       and r["params"].get("name") == CALLED_TOOL]
+                       and r["params"].get("name") == CALLED_TOOL
+                       for reply in e.replies_to(r["id"]) or [None]]
             found[5] = f"{CALLED_TOOL} was never called" if not answers else next(
                 (f"called {CALLED_TOOL}: {problem}" for problem in answers if problem), None)
         else:
@@ -397,8 +411,9 @@ def record(arguments: list[str]) -> int:
 
     When lamp-mcp exits, and what it wrote is passed on and recorded, it writes
     `end.<pid>.json`: its exit status or the signal it died by, whether the client had closed
-    its input by then, and the signals this process received and passed on while lamp-mcp
-    ran. Then it closes its output, so a client sees a server that died
+    its input by then, the signals this process received and passed on while lamp-mcp ran,
+    and whether lamp-mcp's output ended within 5 seconds of its exit (`outputComplete`).
+    Then it closes its output, so a client sees a server that died
     close rather than hang, and exits with lamp-mcp's status, whether or not the client
     still holds its input open."""
     directory, helper, home = Path(arguments[0]), arguments[1], arguments[2]
@@ -466,11 +481,14 @@ def record(arguments: list[str]) -> int:
     output = threading.Thread(target=lamp_to_client, daemon=True)
     output.start()
     status = child.wait()
+    # Whether the client had closed lamp-mcp's input when it exited, not after.
+    input_had_ended = input_ended.is_set()
     # What lamp-mcp wrote before it exited is still in the pipe: pass it on and record it,
-    # then write the end, then close.
+    # then write the end, saying whether all of it was, then close.
     output.join(timeout=5)
     end = {"exit": status if status >= 0 else None, "signal": -status if status < 0 else None,
-           "inputEnded": input_ended.is_set(), "signalsForwarded": forwarded}
+           "inputEnded": input_had_ended, "signalsForwarded": forwarded,
+           "outputComplete": not output.is_alive()}
     written = directory / f"end.{pid}.json.partial"
     written.write_text(json.dumps(end))
     written.rename(directory / f"end.{pid}.json")
@@ -515,7 +533,8 @@ def read_end(path: Path) -> dict | None:
         return None
     exit_, signal_ = end.get("exit"), end.get("signal")
     shaped = ((isinstance(exit_, int) and signal_ is None) or (exit_ is None and isinstance(signal_, int))) \
-        and isinstance(end.get("inputEnded"), bool) and isinstance(end.get("signalsForwarded"), list)
+        and isinstance(end.get("inputEnded"), bool) and isinstance(end.get("signalsForwarded"), list) \
+        and isinstance(end.get("outputComplete"), bool)
     return end if shaped else None
 
 
@@ -631,30 +650,55 @@ def said(error) -> str:
 
 def asks_for_lamps_tool(params: dict) -> bool:
     """Whether agy's permission request is for Lamp's `list_modules`, in either shape agy
-    asks in."""
-    call = params.get("toolCall") or {}
-    name = call.get("name")
-    if name == "call_mcp_tool":
+    asks in, as `AgentACPRun.isLampTool` and `mcpCall` read it (AgentChatSupport.swift
+    2555-2576), but for this one tool."""
+    call = params.get("toolCall")
+    if not isinstance(call, dict):
+        return False
+    name, given = call.get("name"), call.get("rawInput")
+    if (name == "call_mcp_tool" and isinstance(given, dict)
+            and isinstance(given.get("ServerName"), str) and given["ServerName"]
+            and isinstance(given.get("ToolName"), str) and given["ToolName"]):
         # From agy 1.6.1: one generic tool, naming the server and the tool in its input.
-        # Both copies of the input must agree.
-        given = call.get("rawInput") or {}
+        # Its `args`, when an object, must name the same.
         args = call.get("args")
-        return (given.get("ServerName") == "lamp" and given.get("ToolName") == CALLED_TOOL
-                and (args is None or (args.get("ServerName") == "lamp" and args.get("ToolName") == CALLED_TOOL)))
+        if isinstance(args, dict) and (args.get("ServerName") != given["ServerName"]
+                                       or args.get("ToolName") != given["ToolName"]):
+            return False
+        return given["ServerName"] == "lamp" and given["ToolName"] == CALLED_TOOL
     return name == f"mcp_lamp_{CALLED_TOOL}"
 
 
-def permission_answer(params: dict) -> dict:
-    """Lamp's answer to agy's `session/request_permission` for this check: allow once
-    the call of Lamp's tool, in either shape agy asks in, and turn down anything else
-    (AgentACPRun.decide)."""
-    options = params.get("options") or []
-    option = lambda kind: next((o.get("optionId") for o in options if o.get("kind") == kind), None)
-    allowed = asks_for_lamps_tool(params)
-    chosen = option("allow_once") if allowed else (option("reject_once") or option("reject_always"))
+def permission_answer(params: dict) -> tuple[dict, bool]:
+    """Lamp's answer to agy's `session/request_permission` in a reader chat, and whether it
+    allows the call: `AgentACPRun.decide` (AgentChatSupport.swift 2596-2632), but allowing
+    only Lamp's `list_modules`, as Claude is allowed only that tool here.
+
+    - `options` must be a list of objects, or nothing is chosen (2600);
+    - an option's id is the first of that kind's `optionId`, and only a string (2601-2603);
+    - the refusal is `reject_once`, else `reject_always` (2604);
+    - with no `toolCall` object, or one whose `toolCallId` begins `interaction_`, the call
+      is refused (2605-2606);
+    - Lamp's tool is allowed once, if it can be (2631)."""
+    options = params.get("options")
+    if not (isinstance(options, list) and all(isinstance(o, dict) for o in options)):
+        return {"outcome": {"outcome": "cancelled"}}, False
+
+    def option(kind: str) -> str | None:
+        found = next((o for o in options if o.get("kind") == kind), None)
+        chosen = found.get("optionId") if found is not None else None
+        return chosen if isinstance(chosen, str) else None
+
+    reject = option("reject_once")
+    reject = reject if reject is not None else option("reject_always")
+    call = params.get("toolCall")
+    refused = (not isinstance(call, dict)
+               or (isinstance(call.get("toolCallId"), str) and call["toolCallId"].startswith("interaction_")))
+    allowed = not refused and asks_for_lamps_tool(params) and option("allow_once") is not None
+    chosen = option("allow_once") if allowed else reject
     if chosen is None:
-        return {"outcome": {"outcome": "cancelled"}}
-    return {"outcome": {"outcome": "selected", "optionId": chosen}}
+        return {"outcome": {"outcome": "cancelled"}}, False
+    return {"outcome": {"outcome": "selected", "optionId": chosen}}, allowed
 
 
 AGY_SETTINGS = Path(".gemini") / "antigravity-cli" / "settings.json"
@@ -748,7 +792,7 @@ def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> st
         if refusal:
             return Failure(f"not prompted: {refusal[0]} The setting: {refusal[1]}.")
     try:
-        process = subprocess.Popen(["agy", "acp"], cwd=work, env=child_environment(), text=True, bufsize=1,
+        process = subprocess.Popen(["agy", "acp"], cwd=work, env=child_environment(),
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError as error:
         return Failure(f"agy could not be started: {error}")
@@ -773,11 +817,18 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
     transcript = work / "acp.jsonl"
 
     def read() -> None:
-        with transcript.open("a") as kept:
-            for line in process.stdout:
-                kept.write(line)
+        # As Lamp reads agy (AgentChatLineReader, AgentChatSupport.swift 1257-1273): split
+        # at newline bytes, each line trimmed and read as UTF-8 with replacement. Only a line
+        # agy ended counts: an unended last one is printed but never read (NativeAgentChatView
+        # .swift 776 and 941).
+        with transcript.open("ab") as kept:
+            for raw in process.stdout:
+                kept.write(raw)
                 kept.flush()
-                lines.put(line)
+                if raw.endswith(b"\n"):
+                    text = raw[:-1].decode("utf-8", "replace").strip()
+                    if text:
+                        lines.put(text)
         lines.put(None)  # agy's output ended: nothing it was asked will be answered
 
     threading.Thread(target=read, daemon=True).start()
@@ -787,7 +838,8 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
         return ": agy ended" if ended else f" in {TIMEOUT}s"
 
     asked: list[str] = []
-    # Requests for Lamp's own tool that could not be allowed: agy offered no "allow once".
+    # Requests for Lamp's own tool that Lamp would not allow: agy offered no "allow once",
+    # or asked it as a question (`interaction_`).
     unallowed: list[str] = []
     # Requests for Lamp's own tool, allowed or not.
     lamps: list[str] = []
@@ -797,7 +849,7 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
         has gone simply answers nothing more."""
         nonlocal ended
         try:
-            process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            process.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
             process.stdin.flush()
         except (OSError, ValueError):
             ended = True
@@ -818,20 +870,22 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
                 ended = True
                 break
             try:
-                message = json.loads(line)
+                message = parse(line)  # as JSONSerialization reads it: no NaN
             except ValueError:
                 continue  # agy can print a sign-in link on stdout
             if not isinstance(message, dict):
                 continue  # not a message at all, such as a bare number
             if isinstance(message.get("method"), str) and "id" in message:
                 # agy asking something of the client while it works on the request.
-                params_ = message.get("params") if isinstance(message.get("params"), dict) else {}
-                if message["method"] == "session/request_permission":
-                    answer = permission_answer(params_)
+                params_ = message.get("params")
+                # A request whose params aren't an object is one Lamp doesn't serve
+                # (NativeAgentChatView.swift 852).
+                if message["method"] == "session/request_permission" and isinstance(params_, dict):
+                    answer, allowed = permission_answer(params_)
                     tool = params_.get("toolCall") if isinstance(params_.get("toolCall"), dict) else {}
                     if asks_for_lamps_tool(params_):
                         lamps.append(str(tool.get("name")))
-                        if answer["outcome"]["outcome"] != "selected":
+                        if not allowed:
                             unallowed.append(str(tool.get("name")))
                     asked.append(f'{tool.get("name")} {json.dumps(tool.get("rawInput"))[:120]} → '
                                  f'{answer["outcome"].get("optionId") or answer["outcome"]["outcome"]}')
@@ -882,7 +936,7 @@ def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: li
     if isinstance(turn, Failure):
         return noted(turn, asked_note)
     if unallowed:
-        return Failure(f"agy asked to call Lamp's tool with no way to allow it once; {asked_note}")
+        return Failure(f"agy asked to call Lamp's tool in a way Lamp wouldn't allow once; {asked_note}")
     if not lamps:
         return Failure("agy never asked permission to call Lamp's tool, so Lamp's permission path "
                        f"wasn't exercised; {asked_note}")
@@ -953,7 +1007,7 @@ def main() -> int:
         results.append(Result(client, version_of(client), exchanges(work), note=note))
         if options.call:
             (work / "fixture.jsonl").write_text(
-                "".join(line + "\n" for line in results[-1].fixture_lines(CALLED_TOOL)))
+                "".join(line + "\n" for line in results[-1].fixture_lines(CALLED_TOOL)), errors="surrogateescape")
         # Whatever is left of this check goes now, after it was judged, and a recorder
         # whose lamp-mcp ignored the signal goes with it.
         subprocess.run(["pkill", "-f", str(root)], stdin=subprocess.DEVNULL)
