@@ -340,7 +340,8 @@ struct BodyMatches: Equatable {
     let query: String
     /// The list this was found in, so a stale answer can be told apart from a
     /// current one even when the query is unchanged.
-    let revision: Int
+    /// Nil where only some of the bodies were read.
+    let revision: Int?
     let rows: Set<WritingRowSummaries.Key>
 }
 
@@ -620,7 +621,14 @@ struct DevotionalsView: View {
     @AppStorage("devotional.typeface")
     private var devotionalTypeface = ProseTypeface.readerDefault
     @State private var selection: String?
-    @AppStorage("writing.showsList") private var showsWritingList = true
+    @AppStorage("writing.showsList") private var savedShowsList = true
+    private var showsWritingList: Bool {
+        get { places.list.isShown ?? savedShowsList }
+        nonmutating set {
+            places.list.isShown = newValue
+            savedShowsList = newValue
+        }
+    }
     /// Whether the list, at its narrowest, fits beside an editor at its
     /// comfortable width, as `WritingColumns` last measured it
     /// (`WritingPaneRoom`).
@@ -709,14 +717,18 @@ struct DevotionalsView: View {
     /// Looks for the query in the body of the writing asked for, and corrects
     /// the matches by it: they can be from before it was last changed, or not
     /// found yet. A search it still answers is then kept, with it in the list,
-    /// and one it answers no more is cleared. One body is read, and the rest
-    /// as ever, away from here.
+    /// and one it answers no more is cleared. One body is read, where the last
+    /// search was not of the writings as they are, and the rest away from here.
     private func readBodyAgain(of id: LampExactID) {
         let needle = trimmedQuery
         guard !needle.isEmpty else { return }
         let found = bodyMatches.flatMap { $0.query == needle ? $0 : nil }
+        guard found?.revision != model.devotionalsRevision else { return }
         var rows = found?.rows ?? []
         for row in model.devotionals where LampExactID(row.id) == id {
+            #if DEBUG
+            model.writings.summaries.testRecording?.bodiesReadOnReturn += 1
+            #endif
             if row.content.localizedCaseInsensitiveContains(needle) {
                 rows.insert(WritingRowSummaries.Key(row))
             } else {
@@ -724,7 +736,7 @@ struct DevotionalsView: View {
             }
         }
         guard rows != found?.rows ?? [] else { return }
-        bodyMatches = BodyMatches(query: needle, revision: found?.revision ?? model.devotionalsRevision, rows: rows)
+        bodyMatches = BodyMatches(query: needle, revision: found?.revision, rows: rows)
     }
 
     /// The list as it is shown.
@@ -1016,6 +1028,9 @@ struct DevotionalsView: View {
                 opening.request()
             }
         }
+        .onAppear {
+            if places.list.isShown == nil { places.list.isShown = savedShowsList }
+        }
         .onDisappear {
             places.list.leave()
             // Keep the displayed copy. A draft may first save as the editor
@@ -1039,6 +1054,7 @@ struct DevotionalsView: View {
         // shows the text. Update only the highlight, without a new opening.
         .onChange(of: paneWritingID) { old, id in
             lastPaneWritingID = id ?? (editing == nil ? nil : lastPaneWritingID)
+            places.known = id.map { LampExactID($0) }
             if let id, let editing, LampExactID.same(selection, old),
                !LampExactID.same(id, editing.devotionalID) {
                 openingWriting = nil
@@ -1958,7 +1974,10 @@ struct DevotionalsView: View {
         guard opening.frame.stage != .ground, !LampExactID.same(selection, chosen) else { return }
         // What was chosen last is what opens: a request still held would
         // take the pane from it once the writings are read.
-        if chosen != nil, requestedWriting != nil { requestedWriting = nil }
+        if chosen != nil {
+            if requestedWriting != nil { requestedWriting = nil }
+            places.forgetNewWriting()
+        }
         openingWriting = chosen.map { WritingActivity([$0]) }
         selection = chosen
         if opening.frame.stage == .editor, let chosen, LampExactID.same(chosen, paneWritingID),
@@ -1983,6 +2002,7 @@ struct DevotionalsView: View {
         // Over a request still held, and over the writing handed back when
         // Writing was left: a new one comes first.
         requestedWriting = nil
+        places.forgetNewWriting()
         editorFocus.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
@@ -2050,6 +2070,9 @@ struct DevotionalsView: View {
                 let waits = blockedChoice != nil && openElsewhere == nil
                 if editing == nil, !waits { layout.setAssistantOpen(false) }
             }
+            #if DEBUG
+            model.writings.summaries.testRecording?.paneStages.append(next)
+            #endif
             #if DEBUG || LAMP_MEASURE
             LampMeasure.writingStage(next, selection: selection, pending: true)
             #endif

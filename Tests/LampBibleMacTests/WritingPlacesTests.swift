@@ -36,6 +36,7 @@ private final class WritingLibrary {
         recording.mountCommitted = nil
         recording.assistantPane = nil
         recording.beforeFirstSave = nil
+        recording.firstSaved = nil
         WritingOpenTally.measurement = nil
         temporary.remove()
         try? FileManager.default.removeItem(at: root)
@@ -106,6 +107,7 @@ private final class WritingWindow {
     func enter() {
         forgetEditor()
         opened = []
+        library.recording.paneStages = []
         library.recording.editorAppeared = { [weak self] in
             self?.editor = $0
             self?.opened.append($0.writingID)
@@ -361,19 +363,42 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    /// Its first save is made, but Writing has not been told its id yet.
+    @Test func aNewWritingLeftAsItIsSavedIsComeBackTo() async throws {
+        try await withLibrary { library in
+            try await library.add("A first row")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            window.newWriting = DevotionalEditorRequest()
+            _ = try await comeBack(to: window)
+            library.recording.firstSaved = { window.leave() }
+            await type("A new one", in: try #require(window.page))
+            try await reach("it is saved, and left") { library.model.devotionals.count == 2 && window.table == nil }
+            let id = try #require(library.model.devotionals.first { $0.content == "A new one" }?.id)
+            try await reach("it is let go") { !WritingChatTurns.isHeld(id) }
+            #expect(window.requested == nil && window.places.known == nil)
+            #expect(try await comeBack(to: window).writingID == id)
+            #expect(window.places.newWriting == nil)
+        }
+    }
+
     /// Holds a new writing's first save from `library` until it is opened.
     @MainActor
     private final class FirstSave {
         private(set) var isWaiting = false
+        var fails = false
+        private var isOpen = false
         private var held: CheckedContinuation<Void, Never>?
 
         init(in library: WritingLibrary) {
             library.recording.beforeFirstSave = { [self] in
-                await withCheckedContinuation { held = $0; isWaiting = true }
+                if !isOpen { await withCheckedContinuation { held = $0; isWaiting = true } }
+                if fails { throw CocoaError(.fileWriteUnknown) }
             }
         }
 
         func letGo() {
+            isOpen = true
             held?.resume()
             held = nil
         }
@@ -381,7 +406,7 @@ extension TipTapReviewMarksPageTests {
 
     /// Come back to while its first save still runs, a new writing is opened
     /// once it is saved, and nothing in its place before then.
-    @Test(arguments: ["waiting", "left again", "chose another", "started another"])
+    @Test(arguments: ["waiting", "left again", "chose another", "started another", "the save fails"])
     func aNewWritingIsComeBackToOnceItsFirstSaveIsMade(meanwhile: String) async throws {
         try await withLibrary { library in
             let first = try await library.add("A first row")
@@ -401,17 +426,28 @@ extension TipTapReviewMarksPageTests {
                 window.leave()
                 try await reach("Writing is left") { window.table == nil }
                 window.enter()
-                try await reach("the list is back") { window.writingsListed == 1 }
+                try await reach("the pane has taken up what to open") { library.recording.paneStages.last == .editor }
+                try await reach("and is drawn") { window.writingsListed == 1 }
             }
             #expect(window.opened.isEmpty && library.model.devotionals.count == 1)
+            #expect(window.places.newWriting != nil)
             switch meanwhile {
             case "chose another":
                 window.table?.selectRowIndexes([1], byExtendingSelection: false)
                 try await reach("the first is open") { window.isMounted }
+                #expect(window.places.newWriting == nil, "for good, whatever is chosen after")
             case "started another":
                 window.newWriting = DevotionalEditorRequest()
                 window.show()
                 try await reach("another new one is open") { window.isMounted }
+                #expect(window.places.newWriting == nil)
+            case "the save fails":
+                save.fails = true
+                save.letGo()
+                try await reach("the first is open") { window.isMounted }
+                #expect(window.opened == [first] && library.model.devotionals.count == 1)
+                #expect(window.places.newWriting == nil && window.requested == nil)
+                return
             default: break
             }
             save.letGo()
@@ -511,6 +547,29 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    @Test func theListIsShownAsThisWindowLeftIt() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let window = WritingWindow(library), other = WritingWindow(library)
+            defer { window.close(); other.close() }
+            @MainActor func listIsShown(in window: WritingWindow) -> Bool {
+                window.table.map { $0.convert($0.bounds, to: nil).minX >= 0 } ?? false
+            }
+            _ = try await open(id, in: window)
+            try await reach("the list is shown") { listIsShown(in: window) }
+            // As the list's button in another window does.
+            library.temporary.defaults.set(false, forKey: "writing.showsList")
+            window.layOut()
+            #expect(listIsShown(in: window))
+            try await leave(window, id)
+            _ = try await comeBack(to: window)
+            #expect(listIsShown(in: window))
+            try await leave(window, id)
+            _ = try await open(id, in: other)
+            #expect(!listIsShown(in: other))
+        }
+    }
+
     /// Its title no longer holds the query, and its body now does.
     @Test func aSearchAnsweredByTheBodyAloneIsKept() async throws {
         try await withLibrary { library in
@@ -525,7 +584,7 @@ extension TipTapReviewMarksPageTests {
             try await library.add("Renamed", "A body with grace in it", id: id)
             let editor = try await comeBack(to: window)
             #expect(editor.writingID == id)
-            #expect(window.places.list.filters.query == "grace")
+            #expect(window.places.list.filters.query == "grace" && library.recording.bodiesReadOnReturn == 1)
             try await reach("it is the one listed") { window.writingsListed == 1 }
         }
     }
@@ -573,6 +632,7 @@ extension TipTapReviewMarksPageTests {
             let editor = try await comeBack(to: window)
             let back = try #require(window.table)
             #expect(back !== table)
+            #expect(library.recording.bodiesReadOnReturn == 0, "the last search still holds")
             try await reach("the list is scrolled back") {
                 back.enclosingScrollView?.contentView.bounds.minY == back.rect(ofRow: 14).minY + 7
             }

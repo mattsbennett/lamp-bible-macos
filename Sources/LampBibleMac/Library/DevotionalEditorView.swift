@@ -6025,7 +6025,7 @@ struct DevotionalEditorView: View, Equatable {
             showsMarkdown: (requestedEditorMode ?? editorMode) == .markdown
                 && !visualPage.failed(selectedWorkspaceDocumentID),
             folds: foldedOpen
-        ), isUnsaved: request.devotionalID == nil && heldRevision == nil)
+        ), isNew: request.devotionalID == nil)
     }
 
     /// A hold on the writing that, while this editor is open, answers
@@ -6744,10 +6744,10 @@ struct DevotionalEditorView: View, Equatable {
             if heldRevision == nil, writingHold == nil {
                 writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
             }
-            #if DEBUG
-            if heldRevision == nil { await model.writings.summaries.testRecording?.beforeFirstSave?() }
-            #endif
             do {
+                #if DEBUG
+                if heldRevision == nil { try await model.writings.summaries.testRecording?.beforeFirstSave?() }
+                #endif
                 var recovery: LampWritingRecovery?
                 let outcome = try await model.saveHeldWriting(
                     devotional, reviewTexts: knownProseTexts, heldAt: heldRevision, draftEditors: draftEditors,
@@ -6826,7 +6826,14 @@ struct DevotionalEditorView: View, Equatable {
                     submitted[submitted.count - 1] = saved.mediaJSON ?? ""
                 }
                 if moduleName != saved.moduleName { moduleName = saved.moduleName }
+                #if DEBUG
+                let isFirst = heldRevision == nil
+                #endif
                 heldRevision = saved.lastModified
+                #if DEBUG
+                // At once, before anything is drawn of it.
+                if isFirst { model.writings.summaries.testRecording?.firstSaved?() }
+                #endif
                 // What this save's own copy of the writing is proof of.
                 settleOwedRestores(in: submittedText)
                 if writingHold == nil, !editorIsGone {
