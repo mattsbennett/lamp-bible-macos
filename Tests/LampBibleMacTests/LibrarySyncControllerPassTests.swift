@@ -1087,8 +1087,7 @@ struct SyncKeychainGuardTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
-    /// Every keychain call in the controller is inside the seam, or the one
-    /// static check of whether a password is stored.
+    /// Every keychain call in the controller is inside the seam.
     @Test func theControllerReachesTheKeychainOnlyThroughTheSeam() throws {
         let source = try String(
             contentsOf: repositoryRoot.appendingPathComponent("Sources/LampBibleMac/App/LibrarySyncController.swift"),
@@ -1097,17 +1096,13 @@ struct SyncKeychainGuardTests {
         let start = try #require(source.range(of: "    static let keychain = SyncPasswords("))
         let end = try #require(source.range(of: "\n    )\n", range: start.upperBound..<source.endIndex))
         let seam = source[start.lowerBound..<end.upperBound]
-        let check = try #require(source.range(of: "nonisolated static func webDAVPasswordIsStored()"))
-        let checkEnd = try #require(source.range(of: "\n    }\n", range: check.upperBound..<source.endIndex))
-        let outside = source.replacingCharacters(in: check.lowerBound..<checkEnd.upperBound, with: "")
-            .replacingOccurrences(of: seam, with: "")
+        let outside = source.replacingOccurrences(of: seam, with: "")
         let calls = outside.components(separatedBy: "SyncSecretStore" + ".").count - 1
         #expect(calls == 0, "a keychain call outside `SyncPasswords.keychain`")
         #expect(seam.contains("SyncSecretStore" + ".readPassword()"))
     }
 
-    /// No other test file names the keychain seam, the static check or the
-    /// keychain store.
+    /// No other test file names the keychain seam or the keychain store.
     @Test func noTestNamesTheKeychain() throws {
         let tests = repositoryRoot.appendingPathComponent("Tests", isDirectory: true)
         let files = FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)?
@@ -1115,7 +1110,7 @@ struct SyncKeychainGuardTests {
             // This file, which has to name them to look for them.
             .filter { $0.standardizedFileURL.path != URL(fileURLWithPath: #filePath).standardizedFileURL.path } ?? []
         #expect(!files.isEmpty)
-        let forbidden = ["." + "keychain", "webDAVPasswordIs" + "Stored", "SyncSecret" + "Store"]
+        let forbidden = ["." + "keychain", "SyncSecret" + "Store"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for name in forbidden {

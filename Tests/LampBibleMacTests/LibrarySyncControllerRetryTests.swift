@@ -911,6 +911,16 @@ extension LibrarySyncControllerPassTests {
         let (harness, outage) = try await outage()
         defer { harness.tearDown() }
         let controller = harness.controller!, known = "\(SyncHarness.username) \(SyncHarness.endpoint)"
+        @MainActor func writeFromAnotherMac() async throws {
+            let other = try SyncHarness(server: harness.server)
+            defer {
+                other.tearDown()
+                outage.hook()
+            }
+            _ = await other.controller.sync(library: other.library)
+            _ = try await other.library.setPersonalVerseNote(reference: 43_003_017, content: "Elsewhere")
+            #expect(await other.controller.sync(library: other.library))
+        }
         outage.server(.unreachable)
         try await outage.write("So")
         #expect(await outage.passes() == 1)
@@ -925,12 +935,7 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes { await outage.pollLocal() } == 1)
         // Its first look since a pass is what the next is measured from.
         #expect(await outage.passes { await outage.pollRemote() } == 0)
-        let other = try SyncHarness(server: harness.server)
-        _ = await other.controller.sync(library: other.library)
-        _ = try await other.library.setPersonalVerseNote(reference: 43_003_017, content: "Elsewhere")
-        #expect(await other.controller.sync(library: other.library))
-        other.tearDown()
-        outage.hook()
+        try await writeFromAnotherMac()
         #expect(await outage.passes { await outage.pollRemote() } == 1, "another Mac's work")
         // What it took in can have the local check start another.
         _ = await outage.passes(polls: 2)
@@ -955,64 +960,222 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.controller.endpoint == "https://elsewhere.invalid/dav/" && harness.controller.username == "other")
         // Forgotten with the rest, not used as the fields go.
         harness.controller.typedEndpoint = "https://later.invalid/"
+        harness.controller.typedPassword = "later"
         harness.controller.forgetSyncDetails()
-        harness.controller.useTypedDetails()
+        harness.controller.finishTypedDetails()
         #expect(!harness.controller.hasRememberedDetails)
     }
 
-    @Test(arguments: ["Return", "leaving the fields", "closing Settings", "quitting", "another section"])
-    func typedDetailsAreUsedOnceDoneWith(on ending: String) async throws {
-        let (harness, _) = try await outage()
-        defer { harness.tearDown() }
-        let controller = harness.controller!, quitting = NotificationCenter()
-        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 500, height: 300),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        let host = NSHostingView(rootView: AnyView(
-            Form { WebDAVDetailFields(quitting: quitting) }.formStyle(.grouped).environmentObject(controller)
-        ))
-        window.contentView = host
-        window.showOffScreen()
-        @MainActor func settle(until isDone: () -> Bool = { false }) async {
+    /// SwiftUI's text fields share one editor among every window, so a field
+    /// given the caret in another suite's window would take it from this one.
+    private final class OwnEditorWindow: NSWindow {
+        private var editor: NSTextView?
+
+        override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+            guard let shared = super.fieldEditor(createFlag, for: object) as? NSTextView,
+                  !(object is NSSecureTextField) else { return super.fieldEditor(createFlag, for: object) }
+            if editor == nil {
+                // SwiftUI accepts only its own class.
+                editor = (shared.classForCoder as? NSTextView.Type)?.init(frame: .zero)
+                editor?.isFieldEditor = true
+            }
+            return editor
+        }
+    }
+
+    /// The three fields as Settings has them, in a window off screen.
+    @MainActor private final class DetailsForm {
+        enum Field: Int, CaseIterable { case address, username, password }
+        let controller: LibrarySyncController, quitting = NotificationCenter(), window: NSWindow
+        private let host: NSHostingView<AnyView>
+
+        init(_ controller: LibrarySyncController) async throws {
+            self.controller = controller
+            window = OwnEditorWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 500, height: 300),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            host = NSHostingView(rootView: AnyView(
+                Form { [quitting] in WebDAVDetailFields(quitting: quitting) }.formStyle(.grouped).environmentObject(controller)
+            ))
+            window.contentView = host
+            window.showOffScreen()
+            await settle { self.fields.count == 3 }
+            try #require(fields.map(\.stringValue) == [controller.endpoint, controller.username, ""])
+            try #require(fields.last is NSSecureTextField)
+        }
+
+        func settle(until isDone: () -> Bool = { false }) async {
             for _ in 0..<200 where !isDone() {
                 host.layoutSubtreeIfNeeded()
                 await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
             }
         }
-        @MainActor func fields(in view: NSView) -> [NSTextField] {
+
+        private var fields: [NSTextField] { fields(in: host) }
+        private func fields(in view: NSView) -> [NSTextField] {
             view.subviews.flatMap { [$0 as? NSTextField].compactMap { $0 }.filter(\.isEditable) + fields(in: $0) }
         }
-        @MainActor func type(_ text: String, in field: NSTextField) async throws -> NSText {
+
+        @discardableResult
+        func move(to field: Field, sourceLocation: SourceLocation = #_sourceLocation) async throws -> NSText {
+            let field = fields[field.rawValue]
             try #require(window.makeFirstResponder(field))
-            let editor = try #require(field.currentEditor())
             await settle()
+            return try #require(field.currentEditor(), sourceLocation: sourceLocation)
+        }
+
+        @discardableResult
+        func type(
+            _ text: String, in field: Field, sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws -> NSText {
+            let editor = try await move(to: field, sourceLocation: sourceLocation)
             editor.selectAll(nil)
             (editor as? NSTextView)?.insertText(text, replacementRange: editor.selectedRange)
             await settle()
             return editor
         }
-        await settle { fields(in: host).count == 2 }
-        let both = fields(in: host)
-        try #require(both.map(\.stringValue) == [SyncHarness.endpoint, SyncHarness.username])
 
-        _ = try await type("https://elsewhere.invalid/dav/", in: both[0])
-        let editor = try await type("other", in: both[1])
+        enum Ending: CaseIterable {
+            case returning, leaving, closing, quitting, anotherSection
+            static let going: [Ending] = [.closing, .quitting, .anotherSection]
+        }
+
+        func end(_ ending: Ending) async {
+            switch ending {
+            case .returning: (window.firstResponder as? NSText)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            case .leaving: window.makeFirstResponder(nil)
+            case .closing: window.close()
+            case .quitting: quitting.post(name: NSApplication.willTerminateNotification, object: nil)
+            case .anotherSection: host.rootView = AnyView(EmptyView())
+            }
+            // Lamp doesn't wait for a later turn as it quits.
+            if ending != .quitting, ending != .closing { await settle() }
+        }
+    }
+
+    /// Where a pass started now goes, as whom and with which password: "old" or "new".
+    private func reached(_ harness: SyncHarness) async -> String {
+        let before = harness.server.connections.count
+        _ = await harness.controller.sync(library: harness.library)
+        return Set(harness.server.connections.dropFirst(before).map { made in
+            let place = made.url.absoluteString == SyncHarness.endpoint ? "old" : "new"
+            let password = made.password.map { $0 == SyncHarness.password ? "old" : $0 } ?? "none"
+            return "\(place) \(made.username ?? "nobody") \(password)"
+        }).sorted().joined(separator: ", ")
+    }
+
+    @Test(arguments: DetailsForm.Ending.allCases)
+    private func typedDetailsAreUsedOnceDoneWith(on ending: DetailsForm.Ending) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!, form = try await DetailsForm(controller)
+        defer { form.window.close() }
+        try await form.type("https://elsewhere.invalid/dav/", in: .address)
+        try await form.type("other", in: .username)
         #expect(controller.typedEndpoint == "https://elsewhere.invalid/dav/" && controller.typedUsername == "other")
         #expect(controller.endpoint == SyncHarness.endpoint && controller.username == SyncHarness.username, "still being typed")
         // Another window closing says nothing of these fields.
         NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: NSWindow())
         #expect(controller.endpoint == SyncHarness.endpoint)
-
-        switch ending {
-        case "Return": editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        case "leaving the fields": window.makeFirstResponder(nil)
-        case "closing Settings": window.close()
-        case "quitting": quitting.post(name: NSApplication.willTerminateNotification, object: nil)
-        default: host.rootView = AnyView(EmptyView())
-        }
-        // Lamp doesn't wait for a later turn as it quits.
-        if ending != "quitting", ending != "closing Settings" { await settle { controller.typedUsername == nil } }
+        await form.end(ending)
         #expect(controller.endpoint == "https://elsewhere.invalid/dav/" && controller.username == "other")
+        #expect(controller.typedEndpoint == nil && controller.typedUsername == nil)
+        #expect(harness.passwords.writes.isEmpty)
+    }
+
+    @Test(arguments: DetailsForm.Field.allCases, DetailsForm.Field.allCases)
+    private func movingAmongTheDetailsUsesNothing(from: DetailsForm.Field, to: DetailsForm.Field) async throws {
+        guard from != to else { return }
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!, form = try await DetailsForm(controller)
+        defer { form.window.close() }
+        let typed = ["https://elsewhere.invalid/dav/", "other", "new"][from.rawValue]
+        try await form.type(typed, in: from)
+        try await form.move(to: to)
+        #expect(controller.endpoint == SyncHarness.endpoint && controller.username == SyncHarness.username)
+        #expect(harness.passwords.writes.isEmpty)
+        switch from {
+        case .address: #expect(controller.typedEndpoint == typed)
+        case .username: #expect(controller.typedUsername == typed)
+        case .password: #expect(controller.typedPassword == typed)
+        }
+    }
+
+    /// The new account never meets the old password, nor the old account the new one.
+    @Test(arguments: [true, false], ["Return", "Save"])
+    func aPassAtAnyStepOfTheFormUsesOneAccount(hasOldPassword: Bool, saving: String) async throws {
+        let harness = hasOldPassword ? try SyncHarness() : try SyncHarness(username: "", password: nil)
+        defer { harness.tearDown() }
+        let old = hasOldPassword ? "old \(SyncHarness.username) old" : "old nobody none"
+        let controller = harness.controller!, form = try await DetailsForm(controller)
+        defer { form.window.close() }
+        #expect(await reached(harness) == old)
+        try await form.type("https://elsewhere.invalid/dav/", in: .address)
+        #expect(await reached(harness) == old, "the address typed")
+        try await form.move(to: .username)
+        #expect(await reached(harness) == old, "in the username")
+        try await form.type("other", in: .username)
+        #expect(await reached(harness) == old, "the username typed")
+        try await form.move(to: .password)
+        #expect(await reached(harness) == old, "in the password")
+        try await form.type("new", in: .password)
+        #expect(await reached(harness) == old, "the password typed")
+        await form.end(.leaving)
+        #expect(await reached(harness) == old, "left with the password unsaved")
+        try await form.move(to: .username)
+        await form.end(.returning)
+        #expect(await reached(harness) == old, "Return beside an unsaved password")
+        // As they are where the keychain refuses it.
+        harness.passwords.refusesToStore = true
+        #expect(!controller.saveTypedDetails() && controller.errorMessage != nil)
+        #expect(controller.typedPassword == "new" && controller.typedUsername == "other")
+        #expect(await reached(harness) == old, "not saved")
+        harness.passwords.refusesToStore = false
+        if saving == "Return" {
+            try await form.move(to: .password)
+            await form.end(.returning)
+        } else {
+            #expect(controller.saveTypedDetails())
+        }
+        #expect(controller.typedEndpoint == nil && controller.typedUsername == nil && controller.typedPassword.isEmpty)
+        #expect(controller.passwordIsStored == true)
+        #expect(await reached(harness) == "new other new")
+    }
+
+    /// Going saves a typed password with its account, or leaves sync where it was.
+    @Test(arguments: DetailsForm.Ending.going, [true, false])
+    private func aTypedPasswordIsSavedAsItsFieldGoes(_ ending: DetailsForm.Ending, canBeStored: Bool) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!, form = try await DetailsForm(controller)
+        defer { form.window.close() }
+        try await form.type("https://elsewhere.invalid/dav/", in: .address)
+        try await form.type("other", in: .username)
+        try await form.type("new", in: .password)
+        harness.passwords.refusesToStore = !canBeStored
+        await form.end(ending)
+        #expect(controller.typedEndpoint == nil && controller.typedUsername == nil && controller.typedPassword.isEmpty)
+        harness.passwords.refusesToStore = false
+        #expect(await reached(harness) == (canBeStored ? "new other new" : "old \(SyncHarness.username) old"))
+    }
+
+    /// Where sources are only on this server, another account's password isn't kept for this one.
+    @Test func aPasswordForAnotherAccountIsRefusedWhileLocked() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        controller.typedUsername = "other"
+        controller.typedPassword = "new"
+        harness.defaults.set(try JSONEncoder().encode(OffloadLock(
+            source: SyncHarness.source, account: "user:" + SyncHarness.username)), forKey: "sync.offloadLock")
+        try #require(controller.destinationIsLocked)
+        #expect(!controller.saveTypedDetails() && controller.errorMessage != nil)
+        #expect(harness.passwords.writes.isEmpty && controller.username == SyncHarness.username)
+        controller.finishTypedDetails()
+        #expect(controller.typedUsername == nil && controller.typedPassword.isEmpty)
+        // One for its own account is.
+        controller.typedPassword = "new"
+        #expect(controller.saveTypedDetails() && harness.passwords.password == "new")
     }
 }

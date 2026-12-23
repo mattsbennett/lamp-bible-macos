@@ -1762,8 +1762,11 @@ final class LibraryModel: ObservableObject {
     }
 
     /// `note` is the one now in My Notes, or nil where the draft was empty.
-    func recoverNote(_ draft: LampVerseNote) async throws -> (note: LampVerseNote?, appended: Bool, droppedPictures: Bool) {
-        let recovery = try await library.recoverNote(draft)
+    /// `held` is the version of the module's note that the draft was over.
+    func recoverNote(
+        _ draft: LampVerseNote, over held: LampVerseNote?
+    ) async throws -> (note: LampVerseNote?, appended: Bool, droppedPictures: Bool) {
+        let recovery = try await library.recoverNote(draft, over: held)
         await publishNotesAndHighlightsIfChanged()
         recordNote(nil, reference: draft.reference, moduleID: draft.moduleID)
         guard let recovery else { return (nil, false, false) }

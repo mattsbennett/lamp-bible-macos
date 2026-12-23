@@ -590,20 +590,52 @@ final class LibrarySyncController: ObservableObject {
     }
 
     /// The address and username being typed in Settings, nil when there is
-    /// nothing typed. No pass, probe or check uses them until
-    /// `useTypedDetails`: part of an address can be a valid one, and a pass
-    /// to it would fill the wrong folder.
+    /// nothing typed, and the password, empty when there is none. No pass,
+    /// probe or check uses them until they are done with: part of an address
+    /// can be a valid one, and a pass to it would fill the wrong folder.
     @Published var typedEndpoint: String?
     @Published var typedUsername: String?
+    @Published var typedPassword = ""
 
-    /// Points sync at what was typed. Both at once, so nothing goes to a new
-    /// address as the last one's account.
+    /// Points sync at what was typed, once the reader has left the fields.
+    /// A typed password holds the rest back until it is saved, since the one
+    /// stored is another account's.
     func useTypedDetails() {
+        if typedPassword.isEmpty { putTypedDetailsInPlace() }
+    }
+
+    /// Both at once, so nothing goes to a new address as the last one's account.
+    private func putTypedDetailsInPlace() {
         let (address, account) = (typedEndpoint, typedUsername)
         if address != nil { typedEndpoint = nil }
         if account != nil { typedUsername = nil }
         if let address { endpoint = address }
         if let account { username = account }
+    }
+
+    /// Saves a typed password with the details beside it, or uses those alone
+    /// where none was typed. False where it couldn't be saved, with sync
+    /// pointed where it was and everything typed still there.
+    @discardableResult
+    func saveTypedDetails() -> Bool {
+        if typedPassword.isEmpty {
+            putTypedDetailsInPlace()
+            return true
+        }
+        guard updateWebDAVPassword(typedPassword) else { return false }
+        typedPassword = ""
+        return true
+    }
+
+    /// Saves what was typed as its fields go, and forgets what can't be saved.
+    func finishTypedDetails() {
+        if !saveTypedDetails() { forgetTypedDetails() }
+    }
+
+    private func forgetTypedDetails() {
+        typedEndpoint = nil
+        typedUsername = nil
+        typedPassword = ""
     }
 
     /// Whether anything is remembered about how to reach a sync server.
@@ -629,8 +661,7 @@ final class LibrarySyncController: ObservableObject {
             sayWhyTheDestinationIsLocked()
             return
         }
-        typedEndpoint = nil
-        typedUsername = nil
+        forgetTypedDetails()
         provider = .off
         defaults.removeObject(forKey: "sync.webdav.endpoint")
         defaults.removeObject(forKey: "sync.webdav.username")
@@ -640,32 +671,54 @@ final class LibrarySyncController: ObservableObject {
         objectWillChange.send()
     }
 
-    /// Whether the keychain holds a WebDAV password, asked without reading
-    /// it: false only when there is none, nil when the keychain will not
-    /// say. Call it away from the main actor.
-    nonisolated static func webDAVPasswordIsStored() -> Bool? {
-        SyncSecretStore.passwordIsStored
+    /// Whether a WebDAV password is kept, for Settings to say; nil until the
+    /// keychain answers, or when it will not. Only a plain no reads "Not set".
+    @Published private(set) var passwordIsStored: Bool?
+    /// Counts what changes that answer — a save, a newer ask — so an answer
+    /// that arrives after one of them is dropped (Codex review).
+    private var passwordAsks = 0
+
+    /// Asks the keychain, off the main actor.
+    func askWhetherPasswordIsStored() async {
+        passwordAsks += 1
+        let ask = passwordAsks, passwords = passwords
+        let stored = await Task.detached(priority: .userInitiated) { passwords.isStored() }.value
+        guard ask == passwordAsks else { return }
+        passwordIsStored = stored
     }
 
-    /// Keeps the password, for the account typed beside it.
+    private func passwordWasStored(_ stored: Bool) {
+        passwordAsks += 1
+        passwordIsStored = stored
+    }
+
+    /// Keeps the password, then puts the address and account typed beside it
+    /// in place. The password is first, so that one that can't be kept leaves
+    /// sync where it was. Nothing here waits, so no pass can start between
+    /// the two, and a pass reads all three together.
     func updateWebDAVPassword(_ password: String) -> Bool {
-        useTypedDetails()
+        let address = typedEndpoint ?? endpoint, account = typedUsername ?? username
         // A first password with no username turns anonymous requests into
         // signed-in ones, and clearing the last one turns them back: another
         // account, as far as the offloads are concerned. A new password for
         // the same account is not.
         let current = passwords.peek() ?? ""
-        guard SyncAccount.identity(username: username, password: password)
-                == SyncAccount.identity(username: username, password: current)
-                || !destinationIsLocked
-                || isTheLockedAccount(username: username, password: password)
-        else {
-            sayWhyTheDestinationIsLocked()
-            return false
+        let identity = SyncAccount.identity(username: account, password: password)
+        let place = URL(string: address).map(LampSyncFileRecords.webDAVSource)
+        if let lock = offloadLock {
+            guard LampExactID.same(address, endpoint) || place == lock.source,
+                  identity == SyncAccount.identity(username: username, password: current)
+                    || (provider == .webDAV && place == lock.source && identity == lock.account)
+            else {
+                sayWhyTheDestinationIsLocked()
+                return false
+            }
         }
         do {
             try passwords.set(password)
-            if username.isEmpty && password.isEmpty != current.isEmpty { forgetDestination() }
+            if account.isEmpty && password.isEmpty != current.isEmpty { forgetDestination() }
+            putTypedDetailsInPlace()
+            passwordWasStored(!password.isEmpty)
             errorMessage = nil
             statusMessage = "WebDAV password saved."
             return true
@@ -2690,11 +2743,16 @@ struct SyncPasswords: Sendable {
     var peek: @Sendable () -> String?
     /// Stores a password; "" removes it.
     var set: @Sendable (String) throws -> Void
+    /// Whether one is stored, asked without reading it: false only when there
+    /// is none, nil when the keychain will not say. Call it away from the
+    /// main actor.
+    var isStored: @Sendable () -> Bool?
 
     static let keychain = SyncPasswords(
         read: { try SyncSecretStore.readPassword() },
         peek: { SyncSecretStore.password },
-        set: { try SyncSecretStore.setPassword($0) }
+        set: { try SyncSecretStore.setPassword($0) },
+        isStored: { SyncSecretStore.passwordIsStored }
     )
 }
 

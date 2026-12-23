@@ -260,6 +260,7 @@ final class FakeSyncPasswords: @unchecked Sendable {
     private let lock = NSLock()
     private var _password: String?
     private var _unreadable = false
+    private var _refusesToStore = false
     private var _reads = 0
     private var _writes: [String] = []
 
@@ -276,6 +277,12 @@ final class FakeSyncPasswords: @unchecked Sendable {
         set { lock.withLock { _unreadable = newValue } }
     }
 
+    /// A keychain that lets none be stored.
+    var refusesToStore: Bool {
+        get { lock.withLock { _refusesToStore } }
+        set { lock.withLock { _refusesToStore = newValue } }
+    }
+
     var reads: Int { lock.withLock { _reads } }
     var writes: [String] { lock.withLock { _writes } }
 
@@ -290,11 +297,13 @@ final class FakeSyncPasswords: @unchecked Sendable {
             },
             peek: { [self] in lock.withLock { _unreadable ? nil : _password } },
             set: { [self] password in
-                lock.withLock {
+                try lock.withLock {
+                    if _refusesToStore { throw KeychainLocked() }
                     _writes.append(password)
                     _password = password.isEmpty ? nil : password
                 }
-            }
+            },
+            isStored: { [self] in lock.withLock { _unreadable ? nil : _password != nil } }
         )
     }
 }

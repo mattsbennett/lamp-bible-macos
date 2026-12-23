@@ -1,6 +1,6 @@
 import AppKit
 import LampBibleMacSupport
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import SQLite3
 import Testing
@@ -1278,6 +1278,61 @@ extension NotesInspectorTests {
             quitting.answer = .keepMine
             #expect(await quitting.notes(tabs).save())
             #expect(try await stored(eight, shown)?.content == "Two")
+        } }
+    }
+
+    /// Sync kept the newest version of a deleted module's note in My Notes. A
+    /// draft begun from an older one goes under it, and nobody is asked.
+    @Test(arguments: [true, false], ["as it was", "changed", "changed, and the draft told"])
+    func aRecoveryKeepsAVersionItsDraftNeverHeld(isChosen: Bool, theNote: String) async throws {
+        let tabs = Tabs(self)
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let study = try await deletedStudy(shown), elsewhere = LampLibrary(rootURL: shown.model.library.rootURL)
+            try await elsewhere.setPersonalVerseNote(reference: eight, moduleID: study.id, content: "Held")
+            let draft = try await leave("Mine", on: eight, in: shown.pane, shown.model, module: study.id)
+            if theNote != "as it was" {
+                try await elsewhere.setPersonalVerseNote(reference: eight, moduleID: study.id, content: "Newer")
+            }
+            if theNote == "changed, and the draft told" {
+                draft.take(try await stored(eight, shown, module: study.id), readAfter: draft.finishedWrites)
+                try #require(draft.changedElsewhere)
+            }
+            try #require(try await elsewhere.removeEditableModuleDeletedElsewhere(
+                id: study.id, kind: .notes, ifUnchangedSince: nil))
+            try #require(try await stored(eight, shown)?.content == (theNote == "as it was" ? "Held" : "Newer"))
+            if isChosen {
+                await draft.submit(studyPane: shown.pane, model: shown.model).value
+            } else {
+                #expect(try await close(.tab, tabs, shown) && tabs.kept.isEmpty)
+            }
+            // A reader told that Save replaces the newer one has chosen that.
+            let isReplaced = theNote == "as it was" || isChosen && theNote == "changed, and the draft told"
+            #expect(try await stored(eight, shown)?.content == (isReplaced ? "Mine" : "Newer\n\n---\n\nMine"))
+            #expect(!draft.hasUnsavedEdits && draft.errorMessage == nil)
+            if isChosen {
+                #expect(shown.pane.noteNotice?.contains("It was added under the existing note.") == !isReplaced)
+            }
+        } }
+    }
+
+    /// The database keeps text only up to a NUL.
+    @Test(arguments: [true, false], ["Title", "Ti\0tle"])
+    func aRecoveryThatWouldBeCutShortKeepsItsDraft(isChosen: Bool, title: String) async throws {
+        let tabs = Tabs(self), text = title == "Title" ? "Be\0fore" : "Before"
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let study = try await deletedStudy(shown)
+            let draft = try await leave(text, on: eight, in: shown.pane, shown.model, module: study.id)
+            draft.current.title = title
+            try await study.delete()
+            if isChosen {
+                await draft.submit(studyPane: shown.pane, model: shown.model).value
+            } else {
+                #expect(try await !close(.tab, tabs, shown))
+            }
+            #expect(try await stored(eight, shown) == nil)
+            #expect(draft.hasUnsavedEdits && draft.current.content == text && draft.current.title == title)
+            #expect(draft.errorMessage?.contains("NUL") == true)
+            #expect(shown.pane.noteDraft(on: eight, in: study.id) === draft)
         } }
     }
 

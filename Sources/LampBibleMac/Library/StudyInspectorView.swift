@@ -508,10 +508,18 @@ final class StudyPaneState {
     }
 
     enum NoteSaving {
-        /// By the reader, over whatever is stored.
-        case chosen
+        /// By the reader, over whatever is stored. The note is the one the
+        /// draft was last told of. Where the module has gone, a rescue of any
+        /// other is kept, with these words under it.
+        case chosen(over: LampVerseNote?)
         /// By Lamp as a tab, a window or Lamp itself goes, over this note only.
         case unasked(over: LampVerseNote?)
+
+        var held: LampVerseNote? {
+            switch self {
+            case .chosen(let held), .unasked(let held): held
+            }
+        }
     }
 
     /// Tells the other tabs' and windows' drafts of a note just stored, so that
@@ -530,7 +538,8 @@ final class StudyPaneState {
     @discardableResult
     func saveNote(
         in model: LibraryModel, to destination: NoteTarget, reference: Int, title: String?, content: String,
-        verseReferences: [Int], footnotes: [LampVerseFootnote], mediaJSON: String? = nil, saving: NoteSaving = .chosen
+        verseReferences: [Int], footnotes: [LampVerseFootnote], mediaJSON: String? = nil,
+        saving: NoteSaving = .chosen(over: nil)
     ) async throws -> NoteSave {
         guard !destination.editors.closedHere else { return .discarded }
         do {
@@ -577,7 +586,7 @@ final class StudyPaneState {
                 let recovering = Task { @MainActor in
                     // Before anything that waits for it goes on.
                     defer { editors.recoveries[reference] = nil }
-                    let recovery = try await model.recoverNote(note)
+                    let recovery = try await model.recoverNote(note, over: saving.held)
                     if recovery.note != nil { editors.recoveredNotes[reference] = note }
                     return recovery
                 }
@@ -2727,7 +2736,7 @@ final class PersonalNoteDraft {
         isSaving = true
         // Nobody has just looked at the note, so word of anything else that failed stays.
         if unasked { saveError = nil } else { errorMessage = nil }
-        let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen
+        let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen(over: base)
         return OpenNoteEditors.Hold(reference).run { [self] in
             defer {
                 self.submitted = nil

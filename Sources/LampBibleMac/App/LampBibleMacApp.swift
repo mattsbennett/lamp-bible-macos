@@ -536,9 +536,10 @@ struct SyncStatusLine: View {
     }
 }
 
-/// The WebDAV address and username. What is typed is used once it is done
-/// with: on Return, on leaving the two fields, and as Settings or Lamp closes.
-/// Saving a password and Sync Now use it too.
+/// The WebDAV address, username and password. Moving among the three uses
+/// nothing. The address and username are used on Return or on leaving the
+/// fields, unless a password is typed: then all three wait for Save or Sync
+/// Now. As the fields, Settings or Lamp go, what was typed is saved.
 struct WebDAVDetailFields: View {
     /// Where Lamp's quitting is heard. A test has its own.
     var quitting = NotificationCenter.default
@@ -546,7 +547,7 @@ struct WebDAVDetailFields: View {
     @FocusState private var typing: Field?
     @State private var window = WeakWindow()
 
-    private enum Field { case address, username }
+    private enum Field { case address, username, password }
 
     var body: some View {
         TextField("WebDAV folder URL", text: Binding(
@@ -561,13 +562,14 @@ struct WebDAVDetailFields: View {
             if field == nil { syncController.useTypedDetails() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if note.object as? NSWindow === window.value { syncController.useTypedDetails() }
+            if note.object as? NSWindow === window.value { syncController.finishTypedDetails() }
         }
         .onReceive(quitting.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            syncController.useTypedDetails()
+            syncController.finishTypedDetails()
         }
         // Another section, or another provider.
-        .onDisappear(perform: syncController.useTypedDetails)
+        .onDisappear(perform: syncController.finishTypedDetails)
+        .task { await syncController.askWhetherPasswordIsStored() }
         TextField("Username", text: Binding(
             get: { syncController.typedUsername ?? syncController.username },
             set: { syncController.typedUsername = $0 }
@@ -575,7 +577,37 @@ struct WebDAVDetailFields: View {
         .focused($typing, equals: .username)
         .onSubmit(syncController.useTypedDetails)
         .disabled(syncController.destinationIsLocked)
+        // A field like the two above it, its dots saying a password is kept.
+        // Titled "New password" inside the row, the field's title was drawn
+        // as a second label and the field itself, borderless and empty, could
+        // not be seen, so its button sat disabled beside nothing (owner,
+        // 2026-11-26). Typing shows Save; Return and Sync Now save too.
+        LabeledContent("Password") {
+            HStack {
+                SecureField(
+                    "Password",
+                    text: $syncController.typedPassword,
+                    prompt: Text(syncController.passwordIsStored == false ? "Not set" : "••••••••")
+                )
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: 180)
+                .focused($typing, equals: .password)
+                .onSubmit(save)
+                .help(syncController.passwordIsStored == false
+                    ? "The WebDAV password, kept in Keychain"
+                    : "Saved in Keychain. Type a new password to replace it.")
+                if !syncController.typedPassword.isEmpty {
+                    // Small, so the row keeps its height as the button comes
+                    // and goes.
+                    Button("Save", action: save)
+                        .controlSize(.small)
+                }
+            }
+        }
     }
+
+    private func save() { syncController.saveTypedDetails() }
 }
 
 private struct ReaderSettingsView: View {
@@ -652,14 +684,6 @@ private struct ReaderSettingsView: View {
     @AppStorage("sync.automatic") private var automaticSync = true
     @AppStorage(WorkspaceSourceOffload.After.settingKey)
     private var offloadSourcesAfter = WorkspaceSourceOffload.After.standard.rawValue
-    @State private var webDAVPassword = ""
-    /// Whether the keychain holds a WebDAV password, asked as the pane opens
-    /// and again once the details are forgotten; nil until it answers, or
-    /// when it will not. Only a plain no reads "Not set".
-    @State private var webDAVPasswordIsSaved: Bool?
-    /// Counts what changes that answer — a save, a forget, a newer ask — so
-    /// an answer that arrives after one of them is dropped (Codex review).
-    @State private var webDAVPasswordAsks = 0
     @State private var isForgettingSyncDetails = false
 
     /// The languages Read Aloud has a voice for: English, which quizzes and
@@ -1415,35 +1439,6 @@ private struct ReaderSettingsView: View {
                             .disabled(syncController.destinationIsLocked)
                         } else if syncController.provider == .webDAV {
                             WebDAVDetailFields()
-                            // A field like the two above it, its dots saying a
-                            // password is kept. Titled "New password" inside the
-                            // row, the field's title was drawn as a second label
-                            // and the field itself, borderless and empty, could
-                            // not be seen, so its button sat disabled beside
-                            // nothing (owner, 2026-11-26). Typing shows Save;
-                            // Return and Sync Now save too.
-                            LabeledContent("Password") {
-                                HStack {
-                                    SecureField(
-                                        "Password",
-                                        text: $webDAVPassword,
-                                        prompt: Text(webDAVPasswordIsSaved == false ? "Not set" : "••••••••")
-                                    )
-                                    .labelsHidden()
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(minWidth: 180)
-                                    .onSubmit(saveWebDAVPassword)
-                                    .help(webDAVPasswordIsSaved == false
-                                        ? "The WebDAV password, kept in Keychain"
-                                        : "Saved in Keychain. Type a new password to replace it.")
-                                    if !webDAVPassword.isEmpty {
-                                        // Small, so the row keeps its height
-                                        // as the button comes and goes.
-                                        Button("Save", action: saveWebDAVPassword)
-                                            .controlSize(.small)
-                                    }
-                                }
-                            }
                         }
                         Toggle("Sync automatically when Lamp Bible opens", isOn: $automaticSync)
                         Picker("Put sources back on the server", selection: $offloadSourcesAfter) {
@@ -1537,8 +1532,7 @@ private struct ReaderSettingsView: View {
                         ) {
                             Button("Forget Details", role: .destructive) {
                                 syncController.forgetSyncDetails()
-                                webDAVPassword = ""
-                                Task { await askWhetherWebDAVPasswordIsSaved() }
+                                Task { await syncController.askWhetherPasswordIsStored() }
                             }
                             Button("Cancel", role: .cancel) {}
                         } message: {
@@ -1547,12 +1541,7 @@ private struct ReaderSettingsView: View {
                         HStack {
                             Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
                                 Task {
-                                    if !webDAVPassword.isEmpty {
-                                        guard syncController.updateWebDAVPassword(webDAVPassword) else { return }
-                                        webDAVPassword = ""
-                                        webDAVPasswordWasSaved()
-                                    }
-                                    syncController.useTypedDetails()
+                                    guard syncController.saveTypedDetails() else { return }
                                     await syncController.sync(library: model.library)
                                     model.refresh()
                                 }
@@ -1624,41 +1613,12 @@ private struct ReaderSettingsView: View {
         .onChange(of: reminderEnabled) { _, _ in applyReminder() }
         .onChange(of: reminderHour) { _, _ in applyReminder() }
         .onChange(of: reminderMinute) { _, _ in applyReminder() }
-        .task { await askWhetherWebDAVPasswordIsSaved() }
         // A conflict outlives the run that found it, so the pane has to ask
         // rather than wait to be told.
         .task { await syncController.refreshConflicts(library: model.library) }
         // And whether anything is held only on the server, which locks where
         // sync can point — read on opening rather than left to the next pass.
         .task { await syncController.refreshSourcesOnlyOnTheServer(library: model.library) }
-    }
-
-    /// Asks the keychain, off the main actor, whether a WebDAV password is
-    /// kept.
-    private func askWhetherWebDAVPasswordIsSaved() async {
-        webDAVPasswordAsks += 1
-        let ask = webDAVPasswordAsks
-        let stored = await Task.detached(priority: .userInitiated) {
-            LibrarySyncController.webDAVPasswordIsStored()
-        }.value
-        guard ask == webDAVPasswordAsks else { return }
-        webDAVPasswordIsSaved = stored
-    }
-
-    /// A password just kept: the row says so, and any answer still on its
-    /// way is out of date.
-    private func webDAVPasswordWasSaved() {
-        webDAVPasswordAsks += 1
-        webDAVPasswordIsSaved = true
-    }
-
-    /// Keeps the typed WebDAV password in the keychain, and empties the
-    /// field once it is kept.
-    private func saveWebDAVPassword() {
-        guard !webDAVPassword.isEmpty,
-              syncController.updateWebDAVPassword(webDAVPassword) else { return }
-        webDAVPassword = ""
-        webDAVPasswordWasSaved()
     }
 
     private var appVersion: String {
