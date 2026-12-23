@@ -1380,12 +1380,8 @@ extension LampMeasure {
     }
 
     static let menusOwed = MenusOwed(
-        extras: [
-            "View › Link Study Tool Scrolling": .init("item 11", .init("l", [.shift, .command]), isEnabled: false),
-        ],
         enabling: ["file.save": "item 20"],
         moves: ["file.recoveryCopies": "item 20"],
-        separators: ["view.fullScreen": "item 11"],
         doubled: ["File › Save": "SwiftUI’s own, above Close in any app"]
     )
 
@@ -1707,6 +1703,17 @@ extension LampMeasure {
                     .init(id: "\($0)", title: model.passageName($1))
                 }
             }
+            if let pane = CommandPaletteWindows.registry.library?.pane {
+                context.study = pane.study
+                context.isStudyColumnOpen = pane.isOpen
+                context.recentPins = StudyPinControl.otherPins(pane.recentPins.entries, current: pane.study.pinned)
+                    .enumerated().map { .init(id: "\($0)", title: StudyPinControl.title($1, modules: model.modules)) }
+                if context.window == .library, let verse = model.activeReader?.selectedVerseReference {
+                    context.selectedVerse = pane.hasNoteInTarget(verse, in: model) ? .withNote : .withoutNote
+                }
+            }
+            context.pinnable = CommandPaletteWindows.registry.front?.pinnable
+            context.linksStudyScrolling = ReaderScrollLink.isLinked()
             guard let bar = NSApp.mainMenu else { throw MeasureError("the app has no menu bar") }
             openMenus()
             let live = MenuRow.rows(of: bar)
@@ -1778,6 +1785,7 @@ extension LampMeasure {
         try await countMenuRedraws(model: model, select: select, settled: settled)
         context.aiEnabled = true
         try await stepPlaces(model: model, entries: entries, context: context, select: select, plan: plan, audit: audit)
+        try await studyByKeys(model: model, entries: entries, context: context, select: select, audit: audit)
 
         _ = try await openWriting(root: model.library.rootURL, openWindow: openWindow, surface: .prose)
         try await settled()
@@ -1852,10 +1860,14 @@ extension LampMeasure {
         // more than one drawing, off while a passage or a book is read in.
         // A new tab has a history of its own.
         // Books has no tabs, and the reader then has one more.
+        // It has a study pane of its own too. Books offers its section to pin
+        // once that is read in.
         let steps = "Go’s steps", tabs = "Window’s tabs", close = "Close", history = ["Go’s Back and Forward", "Reading History"]
-        guard place.filter({ $0.key != steps }) == ["Go’s places": 1, "Duplicate Tab": 1, tabs: 1, close: 1],
-              place[steps] != nil, tab[tabs] == 1, tab[close] == 1,
-              tab.allSatisfy({ [steps, tabs, close].contains($0.key) || history.contains($0.key) }), stored.isEmpty else {
+        let tools = "Study’s tools", pin = "Study’s pin", note = "Add or Edit Note"
+        let once = ["Go’s places", "Duplicate Tab", tabs, close, tools, note, "Link Study Tool Scrolling"]
+        guard place.filter({ ![steps, pin].contains($0.key) }) == Dictionary(uniqueKeysWithValues: once.map { ($0, 1) }),
+              place[steps] != nil, place[pin] != nil, tab[tabs] == 1, tab[close] == 1,
+              tab.allSatisfy({ ([steps, tabs, close, tools, pin, note] + history).contains($0.key) }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
@@ -1866,7 +1878,7 @@ extension LampMeasure {
     private static func openMenus() {
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
             MenuRow.open(menu)
-            guard menu.title == "Go" else { continue }
+            guard ["Go", "Study"].contains(menu.title) else { continue }
             for list in menu.items.compactMap(\.submenu) { MenuRow.open(list) }
         }
     }
@@ -1909,6 +1921,101 @@ extension LampMeasure {
         try await pause(.milliseconds(500))
         guard isDone() else { throw MeasureError("\(chord): \(outcome), and then not") }
         recorder?.note(["chosen from File": ["\(chord): \(outcome)"]])
+    }
+
+    /// Presses a key of Study's in the window in front, as AppKit gives it
+    /// out: the window has it first, and the menu bar what the window leaves.
+    /// A web page keeps it until it has looked, and AppKit is then given it again.
+    private static func pressStudy(
+        _ title: String, _ keyCode: UInt16, with others: CGEventFlags = [], _ outcome: String, _ isDone: () -> Bool
+    ) async throws {
+        guard let bar = NSApp.mainMenu, let window = CommandPaletteWindows.registry.front?.window,
+              let event = commandKey(keyCode, others) else { throw MeasureError("no window in front, no menu bar, or no key to press") }
+        let taken = withKeys(in: window) { window.performKeyEquivalent(with: event) || bar.performKeyEquivalent(with: event) }
+        guard taken else { throw MeasureError("Study › \(title): neither the window nor the bar took its key") }
+        try await waitFor("Study › \(title): \(outcome)", isDone)
+        try await pause(.milliseconds(500))
+        guard isDone() else { throw MeasureError("Study › \(title): \(outcome), and then not") }
+        recorder?.note(["chosen from Study": ["\(title), by its key: \(outcome)"]])
+    }
+
+    private static func chooseStudy(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
+        openMenus()
+        guard let study = NSApp.mainMenu?.items.first(where: { $0.title == "Study" })?.submenu,
+              let row = study.items.firstIndex(where: { $0.title == title && $0.isEnabled }) else {
+            throw MeasureError("Study has no \(title) to choose")
+        }
+        study.performActionForItem(at: row)
+        try await waitFor("Study › \(title): \(outcome)", isDone)
+        try await pause(.milliseconds(500))
+        recorder?.note(["chosen from Study": ["\(title): \(outcome)"]])
+    }
+
+    /// Opens a verse's note, and from inside it another tool. Then a tool and
+    /// a pin from other places, the way back to the pin before, the place it
+    /// is from, and none.
+    private static func studyByKeys(
+        model: LibraryModel, entries: [LampDictionaryIndex.Entry], context: LampMenuContext,
+        select: @MainActor (LibrarySection) -> Void, audit: (String, LampMenuContext) async throws -> Void
+    ) async throws {
+        var context = context
+        try await read(john11, in: model)
+        guard let reader = model.activeReader, let pane = CommandPaletteWindows.registry.front?.pane else {
+            throw MeasureError("no reader or study pane in front")
+        }
+        var place: LampLibraryPlace? { CommandPaletteWindows.registry.front?.place }
+        func shows(_ showing: LampStudyPane.Showing) -> Bool {
+            place == .reader && pane.column == .study && pane.study.showing == showing
+        }
+        reader.focusVerse(john11)
+        pane.apply(.showTool(.commentary))
+        try await pause(.milliseconds(500))
+        let note = pane.hasNoteInTarget(john11, in: model) ? "Edit Note" : "Add Note"
+        try await pressStudy(note, 45, with: .maskControl, "John 11:1’s note open, the caret in it") {
+            shows(.tool(.notes)) && pane.noteToWrite == nil
+                && CommandPaletteWindows.registry.front?.window?.firstResponder is TipTapWebView
+        }
+        context.place = .reader
+        context.step = .chapter
+        context.steps = .init(previous: true, next: true)
+        context.bibleBooks = context.steps
+        context.tabs = .init(kind: .reader, count: 2)
+        try await audit("reader, a note open", context)
+        try await pressStudy("Commentary", 18, "from inside a note, Commentary in its place") { shows(.tool(.commentary)) }
+        select(.today)
+        try await waitFor("Today in front") { place == .today }
+        try await pressStudy("Notes", 20, "from Today, the Reader with Notes") { shows(.tool(.notes)) }
+
+        var pages: [DictionaryArticlePage] = []
+        for entry in entries where pages.count < 2 {
+            for word in entry.headwords where pages.count < 2 {
+                if let page = try await DictionaryArticlePage.read(word.place, library: model.library),
+                   page.dictionaryPin.kind == .bibleDictionaryEntry { pages.append(page) }
+            }
+        }
+        guard pages.count == 2 else { throw MeasureError("the clone has no two articles to pin") }
+        let pins = pages.map(\.dictionaryPin)
+        for (page, pin) in zip(pages, pins) {
+            CommandPaletteWindows.send(.route(.dictionaryArticle(page.place.link))) {}
+            try await waitFor("\(pin.title) in Dictionaries") {
+                place == .dictionaries && CommandPaletteWindows.registry.front?.pinnable == pin
+            }
+            try await pressStudy("Pin \(pin.title) Beside Reader", 35, with: .maskControl, "it, beside the Reader") { shows(.pinned(pin)) }
+        }
+        try await pressStudy("Commentary", 18, "Commentary over the pin") { shows(.tool(.commentary)) }
+        try await audit("reader, Commentary over a pin", context)
+        try await pressStudy(pins[1].title, 23, "the pin again") { shows(.pinned(pins[1])) }
+        pane.apply(.showTool(.commentary))
+        try await chooseStudy("Back to \(pins[0].title)", "the pin before, showing") { shows(.pinned(pins[0])) }
+        try await chooseStudy("Open in Dictionaries", "it in Dictionaries") {
+            place == .dictionaries && CommandPaletteWindows.registry.front?.pinnable == pins[0]
+        }
+        try await chooseStudy("Unpin \(pins[0].title)", "nothing pinned, Dictionaries still in front") {
+            place == .dictionaries && pane.study.pinned == nil
+        }
+        select(.reader)
+        try await pause(.milliseconds(500))
+        try await audit("reader with nothing pinned", context)
     }
 
     /// Closes the reader's tabs and then its window by ⌘W, once with the

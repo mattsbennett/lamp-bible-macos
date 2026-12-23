@@ -98,7 +98,7 @@ struct StudyContentPinTests {
         let writing = Self.writing.writingPin
         let article = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "a", title: "Bethany")
         pane.pinBesideReader(villages)
-        #expect(pane.replacementLine(for: writing) == "Replaces Villages of Judea, which stays in Recent.")
+        #expect(pane.replacementLine(for: writing) == "Replaces Villages of Judea, which stays in Recent Pins.")
         pane.pinBesideReader(writing)
         pane.pinBesideReader(article)
         let recent = StudyPinControl.otherPins(pane.recentPins.entries, current: pane.study.pinned)
@@ -121,10 +121,10 @@ struct StudyContentPinTests {
             let button = PinBesideReaderButton(item: item, pane: pane) { requested in
                 commands.requestPin(requested, ready: true, pin: pane.pinBesideReader)
             }
-            #expect(button.replacementLine == "Replaces \(previous.title), which stays in Recent.")
+            #expect(button.replacementLine == "Replaces \(previous.title), which stays in Recent Pins.")
             var toolbar = button
             toolbar.inToolbar = true
-            #expect(toolbar.buttonHelp == "Pin Beside Reader\nReplaces \(previous.title), which stays in Recent.")
+            #expect(toolbar.buttonHelp == "Pin Beside Reader\nReplaces \(previous.title), which stays in Recent Pins.")
             button.requestPin()
             #expect(pane.study.showing == .pinned(item))
             #expect(button.replacementLine == nil)

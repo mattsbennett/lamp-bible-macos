@@ -103,7 +103,8 @@ struct LibraryRootView: View {
     @State private var isReaderSidebarContentReady = false
     @State private var isReaderSidebarTransitioning = false
     @State private var planReadingMode: PlanReadingMode?
-    @State private var pendingArticle: DictionaryArticlePlace?
+    /// Followed once the window has its first reader tab.
+    @State private var pendingRoute: LibraryRoute?
     @State private var requestedArticle: DictionaryArticlePage?
     @State private var dictionaries = DictionaryBrowser()
     /// The order this window's commentary links arrived in.
@@ -174,7 +175,7 @@ struct LibraryRootView: View {
         // here until the split view can present them.
         .modifier(LibraryCommandReceiver(
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
-            pane: studyPane, readers: readerPool, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
+            pane: studyPane, readers: readerPool, scrollLink: scrollLink, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
             paletteScope: $paletteScope, place: place, go: go,
             closePassageField: {
                 guard workspace.isChoosingPassage else { return false }
@@ -360,10 +361,7 @@ struct LibraryRootView: View {
         .environment(\.readerReferenceActions, windowReferenceActions)
         .onOpenURL { handleOpenURL($0) }
         .onChange(of: model.hasReadLibrary && hasRestoredReaderTabs) { _, ready in
-            if ready, let pendingArticle {
-                self.pendingArticle = nil
-                go(to: .dictionaryArticle(pendingArticle.link))
-            }
+            if ready, let pendingRoute { go(to: pendingRoute) }
         }
         .confirmationDialog(
             "Open this passage in which Bible?",
@@ -1127,6 +1125,7 @@ struct LibraryRootView: View {
             ends: .init(previous: workspace.canGoBackInHistory, next: workspace.canGoForwardInHistory),
             passages: workspace.recentLocations, model: model
         ))
+        .modifier(SaysStudy(verse: workspace.selectedVerseReference, pane: studyPane, model: model))
         // The separators inside the content run from here to the bottom of the
         // window and, with nothing across the top, stopped in mid-air under
         // the toolbar. This closes them off, in the same colour they are.
@@ -1777,7 +1776,6 @@ struct LibraryRootView: View {
         // never this view's state, whose every write rebuilds the library.
         .toolbarLabelsFit(from: ToolbarLabelFit.reader)
         .toolbar(removing: isShown ? .title : nil)
-        .focusedObject(isShown ? scrollLink : nil)
     }
 
     /// The passage this window's reader is on, for Today's way back to it:
@@ -2125,6 +2123,8 @@ enum LibraryRoute: Equatable {
     case section(LibrarySection)
     /// The reader, its passage field open.
     case passageField
+    /// The reader, and what the Study menu asks of the pane beside it.
+    case study(StudyRequest)
     case duplicateTab, newReadingPlan, installModule, importStudyData
     /// The reader, one passage back in its history or forward.
     case history(forward: Bool)
@@ -2148,6 +2148,30 @@ extension LibraryRootView {
         studyPane.pinBesideReader(item)
         recordTabSidebar()
         select(.reader)
+    }
+
+    private func follow(_ request: StudyRequest) {
+        switch request {
+        case .openPin:
+            guard let pin = studyPane.study.pinned else { return }
+            if let article = pin.dictionaryPlace {
+                // Its entry can have gone with its module.
+                openArticle(article) { select(.dictionaries) }
+            } else if pin.kind == .bookSection {
+                go(to: .book(moduleID: pin.moduleID, sectionID: pin.key))
+            } else {
+                go(to: pin.writingRoute(in: model.devotionals) ?? .section(.devotionals))
+            }
+        case .note:
+            guard let verse = workspace.selectedVerseReference else { return }
+            workspace.openChapter(holding: verse)
+            studyPane.returnToReader(because: .verseChosen(verse), installedCommentaryIDs: model.commentaries.map(\.id))
+            studyPane.composeNote(on: verse, in: workspace, model: model)
+            select(.reader)
+        case .tool, .pinned, .previousPin:
+            studyPane.follow(request)
+            select(.reader)
+        }
     }
 
     private var articleLinks: BookLinkActions {
@@ -2183,7 +2207,7 @@ extension LibraryRootView {
     }
 
     private func cancelArticleNavigation() {
-        pendingArticle = nil
+        pendingRoute = nil
         studyPane.cancelArticleRead()
     }
 
@@ -2214,8 +2238,12 @@ extension LibraryRootView {
         case .dictionaryArticle(let link):
             guard let place = DictionaryArticlePlace(link: link) else { return }
             // A launch URL can precede the window's first reader tab.
-            guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingArticle = place; return }
+            guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingRoute = route; return }
             openArticle(place)
+        case .study(let request):
+            // Its first tab would bring the study pane it was left with.
+            guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingRoute = route; return }
+            follow(request)
         case .dictionary(let key, let word):
             model.requestDictionaryLookup(keys: [key], word: word)
             studyPane.tool = "dictionary"
@@ -2652,11 +2680,7 @@ extension LibraryRootView {
             items.append(CommandPaletteItem(
                 id: "command:study-\(tool.rawValue)", row: menu["study.tool.\(tool.rawValue)"],
                 detail: "Study tools", systemImage: image, keywords: ["Study Tools"],
-                perform: { _ in
-                    studyPane.tool = tool.rawValue
-                    readerSidebar = .study
-                    select(.reader)
-                }
+                perform: { _ in go(to: .study(.tool(tool))) }
             ))
         }
         // The menus have no such row with AI features off: nothing in Lamp
@@ -2775,8 +2799,20 @@ enum CommandPaletteWindows {
         weak var pane: StudyPaneState?
         /// The Reader's tabs in a library window, whose notes quitting saves.
         @ObservationIgnored weak var readers: ReaderTabPool?
+        /// The library window's own link between its reader and study pane.
+        weak var scrollLink: ReaderScrollLink?
         /// The place a library window shows.
         var place: LampLibraryPlace?
+        /// The verse chosen in its Reader, and what was pinned in its panes
+        /// before, the last first (`SaysStudy`).
+        var selectedVerse = LampMenuContext.SelectedVerse.none
+        var recentPins: [RecentPin] = []
+
+        struct RecentPin: Equatable {
+            let item: LampPinnedItem
+            /// With the module it is from.
+            let title: String
+        }
 
         /// What Go's step pair moves by in the window, and whether it can
         /// each way. Then the same of its Bible books, where it has any.
@@ -2845,6 +2881,18 @@ enum CommandPaletteWindows {
         }
 
         func isStepped(by view: UUID) -> Bool { stepper == view }
+
+        /// The article, book section or writing on screen, where it can be
+        /// pinned, as the view that shows it last said (`OffersPin`).
+        private(set) var pinnable: LampPinnedItem?
+        /// That view, for the same reason as the one that takes the steps.
+        @ObservationIgnored private var pinOffer: UUID?
+
+        func publishPin(_ item: LampPinnedItem?, by view: UUID) {
+            guard item != nil || pinOffer == view else { return }
+            pinOffer = item == nil ? nil : view
+            if pinnable != item { pinnable = item }
+        }
 
         func publishTabs(_ tabs: LampMenuContext.Tabs?, by bar: UUID) {
             let index = tabBars.firstIndex { $0.bar == bar }
@@ -3028,9 +3076,29 @@ enum CommandPaletteWindows {
 
         /// Forgets where the Reader has been in the frontmost library window,
         /// which stays where it is: there is nothing in it to see.
-        func clearHistory() {
+        func clearHistory() { sendInPlace(.clearHistory) }
+
+        /// Lets go of the pinned item in that window, which stays where it is
+        /// too: its place in the menu says that it has gone.
+        func unpin() { sendInPlace(.unpin) }
+
+        private func sendInPlace(_ command: PendingLibraryCommands.Command) {
             guard let library = frontmostLibrary()?.window else { return }
-            post(.clearHistory, to: library)
+            post(command, to: library)
+        }
+
+        /// Pins `item` beside the Reader of `library`, or else of the
+        /// frontmost library window, which comes forward for it, or of one
+        /// that `openLibrary` opens.
+        func pin(_ item: LampPinnedItem, in library: NSWindow? = nil, openLibrary: () -> Void) {
+            guard let window = library ?? frontmostLibrary()?.window else {
+                CommandPaletteWindows.pinForNextWindow = item
+                openLibrary()
+                return
+            }
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+            notifications.post(name: RequestStudyPinButton.request, object: window, userInfo: ["item": item])
         }
 
         private func post(_ command: PendingLibraryCommands.Command, to library: NSWindow) {
@@ -3331,6 +3399,61 @@ struct SaysReadingHistory: ViewModifier {
     }
 }
 
+/// Offers the menus what this view shows as something to pin beside the
+/// Reader, for as long as the view is there.
+struct OffersPin: ViewModifier {
+    /// Nil where it can't be pinned.
+    let item: LampPinnedItem?
+    @Environment(\.commandHost) private var host
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { host?.publishPin(item, by: id) }
+            .onChange(of: item) { _, item in host?.publishPin(item, by: id) }
+            .onDisappear { host?.publishPin(nil, by: id) }
+    }
+}
+
+/// Tells the menus which verse is chosen in a library window's Reader, and
+/// what else has been pinned beside it.
+struct SaysStudy: ViewModifier {
+    let verse: Int?
+    let pane: StudyPaneState
+    /// Watched, since a note saved or a module renamed changes nothing else given here.
+    @ObservedObject var model: LibraryModel
+    @Environment(\.commandHost) private var host
+    @State private var pins: [LampPinnedItem] = []
+
+    /// All that the list and its titles come from.
+    private struct Named: Equatable {
+        let pins: [LampPinnedItem]
+        let current: LampPinnedItem?
+        let modules: [LampInstalledModule]
+    }
+
+    /// As the reader's own menu names the row: by the notes module chosen there.
+    private var selected: LampMenuContext.SelectedVerse {
+        guard let verse else { return .none }
+        return pane.hasNoteInTarget(verse, in: model) ? .withNote : .withoutNote
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selected, initial: true) { _, selected in host?.selectedVerse = selected }
+            .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in pins = pane.recentPins.entries }
+            .onReceive(NotificationCenter.default.publisher(for: LampRecentPins.didChange)) { _ in
+                pins = pane.recentPins.entries
+            }
+            .onChange(of: Named(pins: pins, current: pane.study.pinned, modules: model.modules), initial: true) { _, named in
+                let recent = StudyPinControl.otherPins(named.pins, current: named.current).map {
+                    CommandPaletteWindows.Host.RecentPin(item: $0, title: StudyPinControl.title($0, modules: named.modules))
+                }
+                if host?.recentPins != recent { host?.recentPins = recent }
+            }
+    }
+}
+
 /// One window's requests, in order, until its interface is there. Repeated
 /// opens coalesce, two toggles cancel and the last of several routes is the
 /// one followed.
@@ -3344,7 +3467,7 @@ struct PendingLibraryCommands {
     enum Command: Equatable {
         case showPalette(CommandPaletteScope)
         static let palette = Self.showPalette(.everything)
-        case recovery, clearHistory
+        case recovery, clearHistory, unpin
         case route(LibraryRoute)
 
         var opensSheet: Bool {
@@ -3369,7 +3492,7 @@ struct PendingLibraryCommands {
     mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
         if sheetAttached { beep() }
         if sheetAttached && command != .recovery { return }
-        let togglesOff = command == .palette && pending.last(where: { $0 != .clearHistory }) == .palette
+        let togglesOff = command == .palette && pending.last(where: { $0 != .clearHistory && $0 != .unpin }) == .palette
         pending.removeAll {
             $0 == command || ($0.isRoute && command.isRoute) || ($0.isPalette && command.isPalette)
         }
@@ -3402,6 +3525,7 @@ struct LibraryCommandReceiver: ViewModifier {
     @Binding var showingRecoveryCopies: Bool
     let pane: StudyPaneState
     let readers: ReaderTabPool?
+    var scrollLink: ReaderScrollLink?
     let tabsReady: Bool
     let pin: (LampPinnedItem) -> Void
     @Binding var paletteScope: CommandPaletteScope?
@@ -3438,6 +3562,7 @@ struct LibraryCommandReceiver: ViewModifier {
             .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in
                 host.pane = pane
                 host.readers = readers
+                host.scrollLink = scrollLink
             }
             .onChange(of: place, initial: true) { _, place in host.place = place }
             .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in
@@ -3515,6 +3640,7 @@ struct LibraryCommandReceiver: ViewModifier {
                 paletteScope = scope == .everything && paletteScope == scope ? nil : scope
             case .recovery: showingRecoveryCopies = true
             case .clearHistory: clearHistory()
+            case .unpin: pane.unpin()
             case .route(let route):
                 paletteScope = nil
                 go(route)

@@ -856,6 +856,7 @@ private struct DictionaryBody: View {
                 ProgressView()
             }
         }
+        .modifier(OffersPin(item: pin == nil ? nil : (initial ?? page)?.dictionaryPin))
         .task(id: model.dictionaryBrowseKey(place.moduleID.string)) {
             guard initial == nil else { return }
             let read = try? await DictionaryArticlePage.read(place, library: model.library)

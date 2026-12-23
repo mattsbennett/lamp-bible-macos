@@ -1562,6 +1562,7 @@ private struct BookSectionReaderView: View {
         .foregroundStyle(.primary.opacity(0.78))
         .padding(.horizontal, 14)
         .frame(height: 42)
+        .modifier(OffersPin(item: section.bookPin))
     }
 
     /// About 32 ems: 60 to 70 characters of a book face.

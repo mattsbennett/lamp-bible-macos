@@ -124,6 +124,9 @@ final class ReaderWorkspace: ObservableObject {
     var isOnScreen = true
     /// The window's last reader anchor when this tab went out of sight.
     var savedReaderAnchor: Int?
+    /// A verse a note was opened on as the study pane opened: brought back
+    /// into sight if the page, wrapped again, left it low or off screen.
+    var verseToKeepInView: Int?
     /// The plan belongs to the window. Even a passage sent directly to the
     /// active workspace by another window must move the page drawn over it.
     fileprivate var windowPlan: Binding<PlanReadingMode?> = .constant(nil)

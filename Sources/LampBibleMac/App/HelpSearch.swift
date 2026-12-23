@@ -91,13 +91,39 @@ final class HelpSearch: NSObject, NSUserInterfaceItemSearching {
 }
 
 extension CommandPaletteWindows.Registry {
-    /// What the bar's rows are named from: the window in front, even while
-    /// something else has the keys.
-    func menuContext(aiEnabled: Bool) -> LampMenuContext {
+    /// The window in front and its place, for the rows that only read those.
+    var placeContext: LampMenuContext {
         var context = LampMenuContext()
         context.window = front?.kind ?? .none
         context.place = front?.place
+        return context
+    }
+
+    /// Those, and the study pane of the library window that a command goes
+    /// to, which can be behind another kind of window.
+    var studyContext: LampMenuContext {
+        var context = placeContext
+        if let pane = library?.pane {
+            context.study = pane.study
+            context.isStudyColumnOpen = pane.isOpen
+        }
+        return context
+    }
+
+    /// By its place in the list: two pins can share a title.
+    var recentPinRows: [LampMenuContext.Row] {
+        (library?.recentPins ?? []).enumerated().map { .init(id: "\($0)", title: $1.title) }
+    }
+
+    /// What the bar's rows are named from: the window in front, even while
+    /// something else has the keys.
+    func menuContext(aiEnabled: Bool) -> LampMenuContext {
+        var context = studyContext
         context.aiEnabled = aiEnabled
+        context.pinnable = front?.pinnable
+        context.recentPins = recentPinRows
+        context.selectedVerse = front?.selectedVerse ?? .none
+        context.linksStudyScrolling = library?.scrollLink?.isLinked ?? ReaderScrollLink.isLinked()
         context.step = front?.steps?.kind ?? .none
         context.steps = front?.steps?.ends ?? .init()
         context.bibleBooks = front?.steps?.bibleBooks ?? .init()

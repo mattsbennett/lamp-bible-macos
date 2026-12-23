@@ -405,7 +405,7 @@ struct StudyPinnedItemTests {
         #expect(!pane.isAway(installedCommentaryIDs: ["NIC"]))
         pane.column = .chat
         #expect(pane.replacementLine(for: first) == nil)
-        #expect(pane.replacementLine(for: second) == "Replaces Bethany, which stays in Recent.")
+        #expect(pane.replacementLine(for: second) == "Replaces Bethany, which stays in Recent Pins.")
         #expect(pane.study.pinned == first)
         #expect(pane.recentPins.entries == [first])
         pane.pinBesideReader(second)

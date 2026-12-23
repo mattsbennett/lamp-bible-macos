@@ -164,9 +164,6 @@ struct TranslationReaderView: View, Equatable {
     /// Set by the reader's own click handlers, so the selection they make does not
     /// come back as an instruction to scroll to it.
     @State private var isSelectingVerseFromReader = false
-    /// A verse a note was opened on as the study pane opened: brought back
-    /// into sight if the re-wrapped page left it low or off screen.
-    @State private var verseToKeepInView: Int?
     /// The verse the reader was showing when its side-by-side columns changed,
     /// and the passage it was in, until the new columns' text is in.
     @State private var heldColumnsAnchor: (passage: String, reference: Int)?
@@ -378,7 +375,9 @@ struct TranslationReaderView: View, Equatable {
             },
             delete: { try await model.deleteVerseHighlight($0) },
             openNote: { reference, quote in
-                composeNote(on: reference, quoting: quote)
+                prepareChapterForStudy(reference: reference)
+                selectVerseFromReader(reference)
+                studyPane.composeNote(on: reference, quoting: quote, in: workspace, model: model)
             },
             notes: ReaderNoteMenu(studyPane: studyPane, model: model) { noteDeletion.wrappedValue = $0 },
             copy: { spans, text in
@@ -770,8 +769,8 @@ struct TranslationReaderView: View, Equatable {
                     workspace.scrollMemory.saveCurrent()
                 }
                 .onChange(of: isPanelTransitioning) { _, transitioning in
-                    guard !transitioning, let reference = verseToKeepInView else { return }
-                    verseToKeepInView = nil
+                    guard !transitioning, let reference = workspace.verseToKeepInView else { return }
+                    workspace.verseToKeepInView = nil
                     guard isShown, isActiveReader else { return }
                     // Left where it is when it is still comfortably in view:
                     // the reader was not asked to move.
@@ -799,7 +798,7 @@ struct TranslationReaderView: View, Equatable {
                 .onChange(of: workspace.selectedVerseReference) { _, reference in
                     // Another verse chosen before the pane settled: that one
                     // no longer needs keeping in sight.
-                    if let kept = verseToKeepInView, kept != reference { verseToKeepInView = nil }
+                    if let kept = workspace.verseToKeepInView, kept != reference { workspace.verseToKeepInView = nil }
                     // Selecting a verse by clicking it in the reader must not move
                     // the reader: the verse is already under the pointer. This
                     // scroll is for selections made elsewhere — search, history, a
@@ -819,7 +818,7 @@ struct TranslationReaderView: View, Equatable {
                     scrollToReaderLocation(proxy, chapters: chapters)
                 }
                 .onChange(of: passageIdentity, initial: true) { _, _ in
-                    verseToKeepInView = nil
+                    workspace.verseToKeepInView = nil
                     paragraphAnchors.prepare(for: chapters)
                     guard isActiveReader else { return }
                     scrollLink.reset()
@@ -2035,24 +2034,9 @@ struct TranslationReaderView: View, Equatable {
     /// not scroll the reader to the verse, because the verse is already on screen
     /// under the pointer. Selections from elsewhere — search, history, read-aloud,
     /// a cross-reference — still scroll, because there the verse may be anywhere.
-    /// Opens a verse's note to write, beside the text. The words chosen, if
-    /// any, begin a new note as a quotation. A pane that opens narrows the
-    /// reader, which re-wraps it: the verse is kept in sight once it settles.
-    private func composeNote(on reference: Int, quoting quote: String?) {
-        prepareChapterForStudy(reference: reference)
-        selectVerseFromReader(reference)
-        studyPane.noteQuote = quote.map { StudyPaneState.NoteQuote(reference: reference, text: $0) }
-        studyPane.noteToCompose = reference
-        studyPane.tool = "notes"
-        // Only a sidebar that opens narrows the reader; one switching from
-        // the chat keeps its width and starts no transition to wait for.
-        verseToKeepInView = readerSidebar == nil ? reference : nil
-        showingStudyInspector = true
-    }
-
-    /// A verse chosen in the reader on purpose: selected, and the commentary
-    /// pane taken back from front matter to it. Returns whether the pane was
-    /// away.
+    ///
+    /// Selected, and the commentary pane taken back from front matter to it.
+    /// Returns whether the pane was away.
     @discardableResult
     private func selectVerseFromReader(_ reference: Int) -> Bool {
         // Armed only for a change, which is what clears it: choosing the verse

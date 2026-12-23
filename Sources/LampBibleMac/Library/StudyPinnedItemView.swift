@@ -53,14 +53,7 @@ struct RequestStudyPinButton: View {
 
     var body: some View {
         PinBesideReaderButton(item: item, pane: (host ?? standaloneTarget)?.pane, inToolbar: inToolbar) { item in
-            if let window = host?.window ?? CommandPaletteWindows.frontmostLibrary() {
-                if window.isMiniaturized { window.deminiaturize(nil) }
-                if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
-                NotificationCenter.default.post(name: Self.request, object: window, userInfo: ["item": item])
-            } else {
-                CommandPaletteWindows.pinForNextWindow = item
-                openWindow(id: "reader")
-            }
+            CommandPaletteWindows.registry.pin(item, in: host?.window) { openWindow(id: "reader") }
         }
         .lineLimit(1)
         .truncationMode(.middle)
@@ -200,6 +193,11 @@ struct StudyPinControl: View {
         }
     }
 
+    /// An item's name in a list of pins, where two from different modules can share a title.
+    static func title(_ item: LampPinnedItem, modules: [LampInstalledModule]) -> String {
+        "\(item.title) — \(source(item, modules: modules))"
+    }
+
     @ViewBuilder private var choices: some View {
         if let item = pane.study.pinned {
             Text(item.title).bold()
@@ -207,25 +205,26 @@ struct StudyPinControl: View {
             Text("Pinned · Doesn’t follow the passage")
             Divider()
         }
-        Section("Recent") {
-            let other = Self.otherPins(recent, current: pane.study.pinned)
-            if other.isEmpty { Text("No other pins") }
-            ForEach(other) { item in
-                Button("\(item.title) — \(Self.source(item, modules: model.modules))") {
-                    pane.apply(.chooseRecent(item.id, from: pane.recentPins.entries))
+        // Named as the Study menu's rows are.
+        let other = Self.otherPins(recent, current: pane.study.pinned)
+        let list = LampMenuBar.recentPins(other.enumerated().map { index, item in
+            .init(id: "\(index)", title: Self.title(item, modules: model.modules))
+        })
+        Section(list.title) {
+            ForEach(Array(list.items.enumerated()), id: \.element.id) { index, row in
+                Button(row.title) {
+                    guard other.indices.contains(index) else { return }
+                    pane.apply(.chooseRecent(other[index].id, from: pane.recentPins.entries))
                 }
+                .disabled(!row.isEnabled)
             }
         }
-        Button("Choose…", action: choose)
+        Button("Choose Pin…", action: choose)
         if let item = pane.study.pinned {
             Divider()
-            if let place = item.dictionaryPlace {
-                Button("Open in Dictionaries") { references.openPlace(place.link) }
-            }
-            if let route = item.writingRoute(in: model.devotionals) {
-                Button("Open in Writing") { references.go(route) }
-            }
-            Button("Unpin") { pane.apply(.unpin) }
+            let open = LampMenuBar.openPin(item)
+            if open.isEnabled { Button(open.title) { references.go(.study(.openPin)) } }
+            Button(LampMenuBar.unpin(item).title) { pane.apply(.unpin) }
         }
     }
 }

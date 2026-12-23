@@ -43,13 +43,16 @@ n, median, p90, min and max, in milliseconds.
 - `menus` times nothing. It writes the menu bar in each state it reaches, and fails
   where the bar isn't the built rows of the app's model and the extras it lists,
   where a row of File that stands in for one of the system's opens no window,
-  where another reader tab draws any of the bar but Go's steps and history, or a
-  setting no row reads draws any of it, or where a row of Go doesn't get to its
+  where another reader tab draws any of the bar but Go's steps and history, its
+  own tab rows and Study's, or a setting no row reads draws any of it, or where a row of Go doesn't get to its
   place, a step of its pair doesn't move the reader, a plan's readings, a
   book, Writing or a writing's window and move it back, its Bible Book pair
   doesn't move the reader, Exit Plan Mode, or Back past the plan's readings, doesn't leave the plan, Back, Forward
   or a passage of Reading History doesn't show the Reader there from Books or a
   writing's window, or Clear History leaves Books,
+  or where a key of Study's, from inside a note or from another place, doesn't
+  show its tool or the pin, a row of the pin's doesn't pin, go back, open its
+  place or unpin, or the chosen verse's note doesn't open with the caret in it,
   or where Window's tab pair doesn't step the Reader's tabs, Search's and a
   writing's documents, each past its end.
   The copy has no key window, so what the rows that follow the focus do, and
@@ -532,7 +535,7 @@ def menu_report(line):
     if "menu redraws" in line:
         return [f"drawn again for a {change}: " + (", ".join(f"{name} {times}" for name, times in drawn.items()) or "nothing")
                 for change, drawn in line["menu redraws"].items()]
-    for chosen in ("chosen from Go", "chosen from Window", "chosen from File"):
+    for chosen in ("chosen from Go", "chosen from Study", "chosen from Window", "chosen from File"):
         if chosen in line:
             return [f"{chosen}:"] + [f"  {outcome}" for outcome in line[chosen]]
     report = [f"{line['menus']}: {len(line['differences'])} differences"]
@@ -640,7 +643,7 @@ def main():
                 for line in read_lines(output):
                     if any(name in line for name in (
                             "menus", "menu titles", "menu redraws", "chosen from Go",
-                            "chosen from Window", "chosen from File")):
+                            "chosen from Study", "chosen from Window", "chosen from File")):
                         menu_notes += menu_report(line)
                     elif not problem and line.get("kind") == "sample":
                         samples.append(line)

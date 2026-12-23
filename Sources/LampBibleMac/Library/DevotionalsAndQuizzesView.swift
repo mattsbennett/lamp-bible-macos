@@ -1000,6 +1000,7 @@ struct DevotionalsView: View {
         // Go's step pair, whatever the pane shows: a held key goes on
         // stepping while the next writing's editor waits to open.
         .modifier(TakesSteps(steps: .init(.writing, ends(in: listSections))) { step(forward: $0, in: listSections) })
+        .modifier(WritingEditorChrome.OffersWriting(chrome: editorChrome, covered: covered || !toolbar))
         .reportsVisibility(to: paneVisibility)
         .toolbar {
             // Beside the window's own sidebar button, whatever the pane
@@ -1701,6 +1702,7 @@ struct DevotionalsView: View {
         .foregroundStyle(.primary.opacity(0.78))
         .padding(.horizontal, 14)
         .frame(height: 42)
+        .modifier(OffersPin(item: shownFileName == nil ? devotional.writingPin : nil))
     }
 
     /// The writings either side of this one, in the list's order.

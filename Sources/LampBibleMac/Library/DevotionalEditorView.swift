@@ -1054,6 +1054,7 @@ struct WritingEditorWindow: View {
                 .environment(\.writingEditorDone, done)
         }
         .sharesWritingPaneRows()
+        .modifier(WritingEditorChrome.OffersWriting(chrome: chrome))
         // Said as it is drawn, so not for a writing stepped past before then.
         .onChange(of: shown, initial: true) { _, shown in chrome.mounted = shown }
         // Attached to the value, not left to the toggle's `withAnimation`:
@@ -7680,6 +7681,17 @@ final class WritingEditorChrome {
     /// The writing the editor in front has open, by its id: a new one's
     /// once it is first saved. Nil between editors.
     private var location: WritingEditorLocation?
+
+    /// Offers the menus the writing in front to pin. Read here and nowhere
+    /// else in the host's view, which its title would draw as it is typed.
+    struct OffersWriting: ViewModifier {
+        let chrome: WritingEditorChrome
+        var covered = false
+
+        func body(content: Content) -> some View {
+            content.modifier(OffersPin(item: covered ? nil : chrome.pin))
+        }
+    }
 
     func writingID(for request: DevotionalEditorRequest) -> String? {
         location?.writingID(for: request) ?? request.devotionalID

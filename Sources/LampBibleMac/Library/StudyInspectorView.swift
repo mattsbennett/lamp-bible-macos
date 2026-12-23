@@ -118,6 +118,17 @@ final class StudyPaneRecents {
     }
 }
 
+/// What the Study menu asks of a library window.
+enum StudyRequest: Equatable {
+    case tool(LampStudyPane.Tool)
+    /// The pinned item, or the one pinned before it.
+    case pinned, previousPin
+    /// The place that holds the pinned item.
+    case openPin
+    /// The chosen verse's note, ready to write.
+    case note
+}
+
 @MainActor @Observable
 final class StudyPaneState {
     /// What the tools looked up lately, so a tab chosen again shows its
@@ -231,14 +242,41 @@ final class StudyPaneState {
         set { apply(.showTool(LampStudyPane.Tool(rawValue: newValue) ?? .commentary)) }
     }
 
-    func apply(_ action: LampStudyPane.Action) {
-        let change = study.applying(action)
-        guard change.pane != study else { return }
+    /// Carries out the actions in order as one change: nothing between them
+    /// is shown.
+    func apply(_ actions: LampStudyPane.Action...) {
+        var next = study
+        var toRecord: [LampPinnedItem] = []
+        for action in actions {
+            let change = next.applying(action)
+            next = change.pane
+            toRecord = change.toRecord + toRecord
+        }
+        guard next != study else { return }
         supersedeLinks()
-        scrollMemory.selectPin(change.pane.pinPassage)
-        study = change.pane
+        scrollMemory.selectPin(next.pinPassage)
+        study = next
         if study.showing != .tool(.lexicon) { dropLookupMark() }
-        recentPins.record(change.toRecord)
+        recentPins.record(toRecord)
+    }
+
+    /// Shows what the Study menu asks for, in an open column. A pin that has
+    /// gone since its row was drawn leaves the pane as it is.
+    func follow(_ request: StudyRequest) {
+        switch request {
+        case .tool(let tool): apply(.showTool(tool))
+        case .pinned: apply(.showPinned)
+        // Core goes back only from a pin on show.
+        case .previousPin: apply(.showPinned, .back)
+        case .openPin, .note: return
+        }
+        column = .study
+    }
+
+    /// Lets go of the pin, and leaves Chat open where it covers it: core
+    /// leaves everything under Chat as it is.
+    func unpin() {
+        if study.isChatOpen { apply(.closeChat, .unpin, .openChat) } else { apply(.unpin) }
     }
 
     func pinBesideReader(_ item: LampPinnedItem) {
@@ -249,7 +287,7 @@ final class StudyPaneState {
 
     func replacementLine(for item: LampPinnedItem) -> String? {
         guard let previous = study.applying(.pin(item)).replaced else { return nil }
-        return "Replaces \(previous.title), which stays in Recent."
+        return "Replaces \(previous.title), which stays in Recent Pins."
     }
 
     /// A verse whose note was asked for from the reader (Add Note), opened
@@ -389,6 +427,23 @@ final class StudyPaneState {
     fileprivate func noteFailed(_ draft: PersonalNoteDraft) {
         for closing in closings { closing.failed(draft, in: self) }
     }
+
+    /// Opens the chosen verse's note, ready to write, beside the text. The
+    /// words chosen with it, if any, begin a new note as a quotation.
+    func composeNote(on reference: Int, quoting quote: String? = nil, in reader: ReaderWorkspace, model: LibraryModel) {
+        noteQuote = quote.map { NoteQuote(reference: reference, text: $0) }
+        noteToCompose = reference
+        // A column that opens narrows the reader, which wraps again: the verse
+        // is kept in sight once it settles. One that turns from the chat keeps
+        // its width, and starts nothing to wait for.
+        reader.verseToKeepInView = column == nil ? reference : nil
+        let note = NoteDraftKey(reference, target(in: model).id)
+        noteToWrite = note
+        bringIntoView(note)
+    }
+
+    /// The note asked for, until its editor has the caret.
+    var noteToWrite: NoteDraftKey?
 
     /// The note to go to and scroll to, until the notes have done so.
     fileprivate(set) var noteToBringIntoView: NoteDraftKey?
@@ -1312,7 +1367,9 @@ struct NotesInspectorView: View {
             if let reference { studyPane.composingReference = reference }
         }
         .onChange(of: studyPane.noteToBringIntoView, initial: true) { _, note in
-            if let note, let draft = studyPane.noteDraft(on: note.reference, in: note.module.string) { goTo(draft) }
+            guard let note else { return }
+            isReadingNotes = false
+            if let draft = studyPane.noteDraft(on: note.reference, in: note.module.string) { goTo(draft) }
         }
     }
 
@@ -3089,6 +3146,11 @@ private struct NoteDraftEditor: View {
                 ? try? await model.personalNote(for: reference) : nil
             if !Task.isCancelled { otherPersonalNote = note }
         }
+        .onChange(of: takesCaret, initial: true) { _, takes in
+            guard takes else { return }
+            studyPane.noteToWrite = nil
+            editorCoordinator?.takeCaret()
+        }
         // Words chosen while this verse's editor is already open.
         .onChange(of: studyPane.noteQuote) { _, _ in
             if !draft.isLoading { takeQuote() }
@@ -3112,6 +3174,11 @@ private struct NoteDraftEditor: View {
             scrollLink.isSuspended = false
             draft.rowsInSight.remove(rowID)
         }
+    }
+
+    /// Whether this is the note asked for, with its page ready to write in.
+    private var takesCaret: Bool {
+        studyPane.noteToWrite == draft.key && editorIsReady && editorCoordinator != nil && draft.hasLoaded && !draft.isLoading
     }
 
     private var saveButton: some View {

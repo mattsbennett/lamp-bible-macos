@@ -1388,8 +1388,8 @@ struct LampMeasureTests {
             return row
         }
         let bar = menuBar(libraryContext())
-        bar.insertItem(title("Study"), at: bar.indexOfItem(withTitle: "Window"))
-        #expect(audit(bar).differences == ["Study: in the bar, and none of its rows marked built"])
+        bar.insertItem(title("Passage"), at: bar.indexOfItem(withTitle: "Study"))
+        #expect(audit(bar).differences == ["Passage: in the bar, and none of its rows marked built"])
 
         let more = menuBar(libraryContext())
         more.addItem(title("Help"))
@@ -1400,7 +1400,7 @@ struct LampMeasureTests {
         let view = try #require(swapped.item(withTitle: "View"))
         swapped.removeItem(view)
         swapped.addItem(view)
-        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Go, Window, Help, View"])
+        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Go, Study, Window, Help, View"])
     }
 
     @Test func aHiddenRowThatTakesAKeyIsReported() throws {

@@ -56,7 +56,7 @@ struct KeyboardShortcutsView: View {
 
     /// Commands whose keys work from a button before their row is in the menu bar.
     static let keysBeforeRows: Set<String> = [
-        "study.linkScrolling", "view.studyTools", "view.readerChat", "view.larger", "view.smaller", "writing.done",
+        "view.studyTools", "view.readerChat", "view.larger", "view.smaller", "writing.done",
     ]
 
     /// A row's name whatever is in front: where its title in the menu says how
@@ -65,6 +65,7 @@ struct KeyboardShortcutsView: View {
         switch item.id {
         // The menu has the current headword, or "No Pinned Item".
         case "study.pinned": return "Show Pinned Item"
+        case "study.note": return "Add or Edit Note"
         case "file.closeTab": return "Close Tab or Window"
         // Under Window in the menu bar, the app's name is enough.
         case "window.library": return "Show Lamp Bible Window"

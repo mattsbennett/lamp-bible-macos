@@ -251,8 +251,8 @@ public struct LampMenuContext: Equatable, Sendable {
     public var isStudyColumnOpen = false
     public var recentPins: [Row] = []
     public var linksStudyScrolling = true
-    /// The article, book section or writing in front, by title, where it can be pinned.
-    public var pinnable: String?
+    /// The article, book section or writing in front, where it can be pinned.
+    public var pinnable: LampPinnedItem?
     public var isEditingNote = false
 
     public var tabs: Tabs?
@@ -396,6 +396,89 @@ public enum LampMenuBar {
 
     /// The library window, brought forward or opened.
     public static let library = item("window.library", "Lamp Bible", .init("0"), built: true)
+
+    // MARK: - Study
+
+    /// The study tools and the pinned item, with a check on the one that the
+    /// Reader in front shows. The tools are always there to go to.
+    public static func studyTools(_ context: LampMenuContext) -> [LampMenuItem] {
+        let showing = context.isReaderInFront && context.isStudyColumnOpen && !context.study.isChatOpen
+            ? context.study.showing : nil
+        let isPinShowing = if case .pinned = showing { true } else { false }
+        return LampStudyPane.Tool.allCases.enumerated().map { index, tool in
+            item(toolRow(tool), tool.title, .init(Character("\(index + 1)")), kind: .choice,
+                 on: showing == .tool(tool), former: ["Show \(tool.title)"], built: true)
+        } + [
+            item("study.pinned", context.study.pinned?.title ?? "No Pinned Item", .init("5"), kind: .choice,
+                 enabled: context.study.pinned != nil, on: isPinShowing, built: true),
+        ]
+    }
+
+    /// The id of a study tool's row.
+    public static func toolRow(_ tool: LampStudyPane.Tool) -> String { "study.tool.\(tool.rawValue)" }
+
+    /// Pinning what is in front, and what can be done with the pin there is.
+    public static func pinRows(_ context: LampMenuContext) -> [LampMenuItem] {
+        let pinned = context.study.pinned
+        // Core forgets a pin's steps with it, but a saved pane can have lost
+        // the pin and kept them.
+        let previous = pinned == nil ? nil : context.study.backSteps.first
+        let home = pinned.flatMap(place(of:))
+        // Its own window is already where a writing opens.
+        let isPinInFront = context.window == .library ? context.place == home
+            : context.window == .writing && context.pinnable?.id == pinned?.id
+        return [
+            item("study.pin", context.pinnable.map { "Pin \($0.title) Beside Reader" } ?? "Pin Beside Reader",
+                 .init("p", [.control, .command]), enabled: context.pinnable != nil, built: true),
+            item("study.pinBack", "Back to \(previous?.title ?? "Previous Pin")", enabled: previous != nil, built: true),
+            recentPins(context.recentPins),
+            item("study.choosePin", "Choose Pin…",
+                 enabled: !(context.window == .library && context.place == .dictionaries), built: true),
+            openPin(home, isInFront: isPinInFront),
+            unpin(pinned),
+        ]
+    }
+
+    /// What was pinned before, the last first.
+    public static func recentPins(_ pins: [LampMenuContext.Row]) -> LampMenuItem {
+        item("study.recentPins", "Recent Pins", kind: .list, enabled: !pins.isEmpty, built: true, items: pins.isEmpty
+            ? [item("study.recentPins.none", "No Recent Pins", enabled: false, built: true)]
+            : pins.map { item("study.recentPins.\($0.id)", $0.title, built: true) })
+    }
+
+    /// Goes to the place that holds the pinned item. The pin's own menu has
+    /// it too, and is only ever in the Reader.
+    public static func openPin(_ pinned: LampPinnedItem?) -> LampMenuItem {
+        openPin(pinned.flatMap(place(of:)), isInFront: false)
+    }
+
+    private static func openPin(_ home: LampLibraryPlace?, isInFront: Bool) -> LampMenuItem {
+        item("study.openPin", "Open in \(home.map(shortName) ?? "Its Place")", enabled: home != nil && !isInFront, built: true)
+    }
+
+    public static func unpin(_ pinned: LampPinnedItem?) -> LampMenuItem {
+        item("study.unpin", pinned.map { "Unpin \($0.title)" } ?? "Unpin", enabled: pinned != nil, built: true)
+    }
+
+    /// The selected verse's own note, in the Reader in front.
+    public static func note(in context: LampMenuContext) -> LampMenuItem {
+        item("study.note", context.selectedVerse == .withNote ? "Edit Note" : "Add Note", .init("n", [.control, .command]),
+             enabled: context.isReaderInFront && context.selectedVerse != .none, built: true)
+    }
+
+    public static func linkScrolling(in context: LampMenuContext) -> LampMenuItem {
+        item("study.linkScrolling", "Link Study Tool Scrolling", .init("l", [.shift, .command]), kind: .toggle,
+             enabled: context.isReaderInFront, on: context.linksStudyScrolling, built: true)
+    }
+
+    public static func place(of pin: LampPinnedItem) -> LampLibraryPlace? {
+        switch pin.kind {
+        case .bibleDictionaryEntry, .lexiconEntry: .dictionaries
+        case .bookSection: .books
+        case .writing: .writing
+        case .unknown: nil
+        }
+    }
 
     // MARK: - Chords
 
@@ -808,47 +891,7 @@ private extension LampMenuBar {
     }
 
     static func study(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let reader = context.isReaderInFront
-        let showing = reader && context.isStudyColumnOpen && !context.study.isChatOpen ? context.study.showing : nil
-        let pinned = context.study.pinned
-        let previous = context.study.backSteps.first
-        let home = pinned.flatMap(place(of:))
-        let recent = context.recentPins.map { item("study.recentPins.\($0.id)", $0.title) }
-        let isPinShowing = if case .pinned = showing { true } else { false }
-        var tools = LampStudyPane.Tool.allCases.enumerated().map { index, tool in
-            item("study.tool.\(tool.rawValue)", tool.title, .init(Character("\(index + 1)")), kind: .choice,
-                 on: showing == .tool(tool), former: ["Show \(tool.title)"])
-        }
-        tools.append(item("study.pinned", pinned?.title ?? "No Pinned Item", .init("5"), kind: .choice,
-                          enabled: pinned != nil, on: isPinShowing))
-        return [
-            tools,
-            [
-                item("study.pin", context.pinnable.map { "Pin \($0) Beside Reader" } ?? "Pin Beside Reader",
-                     .init("p", [.control, .command]), enabled: context.pinnable != nil),
-                item("study.pinBack", "Back to \(previous?.title ?? "Previous Pin")", enabled: previous != nil),
-                item("study.recentPins", "Recent Pins", kind: .list, enabled: !recent.isEmpty, items: recent),
-                item("study.choosePin", "Choose Pin…"),
-                item("study.openPin", "Open in \(home.map(shortName) ?? "Its Place")",
-                     enabled: home != nil && !(context.window == .library && context.place == home)),
-                item("study.unpin", pinned.map { "Unpin \($0.title)" } ?? "Unpin", enabled: pinned != nil),
-            ],
-            [
-                item("study.note", context.selectedVerse == .withNote ? "Edit Note" : "Add Note",
-                     .init("n", [.control, .command]), enabled: reader && context.selectedVerse != .none),
-                item("study.linkScrolling", "Link Study Tool Scrolling", .init("l", [.shift, .command]), kind: .toggle,
-                     enabled: reader, on: context.linksStudyScrolling),
-            ],
-        ]
-    }
-
-    static func place(of pin: LampPinnedItem) -> LampLibraryPlace? {
-        switch pin.kind {
-        case .bibleDictionaryEntry, .lexiconEntry: .dictionaries
-        case .bookSection: .books
-        case .writing: .writing
-        case .unknown: nil
-        }
+        [studyTools(context), pinRows(context), [note(in: context), linkScrolling(in: context)]]
     }
 
     static func shortName(_ place: LampLibraryPlace) -> String {

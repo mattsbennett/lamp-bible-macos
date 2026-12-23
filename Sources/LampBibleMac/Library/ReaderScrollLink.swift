@@ -44,7 +44,12 @@ final class ReaderScrollLink: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        isLinked = defaults.object(forKey: Self.defaultsKey) as? Bool ?? true
+        isLinked = Self.isLinked(in: defaults)
+    }
+
+    /// As it was last left, which a new window starts from.
+    static func isLinked(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) as? Bool ?? true
     }
 
     func switchReader(from leaving: ReaderWorkspace, to shown: ReaderWorkspace) {
@@ -132,12 +137,6 @@ final class ReaderScrollLink: ObservableObject {
         }
     }
 }
-
-// The View menu reaches the frontmost reader's link through `.focusedObject`
-// rather than a focused value. A focused *value* would have to be a fresh struct
-// built on every body evaluation, and SwiftUI cannot tell one from the last —
-// which is what "FocusedValue update tried to update multiple times per frame"
-// means. The object is the same instance every time, so nothing re-publishes.
 
 /// A covered tool keeps its exact offset unless its rows or the reader's
 /// place changed. A selection follows even with scroll linking turned off.

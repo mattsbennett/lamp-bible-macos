@@ -182,10 +182,6 @@ struct LampBibleCommands: Commands {
             FindMenu()
         }
 
-        CommandGroup(after: .sidebar) {
-            LinkStudyScrollingRow()
-        }
-
         CommandMenu("Go") {
             GoHistoryPair()
             ReadingHistoryMenu()
@@ -209,6 +205,19 @@ struct LampBibleCommands: Commands {
             Divider()
 
             GoPlaces()
+        }
+
+        CommandMenu("Study") {
+            StudyTools()
+
+            Divider()
+
+            StudyPin()
+
+            Divider()
+
+            StudyNoteRow()
+            LinkStudyScrollingRow()
         }
 
         // In place of the system's Lamp Bible Help: Lamp has no help book.
@@ -321,6 +330,128 @@ struct ReadingHistoryMenu: View {
     }
 }
 
+// MARK: - Study
+
+/// The study tools and the pinned item, each going to the Reader with the
+/// pane open on it, from any place or window. A tool opens a library window
+/// where there is none; the pin belongs to the one there is.
+struct StudyTools: View {
+    var windows = CommandPaletteWindows.registry
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = menuDrawn("Study’s tools", reading: windows)
+        ForEach(LampMenuBar.studyTools(windows.studyContext)) { row in
+            CommandToggle(row: row) {
+                if let tool = LampStudyPane.Tool.allCases.first(where: { LampMenuBar.toolRow($0) == row.id }) {
+                    windows.send(.route(.study(.tool(tool)))) { openWindow(id: "reader") }
+                } else {
+                    windows.sendIfOpen(.route(.study(.pinned)))
+                }
+            }
+        }
+    }
+}
+
+/// Pins what is in front, and goes back to, opens or lets go of the pin
+/// there is.
+struct StudyPin: View {
+    var windows = CommandPaletteWindows.registry
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = menuDrawn("Study’s pin", reading: windows)
+        ForEach(LampMenuBar.pinRows(context)) { row in
+            if row.kind == .list {
+                Menu(row.title) {
+                    ForEach(Array(row.items.enumerated()), id: \.element.id) { index, pin in
+                        CommandRow(row: pin) { pinAgain(index) }
+                    }
+                }
+            } else {
+                CommandRow(row: row) { choose(row.id) }
+            }
+        }
+    }
+
+    private var context: LampMenuContext {
+        var context = windows.studyContext
+        context.pinnable = windows.front?.pinnable
+        context.recentPins = windows.recentPinRows
+        return context
+    }
+
+    private func pinAgain(_ index: Int) {
+        guard let pins = windows.library?.recentPins, pins.indices.contains(index) else { return }
+        windows.pin(pins[index].item) {}
+    }
+
+    private func choose(_ id: String) {
+        switch id {
+        case "study.pin":
+            if let item = windows.front?.pinnable { windows.pin(item) { openWindow(id: "reader") } }
+        case "study.pinBack": windows.sendIfOpen(.route(.study(.previousPin)))
+        case "study.choosePin": windows.send(.route(.section(.dictionaries))) { openWindow(id: "reader") }
+        case "study.openPin": windows.sendIfOpen(.route(.study(.openPin)))
+        case "study.unpin": windows.unpin()
+        default: break
+        }
+    }
+}
+
+/// The note on the verse chosen in the Reader in front.
+struct StudyNoteRow: View {
+    var windows = CommandPaletteWindows.registry
+
+    private var context: LampMenuContext {
+        var context = windows.placeContext
+        context.selectedVerse = windows.front?.selectedVerse ?? .none
+        return context
+    }
+
+    var body: some View {
+        let _ = menuDrawn("Add or Edit Note", reading: windows)
+        CommandRow(row: LampMenuBar.note(in: context)) { windows.sendIfOpen(.route(.study(.note))) }
+    }
+}
+
+/// Whether the Reader in front and its study pane scroll together. From
+/// elsewhere it is off, and says how the library's window has it.
+struct LinkStudyScrollingRow: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        if let link = windows.library?.scrollLink {
+            Linked(windows: windows, link: link)
+        } else {
+            LinkRow(windows: windows, isLinked: ReaderScrollLink.isLinked()) { _ in }
+        }
+    }
+
+    private struct Linked: View {
+        let windows: CommandPaletteWindows.Registry
+        @ObservedObject var link: ReaderScrollLink
+
+        var body: some View { LinkRow(windows: windows, isLinked: link.isLinked) { link.isLinked = $0 } }
+    }
+
+    private struct LinkRow: View {
+        let windows: CommandPaletteWindows.Registry
+        let isLinked: Bool
+        let set: (Bool) -> Void
+
+        var body: some View {
+            let _ = menuDrawn("Link Study Tool Scrolling", reading: windows)
+            let context = {
+                var context = windows.placeContext
+                context.linksStudyScrolling = isLinked
+                return context
+            }()
+            CommandToggle(row: LampMenuBar.linkScrolling(in: context)) { set(!isLinked) }
+        }
+    }
+}
+
 // MARK: - Window
 
 /// The previous and next tab of the window in front: the Reader's, Search's,
@@ -343,6 +474,19 @@ private struct CommandRow: View {
 
     var body: some View {
         Button(row.title, action: perform)
+            .keyboardShortcut(row.shortcut.map(KeyboardShortcut.init))
+            .disabled(!row.isEnabled)
+    }
+}
+
+/// A command with a check while its row is on.
+private struct CommandToggle: View {
+    let row: LampMenuItem
+    let perform: () -> Void
+
+    var body: some View {
+        // Set on or off, it does the same: what it shows can be in another window.
+        Toggle(row.title, isOn: Binding(get: { row.state == .on }, set: { _ in perform() }))
             .keyboardShortcut(row.shortcut.map(KeyboardShortcut.init))
             .disabled(!row.isEnabled)
     }
@@ -415,9 +559,7 @@ struct DuplicateTabRow: View {
     var windows = CommandPaletteWindows.registry
 
     private var context: LampMenuContext {
-        var context = LampMenuContext()
-        context.window = windows.front?.kind ?? .none
-        context.place = windows.front?.place
+        var context = windows.placeContext
         if windows.front?.inPlan == true { context.step = .planReading }
         return context
     }
@@ -567,19 +709,5 @@ struct FindMenu: View {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
         }
         .disabled(writingFind == nil)
-    }
-}
-
-struct LinkStudyScrollingRow: View {
-    @FocusedObject private var scrollLink: ReaderScrollLink?
-
-    var body: some View {
-        let _ = menuDrawn("Link Study Tool Scrolling")
-        Toggle("Link Study Tool Scrolling", isOn: Binding(
-            get: { scrollLink?.isLinked ?? false },
-            set: { newValue in scrollLink?.isLinked = newValue }
-        ))
-        .keyboardShortcut("l", modifiers: [.command, .shift])
-        .disabled(scrollLink == nil)
     }
 }

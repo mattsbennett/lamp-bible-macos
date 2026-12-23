@@ -217,7 +217,9 @@ struct HelpSearchTests {
         // The system lists a row whose title answers.
         #expect(LampMenuBar.found("New Read", in: context, matches: matches("New Read")).map(\.title) == ["New Window", "New Tab"])
         #expect(LampMenuBar.found("New", in: context, matches: matches("New")).isEmpty)
-        #expect(LampMenuBar.found("Show Commentary", in: context, matches: matches("Show Commentary")).isEmpty)
+        #expect(LampMenuBar.found("Show Commentary", in: context, matches: matches("Show Commentary")).map(\.title) == ["Commentary"])
+        // Not in the bar yet.
+        #expect(LampMenuBar.found("Done", in: context, matches: matches("Done")).isEmpty)
     }
 
     @Test func withAIOffNoChatIsFound() async {

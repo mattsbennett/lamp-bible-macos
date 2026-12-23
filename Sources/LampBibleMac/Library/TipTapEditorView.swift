@@ -1546,6 +1546,13 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         evaluate("window.editorAPI.revealMarked ? window.editorAPI.revealMarked(\(argument)) : true")
     }
 
+    /// Puts the caret in the page, and gives it the keyboard.
+    func takeCaret() {
+        guard isReady, let webView else { return }
+        webView.window?.makeFirstResponder(webView)
+        evaluate("window.editorAPI.focus()")
+    }
+
     // MARK: - Review marks
 
     /// Shows the writing's review marks: its Markdown with a marker at each

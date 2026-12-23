@@ -396,6 +396,7 @@ struct LampWindowRegistryTests {
         let library: Library
         let pane: StudyPaneState
         var tabs: TabbedPlaces?
+        var link: ReaderScrollLink?
 
         var body: some View {
             @Bindable var library = library
@@ -406,7 +407,7 @@ struct LampWindowRegistryTests {
             .newReadingPlanSheet(isPresented: $library.makingPlan)
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane, readers: nil,
-                tabsReady: true, pin: { _ in library.place = .reader },
+                scrollLink: link, tabsReady: true, pin: { _ in library.place = .reader },
                 paletteScope: $library.paletteScope, place: library.place,
                 go: library.go, closePassageField: {
                     library.fieldsClosed += 1
@@ -1623,6 +1624,293 @@ struct LampWindowRegistryTests {
             #expect(desk.registry.library === next)
             _ = try await check(next)
         }
+    }
+
+    // MARK: - Study
+
+    private static let judea = LampPinnedItem(kind: .bookSection, moduleID: "atlas", key: "judea", title: "Villages of Judea")
+    private static let bethany = LampPinnedItem(
+        kind: .bibleDictionaryEntry, moduleID: "words", key: "bethany", title: "Bethany")
+
+    /// Its rows are the model's in every place and window, off only where
+    /// they would do nothing, and each goes to the library window.
+    @Test func studyReadsTheWindowInFrontAndTheLibrarysPane() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.study.")
+        defer { temporary.remove() }
+        let desk = Desk(), link = ReaderScrollLink(defaults: temporary.defaults)
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let menu = NSHostingMenu(rootView: Group {
+            StudyTools(windows: desk.registry)
+            StudyPin(windows: desk.registry)
+            StudyNoteRow(windows: desk.registry)
+            LinkStudyScrollingRow(windows: desk.registry)
+        })
+        func rows(_ items: [LampMenuItem]) -> [String] {
+            items.filter { $0.kind != .separator }.map {
+                "\($0.title) \($0.shortcut?.description ?? "") \($0.state) \($0.kind == .list || $0.isEnabled)"
+            }
+        }
+        func rows(_ menu: NSMenu) -> [String] {
+            menu.items.map(LampMeasure.MenuRow.init).map { row in
+                "\(row.title) \(row.shortcut?.description ?? "") \(row.state) \(!row.items.isEmpty || row.isEnabled)"
+            }
+        }
+        var recent: NSMenu? { menu.items.first { $0.title == "Recent Pins" }?.submenu }
+        /// Holds the menu against the model, and the model against what is given here.
+        func check(_ name: String, _ change: (inout LampMenuContext) -> Void) async throws {
+            for _ in 0..<5 {
+                menu.update()
+                recent?.update()
+                await turns(NSView())
+            }
+            var context = LampMenuContext()
+            change(&context)
+            let model = try #require(LampMenuBar.menus(context).first { $0.title == "Study" }).items
+            #expect(rows(menu) == rows(model), "\(name)")
+            #expect(try rows(#require(recent)) == rows(#require(model.first { $0.id == "study.recentPins" }).items), "\(name)")
+        }
+        @discardableResult func choose(_ title: String) throws -> PendingLibraryCommands.Command? {
+            let row = try #require(menu.items.firstIndex { $0.title == title }, "\(title)")
+            try #require(menu.items[row].isEnabled, "\(title)")
+            let before = desk.posted.count
+            menu.performActionForItem(at: row)
+            return desk.posted.count == before + 1 ? desk.posted.last?.command : nil
+        }
+        // As the last window left it, which is where a new one starts.
+        try await check("no window") { $0.linksStudyScrolling = ReaderScrollLink.isLinked() }
+
+        let (library, host) = desk.open(.library)
+        host.pane = pane
+        host.scrollLink = link
+        host.place = .reader
+        desk.bringForward(library)
+        try await check("the Reader, its column shut") { ($0.window, $0.place) = (.library, .reader) }
+        pane.pinBesideReader(Self.judea)
+        pane.pinBesideReader(Self.bethany)
+        pane.apply(.showTool(.verse))
+        host.selectedVerse = .withNote
+        host.recentPins = [.init(item: Self.judea, title: "Villages of Judea — A Bible Atlas")]
+        func pinned(_ context: inout LampMenuContext) {
+            context.window = .library
+            context.place = .reader
+            context.study = pane.study
+            context.isStudyColumnOpen = true
+            context.recentPins = [.init(id: "0", title: "Villages of Judea — A Bible Atlas")]
+            context.selectedVerse = .withNote
+        }
+        try await check("the Reader, Verse over a pin", pinned)
+        #expect(menu.items.filter { $0.state == .on }.map(\.title) == ["Verse", "Link Study Tool Scrolling"])
+        #expect(try choose("Commentary") == .route(.study(.tool(.commentary))))
+        #expect(try choose("Lexicon") == .route(.study(.tool(.lexicon))))
+        #expect(try choose("Bethany") == .route(.study(.pinned)))
+        #expect(try choose("Back to Villages of Judea") == .route(.study(.previousPin)))
+        #expect(try choose("Choose Pin…") == .route(.section(.dictionaries)))
+        #expect(try choose("Open in Dictionaries") == .route(.study(.openPin)))
+        #expect(try choose("Unpin Bethany") == .unpin)
+        #expect(try choose("Edit Note") == .route(.study(.note)))
+
+        // Its own window's, by the row's key and not by a command.
+        try choose("Link Study Tool Scrolling")
+        #expect(!link.isLinked)
+        try await check("unlinked") { pinned(&$0); $0.linksStudyScrolling = false }
+        host.place = .dictionaries
+        host.publishPin(Self.bethany, by: UUID())
+        try await check("Dictionaries, on the pinned article") {
+            pinned(&$0)
+            $0.place = .dictionaries
+            $0.pinnable = Self.bethany
+            $0.linksStudyScrolling = false
+        }
+
+        // From a writing's window the pin goes to the library, which comes forward for it.
+        var pins: [(LampPinnedItem?, NSWindow?)] = []
+        let watch = desk.notifications.publisher(for: RequestStudyPinButton.request).sink {
+            pins.append(($0.userInfo?["item"] as? LampPinnedItem, $0.object as? NSWindow))
+        }
+        defer { watch.cancel() }
+        let (writing, writingHost) = desk.open(.writing)
+        let waited = LampPinnedItem.writing(moduleID: "writing", id: "waited", title: "Why Jesus Waited")
+        writingHost.publishPin(waited, by: UUID())
+        desk.bringForward(writing)
+        try await check("a writing's window") {
+            pinned(&$0)
+            ($0.window, $0.place, $0.pinnable, $0.selectedVerse) = (.writing, nil, waited, .none)
+            $0.linksStudyScrolling = false
+        }
+        library.asked = []
+        #expect(try choose("Unpin Bethany") == .unpin)
+        #expect(library.asked == [], "unpinning brought the library forward")
+        try choose("Pin Why Jesus Waited Beside Reader")
+        #expect(library.asked == ["key"])
+        try #require(recent).performActionForItem(at: 0)
+        #expect(pins.map(\.0) == [waited, Self.judea] && pins.allSatisfy { $0.1 === library })
+        #expect(try choose("Notes") == .route(.study(.tool(.notes))))
+        #expect(desk.posted.allSatisfy { $0.window === library })
+    }
+
+    /// Moving about the library draws again only what names where it is, and
+    /// choosing a verse only the note's row.
+    @Test func studyDrawsOnlyTheRowsThatChange() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.studyDraws.")
+        defer { temporary.remove() }
+        let desk = Desk()
+        let (library, host) = desk.open(.library)
+        // The host leaves its pane to the window's contents to keep.
+        let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        host.pane = pane
+        host.place = .reader
+        desk.bringForward(library)
+        let menu = NSHostingMenu(rootView: Group {
+            StudyTools(windows: desk.registry)
+            StudyPin(windows: desk.registry)
+            StudyNoteRow(windows: desk.registry)
+        })
+        func drawn(_ change: () -> Void) async -> Set<String> {
+            let before = desk.registry.menuRedraws
+            change()
+            for _ in 0..<3 { menu.update(); await turns(NSView()) }
+            return Set(desk.registry.menuRedraws.merging(before) { $0 - $1 }.filter { $0.value != 0 }.keys)
+        }
+        _ = await drawn {}
+        let changes: [(names: Set<String>, change: () -> Void)] = [
+            (["Add or Edit Note"], { host.selectedVerse = .withoutNote }),
+            (["Study’s pin"], { host.publishPin(Self.bethany, by: UUID()) }),
+            ([], { host.history = .init(previous: true) }),
+            (["Study’s tools", "Study’s pin"], { pane.follow(.tool(.lexicon)) }),
+        ]
+        for (names, change) in changes {
+            let redrawn = await drawn(change)
+            #expect(redrawn == names)
+        }
+    }
+
+    /// A pin can be chosen from a writing's window with the library closed.
+    @Test func aPinWaitsForALibraryWindowWhereNoneIsOpen() {
+        let desk = Desk()
+        _ = desk.open(.writing)
+        var opened = 0
+        CommandPaletteWindows.pinForNextWindow = nil
+        desk.registry.pin(Self.bethany) { opened += 1 }
+        #expect(CommandPaletteWindows.pinForNextWindow == Self.bethany && opened == 1)
+        CommandPaletteWindows.pinForNextWindow = nil
+
+        let (behind, _) = desk.open(.library)
+        behind.minimised = true
+        let (named, _) = desk.open(.library)
+        desk.registry.pin(Self.bethany, in: behind) { opened += 1 }
+        #expect(behind.asked == ["restore", "key"] && named.asked.isEmpty && opened == 1)
+        #expect(CommandPaletteWindows.pinForNextWindow == nil)
+    }
+
+    /// As one place gives way to another, the new one can offer its item
+    /// before the old one says it has gone.
+    @Test func whatIsOnScreenIsOfferedToPin() async {
+        let host = CommandPaletteWindows.Host(kind: .library)
+        let shown = Shown()
+        struct Places: View {
+            let shown: Shown
+            var body: some View {
+                if shown.place == .dictionaries { Text("Bethany").modifier(OffersPin(item: LampWindowRegistryTests.bethany)) }
+                if shown.place == .books { Text("Judea").modifier(OffersPin(item: shown.inPlan ? nil : LampWindowRegistryTests.judea)) }
+            }
+        }
+        let view = NSHostingView(rootView: Places(shown: shown).environment(\.commandHost, host))
+        for (place, inPlan, item) in [
+            (LampLibraryPlace.dictionaries, false, Self.bethany as LampPinnedItem?), (.books, false, Self.judea),
+            (.books, true, nil), (.books, false, Self.judea), (.dictionaries, false, Self.bethany), (.reader, false, nil),
+        ] {
+            (shown.place, shown.inPlan) = (place, inPlan)
+            await turns(view)
+            #expect(host.pinnable == item, "\(place)")
+        }
+        let first = UUID(), second = UUID()
+        host.publishPin(Self.bethany, by: first)
+        host.publishPin(Self.judea, by: second)
+        host.publishPin(nil, by: first)
+        #expect(host.pinnable == Self.judea)
+        host.publishPin(nil, by: second)
+        #expect(host.pinnable == nil)
+    }
+
+    private struct Studying: View {
+        @ObservedObject var reader: ReaderWorkspace
+        @ObservedObject var model: LibraryModel
+        let pane: StudyPaneState
+
+        var body: some View {
+            Text("John 1").modifier(SaysStudy(verse: reader.selectedVerseReference, pane: pane, model: model))
+        }
+    }
+
+    /// The row reads Edit Note for a note in the module chosen in Notes, as
+    /// the reader's own menu does.
+    @Test func aWindowSaysWhichVerseIsChosenAndWhatWasPinned() async throws {
+        let temporary = TemporaryDefaults("lamp.menu.saysStudy.")
+        defer { temporary.remove() }
+        try await withReader(at: 1) { reader, model in
+            await isRead(reader)
+            let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+            let other = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+            let host = CommandPaletteWindows.Host(kind: .library)
+            let view = NSHostingView(rootView: Studying(reader: reader, model: model, pane: pane).environment(\.commandHost, host))
+            reader.focusVerse(nil)
+            await turns(view)
+            #expect(host.selectedVerse == .none && host.recentPins.isEmpty)
+            let verse = 43_001_001
+            reader.focusVerse(verse)
+            await turns(view)
+            #expect(host.selectedVerse == .withoutNote)
+            try await model.savePersonalNote(reference: verse, title: "In the beginning", content: "Words",
+                                             verseReferences: [verse], footnotes: [])
+            await turns(view)
+            #expect(host.selectedVerse == .withNote)
+            let study = try await model.library.createEditableModule(kind: .notes, name: "Study")
+            await model.refreshNow()
+            pane.chooseNoteModule(study.id, in: model)
+            await turns(view)
+            #expect(host.selectedVerse == .withoutNote)
+
+            pane.pinBesideReader(Self.judea)
+            pane.pinBesideReader(Self.bethany)
+            await turns(view)
+            #expect(host.recentPins == [.init(item: Self.judea, title: "Villages of Judea — atlas")])
+            // Pinned in another window.
+            let waited = LampPinnedItem.writing(moduleID: "writing", id: "waited", title: "Why Jesus Waited")
+            other.pinBesideReader(waited)
+            await turns(view)
+            #expect(host.recentPins.map(\.title) == ["Why Jesus Waited — Writing", "Villages of Judea — atlas"])
+            pane.unpin()
+            await turns(view)
+            #expect(host.recentPins.map(\.item) == [Self.bethany, waited, Self.judea])
+        }
+    }
+
+    /// Unpin acts where the window is, and only in the window it names.
+    @Test func aLibraryWindowUnpinsAndGivesItsLink() async throws {
+        let temporary = TemporaryDefaults("lamp.menu.unpin.")
+        defer { temporary.remove() }
+        let link = ReaderScrollLink(defaults: temporary.defaults)
+        func open() async -> (FakeWindow, Library, StudyPaneState) {
+            let library = Library(), window = FakeWindow()
+            library.isMounted = true
+            library.place = .books
+            let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+            pane.pinBesideReader(Self.bethany)
+            pane.column = .chat
+            window.contentView = NSHostingView(rootView: LibraryContents(library: library, pane: pane, link: link))
+            await turns(window.contentView!)
+            return (window, library, pane)
+        }
+        let (window, library, pane) = await open(), (other, _, others) = await open()
+        defer { for window in [window, other] { window.contentView = nil; window.close() } }
+        #expect(CommandPaletteWindows.registry.host(of: window)?.scrollLink === link)
+        NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
+                                        userInfo: ["command": PendingLibraryCommands.Command.unpin])
+        #expect(pane.study.pinned == nil && pane.column == .chat)
+        #expect(others.study.pinned == Self.bethany)
+        #expect(library.went.isEmpty && library.place == .books && library.beeps == 0)
     }
 
     private struct Reading: View {
@@ -3047,26 +3335,23 @@ struct LampWindowRegistryTests {
 
     private static let focusedRows = [
         "New Tab", "New Writing", "Save", "Find",
-        "Link Study Tool Scrolling",
     ]
 
     /// The rows are put in the window whose focused values they read: a menu
     /// is given them only by a window that has the keys.
     @Test func typingDrawsNoRowThatFollowsTheFocus() async throws {
         let typing = Typing()
-        let link = ReaderScrollLink()
         let find = WritingFindController()
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 300, height: 400),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }
         window.contentView = NSHostingView(rootView: VStack {
-            Offering(typing: typing).focusedSceneValue(\.writingFind, find).focusedSceneObject(link)
+            Offering(typing: typing).focusedSceneValue(\.writingFind, find)
             NewTabRow()
             NewWritingRow()
             SaveRow()
             FindMenu()
-            LinkStudyScrollingRow()
         })
         func settle() async {
             for _ in 0..<5 {

@@ -16,6 +16,7 @@ struct LampMenuBarTests {
     private static let judea = LampPinnedItem(
         kind: .bookSection, moduleID: "book", key: "judea", title: "Villages of Judea"
     )
+    private static let waited = LampPinnedItem.writing(moduleID: "writing", id: "waited", title: "Why Jesus Waited")
 
     /// The Reader at John 11, Commentary showing and Bethany pinned after Villages of Judea.
     private static func reader(_ change: (inout LampMenuContext) -> Void = { _ in }) -> LampMenuContext {
@@ -59,7 +60,7 @@ struct LampMenuBarTests {
         $0.place = .dictionaries
         $0.step = .entry
         $0.tabs = nil
-        $0.pinnable = "Bethany"
+        $0.pinnable = bethany
     }
 
     private static func writing(_ change: (inout LampMenuContext) -> Void = { _ in }) -> LampMenuContext {
@@ -67,7 +68,7 @@ struct LampMenuBarTests {
             $0.window = .writing
             $0.place = nil
             $0.step = .writing
-            $0.pinnable = "Why Jesus Waited"
+            $0.pinnable = waited
             $0.formatTarget = .visual
             $0.tabs = .init(kind: .document, count: 2)
             var writing = LampMenuContext.Writing(id: "waited")
@@ -466,7 +467,21 @@ struct LampMenuBarTests {
         let book = Self.reader { $0.study = $0.study.applying(.pin(Self.judea)).pane }
         #expect(try Self.row("study.openPin", in: book).title == "Open in Books")
 
+        // A writing's own window is where it is already.
+        let ownWindow = Self.writing { $0.study = $0.study.applying(.pin(Self.waited)).pane }
+        #expect(try Self.row("study.openPin", in: ownWindow).title == "Open in Writing")
+        #expect(try !Self.row("study.openPin", in: ownWindow).isEnabled)
+        #expect(try Self.row("study.openPin", in: Self.writing()).isEnabled)
+        // Choose Pin… goes to Dictionaries.
+        #expect(try !Self.row("study.choosePin", in: Self.article).isEnabled)
+        for context in [reader, Self.writing(), Self.place(.books)] {
+            #expect(try Self.row("study.choosePin", in: context).isEnabled)
+        }
+        #expect(try Self.row("study.recentPins", in: reader).items.map(\.title) == ["Villages of Judea — Book"])
+
         let none = Self.reader { $0.study = LampStudyPane(); $0.recentPins = [] }
+        #expect(try Self.row("study.recentPins", in: none).items.map(\.title) == ["No Recent Pins"])
+        #expect(try Self.row("study.recentPins", in: none).items.allSatisfy { !$0.isEnabled })
         #expect(try Self.row("study.pinned", in: none).title == "No Pinned Item")
         for id in ["study.pinned", "study.unpin", "study.pinBack", "study.openPin", "study.recentPins"] {
             #expect(try !Self.row(id, in: none).isEnabled, "\(id)")
