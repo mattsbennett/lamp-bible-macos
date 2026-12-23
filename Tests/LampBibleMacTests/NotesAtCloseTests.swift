@@ -1315,6 +1315,28 @@ extension NotesInspectorTests {
         } }
     }
 
+    /// Another tab holds the words already recovered, and My Notes has lost them since.
+    @Test(arguments: ["there", "deleted", "changed"])
+    func aRecoveryIsLookedForInMyNotes(now: String) async throws {
+        let tabs = Tabs(self)
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let study = try await deletedStudy(shown), elsewhere = LampLibrary(rootURL: shown.model.library.rootURL)
+            let draft = try await leave("Mine", on: eight, in: shown.pane, shown.model, module: study.id)
+            try await study.delete()
+            _ = try await elsewhere.recoverNote(
+                LampVerseNote(moduleID: study.id, reference: eight, content: "Mine"), over: nil)
+            draft.target.editors.recoveredNotes[eight] =
+                LampVerseNote(moduleID: study.id, reference: eight, content: "Mine")
+            if now == "deleted" { try await elsewhere.deleteVerseNote(id: try #require(try await stored(eight, shown)).id) }
+            if now == "changed" { try await elsewhere.setPersonalVerseNote(reference: eight, content: "Later") }
+            let before = try await stored(eight, shown)
+            #expect(try await close(.tab, tabs, shown) && tabs.kept.isEmpty)
+            let after = try await stored(eight, shown)
+            #expect(after?.content == (now == "changed" ? "Later\n\n---\n\nMine" : "Mine"))
+            #expect((after == before) == (now == "there") && !draft.hasUnsavedEdits)
+        } }
+    }
+
     /// The database keeps text only up to a NUL.
     @Test(arguments: [true, false], ["Title", "Ti\0tle"])
     func aRecoveryThatWouldBeCutShortKeepsItsDraft(isChosen: Bool, title: String) async throws {

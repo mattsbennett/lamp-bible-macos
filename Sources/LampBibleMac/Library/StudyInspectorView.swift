@@ -572,30 +572,27 @@ final class StudyPaneState {
             let note = LampVerseNote(
                 moduleID: id, reference: reference, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON)
-            let earlier = editors.recoveredNotes[reference]
-            var isThere = false
-            if case .unasked(let held) = saving, let earlier {
-                isThere = try LampLibrary.saysTheSame(earlier, note)
+            if case .unasked(let held) = saving, let earlier = editors.recoveredNotes[reference] {
                 // A recovery replaces the one before it. Another tab's may only be
-                // replaced by a draft that has been told of it.
-                let isHeld = try held.map { try LampLibrary.saysTheSame(earlier, $0) } ?? false
-                guard isThere || isHeld else { return .changed(earlier) }
+                // replaced by a draft that has been told of it, or says the same. My
+                // Notes may have lost those words since, so they are recovered again,
+                // which writes nothing where it still has them.
+                let isKnown = try LampLibrary.saysTheSame(earlier, note)
+                    || held.map { try LampLibrary.saysTheSame(earlier, $0) } == true
+                guard isKnown else { return .changed(earlier) }
             }
-            var recovery: (note: LampVerseNote?, appended: Bool, droppedPictures: Bool)?
-            if !isThere {
-                let recovering = Task { @MainActor in
-                    // Before anything that waits for it goes on.
-                    defer { editors.recoveries[reference] = nil }
-                    let recovery = try await model.recoverNote(note, over: saving.held)
-                    if recovery.note != nil { editors.recoveredNotes[reference] = note }
-                    return recovery
-                }
-                editors.recoveries[reference] = recovering
-                recovery = try await recovering.value
-                if let stored = recovery?.note {
-                    tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true)
-                    tellDrafts(of: stored, on: reference, in: myNotes, besideOwn: false, holdsRecovery: true)
-                }
+            let recovering = Task { @MainActor in
+                // Before anything that waits for it goes on.
+                defer { editors.recoveries[reference] = nil }
+                let recovery = try await model.recoverNote(note, over: saving.held)
+                if recovery.note != nil { editors.recoveredNotes[reference] = note }
+                return recovery
+            }
+            editors.recoveries[reference] = recovering
+            let recovery = try await recovering.value
+            if let stored = recovery.note {
+                tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true)
+                tellDrafts(of: stored, on: reference, in: myNotes, besideOwn: false, holdsRecovery: true)
             }
             let unsaid = noteDraft(on: reference, in: destination.id)?.movedToMyNotes(as: note)
             // Another unsaved note keeps the pane on the missing module until it is saved too,
@@ -604,16 +601,15 @@ final class StudyPaneState {
             if LampExactID.same(target(in: model).id, destination.id), !hasUnsavedNotes(in: destination.id) {
                 chooseNoteModule(LampPersonalModule.notes.id, in: model)
             }
-            let isSaved = isThere || recovery?.note != nil
-            let message = isSaved
+            let message = recovery.note != nil
                 ? "\(destination.name) was deleted, so this note was saved in My Notes."
                 : "\(destination.name) was deleted, so the empty note was discarded."
-            let addition = recovery?.appended == true ? " It was added under the existing note." : ""
-            let lostPictures = recovery?.droppedPictures == true
+            let addition = recovery.appended ? " It was added under the existing note." : ""
+            let lostPictures = recovery.droppedPictures
             let notice = message + addition + (lostPictures ? " Its pictures could not be kept." : "")
             // The pane's own line would go with it, so the note itself says what was lost, and keeps the pane until it has.
             let isSaidByNote = isClosing && (lostPictures || unsaid != nil)
-            if !isSaidByNote, recovery != nil { noteNotice = notice }
+            if !isSaidByNote { noteNotice = notice }
             let said = [isSaidByNote ? notice : nil, unsaid].compactMap { $0 }
             if !said.isEmpty {
                 let recovered = openNoteDraft(on: reference, in: myNotes)

@@ -605,22 +605,26 @@ final class LibrarySyncController: ObservableObject {
     }
 
     /// Both at once, so nothing goes to a new address as the last one's account.
-    private func putTypedDetailsInPlace() {
+    /// False where either was refused, with why in `errorMessage`. What was typed
+    /// goes even so: a locked destination's fields can't be edited.
+    @discardableResult
+    private func putTypedDetailsInPlace() -> Bool {
         let (address, account) = (typedEndpoint, typedUsername)
         if address != nil { typedEndpoint = nil }
         if account != nil { typedUsername = nil }
         if let address { endpoint = address }
         if let account { username = account }
+        return LampExactID.same(address ?? endpoint, endpoint) && LampExactID.same(account ?? username, username)
     }
 
     /// Saves a typed password with the details beside it, or uses those alone
-    /// where none was typed. False where it couldn't be saved, with sync
-    /// pointed where it was and everything typed still there.
+    /// where none was typed. False where they were refused, with sync pointed
+    /// where it was. A password that couldn't be saved is still there, with
+    /// what was typed beside it.
     @discardableResult
     func saveTypedDetails() -> Bool {
         if typedPassword.isEmpty {
-            putTypedDetailsInPlace()
-            return true
+            return putTypedDetailsInPlace()
         }
         guard updateWebDAVPassword(typedPassword) else { return false }
         typedPassword = ""
@@ -2822,11 +2826,16 @@ private enum SyncSecretStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(query as CFDictionary)
-        guard !password.isEmpty else { return }
-        var item = query
-        item[kSecValueData as String] = Data(password.utf8)
-        let status = SecItemAdd(item as CFDictionary, nil)
+        guard !password.isEmpty else {
+            SecItemDelete(query as CFDictionary)
+            return
+        }
+        // In place, so that the last password stays where the new one can't be stored.
+        let value = [kSecValueData as String: Data(password.utf8)]
+        var status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(value) { $1 } as CFDictionary, nil)
+        }
         // Not `providerNotConfigured`, which told someone who had just chosen a
         // provider and typed their password to go and choose a provider.
         guard status == errSecSuccess else {

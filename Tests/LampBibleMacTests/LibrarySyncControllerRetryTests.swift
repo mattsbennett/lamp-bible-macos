@@ -1173,6 +1173,12 @@ extension LibrarySyncControllerPassTests {
         #expect(!controller.saveTypedDetails() && controller.errorMessage != nil)
         #expect(harness.passwords.writes.isEmpty && controller.username == SyncHarness.username)
         controller.finishTypedDetails()
+        // Alone, it is refused too, so Sync Now stops rather than syncing as the old account.
+        controller.typedUsername = "other"
+        #expect(!controller.saveTypedDetails() && controller.errorMessage != nil)
+        #expect(controller.typedUsername == nil && controller.username == SyncHarness.username)
+        controller.typedUsername = SyncHarness.username
+        #expect(controller.saveTypedDetails())
         #expect(controller.typedUsername == nil && controller.typedPassword.isEmpty)
         // One for its own account is.
         controller.typedPassword = "new"
