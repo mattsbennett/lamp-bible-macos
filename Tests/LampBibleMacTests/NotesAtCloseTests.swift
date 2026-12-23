@@ -1315,22 +1315,24 @@ extension NotesInspectorTests {
         } }
     }
 
-    /// Another tab holds the words already recovered, and My Notes has lost them since.
+    /// Words recovered before are written again where My Notes has lost them since.
     @Test(arguments: ["there", "deleted", "changed"])
     func aRecoveryIsLookedForInMyNotes(now: String) async throws {
-        let tabs = Tabs(self)
+        let tabs = Tabs(self), quitting = Quitting(self)
         try await waitingLong { try await withPane(tabs: tabs) { shown in
             let study = try await deletedStudy(shown), elsewhere = LampLibrary(rootURL: shown.model.library.rootURL)
-            let draft = try await leave("Mine", on: eight, in: shown.pane, shown.model, module: study.id)
+            let other = quitting.other.currentStudyPane
+            let first = try await leave("Mine", on: eight, in: other, shown.model, module: study.id)
+            let draft = saysInStudy(shown, study.id)
+            draft.load(nil)
             try await study.delete()
-            _ = try await elsewhere.recoverNote(
-                LampVerseNote(moduleID: study.id, reference: eight, content: "Mine"), over: nil)
-            draft.target.editors.recoveredNotes[eight] =
-                LampVerseNote(moduleID: study.id, reference: eight, content: "Mine")
-            if now == "deleted" { try await elsewhere.deleteVerseNote(id: try #require(try await stored(eight, shown)).id) }
+            await first.submit(studyPane: other, model: shown.model).value
+            let recovered = try #require(try await stored(eight, shown))
+            if now == "deleted" { try await elsewhere.deleteVerseNote(id: recovered.id) }
             if now == "changed" { try await elsewhere.setPersonalVerseNote(reference: eight, content: "Later") }
             let before = try await stored(eight, shown)
-            #expect(try await close(.tab, tabs, shown) && tabs.kept.isEmpty)
+            draft.current.content = "Mine"
+            await draft.submit(studyPane: shown.pane, model: shown.model, unasked: true).value
             let after = try await stored(eight, shown)
             #expect(after?.content == (now == "changed" ? "Later\n\n---\n\nMine" : "Mine"))
             #expect((after == before) == (now == "there") && !draft.hasUnsavedEdits)
