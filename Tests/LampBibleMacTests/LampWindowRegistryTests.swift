@@ -1296,6 +1296,8 @@ struct LampWindowRegistryTests {
         #expect(desk.beeps == 0)
     }
 
+    private final class PlainWindowDelegate: NSObject, NSWindowDelegate {}
+
     /// By its only tab, or from a place without one: its notes are out of
     /// sight and as much lost.
     @Test(arguments: [LampLibraryPlace.reader, .search, .books])
@@ -1309,6 +1311,9 @@ struct LampWindowRegistryTests {
         library.isMounted = true
         library.place = place
         let tabs = TabbedPlaces(shown: shown, reader: Bar(.reader, 1), search: Bar(.search, 1))
+        // SwiftUI's window has its delegate before its view.
+        let own = PlainWindowDelegate()
+        window.delegate = own
         let view = NSHostingView(rootView: LibraryContents(library: library, pane: pane, tabs: tabs)
             .frame(width: 600, height: 60))
         window.contentView = view
@@ -1328,7 +1333,7 @@ struct LampWindowRegistryTests {
     }
 
     /// Closed once its notes are saved, a window isn't asked again. The
-    /// delegate it came with is asked first, and still answers the rest.
+    /// delegate it came with stays, and is asked first.
     @Test func aWindowsOwnDelegateGoesOnAnswering() throws {
         @MainActor final class Own: NSObject, NSWindowDelegate {
             var closes = true, asked = 0
@@ -1347,18 +1352,28 @@ struct LampWindowRegistryTests {
         window.delegate = own
         var asked = 0
         for _ in 0..<2 {
-            CommandPaletteWindows.LibraryWindowDelegate.attach(to: window) { _ in asked += 1; return false }
+            CommandPaletteWindows.LibraryWindowClosing.attach(to: window) { _ in asked += 1; return false }
         }
+        // SwiftUI delivers a link or a file only to a window with its own delegate.
+        #expect(window.delegate === own)
         window.performClose(nil)
         #expect(window.answers == [false] && asked == 1 && own.asked == 1)
-        CommandPaletteWindows.LibraryWindowDelegate.close(window)
+        CommandPaletteWindows.LibraryWindowClosing.close(window)
         #expect(window.answers == [false, true] && asked == 1)
         window.performClose(nil)
         #expect(window.answers == [false, true, false] && asked == 2)
         own.closes = false
-        CommandPaletteWindows.LibraryWindowDelegate.close(window)
+        CommandPaletteWindows.LibraryWindowClosing.close(window)
         window.performClose(nil)
         #expect(window.answers.suffix(2) == [false, false] && asked == 2)
+        // Another window with a delegate of the same class is no library window.
+        let other = ClosingWindow(contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        own.closes = true
+        other.delegate = own
+        other.performClose(nil)
+        #expect(other.answers == [true] && asked == 2)
         #expect(window.delegate?.windowWillReturnUndoManager?(window) === own.undo)
         #expect(window.delegate?.responds(to: #selector(NSWindowDelegate.windowWillMiniaturize(_:))) == false)
     }

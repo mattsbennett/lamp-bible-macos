@@ -851,7 +851,7 @@ struct LibraryRootView: View {
     /// are saved, unless one can't be.
     private func keepWindow(_ window: NSWindow) -> Bool {
         !readerPool.canCloseWindow(model: model) {
-            CommandPaletteWindows.LibraryWindowDelegate.close(window)
+            CommandPaletteWindows.LibraryWindowClosing.close(window)
         } keep: { tab, pane, note in
             // Close All closes minimised windows too.
             if window.isMiniaturized { window.deminiaturize(nil) }
@@ -2884,7 +2884,7 @@ enum CommandPaletteWindows {
             if let window {
                 hosts.setObject(host, forKey: window)
                 if host.kind == .library {
-                    LibraryWindowDelegate.attach(to: window) { [weak self] window in
+                    LibraryWindowClosing.attach(to: window) { [weak self] window in
                         self?.closes(.lampKeepWindow, in: window) != true
                     }
                 }
@@ -3083,45 +3083,53 @@ enum CommandPaletteWindows {
     }
 
     /// Asks a library window's view, however the window is closed, whether it
-    /// can go (`lampKeepWindow`). SwiftUI's own delegate goes on answering
-    /// everything else. The window keeps this, since it doesn't keep its delegate.
-    final class LibraryWindowDelegate: NSObject, NSWindowDelegate {
+    /// can go (`lampKeepWindow`). The window keeps the delegate SwiftUI gave
+    /// it, whose own answer to `windowShouldClose` this comes after: SwiftUI
+    /// finds the window for a link or a file by that delegate, and with
+    /// another in its place delivers neither.
+    @MainActor final class LibraryWindowClosing: NSObject {
         private static var key: UInt8 = 0
-        private weak var inner: (any NSWindowDelegate)?
+        /// The answers already followed by this question, one for each class of delegate.
+        private static var hooked: Set<IMP> = []
         private let canClose: (NSWindow) -> Bool
         private var isClear = false
 
-        private init(_ inner: (any NSWindowDelegate)?, canClose: @escaping (NSWindow) -> Bool) {
-            self.inner = inner
-            self.canClose = canClose
-        }
+        private init(canClose: @escaping (NSWindow) -> Bool) { self.canClose = canClose }
 
-        @MainActor static func attach(to window: NSWindow, canClose: @escaping (NSWindow) -> Bool) {
-            guard !(window.delegate is LibraryWindowDelegate) else { return }
-            let delegate = LibraryWindowDelegate(window.delegate, canClose: canClose)
-            objc_setAssociatedObject(window, &key, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            window.delegate = delegate
+        static func attach(to window: NSWindow, canClose: @escaping (NSWindow) -> Bool) {
+            guard closing(of: window) == nil, let delegate = window.delegate else { return }
+            hook(object_getClass(delegate))
+            objc_setAssociatedObject(
+                window, &key, LibraryWindowClosing(canClose: canClose), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
 
         /// Closes a window that has been asked already.
-        @MainActor static func close(_ window: NSWindow) {
-            let delegate = window.delegate as? LibraryWindowDelegate
-            delegate?.isClear = true
+        static func close(_ window: NSWindow) {
+            let closing = closing(of: window)
+            closing?.isClear = true
             window.performClose(nil)
-            delegate?.isClear = false
+            closing?.isClear = false
         }
 
-        func windowShouldClose(_ window: NSWindow) -> Bool {
-            guard inner?.windowShouldClose?(window) != false else { return false }
-            return isClear || canClose(window)
+        private static func closing(of window: NSWindow) -> LibraryWindowClosing? {
+            objc_getAssociatedObject(window, &key) as? LibraryWindowClosing
         }
 
-        override func responds(to selector: Selector!) -> Bool {
-            super.responds(to: selector) || inner?.responds(to: selector) == true
-        }
-
-        override func forwardingTarget(for selector: Selector!) -> Any? {
-            inner?.responds(to: selector) == true ? inner : super.forwardingTarget(for: selector)
+        private static func hook(_ delegate: AnyClass?) {
+            let selector = #selector(NSWindowDelegate.windowShouldClose(_:))
+            let own = class_getInstanceMethod(delegate, selector).map(method_getImplementation)
+            if let own, hooked.contains(own) { return }
+            let answer: @convention(block) (AnyObject, NSWindow) -> Bool = { delegate, window in
+                typealias Own = @convention(c) (AnyObject, Selector, NSWindow) -> Bool
+                if let own, !unsafeBitCast(own, to: Own.self)(delegate, selector, window) { return false }
+                return MainActor.assumeIsolated {
+                    guard let closing = closing(of: window) else { return true }
+                    return closing.isClear || closing.canClose(window)
+                }
+            }
+            let implementation = imp_implementationWithBlock(answer)
+            hooked.insert(implementation)
+            class_replaceMethod(delegate, selector, implementation, "B@:@")
         }
     }
 

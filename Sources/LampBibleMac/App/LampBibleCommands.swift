@@ -83,8 +83,8 @@ extension Notification.Name {
     static let lampCloseField = Notification.Name("lampCloseField")
 
     /// Asks the library window it names (`object`), about to close, to save
-    /// its notes, and to stay until they are saved. Sent by its delegate
-    /// (`CommandPaletteWindows.LibraryWindowDelegate`).
+    /// its notes, and to stay until they are saved. Sent as it is asked to close
+    /// (`CommandPaletteWindows.LibraryWindowClosing`).
     static let lampKeepWindow = Notification.Name("lampKeepWindow")
 
     /// Has the library window it names (`object`) show an unsaved note in one
