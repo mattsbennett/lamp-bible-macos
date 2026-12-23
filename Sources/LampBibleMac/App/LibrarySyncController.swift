@@ -324,6 +324,8 @@ final class LibrarySyncController: ObservableObject {
     /// How a WebDAV store is made, for a pass, an offload's read-back and a
     /// Move alike.
     private let makeWebDAVStore: (URL, LampWebDAVCredentials?) -> any LampSyncRemoteStore
+    /// How a sync folder's store is made, for the same.
+    private let makeFolderStore: (URL) -> any LampSyncRemoteStore
 
     /// `passwords` has no default, so nothing can reach the keychain by
     /// leaving it out: the app passes `.keychain`, a test its own.
@@ -333,13 +335,15 @@ final class LibrarySyncController: ObservableObject {
         passwords: SyncPasswords,
         makeWebDAVStore: @escaping (URL, LampWebDAVCredentials?) -> any LampSyncRemoteStore = {
             LampWebDAVClient(baseURL: $0, credentials: $1)
-        }
+        },
+        makeFolderStore: @escaping (URL) -> any LampSyncRemoteStore = { LampSyncDirectoryStore(root: $0) }
     ) {
         self.defaults = defaults
         madeEditableIDs = defaults.stringArray(forKey: Self.noticeKey) ?? []
         self.fileManager = fileManager
         self.passwords = passwords
         self.makeWebDAVStore = makeWebDAVStore
+        self.makeFolderStore = makeFolderStore
         // Decided once, here: on for a library this Mac has synced before.
         _ = WorkspaceFilesSync.resolve(
             in: defaults, hasCompletedAPass: defaults.object(forKey: "sync.lastCompleted") != nil
@@ -544,7 +548,7 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
-            forgetFolderReport()
+            forgetDestination()
             defaults.set(newValue.rawValue, forKey: "sync.provider")
             objectWillChange.send()
         }
@@ -561,7 +565,7 @@ final class LibrarySyncController: ObservableObject {
             guard newValue == endpoint
                 || mayPointSync(at: URL(string: newValue).map(LampSyncFileRecords.webDAVSource))
             else { objectWillChange.send(); return }
-            if !LampExactID.same(newValue, endpoint) { forgetFolderReport() }
+            if !LampExactID.same(newValue, endpoint) { forgetDestination() }
             defaults.set(newValue, forKey: "sync.webdav.endpoint")
         }
     }
@@ -580,7 +584,7 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
-            if !LampExactID.same(newValue, username) { forgetFolderReport() }
+            if !LampExactID.same(newValue, username) { forgetDestination() }
             defaults.set(newValue, forKey: "sync.webdav.username")
         }
     }
@@ -640,7 +644,7 @@ final class LibrarySyncController: ObservableObject {
         }
         do {
             try passwords.set(password)
-            if username.isEmpty && password.isEmpty != current.isEmpty { forgetFolderReport() }
+            if username.isEmpty && password.isEmpty != current.isEmpty { forgetDestination() }
             errorMessage = nil
             statusMessage = "WebDAV password saved."
             return true
@@ -727,6 +731,8 @@ final class LibrarySyncController: ObservableObject {
         case localWork
         /// What the last pass left, now that the server answers.
         case owed
+        /// The same, though the probe couldn't say whether the server answers.
+        case owedUnprobed
     }
 
     private func startPass(library: LampLibrary, because reason: PassReason) async -> Bool {
@@ -753,10 +759,11 @@ final class LibrarySyncController: ObservableObject {
         // await, and a second pass starting in that gap would gather a newer
         // view while this one deleted on the older.
         passGate = true
-        let destination = destinationGeneration
         // Read as the pass starts, and counted as published only if it
         // finishes: a call refused above has carried nothing.
         let work = await localWork(library: library)
+        // Read with no suspension before the pass reads its settings.
+        let destination = self.destination
         // A pass Lamp starts by itself after a failure leaves the error up
         // until it knows better, so trying again doesn't make it blink.
         let finished = await passAndItsAftermath(
@@ -799,6 +806,8 @@ final class LibrarySyncController: ObservableObject {
     /// Records what a pass came to. Its work counts as published only once
     /// it has finished. Until a pass carries everything, one is owed.
     private func settle(_ work: LocalWork?, finished: Bool, retrying: Bool = false, destination: Int) {
+        // Pointed elsewhere while the pass ran: it carried nothing there.
+        if finished, destination != self.destination { return }
         if finished { lastPublishedWork = work }
         guard !finished || passHadFailures else {
             owedPass = nil
@@ -815,18 +824,22 @@ final class LibrarySyncController: ObservableObject {
         )
     }
 
-    /// Whether to make the owed pass, now that the server has answered with
-    /// `revision` for the bundle. The first try after a failure is at once,
-    /// since the server may only have been away.
-    private func isDue(_ owed: OwedPass, bundleRevision revision: String?) -> Bool {
-        guard owed.destination == destinationGeneration else { return true }
+    /// Whether to make the owed pass, now that the server has answered
+    /// `probe`. The first try after a failure is at once, since the server
+    /// may only have been away.
+    private func isDue(_ owed: OwedPass, answering probe: BundleProbe) -> Bool {
+        guard owed.destination == destination else { return true }
         // Only a Move, here or on another device, lets a pass by.
-        if moveOffer != nil, judgedArchiveRevision == .some(revision) { return false }
+        if moveOffer != nil, case .revision(let revision) = probe,
+           judgedArchiveRevision == .some(revision) { return false }
         guard owed.failedRetries > 0 else { return true }
         let spacing = Self.retrySpacing * pow(2, Double(owed.failedRetries - 1))
         return hasPassed(min(spacing, LampSyncFilePlan.probeRetryInterval), since: owed.at)
     }
 
+    /// Whether `interval` has gone by since `date`, on the one clock every
+    /// wait between passes and probes is measured by.
+    ///
     /// A clock set back reads as the time having passed, rather than holding
     /// everything until it catches up.
     private func hasPassed(_ interval: TimeInterval, since date: Date) -> Bool {
@@ -846,6 +859,19 @@ final class LibrarySyncController: ObservableObject {
     var passLog: LampSyncLog = LibrarySyncController.coreLog
     @Published private(set) var writingFolders: DeletedWritingFolders?
     private var destinationGeneration = 0
+
+    /// Which destination sync points at, counted up as it is pointed
+    /// elsewhere: another folder, address or account.
+    private var destination = 0
+
+    /// Forgets what was learnt of the destination sync pointed at. Its
+    /// library waiting for the Move says nothing of the next one's.
+    private func forgetDestination() {
+        destination &+= 1
+        moveOffer = nil
+        judgedArchiveRevision = nil
+        forgetFolderReport()
+    }
 
     private func forgetFolderReport() {
         destinationGeneration &+= 1
@@ -873,7 +899,7 @@ final class LibrarySyncController: ObservableObject {
     /// has had time to settle after a pass.
     private func quietTheRemoteCheck() {
         lastSeenBundleRevision = nil
-        lastPassFinishedAt = Date()
+        lastPassFinishedAt = checkTime()
     }
 
     private func passAndItsAftermath(library: LampLibrary, keepsError: Bool) async -> Bool {
@@ -1454,6 +1480,9 @@ final class LibrarySyncController: ObservableObject {
     private var workActedOn: [String: String?]?
     /// When that work started its pass, so unsettled work is tried again.
     private var workActedOnAt = Date.distantPast
+    /// When a conflict in the bundle last started a pass, so one that no pass
+    /// settles isn't acted on at every probe.
+    private var conflictActedOnAt = Date.distantPast
     /// How long between folder probes, and how long after a pass before the
     /// remote check looks at all. Shortened only by tests.
     var folderProbeSpacing: TimeInterval = 120
@@ -1557,7 +1586,7 @@ final class LibrarySyncController: ObservableObject {
             let hasScope = folder.startAccessingSecurityScopedResource()
             defer { if hasScope { folder.stopAccessingSecurityScopedResource() } }
             return try await body(Connection(
-                store: LampSyncDirectoryStore(root: folder),
+                store: makeFolderStore(folder),
                 source: LampSyncFileRecords.folderSource(folder),
                 account: ""
             ))
@@ -1593,8 +1622,8 @@ final class LibrarySyncController: ObservableObject {
     }
 
     private func listedFoldersHaveWork(library: LampLibrary) async -> Bool {
-        guard Date().timeIntervalSince(listingProbedAt) >= folderProbeSpacing else { return false }
-        listingProbedAt = Date()
+        guard hasPassed(folderProbeSpacing, since: listingProbedAt) else { return false }
+        listingProbedAt = checkTime()
         let root = library.rootURL
         let reportedMissing = missingFiles
         // A struct rather than an optional listing, because `try?` flattens a
@@ -1628,12 +1657,32 @@ final class LibrarySyncController: ObservableObject {
         }
         guard LampSyncFilePlan.probeStartsAPass(
             work: probe.work, actedOn: workActedOn,
-            actedLongAgo: Date().timeIntervalSince(workActedOnAt) > LampSyncFilePlan.probeRetryInterval
+            actedLongAgo: hasPassed(LampSyncFilePlan.probeRetryInterval, since: workActedOnAt)
         ) else { return false }
         workActedOn = probe.work
-        workActedOnAt = Date()
+        workActedOnAt = checkTime()
         Self.log.notice("Listed folders changed outside a pass; syncing")
         return true
+    }
+
+    /// What asking for the bundle's revision came to.
+    private enum BundleProbe {
+        /// The server answered. Nil where it holds no bundle.
+        case revision(String?)
+        /// iCloud holds versions of the bundle that nobody has merged. It has
+        /// no one revision until a pass merges them.
+        case conflicted
+        /// Nothing answered, so a pass would fail as well.
+        case unreachable
+        /// Anything else. A pass may still do what the probe can't: a server
+        /// can refuse the probe's request and allow a pass its own.
+        case failed
+    }
+
+    private func passForTheRemoteCheck(library: LampLibrary, because reason: PassReason) async -> Bool {
+        let changes = libraryChanges
+        let ran = await startPass(library: library, because: reason)
+        return ran || libraryChanges != changes
     }
 
     /// Takes in another device's work while this one is open.
@@ -1654,33 +1703,57 @@ final class LibrarySyncController: ObservableObject {
         guard !isPassRunning,
               defaults.bool(forKey: "sync.automatic"),
               provider != .off,
-              Date().timeIntervalSince(lastPassFinishedAt) > remoteCheckQuiet
+              hasPassed(remoteCheckQuiet, since: lastPassFinishedAt)
         else { return false }
         let generation = destinationGeneration
-        let probe = try? await withConnection { connection in
-            let revision = try await connection.store.revision(path: LampSyncFolderLayout.bundlePath)
-            return (revision, attemptKey(connection.source, connection.account))
-        }
-        guard let (possibleRevision, key) = probe else {
+        let probe: BundleProbe
+        var key = ""
+        do {
+            (probe, key) = try await withConnection { connection in
+                let key = attemptKey(connection.source, connection.account)
+                do {
+                    return (.revision(try await connection.store.revision(path: LampSyncFolderLayout.bundlePath)), key)
+                } catch LampSyncDirectoryStore.StoreError.unresolvedVersions {
+                    return (.conflicted, key)
+                }
+            }
+        } catch {
+            probe = error is URLError ? .unreachable : .failed
             // The cheapest check there is, and it could not be made: say so,
             // rather than leaving a mark claiming a file is gone from a
             // library nothing can reach.
             reachedLibrary = false
-            return false
         }
         guard !Task.isCancelled, generation == destinationGeneration,
               !isPassRunning, provider != .off,
               defaults.bool(forKey: "sync.automatic") else { return false }
+        switch probe {
+        case .unreachable:
+            return false
+        case .failed:
+            // Tried all the same, at the longest spacing, or a probe that
+            // always fails would hold the owed pass for ever.
+            guard let owed = owedPass, moveOffer == nil,
+                  hasPassed(LampSyncFilePlan.probeRetryInterval, since: owed.at) else { return false }
+            return await passForTheRemoteCheck(library: library, because: .owedUnprobed)
+        case .revision, .conflicted:
+            break
+        }
         if let owed = owedPass {
-            if isDue(owed, bundleRevision: possibleRevision) {
-                let changes = libraryChanges
-                let ran = await startPass(library: library, because: .owed)
-                return ran || libraryChanges != changes
+            if isDue(owed, answering: probe) {
+                return await passForTheRemoteCheck(library: library, because: .owed)
             }
             // Whatever else there is to ask for, a pass would fail as the
             // last did.
             guard !owed.failed else { return false }
         }
+        guard case .revision(let possibleRevision) = probe else {
+            // Another device's work, which only a pass can merge.
+            guard hasPassed(LampSyncFilePlan.probeRetryInterval, since: conflictActedOnAt) else { return false }
+            conflictActedOnAt = checkTime()
+            return await passForTheRemoteCheck(library: library, because: .asked)
+        }
+        conflictActedOnAt = .distantPast
         guard let revision = possibleRevision else {
             // No bundle where the last pass left one.
             reachedLibrary = false
@@ -1756,7 +1829,7 @@ final class LibrarySyncController: ObservableObject {
                 try admitPass(at: LampSyncFileRecords.folderSource(folder), as: "")
                 try await sync(
                     library: library,
-                    store: LampSyncDirectoryStore(root: folder),
+                    store: makeFolderStore(folder),
                     source: LampSyncFileRecords.folderSource(folder),
                     account: "", preferenceSource: "folder:\(folder.standardizedFileURL.path)",
                     workspace: workspace
@@ -1977,6 +2050,8 @@ extension LibrarySyncController {
             releasePassGate()
         }
 
+        // Set once the library has moved and only its first pass is left.
+        var firstPass: (work: LocalWork?, destination: Int)?
         let workspace = fileManager.temporaryDirectory
             .appendingPathComponent("lamp-move-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -1990,6 +2065,7 @@ extension LibrarySyncController {
             let source: String
             var account = ""
             let generation = destinationGeneration
+            let destination = self.destination
             let preferenceSource: String
             var folderScope: URL?
             // On WebDAV the first bundle is written where the archive is, so
@@ -2012,7 +2088,7 @@ extension LibrarySyncController {
             case .folder:
                 let folder = try resolveFolderURL()
                 if folder.startAccessingSecurityScopedResource() { folderScope = folder }
-                store = LampSyncDirectoryStore(root: folder)
+                store = makeFolderStore(folder)
                 source = LampSyncFileRecords.folderSource(folder)
                 preferenceSource = "folder:\(folder.standardizedFileURL.path)"
             case .off:
@@ -2065,6 +2141,7 @@ extension LibrarySyncController {
             judgedArchiveRevision = nil
             statusMessage = "Moved. Checking every file once…"
             let work = await localWork(library: library)
+            firstPass = (work, destination)
             try await runBundlePass(
                 library: library,
                 store: store,
@@ -2072,14 +2149,16 @@ extension LibrarySyncController {
                 preferenceSource: preferenceSource,
                 workspace: workspace
             )
-            settle(work, finished: true, destination: generation)
+            settle(work, finished: true, destination: destination)
             quietTheRemoteCheck()
             return true
         } catch {
-            // Moved, and only the pass after it failed. The pass that found
-            // the library waiting is still owed, and carries it once the
+            // Moved, and only the pass after it failed. It is owed, once the
             // server has had time to show what the move wrote.
-            if moveOffer == nil { quietTheRemoteCheck() }
+            if let firstPass {
+                settle(firstPass.work, finished: false, destination: firstPass.destination)
+                quietTheRemoteCheck()
+            }
             print("[LibrarySync] move failed: \(error)")
             errorMessage = LampSyncErrorText.sentence(for: error)
             return false
@@ -2176,6 +2255,7 @@ extension LibrarySyncController {
         workspace: URL
     ) async throws {
         let generation = destinationGeneration
+        let destination = self.destination
         if case .perFile = try await LampSyncLibraryLayout.of(store) {
             moveOffer = nil
             judgedArchiveRevision = nil
@@ -2201,9 +2281,13 @@ extension LibrarySyncController {
             // Core's judgement, from the archive's start or the folder's
             // listing, as Join's claim judges it. A folder judged as if its
             // tree were an archive read a phone's notes as the Mac's.
-            moveOffer = try await LampSyncSettingsStore.earlierLibrary(in: store) == .phone
+            let offer: LampSyncMoveOffer = try await LampSyncSettingsStore.earlierLibrary(in: store) == .phone
                 ? .join : .migrate
-            judgedArchiveRevision = .some(revision)
+            // Not where sync has been pointed elsewhere meanwhile.
+            if destination == self.destination {
+                moveOffer = offer
+                judgedArchiveRevision = .some(revision)
+            }
         }
         throw LibrarySyncError.notMovedYet
     }

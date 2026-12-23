@@ -29,7 +29,8 @@ final class SyncHarness {
     /// `server`: another harness's, for a second Mac on the same library.
     init(
         workspaceSync: Bool = true, username: String = SyncHarness.username,
-        password: String? = SyncHarness.password, server: FakeWebDAVServer = FakeWebDAVServer()
+        password: String? = SyncHarness.password, server: FakeWebDAVServer = FakeWebDAVServer(),
+        makeFolderStore: @escaping (URL) -> any LampSyncRemoteStore = { LampSyncDirectoryStore(root: $0) }
     ) throws {
         self.server = server
         let defaults = temporary.defaults
@@ -55,7 +56,8 @@ final class SyncHarness {
         controller = LibrarySyncController(
             defaults: defaults,
             passwords: passwords.seam,
-            makeWebDAVStore: { server.store(at: $0, credentials: $1) }
+            makeWebDAVStore: { server.store(at: $0, credentials: $1) },
+            makeFolderStore: makeFolderStore
         )
     }
 

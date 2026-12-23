@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import LampBibleMacSupport
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMac
@@ -23,7 +23,7 @@ extension LibrarySyncControllerPassTests {
         private var watches: Set<AnyCancellable> = []
 
         final class State: @unchecked Sendable {
-            enum Health { case well, unreachable, failsPasses, refusesNotes }
+            enum Health { case well, unreachable, failsPasses, refusesNotes, refusesProbes }
             private let lock = NSLock()
             private var _health = Health.well
             var health: Health {
@@ -55,6 +55,9 @@ extension LibrarySyncControllerPassTests {
                 // Answers the probe, and fails what every pass reads first.
                 case .failsPasses:
                     if request.method != .revision { throw URLError(.badServerResponse) }
+                // As a server that doesn't implement HEAD does.
+                case .refusesProbes:
+                    if request.method == .revision { throw LampWebDAVStorage.StorageError.httpStatus(501) }
                 case .refusesNotes:
                     if request.method == .put, request.path == "Notes/notes.lamp" {
                         throw URLError(.networkConnectionLost)
@@ -102,11 +105,25 @@ extension LibrarySyncControllerPassTests {
         }
     }
 
-    private func outage(synced: Bool = true) async throws -> (SyncHarness, Outage) {
-        let harness = try SyncHarness()
+    private struct FirstSyncFailed: Error { let reason: String? }
+
+    private func outage(on given: SyncHarness? = nil, synced: Bool = true) async throws -> (SyncHarness, Outage) {
+        let harness = try given ?? SyncHarness()
         let outage = Outage(harness)
-        if synced { try #require(await harness.controller.sync(library: harness.library)) }
+        if synced, await !harness.controller.sync(library: harness.library) {
+            harness.tearDown()
+            throw FirstSyncFailed(reason: harness.controller.errorMessage)
+        }
         return (harness, outage)
+    }
+
+    /// The caller has no harness to tear down when setting up fails.
+    @Test func aFailedSetupLeavesNoLibraryBehind() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        harness.passwords.unreadable = true
+        await #expect(throws: FirstSyncFailed.self) { try await outage(on: harness) }
+        #expect(!FileManager.default.fileExists(atPath: harness.root.path))
     }
 
     @Test func aNoteWrittenWhileTheServerWasAwayGoesOnceItAnswers() async throws {
@@ -311,9 +328,11 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes() == 1)
         let error = try #require(harness.controller.errorMessage)
         let said = outage.errors.count
-        outage.wait(86_400)
+        outage.wait(1_799)
         #expect(await outage.passes(polls: 5) == 0)
-        #expect(outage.errors.count == said && harness.controller.errorMessage == error)
+        outage.wait(1)
+        #expect(await outage.passes(polls: 5) == 1, "half an hour on")
+        #expect(outage.errors.dropFirst(said).allSatisfy { $0 == error })
         harness.passwords.unreadable = false
         #expect(await outage.passes(polls: 3) == 1)
         #expect(try await outage.noteElsewhere() == ["So loved"])
@@ -373,13 +392,18 @@ extension LibrarySyncControllerPassTests {
         #expect(try await outage.noteElsewhere() == ["So loved"])
     }
 
-    /// The library moved and the pass after it failed: that pass is owed.
+    /// The library moved and the pass after it failed: that pass is owed,
+    /// with what it began with and from when it failed, not the pass from
+    /// long before that found the library waiting.
     @Test func aPassThatFailsAfterTheMoveIsTriedAgain() async throws {
         let (harness, outage) = try await outage(synced: false)
         defer { harness.tearDown() }
         harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
-        try await outage.write("So loved")
+        try await outage.write("So")
         #expect(await outage.passes() == 1)
+        harness.controller.remoteCheckQuiet = 15
+        outage.wait(3_600)
+        try await outage.write("So loved")
         harness.server.onRequest { request in
             if request.method == .list, request.path == "Notes" { throw URLError(.networkConnectionLost) }
         }
@@ -387,10 +411,212 @@ extension LibrarySyncControllerPassTests {
         try #require(harness.controller.moveOffer == nil)
         await harness.controller.passAfterMove?.value
         harness.server.onRequest(nil)
-        // The remote check alone: the move brings settings in, which the
-        // local check would take for work of this Mac's.
+        #expect(await outage.passes { await outage.pollLocal() } == 0, "the failed pass had this work")
+        #expect(await outage.passes { await outage.pollRemote() } == 0, "the server is given time")
+        outage.wait(15)
         #expect(await outage.passes { await outage.pollRemote() } == 1)
         #expect(try await outage.noteElsewhere() == ["So loved"])
+    }
+
+    enum Elsewhere: CaseIterable { case provider, address, account }
+
+    /// A library waiting for the Move at one destination says nothing about
+    /// the next: not in Settings, and not to a pass owed there.
+    @Test(arguments: Elsewhere.allCases)
+    func aMoveOfferStaysWithItsDestination(change: Elsewhere) async throws {
+        let (harness, outage) = try await outage(synced: false)
+        defer { harness.tearDown() }
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+        #expect(await !harness.controller.sync(library: harness.library))
+        try #require(harness.controller.moveOffer == .migrate)
+        harness.controller.syncsWorkspaceFiles.toggle()
+        #expect(harness.controller.moveOffer == .migrate, "the same destination")
+        switch change {
+        case .provider: harness.controller.provider = .off
+        case .address: harness.controller.endpoint = "https://elsewhere.invalid/dav/"
+        case .account: harness.controller.username = "other"
+        }
+        #expect(harness.controller.moveOffer == nil)
+        #expect(await !harness.controller.move(library: harness.library), "nothing to accept")
+        _ = outage
+    }
+
+    /// An old folder with no bundle, waiting for the Move. Then an empty
+    /// server, which has no bundle either, and fails the first pass.
+    @Test func aNewDestinationIsTriedAgainWhateverTheLastOneWaitedFor() async throws {
+        let (harness, outage) = try await outage(synced: false)
+        defer { harness.tearDown() }
+        let folder = try syncFolder(in: harness)
+        let settings = folder.appendingPathComponent("UserData/user-settings.db")
+        try FileManager.default.createDirectory(
+            at: settings.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("settings".utf8).write(to: settings)
+        #expect(await !harness.controller.sync(library: harness.library))
+        try #require(harness.controller.moveOffer == .join)
+
+        try await outage.write("So loved")
+        harness.controller.provider = .webDAV
+        outage.server(.unreachable)
+        #expect(await !harness.controller.sync(library: harness.library))
+        outage.server(.well)
+        #expect(await outage.passes { await outage.pollRemote() } == 1)
+        #expect(try await outage.noteElsewhere() == ["So loved"])
+    }
+
+    /// Pointed elsewhere while a pass is running. What that pass finds, and
+    /// what it carried, belong to the destination it was made for.
+    @Test func aPassForTheLastDestinationOffersNoMoveAtTheNext() async throws {
+        let (harness, outage) = try await outage(synced: false)
+        defer { harness.tearDown() }
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+        harness.server.onRequest { request in
+            guard request.method == .prefixGet else { return }
+            await MainActor.run { harness.controller.endpoint = "https://elsewhere.invalid/dav/" }
+        }
+        #expect(await !harness.controller.sync(library: harness.library))
+        #expect(harness.controller.moveOffer == nil)
+        harness.server.onRequest(nil)
+        #expect(await outage.passes { await outage.pollRemote() } == 1, "the next one is asked for itself")
+        #expect(harness.controller.moveOffer == .migrate)
+    }
+
+    @Test func aPassForTheLastDestinationSettlesNothingAtTheNext() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        try await outage.write("So loved")
+        let elsewhere = "https://elsewhere.invalid/dav/"
+        harness.duringThePass { harness.controller.endpoint = elsewhere }
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        let before = harness.server.connections.count
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        // A pass can connect again afterwards, for its offloads.
+        #expect(Set(harness.server.connections.dropFirst(before).map(\.url.absoluteString)) == [elsewhere])
+    }
+
+    /// The Mac's clock set back a day, with the wait after a pass as it is
+    /// in the app. Neither an owed pass nor a look at the folders is held
+    /// until the clock catches up.
+    @Test func aClockSetBackHoldsNoCheckUp() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        harness.controller.remoteCheckQuiet = 15
+        let before = harness.server.revision(at: "Notes/notes.lamp")
+        try await outage.write("So loved")
+        outage.server(.unreachable)
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        outage.server(.well)
+        outage.wait(14)
+        #expect(await outage.passes { await outage.pollRemote() } == 0, "the server is given time")
+        outage.wait(-86_400)
+        #expect(await outage.passes { await outage.pollRemote() } == 1)
+        // Not read by another Mac here, whose own files would be work.
+        #expect(harness.server.revision(at: "Notes/notes.lamp") != before)
+
+        harness.controller.folderProbeSpacing = 120
+        outage.wait(3_600)
+        #expect(await outage.passes(polls: 3) == 0, "nothing to do, and the folders just looked at")
+        harness.server.remove("Notes/notes.lamp")
+        #expect(await outage.passes { await outage.pollRemote() } == 0)
+        outage.wait(-86_400)
+        #expect(await outage.passes { await outage.pollRemote() } == 1, "a file gone from a folder")
+        harness.server.remove("Notes/notes.lamp")
+        outage.wait(120)
+        #expect(await outage.passes(polls: 3) == 0, "the same work, acted on just now")
+        outage.wait(-86_400)
+        #expect(await outage.passes { await outage.pollRemote() } == 1)
+    }
+
+    /// A server can refuse the probe for good and still allow a pass. The
+    /// owed pass is tried at the longest spacing.
+    @Test func aServerThatRefusesTheProbeIsStillTriedAgain() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        try await outage.write("So loved")
+        outage.server(.unreachable)
+        #expect(await outage.passes() == 1)
+        outage.server(.refusesProbes)
+        #expect(await outage.passes(polls: 5) == 0)
+        outage.wait(1_799)
+        #expect(await outage.passes(polls: 5) == 0)
+        outage.wait(1)
+        #expect(await outage.passes(polls: 5) == 1)
+        #expect(harness.controller.errorMessage == nil)
+        #expect(try await outage.noteElsewhere() == ["So loved"])
+    }
+
+    /// Points a harness at a sync folder of its own.
+    private func syncFolder(in harness: SyncHarness) throws -> URL {
+        let folder = harness.root.appendingPathComponent("iCloud Lamp", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        harness.defaults.set(
+            try folder.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil),
+            forKey: "sync.folderBookmark"
+        )
+        harness.controller.provider = .folder
+        return folder
+    }
+
+    /// Conflict versions of the bundle, as iCloud keeps them.
+    private final class BundleVersions: @unchecked Sendable {
+        private let lock = NSLock()
+        private var versions: [URL] = []
+        /// Whether resolving them works.
+        var resolves = true
+
+        func add(_ url: URL) { lock.withLock { versions.append(url) } }
+        var count: Int { lock.withLock { versions.count } }
+
+        var seam: LampSyncDirectoryStore.ConflictVersions {
+            .init(
+                unresolved: { [self] file in
+                    guard file.lastPathComponent == LampSyncFolderLayout.bundlePath else { return [] }
+                    return lock.withLock { versions }
+                },
+                resolve: { [self] _, resolved in
+                    lock.withLock { if resolves { versions.removeAll(where: resolved.contains) } }
+                }
+            )
+        }
+    }
+
+    /// iCloud delivered two versions of the bundle. The probe can name no
+    /// revision for it, and a pass merges them: an owed one, under its own
+    /// spacing, or one started for them.
+    @Test(arguments: [false, true])
+    func aBundleICloudHoldsTwiceIsMergedByAPass(owed: Bool) async throws {
+        let versions = BundleVersions()
+        let harness = try SyncHarness(makeFolderStore: {
+            LampSyncDirectoryStore(root: $0, conflictVersions: versions.seam)
+        })
+        defer { harness.tearDown() }
+        let folder = try syncFolder(in: harness)
+        let (_, outage) = try await outage(on: harness)
+        let bundle = folder.appendingPathComponent(LampSyncFolderLayout.bundlePath)
+        let theirs = harness.root.appendingPathComponent("theirs")
+        try FileManager.default.copyItem(at: bundle, to: theirs)
+        let notes = folder.appendingPathComponent("Notes/notes.lamp")
+        let before = try Data(contentsOf: notes)
+
+        if owed {
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+            try await outage.write("So loved")
+            #expect(await outage.passes { await outage.pollLocal() } == 1)
+            try #require(harness.controller.errorMessage != nil)
+        }
+        versions.add(theirs)
+        #expect(await outage.passes(polls: 3) == 1)
+        #expect(versions.count == 0)
+        #expect(harness.controller.errorMessage == nil, "\(harness.controller.errorMessage ?? "")")
+        if owed { #expect(try Data(contentsOf: notes) != before) }
+
+        // One no pass can settle doesn't start one at every probe.
+        versions.resolves = false
+        versions.add(theirs)
+        #expect(await outage.passes(polls: 5) == 1)
+        outage.wait(1_800)
+        #expect(await outage.passes(polls: 5) == 1)
     }
 
     /// A sync asked for during a hand install waits for it, then runs.
@@ -398,14 +624,39 @@ extension LibrarySyncControllerPassTests {
         let (harness, outage) = try await outage()
         defer { harness.tearDown() }
         let library = harness.library, controller = try #require(harness.controller)
+        let file = harness.root.appendingPathComponent("study.lamp")
+        try LampPersonalWritingFile.archive([LampDevotional(
+            id: "entry", moduleID: "study", moduleName: "Study", title: "Day", content: "Notes"
+        )], moduleID: "study", name: "Study").write(to: file)
         outage.server(.unreachable)
         try await outage.write("So loved")
-        async let adopted = controller.makeInstalledModulesEditable(library: library)
-        while !controller.isPassRunning { await Task.yield() }
-        #expect(await !controller.sync(library: library))
-        _ = await adopted
+        let (events, started) = AsyncStream<Void>.makeStream()
+        let finish = DispatchSemaphore(value: 0)
+        let install = Task {
+            defer { started.finish() }
+            return try await LampLibrary.$beforeModuleReplacements.withValue({
+                started.finish()
+                finish.wait()
+            }) { try await controller.installReporting(from: file, library: library) }
+        }
+        for await _ in events {}
+        // On the main actor, as this test is: once this test goes on, the
+        // sync has reached its wait for the install.
+        let said = outage.errors.count
+        let (asking, asked) = AsyncStream<Void>.makeStream()
+        let sync = Task { @MainActor in
+            asked.finish()
+            return await controller.sync(library: library)
+        }
+        for await _ in asking {}
+        #expect(controller.isPassRunning && !controller.isSyncing)
+        #expect(outage.errors.count == said, "it hasn't begun")
+        finish.signal()
+        _ = try await install.value
+        #expect(await !sync.value)
+        #expect(outage.errors.contains { $0 != nil }, "it ran, and failed")
         outage.server(.well)
-        #expect(await outage.passes(polls: 3) == 1)
+        #expect(await outage.passes { await outage.pollRemote() } == 1)
         #expect(try await outage.noteElsewhere() == ["So loved"])
     }
 
@@ -414,17 +665,11 @@ extension LibrarySyncControllerPassTests {
     @Test func aFolderThatCouldNotBeReadIsTriedAgain() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
-        let folder = harness.root.appendingPathComponent("iCloud Lamp", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try syncFolder(in: harness)
         func allow(_ mode: Int) throws {
             try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder.path)
         }
         defer { try? allow(0o755) }
-        harness.defaults.set(
-            try folder.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil),
-            forKey: "sync.folderBookmark"
-        )
-        harness.defaults.set(LibrarySyncController.Provider.folder.rawValue, forKey: "sync.provider")
         let outage = Outage(harness)
         #expect(await harness.controller.sync(library: harness.library), "\(harness.controller.errorMessage ?? "")")
         let notes = folder.appendingPathComponent("Notes/notes.lamp")
