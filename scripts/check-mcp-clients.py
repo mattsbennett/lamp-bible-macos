@@ -12,15 +12,29 @@ The openings are compared with scripts/mcp-client-handshakes.json. A changed ope
 reported rather than failed: copy the new messages from the transcript into
 LampMCPClientReplayTests as a verbatim fixture, then record it with --update.
 
-A CLI fails when any of these holds (Result.verdict): it exited other than 0, timed out or
-could not start; its check could not be set up (agy's session, mode or settings); it was
-never given the tools; a request was left unanswered; lamp-mcp answered something it serves
-with an error, wrote a line that is not JSON, or exited for any reason but its client ending
-it. With --call, each CLI is also asked to call Lamp's `list_modules` tool, and fails unless it
-called it and every call was answered with a finished text result that is not an error. Every CLI then sends
-a prompt: Antigravity over ACP, with Lamp's answer to its permission request, in either of
-the shapes it asks in (`mcp_lamp_list_modules`, or from 1.6.1 `call_mcp_tool` naming the
-server and the tool); OpenCode through `opencode run`, as Lamp's reader chats start it.
+A CLI passes only when all six of these were seen (Result.observations), each read from the
+recorders' logs after the check and its cleanup are over; one not seen is a failure:
+
+1. lamp-mcp started, and the end of every lamp-mcp process is recorded: exit 0 after its
+   input closed or its recorder was signalled, or death by HUP, INT or TERM that its
+   recorder received and passed on, or by KILL or PIPE.
+2. Every line lamp-mcp wrote is the one reply to a request sent to that process.
+3. Every request has a reply, and a reply to a method lamp-mcp serves is a result object.
+4. tools/list gave at least one tool.
+5. With --call, `list_modules` was called, and every reply is complete, not an error, and
+   made only of text blocks.
+6. The client got as far as Lamp itself requires: a CLI exits 0 in time; agy passes the
+   conditions Lamp fails a turn on (`runACPSynchronously`), offers allow-once for Lamp's
+   tool, and ends its turn with `end_turn`. agy's own exit is printed, not judged, since
+   Lamp doesn't judge it.
+
+A pass does not mean that the client accepted the result, that agy exited cleanly, or that
+OpenCode can call Lamp's tool: its runs so far hit its free-usage limit before calling.
+
+With --call, every CLI sends a prompt: Antigravity over ACP, with Lamp's answer to its
+permission request, in either of the shapes it asks in (`mcp_lamp_list_modules`, or from
+1.6.1 `call_mcp_tool` naming the server and the tool); OpenCode through `opencode run`, as
+Lamp's reader chats start it.
 Each CLI's own lines, from its first up to that call, are written beside its transcript as
 `fixture.jsonl`, verbatim, for the replay tests.
 
@@ -46,7 +60,9 @@ import argparse
 import json
 import os
 import queue
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,170 +80,169 @@ PROMPT = "Reply with the single word OK."
 CALLED_TOOL = "list_modules"
 CALL_PROMPT = (f"Call the {CALLED_TOOL} tool of the MCP server named lamp once, with no arguments, "
                "then reply with the single word OK.")
-# Tools whose answer is text: a result without a text block is not their answer.
-TEXT_TOOLS = {CALLED_TOOL}
-# What lamp-mcp serves: an error to any of these is lamp-mcp failing.
-SERVED_METHODS = {"initialize", "server/discover", "ping", "tools/list", "prompts/list", "prompts/get"}
-# How lamp-mcp may end when its client ends it: on its own at the end of its input, or by a
-# hangup, interrupt, kill, broken pipe or terminate. Any other status is lamp-mcp failing.
-ENDED_BY_ITS_CLIENT = {0, 128 + 1, 128 + 2, 128 + 9, 128 + 13, 128 + 15}
+# What lamp-mcp serves: a reply to any of these must be a result object.
+SERVED_METHODS = {"initialize", "server/discover", "ping", "tools/list", "tools/call", "prompts/list",
+                  "prompts/get"}
 CLIENTS = ["agy", "claude", "codex", "opencode"]
 NEEDS_PROMPT = {"claude", "codex"}
 TIMEOUT = 180
+# How long, after its client's check and the cleanup, each recorder has to write its end.
+END_BOUND = 15
 
 
 class Failure(str):
-    """A check's note that is a failure in itself: the client was never put in the state the
-    check needs, whatever its transcript shows."""
+    """A check's note that is a failure in itself: the client never got as far as Lamp
+    requires, whatever its transcript shows."""
+
+
+class Reached(str):
+    """A check's note when the client got as far as Lamp itself requires (observation 6).
+    Only this passes it: a plain string, a Failure or nothing does not."""
+
+
+def noted(note: str, extra: str) -> str:
+    """`note` with `extra` added, of the same kind."""
+    return type(note)(f"{note}; {extra}" if note else extra)
+
+
+def line_key(value) -> str:
+    """A JSON-RPC id as a key: 1 and "1" are different ids."""
+    return json.dumps(value, sort_keys=True)
 
 
 @dataclass
 class Exchange:
-    """One lamp-mcp process: what the client sent and what came back."""
+    """One lamp-mcp process, as its recorder kept it: every line the client sent, every line
+    lamp-mcp wrote, and how lamp-mcp ended."""
 
-    sent: list[dict] = field(default_factory=list)
-    received: list[dict] = field(default_factory=list)
+    sent: list = field(default_factory=list)
     # What the client wrote, line for line as it wrote it, for verbatim fixtures.
     sent_lines: list[str] = field(default_factory=list)
-    # How lamp-mcp exited, as its recorder saw it; None when the recorder was ended first.
-    exit_status: int | None = None
-    # Lines lamp-mcp wrote to its client that are not JSON: anything there breaks the stream.
-    stray: list[str] = field(default_factory=list)
+    # What lamp-mcp wrote, line for line.
+    received_lines: list[str] = field(default_factory=list)
+    # The recorder's end record (`record`), or None if it wrote none.
+    end: dict | None = None
 
     def requests(self) -> list[dict]:
-        return [m for m in self.sent if isinstance(m, dict) and "method" in m and "id" in m]
+        """What the client asked: every message it sent with a method and an id."""
+        return [m for m in self.sent if isinstance(m, dict) and isinstance(m.get("method"), str) and "id" in m]
+
+    def replies(self) -> dict[str, dict]:
+        """Each reply lamp-mcp wrote, by its id. Only well-formed replies are here;
+        observation 2 says what else it wrote."""
+        found = {}
+        for line in self.received_lines:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and "method" not in message and "id" in message:
+                found.setdefault(line_key(message["id"]), message)
+        return found
 
     def reply(self, request_id) -> dict | None:
-        return next((m for m in self.received
-                     if isinstance(m, dict) and m.get("id") == request_id and "method" not in m), None)
+        return self.replies().get(line_key(request_id))
 
     def tool_count(self) -> int | None:
         for request in self.requests():
             if request["method"] == "tools/list":
-                reply = self.reply(request["id"])
-                result = reply.get("result") if reply else None
+                result = (self.reply(request["id"]) or {}).get("result")
                 if isinstance(result, dict) and isinstance(result.get("tools"), list):
                     return len(result["tools"])
         return None
 
-    def errors(self) -> list[str]:
-        """The requests for what lamp-mcp serves that it answered with an error, or with a
-        reply that is neither a result nor an error. Methods it doesn't serve, which clients
-        probe (`resources/list`), are answered -32601 by design and not listed."""
-        found = []
-        for request in self.requests():
-            if request["method"] not in SERVED_METHODS:
-                continue
-            reply = self.reply(request["id"])
-            if reply is None:
-                continue  # unanswered: listed by Result.unanswered
-            if "error" in reply or not isinstance(reply.get("result"), dict):
-                error = reply.get("error")
-                said = (f'{error.get("code")}: {error.get("message")}' if isinstance(error, dict)
-                        else json.dumps(error if "error" in reply else reply.get("result"))[:120])
-                found.append(f'{request["method"]} (id {request["id"]}): {said}')
-        return found
-
     def call(self, tool: str) -> tuple[int, str] | None:
-        """Where the client first called `tool` (its index among the lines sent), and how it
-        went. None if never called."""
-        return next(iter(self.calls(tool)), None)
-
-    def calls(self, tool: str) -> list[tuple[int, str]]:
-        """Each call of `tool`, by its index among the lines sent, and how it went: "ok" for
-        a finished result that is not an error, else why not."""
-        found = []
+        """Where the client first called `tool` and lamp-mcp's answer passed (its index among
+        the lines sent), or the first call and why it did not; None if never called."""
+        first = None
         for index, message in enumerate(self.sent):
-            if not isinstance(message, dict) or message.get("method") != "tools/call" or "id" not in message:
+            if not (isinstance(message, dict) and message.get("method") == "tools/call" and "id" in message
+                    and isinstance(message.get("params"), dict) and message["params"].get("name") == tool):
                 continue
-            params = message.get("params")
-            if not isinstance(params, dict) or params.get("name") != tool:
-                continue
-            found.append((index, call_outcome(self.reply(message["id"]), tool)))
-        return found
+            problem = call_problem(self.reply(message["id"]))
+            if problem is None:
+                return index, "ok"
+            first = first or (index, problem)
+        return first
+
+    # The six observations: each returns None when it was seen, else why not.
+
+    def ended_by_its_client(self) -> str | None:
+        """1. lamp-mcp's end is recorded, and it is an end its client gave it: exit 0 once its
+        input closed or its recorder was signalled; death by a signal the recorder received
+        and passed on (HUP, INT, TERM); or by KILL or PIPE, which no recorder can pass on."""
+        end = self.end
+        if end is None:
+            return "lamp-mcp's end was not recorded"
+        if end["exit"] == 0:
+            return None if end["inputEnded"] or end["signalsForwarded"] else \
+                "lamp-mcp exited 0 while its input was open and no signal had reached it"
+        if end["exit"] is not None:
+            return f"lamp-mcp exited {end['exit']}"
+        number = end["signal"]
+        name = signal.Signals(number).name if number in signal.valid_signals() else str(number)
+        if number in (signal.SIGKILL, signal.SIGPIPE):
+            return None
+        if number in FORWARDED_SIGNALS and name in end["signalsForwarded"]:
+            return None
+        return f"lamp-mcp died by {name}, which its recorder did not pass on"
+
+    def only_replies(self) -> str | None:
+        """2. Every line lamp-mcp wrote is the one reply to a request sent to this process."""
+        asked = {line_key(r["id"]) for r in self.requests()}
+        seen: set[str] = set()
+        for line in self.received_lines:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                return f"lamp-mcp wrote a line that is not JSON: {line[:120]}"
+            if not (isinstance(message, dict) and message.get("jsonrpc") == "2.0" and "method" not in message
+                    and "id" in message and ("result" in message) != ("error" in message)):
+                return f"lamp-mcp wrote something that is not a reply: {line[:120]}"
+            key = line_key(message["id"])
+            if key not in asked:
+                return f"lamp-mcp replied to id {key}, which was never asked"
+            if key in seen:
+                return f"lamp-mcp replied to id {key} twice"
+            seen.add(key)
+        return None
+
+    def all_answered(self) -> str | None:
+        """3. Every request has a reply, and a reply to a method lamp-mcp serves is a result
+        object. Methods it doesn't serve, which clients probe (`resources/list`), may be
+        answered with an error."""
+        replies = self.replies()
+        for request in self.requests():
+            reply = replies.get(line_key(request["id"]))
+            if reply is None:
+                return f'UNANSWERED: {request["method"]} (id {line_key(request["id"])})'
+            if request["method"] in SERVED_METHODS and not isinstance(reply.get("result"), dict):
+                said_ = said(reply["error"]) if "error" in reply else "no result object"
+                return f'lamp-mcp answered {request["method"]} (id {line_key(request["id"])}): {said_}'
+        return None
 
 
-def call_outcome(reply: dict | None, tool: str) -> str:
-    """How one call of `tool` went, from lamp-mcp's reply: "ok", or why not."""
+def call_problem(reply) -> str | None:
+    """5, for one call of `list_modules`: why lamp-mcp's reply is not a finished result
+    that is not an error and is made only of text, or None when it is."""
     if reply is None:
         return "unanswered"
     if "error" in reply:
-        error = reply["error"]
-        if not isinstance(error, dict):
-            return f"error {json.dumps(error)[:200]}"
-        return f'error {error.get("code")}: {error.get("message")}'
+        return f"error {said(reply['error'])}"
     result = reply.get("result")
-    problem = tool_result_problem(result, needs_text=tool in TEXT_TOOLS)
-    if problem:
-        return f"not a tool result: {problem}"
-    if result.get("isError"):
-        text = " ".join(block["text"] for block in result["content"] if block["type"] == "text")
-        return f"isError: {text[:200]}"
-    return "ok"
-
-
-# What each kind of content block must carry, as MCP defines them: a name and the type its
-# value must have. A resource's own fields are checked by `block_problem`.
-BLOCK_FIELDS: dict[str, dict[str, type]] = {
-    "text": {"text": str},
-    "image": {"data": str, "mimeType": str},
-    "audio": {"data": str, "mimeType": str},
-    "resource_link": {"uri": str, "name": str},
-    "resource": {"resource": dict},
-}
-
-
-def block_problem(block) -> str | None:
-    """Why `block` is not a content block MCP defines, or None when it is."""
-    if not isinstance(block, dict):
-        return "a content block that is not an object"
-    kind = block.get("type")
-    if not isinstance(kind, str):
-        return "a content block without a type"
-    fields = BLOCK_FIELDS.get(kind)
-    if fields is None:
-        return f"a content block of unknown type {json.dumps(kind)[:40]}"
-    for name, wanted in fields.items():
-        if not isinstance(block.get(name), wanted):
-            return f"a {kind} block without a {'string' if wanted is str else 'object'} {name}"
-    if kind == "resource":
-        resource = block["resource"]
-        if not isinstance(resource.get("uri"), str):
-            return "a resource block whose resource has no string uri"
-        if not (isinstance(resource.get("text"), str) or isinstance(resource.get("blob"), str)):
-            return "a resource block whose resource has neither a string text nor a string blob"
-    for name in ("annotations", "_meta"):
-        if name in block and not isinstance(block[name], dict):
-            return f"a {kind} block whose {name} is not an object"
-    return None
-
-
-def tool_result_problem(result, needs_text: bool = False) -> str | None:
-    """Why `result` is not a `tools/call` result as MCP shapes one, or None when it is: an
-    object whose `content` is a list of the blocks MCP defines, each with the fields its type
-    needs, with `isError`, if there, true or false and `structuredContent`, if there, an
-    object. With `needs_text`, a result that is not an error must also say it in text."""
     if not isinstance(result, dict):
-        return "no result object" if result is None else f"a {type(result).__name__}, not an object"
-    # 2026-07-28 says whether a result is finished. Omitted, as before that revision, it is.
-    kind = result.get("resultType", "complete")
-    if kind != "complete":
-        return f"an unfinished result ({json.dumps(kind)[:40]})"
-    if "task" in result:
-        return "an unfinished result (a task)"
+        return "no result object"
+    if result.get("resultType", "complete") != "complete" or "task" in result:
+        return f"an unfinished result ({json.dumps(result.get('resultType', 'task'))[:40]})"
+    if result.get("isError", False) is not False:
+        text = " ".join(b["text"] for b in result.get("content") or []
+                        if isinstance(b, dict) and isinstance(b.get("text"), str))
+        return f"isError: {text[:200]}"
     content = result.get("content")
-    if not isinstance(content, list):
-        return "no content list"
-    for block in content:
-        problem = block_problem(block)
-        if problem:
-            return problem
-    if "isError" in result and not isinstance(result["isError"], bool):
-        return "isError is not true or false"
-    if "structuredContent" in result and not isinstance(result["structuredContent"], dict):
-        return "structuredContent is not an object"
-    if needs_text and not result.get("isError") and not any(block["type"] == "text" for block in content):
-        return "no text block"
+    if not (isinstance(content, list) and content
+            and all(isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+                    for b in content)):
+        return "its content is not text blocks only"
     return None
 
 
@@ -263,42 +278,45 @@ class Result:
                 offered.append(version)
         return {"methods": methods, "protocolVersions": offered}
 
-    def call_outcome(self, tool: str) -> str:
-        """"ok" when the client called `tool` and lamp-mcp answered every call, in every
-        process, with a finished result that is not an error; else what went wrong first."""
-        outcomes = [outcome for e in self.exchanges for _, outcome in e.calls(tool)]
-        if not outcomes:
-            return "never called"
-        return next((outcome for outcome in outcomes if outcome != "ok"), "ok")
+    def observations(self, calls: bool) -> dict[int, str | None]:
+        """The six things a pass means, each None when it was seen and otherwise why not.
+        Each starts unseen: what the check never saw is not a pass."""
+        found: dict[int, str | None] = {}
+        processes = self.exchanges
+        found[1] = "lamp-mcp was never started" if not processes else next(
+            (problem for problem in (e.ended_by_its_client() for e in processes) if problem), None)
+        found[2] = "lamp-mcp was never started" if not processes else next(
+            (problem for problem in (e.only_replies() for e in processes) if problem), None)
+        found[3] = "lamp-mcp was never started" if not processes else next(
+            (problem for problem in (e.all_answered() for e in processes) if problem), None)
+        # 4. tools/list gave at least one tool, every time it was asked.
+        def listed(exchange: Exchange, request: dict) -> int:
+            result = (exchange.reply(request["id"]) or {}).get("result")
+            tools = result.get("tools") if isinstance(result, dict) else None
+            return len(tools) if isinstance(tools, list) else 0
+        listings = [listed(e, r) for e in processes for r in e.requests() if r["method"] == "tools/list"]
+        found[4] = None if listings and all(listings) else \
+            ("never given the tools" if not any(listings) else "a tools/list gave no tools")
+        # 5. With --call: list_modules was called, and every reply passes.
+        if calls:
+            answers = [call_problem(e.reply(r["id"])) for e in processes for r in e.requests()
+                       if r["method"] == "tools/call" and isinstance(r.get("params"), dict)
+                       and r["params"].get("name") == CALLED_TOOL]
+            found[5] = f"{CALLED_TOOL} was never called" if not answers else next(
+                (f"called {CALLED_TOOL}: {problem}" for problem in answers if problem), None)
+        else:
+            found[5] = None
+        # 6. The client got as far as Lamp itself requires.
+        found[6] = None if isinstance(self.note, Reached) else (
+            str(self.note).strip() or "the check never said the client got that far")
+        return found
 
     def verdict(self, calls: bool) -> list[str]:
-        """Every reason this client fails the check; none means it passed. The one place
-        the check decides."""
+        """Every observation not seen, as the reason it was not; empty only when all six were.
+        The one place the check decides."""
         if self.skipped:
             return []
-        reasons = []
-        if isinstance(self.note, Failure):
-            reasons.append(str(self.note).strip())
-        if not self.exchanges:
-            reasons.append("lamp-mcp was never started")
-        best = self.best()
-        if not (best and best.tool_count()):
-            reasons.append("never given the tools")
-        missing = self.unanswered()
-        if missing:
-            # The failure that hides, even when the client fell back and got the tools.
-            reasons.append(f"UNANSWERED: {', '.join(missing)}")
-        for exchange in self.exchanges:
-            reasons += [f"lamp-mcp answered {error}" for error in exchange.errors()]
-            if exchange.stray:
-                reasons.append(f"lamp-mcp wrote a line that is not JSON: {exchange.stray[0][:120]}")
-            if exchange.exit_status is not None and exchange.exit_status not in ENDED_BY_ITS_CLIENT:
-                reasons.append(f"lamp-mcp exited {exchange.exit_status}")
-        if calls:
-            called = self.call_outcome(CALLED_TOOL)
-            if called != "ok":
-                reasons.append(f"called {CALLED_TOOL}: {called}")
-        return reasons
+        return [f"{number}. {problem}" for number, problem in self.observations(calls).items() if problem]
 
     def fixture_lines(self, tool: str) -> list[str]:
         """The client's own lines, verbatim, from its first through its call of `tool`
@@ -309,18 +327,6 @@ class Result:
                 return exchange.sent_lines[:found[0] + 1]
         exchange = self.best()
         return exchange.sent_lines if exchange else []
-
-    def unanswered(self) -> list[str]:
-        missing = []
-        for exchange in self.exchanges:
-            for request in exchange.requests():
-                if exchange.reply(request["id"]) is None:
-                    missing.append(f'{request["method"]} (id {request["id"]})')
-        return missing
-
-
-def read_jsonl(path: Path) -> list[dict]:
-    return [message for _, message in read_lines(path)]
 
 
 def read_lines(path: Path) -> list[tuple[str, dict]]:
@@ -339,46 +345,146 @@ def read_lines(path: Path) -> list[tuple[str, dict]]:
 def recorder(directory: Path, helper: Path, home: Path) -> Path:
     """A stand-in for lamp-mcp that keeps both directions, one pair of files per process,
     and runs lamp-mcp in `home` rather than the reader's: Foundation takes the user's
-    Library, and so Application Support, from CFFIXED_USER_HOME."""
+    Library, and so Application Support, from CFFIXED_USER_HOME. The shim `exec`s this
+    script's `--record` mode, so the process a client starts, and signals, is the recorder."""
     script = directory / "lamp-mcp-recorder"
     script.write_text(
-        "#!/bin/bash\n"
-        f'dir={json.dumps(str(directory))}\n'
-        f'export CFFIXED_USER_HOME={json.dumps(str(home))} HOME={json.dumps(str(home))}\n'
-        'tee -a "$dir/sent.$$.jsonl" | '
-        f'{json.dumps(str(helper))} "$@" 2>>"$dir/stderr.$$.log" | '
-        'tee -a "$dir/received.$$.jsonl"\n'
-        'echo "${PIPESTATUS[1]}" > "$dir/exit.$$"\n'
+        "#!/bin/sh\n"
+        f"exec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(Path(__file__).resolve()))} --record "
+        f'{shlex.quote(str(directory))} {shlex.quote(str(helper))} {shlex.quote(str(home))} -- "$@"\n'
     )
     script.chmod(0o755)
     return script
 
 
+# The signals a client may end its server with, which the recorder passes on to lamp-mcp.
+FORWARDED_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+
+def record(arguments: list[str]) -> int:
+    """`--record DIR HELPER HOME -- ARGS…`: runs lamp-mcp as this process's child, passing
+    bytes between it and the client unbuffered and unchanged both ways, and keeping each
+    direction in DIR (`sent.<pid>.jsonl`, `received.<pid>.jsonl`, `stderr.<pid>.log`).
+
+    The moment lamp-mcp exits it writes `end.<pid>.json`: its exit status or the signal it
+    died by, whether the client had closed its input by then, and the signals this process
+    received and passed on. Then it closes its output, so a client sees a server that died
+    close rather than hang, and exits with lamp-mcp's status, whether or not the client
+    still holds its input open."""
+    directory, helper, home = Path(arguments[0]), arguments[1], arguments[2]
+    passed = arguments[4:] if len(arguments) > 3 and arguments[3] == "--" else arguments[3:]
+    pid = os.getpid()
+    environment = {**os.environ, "CFFIXED_USER_HOME": home, "HOME": home}
+    with open(directory / f"stderr.{pid}.log", "ab") as errors:
+        child = subprocess.Popen([helper, *passed], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=errors, env=environment, bufsize=0)
+    forwarded: list[str] = []
+
+    def forward(number, _frame) -> None:
+        forwarded.append(signal.Signals(number).name)
+        try:
+            child.send_signal(number)
+        except OSError:
+            pass  # it has already gone
+
+    for number in FORWARDED_SIGNALS:
+        signal.signal(number, forward)
+    input_ended = threading.Event()
+
+    def write_all(descriptor: int, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(descriptor, view):]
+
+    def client_to_lamp() -> None:
+        with open(directory / f"sent.{pid}.jsonl", "ab", buffering=0) as log:
+            while True:
+                data = os.read(0, 65536)
+                if not data:
+                    input_ended.set()
+                    break
+                log.write(data)
+                try:
+                    write_all(child.stdin.fileno(), data)
+                except OSError:
+                    break  # lamp-mcp has gone; the end is its to record
+        try:
+            child.stdin.close()
+        except OSError:
+            pass
+
+    def lamp_to_client() -> None:
+        delivering = True
+        with open(directory / f"received.{pid}.jsonl", "ab", buffering=0) as log:
+            while True:
+                data = os.read(child.stdout.fileno(), 65536)
+                if not data:
+                    break
+                log.write(data)
+                if delivering:
+                    try:
+                        write_all(1, data)
+                    except OSError:
+                        # The client closed its end: lamp-mcp's next write fails, as it would
+                        # have without a recorder between them.
+                        delivering = False
+                        child.stdout.close()
+                        break
+
+    threading.Thread(target=client_to_lamp, daemon=True).start()
+    output = threading.Thread(target=lamp_to_client, daemon=True)
+    output.start()
+    status = child.wait()
+    end = {"exit": status if status >= 0 else None, "signal": -status if status < 0 else None,
+           "inputEnded": input_ended.is_set(), "signalsForwarded": forwarded}
+    written = directory / f"end.{pid}.json.partial"
+    written.write_text(json.dumps(end))
+    written.rename(directory / f"end.{pid}.json")
+    # What lamp-mcp wrote before it exited is still in the pipe: pass it on, then close.
+    output.join(timeout=5)
+    os.close(1)
+    os._exit(status if status >= 0 else 128 - status)
+
+
 def exchanges(directory: Path) -> list[Exchange]:
+    """Every lamp-mcp process the recorders in `directory` started, each found by the
+    stderr log its recorder opens before it starts lamp-mcp."""
     found = []
-    for sent in sorted(directory.glob("sent.*.jsonl")):
-        pid = sent.name.split(".")[1]
-        lines = read_lines(sent)
+    for errors in sorted(directory.glob("stderr.*.log")):
+        pid = errors.name.split(".")[1]
+        lines = read_lines(directory / f"sent.{pid}.jsonl")
         received = directory / f"received.{pid}.jsonl"
-        status = directory / f"exit.{pid}"
         found.append(Exchange(
-            [m for _, m in lines], read_jsonl(received), [l for l, _ in lines],
-            exit_status=int(status.read_text().strip()) if status.is_file() and status.read_text().strip().isdigit() else None,
-            stray=stray_lines(received)))
+            [m for _, m in lines], [l for l, _ in lines],
+            received.read_text(errors="replace").splitlines() if received.exists() else [],
+            read_end(directory / f"end.{pid}.json")))
     return found
 
 
-def stray_lines(path: Path) -> list[str]:
-    """The lines of `path` that are not JSON."""
-    if not path.exists():
-        return []
-    stray = []
-    for line in path.read_text(errors="replace").splitlines():
-        try:
-            json.loads(line)
-        except json.JSONDecodeError:
-            stray.append(line)
-    return stray
+def wait_for_ends(directory: Path, bound: float = END_BOUND) -> None:
+    """Waits, up to `bound` seconds, until every recorder in `directory` has written its
+    end. One that hasn't by then is judged as it stands: observation 1 fails."""
+    deadline = time.monotonic() + bound
+    while time.monotonic() < deadline:
+        pids = [errors.name.split(".")[1] for errors in directory.glob("stderr.*.log")]
+        if all((directory / f"end.{pid}.json").exists() for pid in pids):
+            return
+        time.sleep(0.1)
+
+
+def read_end(path: Path) -> dict | None:
+    """The end the recorder wrote for one lamp-mcp process, or None if it wrote none, or
+    one that isn't the recorder's."""
+    try:
+        end = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(end, dict):
+        return None
+    exit_, signal_ = end.get("exit"), end.get("signal")
+    shaped = ((isinstance(exit_, int) and signal_ is None) or (exit_ is None and isinstance(signal_, int))) \
+        and isinstance(end.get("inputEnded"), bool) and isinstance(end.get("signalsForwarded"), list)
+    return end if shaped else None
 
 
 def child_environment() -> dict:
@@ -387,7 +493,7 @@ def child_environment() -> dict:
 
 
 def run(command: list[str], cwd: Path, input: str | None = None) -> str:
-    """Runs a client to the end: "" when it exited 0, else a Failure saying how it ended,
+    """Runs a client to the end: Reached when it exited 0, else a Failure saying how it ended,
     whatever its transcript shows: a client that crashed after its call was recorded did
     not finish the check."""
     try:
@@ -400,7 +506,7 @@ def run(command: list[str], cwd: Path, input: str | None = None) -> str:
         return Failure(f"{command[0]} could not be started: {error}")
     if done.returncode != 0:
         return Failure(f"{command[0]} exited {done.returncode}: {(done.stdout + done.stderr)[-600:]}")
-    return ""
+    return Reached("")
 
 
 def version_of(client: str) -> str:
@@ -599,19 +705,47 @@ def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> st
     permission as Lamp does. Before it prompts, it refuses as Lamp refuses a reader chat
     where the reader's own agy settings would let a call go unasked: Lamp would never see
     the call, and the check would pass on a permission nobody answered. Those settings are
-    read, never changed."""
+    read, never changed.
+
+    It never raises: whatever agy does, or doesn't, comes back as a Failure. Everything agy
+    wrote is kept beside the transcript as `acp.jsonl`. agy's own exit is a note, not a
+    failure: Lamp doesn't judge it either (`runACPSynchronously`)."""
     if calls:
         settings = Path.home() / AGY_SETTINGS
         refusal = agy_reader_refusal(settings.read_bytes() if settings.is_file() else None)
         if refusal:
             return Failure(f"not prompted: {refusal[0]} The setting: {refusal[1]}.")
-    process = subprocess.Popen(["agy", "acp"], cwd=work, env=child_environment(), text=True, bufsize=1,
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        process = subprocess.Popen(["agy", "acp"], cwd=work, env=child_environment(), text=True, bufsize=1,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        return Failure(f"agy could not be started: {error}")
+    try:
+        note = drive_agy(process, work, server, arguments, calls)
+    finally:
+        try:
+            process.stdin.close()
+        except (OSError, ValueError):
+            pass  # agy had already gone
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    return noted(note, f"agy exited {process.returncode}")
+
+
+def drive_agy(process: subprocess.Popen, work: Path, server: Path, arguments: list[str], calls: bool) -> str:
+    """One ACP session with `process`, as `check_agy` describes: Reached, or a Failure."""
     lines: queue.Queue[str | None] = queue.Queue()
+    transcript = work / "acp.jsonl"
 
     def read() -> None:
-        for line in process.stdout:
-            lines.put(line)
+        with transcript.open("a") as kept:
+            for line in process.stdout:
+                kept.write(line)
+                kept.flush()
+                lines.put(line)
         lines.put(None)  # agy's output ended: nothing it was asked will be answered
 
     threading.Thread(target=read, daemon=True).start()
@@ -625,38 +759,43 @@ def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> st
     unallowed: list[str] = []
 
     def write(message: dict) -> None:
-        process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
-        process.stdin.flush()
+        """Sends one message, and never raises, as Lamp's `sendDecided` doesn't: an agy that
+        has gone simply answers nothing more."""
+        nonlocal ended
+        try:
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            process.stdin.flush()
+        except (OSError, ValueError):
+            ended = True
 
-    def call(request_id: int, method: str, params: dict) -> dict | None:
+    def call(request_id: int, method: str, params: dict):
         """agy's reply to a request, or None when none came: it timed out, or agy ended."""
         nonlocal ended
         if ended:
             return None
-        try:
-            write({"id": request_id, "method": method, "params": params})
-        except OSError:  # agy has gone: its input is closed
-            ended = True
-            return None
-        deadline = time.time() + TIMEOUT
-        while time.time() < deadline:
+        write({"id": request_id, "method": method, "params": params})
+        deadline = time.monotonic() + TIMEOUT
+        while not ended and time.monotonic() < deadline:
             try:
                 line = lines.get(timeout=0.5)
             except queue.Empty:
                 continue
             if line is None:
                 ended = True
-                return None
+                break
             try:
                 message = json.loads(line)
-            except json.JSONDecodeError:
+            except ValueError:
                 continue  # agy can print a sign-in link on stdout
-            if "method" in message and "id" in message:
+            if not isinstance(message, dict):
+                continue  # not a message at all, such as a bare number
+            if isinstance(message.get("method"), str) and "id" in message:
                 # agy asking something of the client while it works on the request.
+                params_ = message.get("params") if isinstance(message.get("params"), dict) else {}
                 if message["method"] == "session/request_permission":
-                    answer = permission_answer(message.get("params") or {})
-                    tool = (message.get("params") or {}).get("toolCall") or {}
-                    if asks_for_lamps_tool(message.get("params") or {}) and answer["outcome"]["outcome"] != "selected":
+                    answer = permission_answer(params_)
+                    tool = params_.get("toolCall") if isinstance(params_.get("toolCall"), dict) else {}
+                    if asks_for_lamps_tool(params_) and answer["outcome"]["outcome"] != "selected":
                         unallowed.append(str(tool.get("name")))
                     asked.append(f'{tool.get("name")} {json.dumps(tool.get("rawInput"))[:120]} → '
                                  f'{answer["outcome"].get("optionId") or answer["outcome"]["outcome"]}')
@@ -668,55 +807,51 @@ def check_agy(work: Path, server: Path, arguments: list[str], calls: bool) -> st
                 return message
         return None
 
-    try:
-        opened = call(1, "initialize", {"protocolVersion": 1, "clientInfo": {"name": "lamp-mcp-check", "version": "1"},
-                                        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
-                                                               "terminal": False}})
-        if opened is None:
-            return Failure(f"no answer to initialize{gone()}")
-        if "error" in opened:
-            return Failure(f'initialize: {said(opened["error"])}')
-        session = call(2, "session/new", {"cwd": str(work), "mcpServers": [
-            {"name": "lamp", "command": str(server), "args": arguments, "env": []}]})
-        if session is None:
-            return Failure(f"no answer to session/new{gone()}")
-        if "error" in session:
-            return Failure(f'session/new: {said(session["error"])} (sign in with `agy` first)')
-        if not calls:
-            return ""
-        session_id = (session.get("result") or {}).get("sessionId")
-        # The mode a reader chat runs in: ask before edits and commands. A prompt in any
-        # other mode is not the check, so a switch that fails stops it, as it stops a
-        # reader chat's turn (NativeAgentChatView).
-        mode = call(3, "session/set_mode", {"sessionId": session_id, "modeId": "default"})
-        if mode is None:
-            return Failure(f"no answer to session/set_mode{gone()}")
-        if "error" in mode:
-            return Failure(f'session/set_mode: {said(mode["error"])}')
-        turn = call(4, "session/prompt", {"sessionId": session_id,
-                                          "prompt": [{"type": "text", "text": CALL_PROMPT}]})
-        asked_note = ("asked permission for: " + "; ".join(asked)) if asked else "never asked permission"
-        if turn is None:
-            return Failure(f"no answer to session/prompt{gone()}; {asked_note}")
-        if "error" in turn:
-            return Failure(f'session/prompt: {said(turn["error"])}; {asked_note}')
-        if unallowed:
-            return Failure(f"agy asked to call Lamp's tool with no way to allow it once; {asked_note}")
-        # The turn must end as asked: one that ran out, was refused or cancelled did not
-        # finish the check, whatever was recorded before it stopped.
-        stop = (turn.get("result") or {}).get("stopReason") if isinstance(turn.get("result"), dict) else None
-        if stop != "end_turn":
-            return Failure(f"session/prompt ended {json.dumps(stop)}, not end_turn; {asked_note}")
-        return asked_note
-    finally:
-        try:
-            process.stdin.close()
-        except OSError:
-            pass  # agy had already gone
-        try:
-            process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            process.kill()
+    def gate(reply, method: str, session: bool = False):
+        """The one test of every reply agy gives: its result object, or a Failure. Where a
+        session is expected, its `sessionId` must be a string, as Lamp requires."""
+        if reply is None:
+            return Failure(f"no answer to {method}{gone()}")
+        if "error" in reply:
+            return Failure(f"{method}: {said(reply['error'])}" + (" (sign in with `agy` first)" if session else ""))
+        result = reply.get("result")
+        if not isinstance(result, dict):
+            return Failure(f"{method}: no result object")
+        if session and not isinstance(result.get("sessionId"), str):
+            return Failure(f"{method}: no sessionId")
+        return result
+
+    opened = gate(call(1, "initialize", {
+        "protocolVersion": 1, "clientInfo": {"name": "lamp-mcp-check", "version": "1"},
+        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}),
+        "initialize")
+    if isinstance(opened, Failure):
+        return opened
+    session = gate(call(2, "session/new", {"cwd": str(work), "mcpServers": [
+        {"name": "lamp", "command": str(server), "args": arguments, "env": []}]}), "session/new", session=True)
+    if isinstance(session, Failure):
+        return session
+    if not calls:
+        return Reached("")
+    session_id = session["sessionId"]
+    # The mode a reader chat runs in: ask before edits and commands. A prompt in any other
+    # mode is not the check, so a switch that fails stops it, as it stops a reader chat's
+    # turn (NativeAgentChatView).
+    mode = gate(call(3, "session/set_mode", {"sessionId": session_id, "modeId": "default"}), "session/set_mode")
+    if isinstance(mode, Failure):
+        return mode
+    turn = gate(call(4, "session/prompt", {"sessionId": session_id,
+                                          "prompt": [{"type": "text", "text": CALL_PROMPT}]}), "session/prompt")
+    asked_note = ("asked permission for: " + "; ".join(asked)) if asked else "never asked permission"
+    if isinstance(turn, Failure):
+        return noted(turn, asked_note)
+    if unallowed:
+        return Failure(f"agy asked to call Lamp's tool with no way to allow it once; {asked_note}")
+    # The turn must end as asked: one that ran out, was refused or cancelled did not finish
+    # the check, whatever was recorded before it stopped.
+    if turn.get("stopReason") != "end_turn":
+        return Failure(f"session/prompt ended {json.dumps(turn.get('stopReason'))}, not end_turn; {asked_note}")
+    return Reached(asked_note)
 
 
 CHECKS = {"agy": check_agy, "claude": check_claude, "codex": check_codex, "opencode": check_opencode}
@@ -767,14 +902,23 @@ def main() -> int:
         work = root / client
         work.mkdir()
         print(f"Checking {client}…", flush=True)
-        note = CHECKS[client](work, recorder(work, helper, home), arguments, options.call)
+        try:
+            note = CHECKS[client](work, recorder(work, helper, home), arguments, options.call)
+        except Exception as error:  # a check that broke is that client's failure, never the run's
+            note = Failure(f"the check itself failed: {type(error).__name__}: {error}")
+        # OpenCode's background server keeps the servers it started running after the
+        # command exits. Its recorders are ended as a client ends one, so each passes the
+        # signal on and writes lamp-mcp's end; only then is the check judged.
+        subprocess.run(["pkill", "-TERM", "-f", "--", f"--record {work}"], stdin=subprocess.DEVNULL)
+        wait_for_ends(work)
         results.append(Result(client, version_of(client), exchanges(work), note=note))
         if options.call:
             (work / "fixture.jsonl").write_text(
                 "".join(line + "\n" for line in results[-1].fixture_lines(CALLED_TOOL)))
-        # OpenCode's background server keeps the servers it started running after
-        # the command exits; whatever is left of this check goes with it.
+        # Whatever is left of this check goes now, after it was judged, and a recorder
+        # whose lamp-mcp ignored the signal goes with it.
         subprocess.run(["pkill", "-f", str(root)], stdin=subprocess.DEVNULL)
+        subprocess.run(["pkill", "-KILL", "-f", "--", f"--record {work}"], stdin=subprocess.DEVNULL)
 
     failed, changed = False, False
     print()
@@ -821,4 +965,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Hidden: the recorder each client starts in place of lamp-mcp (`recorder`).
+    if sys.argv[1:2] == ["--record"]:
+        sys.exit(record(sys.argv[2:]))
     sys.exit(main())

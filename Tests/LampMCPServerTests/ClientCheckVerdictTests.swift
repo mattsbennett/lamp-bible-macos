@@ -1,0 +1,194 @@
+import Foundation
+import Testing
+
+/// The verdict of `scripts/check-mcp-clients.py` (`Result.verdict`), judged
+/// on the recorders' logs of real runs: agy 1.6.1, Claude Code 2.1.354,
+/// Codex 0.177.1 and OpenCode 2.5.1, each with `--call`, kept verbatim in
+/// `Tests/Fixtures/ClientCheck`. They ended lamp-mcp three ways (agy closed
+/// its input, Claude Code sent SIGINT, Codex SIGTERM), and OpenCode never
+/// called, stopped at its free-usage limit.
+///
+/// Each row takes one of those runs and changes one thing, and names the
+/// observations the verdict must then fail, by their numbers in the script's
+/// header. A row whose change breaks no observation must pass: the verdict
+/// fails what it was not shown, and only that.
+struct ClientCheckVerdictTests {
+    static let expected: [String: [Int]] = [
+        // As recorded.
+        "agy as recorded": [],
+        "Claude Code as recorded": [],
+        "Codex as recorded": [],
+        "OpenCode as recorded, without --call": [],
+        "OpenCode as recorded, with --call": [5],
+        // 1. How lamp-mcp ended.
+        "no lamp-mcp at all": [1, 2, 3, 4, 5],
+        "its end not recorded": [1],
+        "exited 0 with its input open and no signal": [1],
+        "exited 0 after a signal it was passed": [],
+        "exited 64": [1],
+        "died by TERM its recorder did not pass on": [1],
+        "died by INT when only TERM was passed on": [1],
+        "died by SEGV": [1],
+        "died by HUP it was passed": [],
+        "died by KILL": [],
+        "died by PIPE": [],
+        "one of two processes not recorded": [1],
+        // 2. What lamp-mcp wrote.
+        "a line that is not JSON": [2],
+        "a bare JSON number": [2],
+        "a reply written twice": [2],
+        "a reply to an id never asked": [2],
+        "a request written to the client": [2],
+        // 3. Every request answered, a served one with a result.
+        "a request never answered": [3],
+        "prompts/list answered with an error": [3],
+        "an unserved method answered with an error": [],
+        // 4. The tools.
+        "tools/list gave no tools": [4],
+        // 5. The call.
+        "list_modules answered isError": [5],
+        "list_modules answered input_required": [5],
+        "list_modules answered with a task": [5],
+        "list_modules answered with an image block": [5],
+        "list_modules answered with no content": [5],
+        "list_modules answered with a JSON-RPC error": [3, 5],
+        // 6. How far the client got.
+        "the client exited 1": [6],
+        "the check said nothing of how far it got": [6],
+    ]
+
+    @Test func eachObservationKnockedOutFailsAndNothingElse() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let script = tests.deletingLastPathComponent().appendingPathComponent("scripts/check-mcp-clients.py")
+        let fixtures = tests.appendingPathComponent("Fixtures/ClientCheck")
+        let process = Process()
+        let output = Pipe(), errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", "-I", "-B", "-c", Self.rows, script.path, fixtures.path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0, "\(said)")
+        let failed = try JSONDecoder().decode([String: [Int]].self, from: data)
+        #expect(Set(failed.keys) == Set(Self.expected.keys))
+        for (row, observations) in Self.expected.sorted(by: { $0.key < $1.key }) {
+            #expect(failed[row] == observations, "\(row)")
+        }
+    }
+
+    /// The rows, in Python: each is a run as `exchanges` reads it from the
+    /// fixtures, with one change, judged by `Result.verdict`. Printed as the
+    /// numbers of the observations each fails.
+    static let rows = #"""
+        import copy, importlib.util, json, sys
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location("check_mcp_clients", sys.argv[1])
+        check = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = check
+        spec.loader.exec_module(check)
+        fixtures = Path(sys.argv[2])
+        recorded = {client: check.exchanges(fixtures / client) for client in ["agy", "claude", "codex", "opencode"]}
+        assert all(len(found) == 1 and found[0].end for found in recorded.values()), "a fixture did not read whole"
+
+        def claude():
+            return copy.deepcopy(recorded["claude"][0])
+
+        def ended(**fields):
+            exchange = claude()
+            exchange.end = {"exit": None, "signal": None, "inputEnded": False, "signalsForwarded": [], **fields}
+            return [exchange]
+
+        def wrote(*lines):
+            exchange = claude()
+            exchange.received_lines += [line if isinstance(line, str) else json.dumps(line) for line in lines]
+            return [exchange]
+
+        def replied(request_id, change):
+            """Claude's run with its reply to `request_id` changed: `change` takes the
+            reply and gives what to write instead, or None to write nothing."""
+            exchange = claude()
+            lines = []
+            for line in exchange.received_lines:
+                message = json.loads(line)
+                if message.get("id") == request_id:
+                    message = change(message)
+                    if message is None:
+                        continue
+                    line = json.dumps(message)
+                lines.append(line)
+            exchange.received_lines = lines
+            return [exchange]
+
+        def result(**fields):
+            return lambda reply: {**reply, "result": {**reply["result"], **fields}}
+
+        def asked_unserved():
+            exchange = claude()
+            exchange.sent.append({"jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {}})
+            exchange.received_lines.append(json.dumps(
+                {"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "Method not found"}}))
+            return [exchange]
+
+        def ended_unrecorded():
+            exchange = claude()
+            exchange.end = None
+            return [exchange]
+
+        def twice():
+            first, second = claude(), claude()
+            second.end = None
+            return [first, second]
+
+        tools_call = next(r["id"] for r in recorded["claude"][0].requests() if r["method"] == "tools/call")
+        prompts_list = next(r["id"] for r in recorded["claude"][0].requests() if r["method"] == "prompts/list")
+        tools_list = next(r["id"] for r in recorded["claude"][0].requests() if r["method"] == "tools/list")
+        reached = check.Reached("")
+        rows = {
+            "agy as recorded": (recorded["agy"], True, reached),
+            "Claude Code as recorded": (recorded["claude"], True, reached),
+            "Codex as recorded": (recorded["codex"], True, reached),
+            "OpenCode as recorded, without --call": (recorded["opencode"], False, reached),
+            "OpenCode as recorded, with --call": (recorded["opencode"], True, reached),
+            "no lamp-mcp at all": ([], True, reached),
+            "its end not recorded": (ended_unrecorded(), True, reached),
+            "exited 0 with its input open and no signal": (ended(exit=0), True, reached),
+            "exited 0 after a signal it was passed": (ended(exit=0, signalsForwarded=["SIGTERM"]), True, reached),
+            "exited 64": (ended(exit=64, inputEnded=True), True, reached),
+            "died by TERM its recorder did not pass on": (ended(signal=15), True, reached),
+            "died by INT when only TERM was passed on": (ended(signal=2, signalsForwarded=["SIGTERM"]), True, reached),
+            "died by SEGV": (ended(signal=11), True, reached),
+            "died by HUP it was passed": (ended(signal=1, signalsForwarded=["SIGHUP"]), True, reached),
+            "died by KILL": (ended(signal=9), True, reached),
+            "died by PIPE": (ended(signal=13), True, reached),
+            "one of two processes not recorded": (twice(), True, reached),
+            "a line that is not JSON": (wrote("lamp-mcp: starting"), True, reached),
+            "a bare JSON number": (wrote("5"), True, reached),
+            "a reply written twice": (wrote(claude().received_lines[-1]), True, reached),
+            "a reply to an id never asked": (wrote({"jsonrpc": "2.0", "id": 99, "result": {}}), True, reached),
+            "a request written to the client": (wrote({"jsonrpc": "2.0", "id": 5, "method": "roots/list"}), True, reached),
+            "a request never answered": (replied(prompts_list, lambda reply: None), True, reached),
+            "prompts/list answered with an error": (replied(prompts_list, lambda reply: {
+                "jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32603, "message": "Internal error"}}), True, reached),
+            "an unserved method answered with an error": (asked_unserved(), True, reached),
+            "tools/list gave no tools": (replied(tools_list, result(tools=[])), True, reached),
+            "list_modules answered isError": (replied(tools_call, result(isError=True)), True, reached),
+            "list_modules answered input_required": (replied(tools_call, result(resultType="input_required")), True, reached),
+            "list_modules answered with a task": (replied(tools_call, result(task={"taskId": "t1"})), True, reached),
+            "list_modules answered with an image block": (replied(tools_call, lambda reply: result(
+                content=reply["result"]["content"] + [{"type": "image", "data": "", "mimeType": "image/png"}])(reply)),
+                True, reached),
+            "list_modules answered with no content": (replied(tools_call, result(content=[])), True, reached),
+            "list_modules answered with a JSON-RPC error": (replied(tools_call, lambda reply: {
+                "jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32603, "message": "Internal error"}}), True, reached),
+            "the client exited 1": (recorded["claude"], True, check.Failure("claude exited 1: ")),
+            "the check said nothing of how far it got": (recorded["claude"], True, ""),
+        }
+        print(json.dumps({name: sorted(int(reason.split(".")[0]) for reason in
+                                       check.Result("client", "1", exchanges, note=note).verdict(calls))
+                          for name, (exchanges, calls, note) in rows.items()}))
+        """#
+}
