@@ -376,6 +376,8 @@ struct ReaderChatSidebarView: View {
                     },
                     dismiss: { dismissedSelection = reader.textSelection.current }
                 )
+                .writingTitles({ [libraryModel] in libraryModel.title(ofWriting: $0) },
+                               lists: { [libraryModel] in await libraryModel.listsOwnWriting($0) })
                 // The setup row names the provider and whether it is
                 // connected, so the chat's own header does not say it again.
                 .identityShownByHost()

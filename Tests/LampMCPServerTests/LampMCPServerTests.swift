@@ -39,18 +39,20 @@ struct LampMCPServerTests {
         #expect(LampMCPToolCatalog.writingImportTools.count == 3)
         // Both read-only: chats are read, never changed.
         #expect(LampMCPToolCatalog.chatTools.count == 2)
-        #expect(all.count == 38)
+        #expect(LampMCPToolCatalog.windowTools.map(\.name) == ["open_writing"])
+        #expect(all.count == 39)
         #expect(Set(all.map(\.name)).count == all.count)
 
         // import_writings asks Lamp to show files for review, and what the
         // person accepts can replace a writing's text, so it says it writes.
         // render_animation and prepare_video write a video and still into the
-        // workspace, and render_design a still.
+        // workspace, and render_design a still. open_writing changes nothing
+        // of the user's, but opens a window, which an app may ask about.
         let writing = Set(LampMCPToolCatalog.writeTools.map(\.name))
-            .union(["import_writings", "render_animation", "prepare_video", "render_design"])
+            .union(["import_writings", "render_animation", "prepare_video", "render_design", "open_writing"])
         #expect(writing == [
             "write_writing_draft", "add_reading_plan", "start_writing", "import_writings", "render_animation", "prepare_video",
-            "render_design",
+            "render_design", "open_writing",
         ])
         // Only these take anything away; Codex asks before a destructive
         // tool unless told Lamp's are approved.
@@ -911,6 +913,303 @@ extension LampMCPClientCompatibilityTests {
         await #expect(throws: LampMCPToolError.missingArgument("title")) {
             try await handler(fixture).call(name: "start_writing", arguments: ["title": .string(" ")])
         }
+    }
+
+    // MARK: open_writing
+
+    private func opener(
+        _ fixture: WritingFixture,
+        readerChatID: UUID? = nil,
+        workspaceURL: URL? = nil,
+        providerID: String? = "claude",
+        turn: UUID? = nil,
+        policy: LampAgentAccessPolicy = LampAgentAccessPolicy(includesPersonalContent: true)
+    ) -> LampMCPToolHandler {
+        LampMCPToolHandler(
+            library: fixture.agent,
+            libraryRootURL: fixture.root.appendingPathComponent("Library", isDirectory: true),
+            applicationSupportURL: fixture.support,
+            policy: policy,
+            workspaceURL: workspaceURL,
+            readerChatID: readerChatID,
+            providerID: providerID,
+            turn: turn
+        )
+    }
+
+    /// Every request written down, oldest first.
+    private func requests(_ fixture: WritingFixture) -> [LampWritingOpens.Request] {
+        LampWritingOpens.requests(inApplicationSupport: fixture.support)
+    }
+
+    private func workspace(_ fixture: WritingFixture, _ id: String) -> URL {
+        LampWritingWorkspace.url(
+            libraryRootURL: fixture.root.appendingPathComponent("Library", isDirectory: true), writingID: id
+        )
+    }
+
+    @Test func openingAWritingSaysItOpensAWindowAndChangesNothing() throws {
+        let tool = try #require(LampMCPToolCatalog.tools(workspace: false).first { $0.name == "open_writing" })
+        #expect(tool.annotations.readOnlyHint == false)
+        #expect(tool.annotations.destructiveHint == false)
+        #expect(tool.annotations.idempotentHint == true)
+        let schema = try #require(tool.inputSchema.objectValue)
+        #expect(schema["required"]?.arrayValue?.compactMap(\.stringValue) == ["writing_id"])
+        #expect(LampMCPServerFactory.instructions.contains(
+            "open_writing opens one of the user's writings in a window of its own when your reply has finished; "
+                + "from a Terminal session or an OpenCode chat it opens nothing, and from an app outside Lamp it gives a link to it;"
+        ))
+        #expect(tool.description?.contains(
+            "From a Terminal session, or an OpenCode chat, nothing opens: tell the person the writing's title, to open it from Writing in Lamp."
+        ) == true)
+        #expect(tool.description?.contains("From an app outside Lamp, nothing opens either: the reply gives a lampbible:// link") == true)
+    }
+
+    /// From a reader chat's turn: each asked for is a request of its own,
+    /// naming the chat and bearing the turn's token, which the helper was
+    /// told; the last is what the turn's end opens. The answer says nothing
+    /// about the writing.
+    @Test func eachOpenIsARequestOfItsOwnBearingItsTurn() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let chat = UUID(), turn = UUID()
+        let handler = opener(fixture, readerChatID: chat, turn: turn)
+
+        let response = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+        #expect(response.isError == false)
+        let answer = try #require(response.structuredContent?.objectValue)
+        #expect(Set(answer.keys) == ["writingID", "queued", "message"], "nothing about the writing, and no link")
+        #expect(answer["queued"]?.boolValue == true)
+        #expect(answer["message"]?.stringValue?.contains("once this reply has finished") == true)
+
+        // A writing waiting to be started, by the identifier start_writing gave.
+        try LampWritingStarts.write(.init(id: "not-yet", title: "Not Yet"), inApplicationSupport: fixture.support)
+        _ = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("not-yet")])
+
+        let asked = requests(fixture)
+        #expect(asked.map(\.writingID) == ["living-hope", "not-yet"])
+        #expect(asked.allSatisfy { $0.turn == turn && $0.asker == .readerChat(chat) })
+        #expect(asked.map(\.sequence) == [0, 1])
+        let taken = LampWritingOpens.take(turn: turn, by: .readerChat(chat), inApplicationSupport: fixture.support)
+        #expect(taken.open?.writingID == "not-yet")
+        #expect(taken.open?.requestID == asked.last?.id)
+    }
+
+    /// From a writing's chat: written down under that writing's workspace.
+    /// Asked for that writing itself, it is open already: the request
+    /// written opens nothing.
+    @Test func aWritingsChatOpensAnotherAndIsToldItsOwnIsOpenHere() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try await fixture.library.savePersonalDevotional(LampDevotional(
+            id: "second", moduleID: "personal-devotionals", moduleName: "My Writing", title: "Second", content: "Two."
+        ))
+        let here = workspace(fixture, "living-hope")
+        let turn = UUID()
+        let handler = opener(fixture, workspaceURL: here, turn: turn)
+
+        let own = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+        let ownAnswer = try #require(own.structuredContent?.objectValue)
+        #expect(ownAnswer["queued"]?.boolValue == false)
+        #expect(ownAnswer["message"]?.stringValue?.contains("already open here") == true)
+        #expect(requests(fixture).map(\.writingID) == [nil], "a request that opens nothing")
+
+        let other = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("second")])
+        #expect(other.structuredContent?.objectValue?["queued"]?.boolValue == true)
+        let open = try #require(requests(fixture).last)
+        #expect(open.writingID == "second")
+        #expect(open.asker == .writing(workspace: here))
+        #expect(open.turn == turn)
+    }
+
+    /// Its own writing asked for after another in the same turn: the last
+    /// asked for is what opens, and that is nothing.
+    @Test func askingForItsOwnWritingLastLeavesNothingToOpen() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let here = workspace(fixture, "living-hope")
+        let asker = LampWritingOpens.Asker.writing(workspace: here)
+        let turn = UUID()
+        let handler = opener(
+            fixture, workspaceURL: here, turn: turn, policy: LampAgentAccessPolicy(includesPersonalContent: false)
+        )
+
+        _ = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("second")])
+        _ = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+
+        let taken = LampWritingOpens.take(turn: turn, by: asker, inApplicationSupport: fixture.support)
+        #expect(taken.requests.count == 2)
+        #expect(taken.open == nil)
+    }
+
+    /// A helper of Lamp's with no token (a Terminal's, an OpenCode chat's,
+    /// which reads its settings from a file, or a CLI run by hand) can't
+    /// say which turn asked: whatever its provider, in a writing or a
+    /// reader chat, for another writing or its own, it is told nothing
+    /// opens and to give the writing's title, with no link, which Lamp's
+    /// Terminal can't open, and nothing is written down.
+    @Test(arguments: ["claude", "codex", "claude own", "openCode", "openCode own", "openCode reader chat", "claude reader chat"])
+    func aHelperWithNoTokenWritesNothingDown(_ helper: String) async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let provider = String(helper.prefix { $0 != " " })
+        let chat = helper.hasSuffix("reader chat") ? UUID() : nil
+        let own = helper.hasSuffix("own")
+        let handler = opener(
+            fixture, readerChatID: chat,
+            workspaceURL: chat == nil ? workspace(fixture, own ? "living-hope" : "elsewhere") : nil,
+            providerID: provider
+        )
+
+        let response = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+
+        let answer = try #require(response.structuredContent?.objectValue)
+        #expect(answer["link"] == nil, "no link: Lamp's Terminal can't open one")
+        #expect(answer["queued"]?.boolValue == false)
+        #expect(answer["message"]?.stringValue
+            == "Nothing opens from this session. Tell the person the writing\u{2019}s title; they can open it from Writing in Lamp.")
+        #expect(!FileManager.default.fileExists(
+            atPath: LampWritingOpens.directoryURL(inApplicationSupport: fixture.support).path
+        ))
+    }
+
+    /// A request's place among its helper's is taken when it is asked, not
+    /// once it is checked: a call checked for longer can't come after one
+    /// asked later. So a call refused after it was asked has had its place.
+    @Test func eachRequestsPlaceIsTakenWhenItIsAsked() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let chat = UUID(), turn = UUID()
+        let handler = opener(fixture, readerChatID: chat, turn: turn)
+
+        _ = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+        await #expect(throws: LampMCPToolError.self) {
+            try await handler.call(name: "open_writing", arguments: ["writing_id": .string("no-such-writing")])
+        }
+        _ = try await handler.call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+
+        #expect(requests(fixture).map(\.sequence) == [0, 2])
+    }
+
+    /// A call its client cancelled asks for nothing: neither a writing to
+    /// open nor its own writing's marker is written.
+    @Test(arguments: ["another", "its own"])
+    func aCancelledCallWritesNothing(_ asked: String) async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        // Unshared, so nothing is read on the way that might itself stop at
+        // the cancellation: what is held is the check before the write.
+        let handler = opener(
+            fixture, workspaceURL: workspace(fixture, "elsewhere"), turn: UUID(),
+            policy: LampAgentAccessPolicy(includesPersonalContent: false)
+        )
+        let id = asked == "its own" ? "elsewhere" : "living-hope"
+
+        // Cancelled before the call begins.
+        let call = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await handler.call(name: "open_writing", arguments: ["writing_id": .string(id)])
+        }
+
+        await #expect(throws: CancellationError.self) { try await call.value }
+        #expect(requests(fixture).isEmpty)
+    }
+
+    /// An identifier too long for a request Lamp would read is refused,
+    /// with nothing written.
+    @Test func anIdentifierTooLongToOpenIsRefused() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let handler = opener(
+            fixture, readerChatID: UUID(), turn: UUID(), policy: LampAgentAccessPolicy(includesPersonalContent: false)
+        )
+        let long = String(repeating: "x", count: LampWritingOpens.largestFile)
+
+        await #expect(throws: LampMCPToolError.self) {
+            try await handler.call(name: "open_writing", arguments: ["writing_id": .string(long)])
+        }
+        #expect(requests(fixture).isEmpty)
+    }
+
+    /// The identifier is kept as given, byte for byte, as the other writing
+    /// tools keep it: trimmed, it could name another writing.
+    @Test func aWritingsIdentifierIsKeptAsGiven() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let chat = UUID()
+        let unshared = opener(fixture, readerChatID: chat, turn: UUID(), policy: LampAgentAccessPolicy(includesPersonalContent: false))
+        _ = try await unshared.call(name: "open_writing", arguments: ["writing_id": .string(" living-hope\n")])
+        #expect(requests(fixture).map(\.writingID) == [" living-hope\n"])
+    }
+
+    /// An app outside Lamp is told when Lamp makes the writing it asked
+    /// to start: when Lamp is next brought to the front or opened, or
+    /// sooner where its Writing section shows.
+    @Test func anAppOutsideLampIsToldWhenItsWritingIsMade() async throws {
+        let fixture = try await writingFixture(allowsWriting: false, allowsWritingStarts: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let response = try await handler(fixture).call(name: "start_writing", arguments: ["title": .string("From Outside")])
+
+        let message = try #require(response.structuredContent?.objectValue?["message"]?.stringValue)
+        #expect(message.contains(
+            "Lamp makes the writing the next time it is brought to the front, or opened, or sooner if its Writing section is showing."
+        ))
+        #expect(!message.contains("reads its library"))
+    }
+
+    /// An app outside Lamp gets the link, and no window is asked for.
+    @Test func anAppOutsideLampIsGivenTheLink() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let response = try await opener(fixture, providerID: nil).call(name: "open_writing", arguments: ["writing_id": .string("living-hope")])
+        let answer = try #require(response.structuredContent?.objectValue)
+        #expect(answer["queued"]?.boolValue == false)
+        #expect(answer["link"]?.stringValue == "lampbible://writing/living-hope")
+        #expect(answer["link"]?.stringValue == LampApplicationLink.writingURL(id: "living-hope").absoluteString)
+        #expect(!FileManager.default.fileExists(
+            atPath: LampWritingOpens.directoryURL(inApplicationSupport: fixture.support).path
+        ))
+    }
+
+    /// The identifier is checked only where personal writing is shared;
+    /// otherwise the helper can't say, and Lamp opens nothing for one it
+    /// doesn't hold. Without the library shared at all, nothing.
+    @Test func anUnknownWritingIsRefusedOnlyWherePersonalWritingIsShared() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let chat = UUID()
+        await #expect(throws: LampMCPToolError.self) {
+            try await self.opener(fixture, readerChatID: chat).call(
+                name: "open_writing", arguments: ["writing_id": .string("no-such-writing")]
+            )
+        }
+        #expect(requests(fixture).isEmpty)
+
+        let unshared = opener(fixture, readerChatID: chat, turn: UUID(), policy: LampAgentAccessPolicy(includesPersonalContent: false))
+        let response = try await unshared.call(name: "open_writing", arguments: ["writing_id": .string("no-such-writing")])
+        #expect(response.structuredContent?.objectValue?["queued"]?.boolValue == true)
+
+        await #expect(throws: LampMCPToolError.accessDisabled) {
+            try await self.opener(fixture, readerChatID: chat, policy: .disabled).call(
+                name: "open_writing", arguments: ["writing_id": .string("living-hope")]
+            )
+        }
+    }
+
+    /// Asked from a writing's chat, a start names that writing, so Lamp
+    /// can say where it was asked for.
+    @Test func aWritingStartedFromAWritingsChatNamesThatWriting() async throws {
+        let fixture = try await writingFixture(allowsWriting: false, allowsWritingStarts: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let here = workspace(fixture, "living-hope")
+        let response = try await opener(fixture, workspaceURL: here).call(
+            name: "start_writing", arguments: ["title": .string("Hebrews")]
+        )
+        #expect(response.structuredContent?.objectValue?["message"]?.stringValue?.contains("When this reply has finished") == true)
+        let start = try #require(LampWritingStarts.pending(inApplicationSupport: fixture.support).first)
+        #expect(start.writingWorkspaceFolder == here.lastPathComponent)
+        #expect(start.readerChatID == nil)
     }
 
     /// A writing import is checked here and handed to Lamp for review; the

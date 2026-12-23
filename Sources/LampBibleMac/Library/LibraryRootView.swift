@@ -2255,7 +2255,21 @@ extension LibraryRootView {
                 requestedBookSectionID = sectionID
             }
         case .writing:
-            if let destination = Self.writingDestination(for: route) { openWriting(destination) }
+            guard var destination = Self.writingDestination(for: route) else { return }
+            // One an agent has asked to start, given as a link before Lamp
+            // has made it: Writing shows at once and holds the request while
+            // it is made, and lets go of it if it isn't, or if Writing has
+            // been left meanwhile.
+            destination.waitToken = model.isWaitingToStart(destination.id.string) ? UUID() : nil
+            openWriting(destination)
+            if destination.waitsToBeMade {
+                Task { [destination] in
+                    await destination.holdUntilMade(
+                        in: $requestedWriting, model: model,
+                        stillInWriting: { selection == .section(.devotionals) }
+                    )
+                }
+            }
         case .plan(let id):
             requestedPlanID = id
             select(.plans)

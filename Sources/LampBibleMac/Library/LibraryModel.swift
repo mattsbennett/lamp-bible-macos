@@ -534,22 +534,31 @@ final class LibraryModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.aiPreferencesChanged() }
         }
-        // An agent outside Lamp asks for an import while the person is in
-        // that app; coming back to Lamp is when they can review it.
+        // An agent outside Lamp asks for an import, or starts a writing,
+        // while the person is in that app; coming back to Lamp is when they
+        // can review the import, and see the writing in the list. One
+        // take-in for both, which plans the import first, as every take-in
+        // does: planning only puts up the review sheet, and the two run one
+        // after the other rather than side by side.
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                Task { await self.takeInRequestedWritingImport() }
+                // Nothing is made or opened as Lamp quits.
+                guard let self, self.takesInWhenLampComesForward, !self.lampIsQuitting() else { return }
+                Task { await self.takeInRequestedWritings() }
             }
         }
+        // Any chat's reply, a writing's as well as a reader chat's: a writing
+        // asked for in it is made, and one asked to be opened is opened, now
+        // rather than when Writing is next shown.
         readerTurnObserver = NotificationCenter.default.addObserver(
-            forName: .lampReaderChatTurnFinished, object: nil, queue: .main
-        ) { [weak self] _ in
+            forName: .lampChatTurnFinished, object: nil, queue: .main
+        ) { [weak self] note in
+            let end = note.object as? AgentChatTurnEnd
             MainActor.assumeIsolated {
-                guard let self else { return }
-                Task { await self.takeInRequestedWritings() }
+                guard let self, let end, end.isIn(libraryRootURL: self.library.rootURL) else { return }
+                self.chatTurnFinished(end)
             }
         }
     }
@@ -613,6 +622,11 @@ final class LibraryModel: ObservableObject {
         try? publishAgentAccessPolicy()
         let policyURL = agentAccessPolicyURL
         if !enabled {
+            // Nothing opens with AI features off, then or later: not what a
+            // reply asked before now, and, as a pass takes each from here
+            // after its last wait, not what a pass under way has read.
+            opensAsked = []
+            aiSeenOff()
             AgentModuleAccessPreferences.withdrawIfPublished(
                 policyURL: policyURL,
                 libraryRootURL: library.rootURL,
@@ -661,6 +675,33 @@ final class LibraryModel: ObservableObject {
     /// the same request waiting, and both start it.
     private var isTakingInWritings = false
     private var takeInWritingsAgain = false
+    /// Those waiting for the take-in under way, and the one after it it
+    /// was asked for, to finish.
+    private var takeInWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The writings that ended turns asked to open, and may: each gets one
+    /// try, by the first pass to begin after its turn ended
+    /// (`routeAskedOpen`). Emptied when the AI switch is seen off, and when
+    /// a pass begins as Lamp quits.
+    private var opensAsked: [LampWritingOpens.Open] = []
+    /// Whether the person's caret is in a writing's text, asked as a turn
+    /// ends and as a writing is about to open: keystrokes must never land
+    /// in another writing.
+    var caretIsInAWriting: @MainActor () -> Bool = { WritingCaret.isInAWriting() }
+    /// Whether Lamp is quitting (`KeptAgentChats.isQuitting`): then no
+    /// take-in puts up a sheet, makes a writing or opens one. What was
+    /// asked to start waits for the next launch.
+    var lampIsQuitting: @MainActor () -> Bool = { KeptAgentChats.isQuitting }
+    /// Whether Lamp coming forward takes in what agents asked for: always,
+    /// but for a test that runs its own take-ins, which another test's
+    /// activation would otherwise run as well, at a moment it didn't choose.
+    var takesInWhenLampComesForward = true
+    /// Whether a window is open that can open a writing
+    /// (`AgentTurnRouteWindows`); with none, nothing opens.
+    var hasAWindowToOpenFrom: @MainActor () -> Bool = { AgentTurnRouteWindows.hasAReceiver }
+    /// Told when the AI switch is seen off: the app has every reply running
+    /// then open nothing (`KeptAgentChats.openNothingThisTurn`). Nothing by
+    /// default, so a test's model leaves other chats alone.
+    var aiSeenOff: @MainActor () -> Void = {}
     /// Bumped whenever a writing is started from a reader chat, for a chat
     /// pane to read its list again.
     @Published private(set) var startedWritingsRevision = 0
@@ -2161,26 +2202,168 @@ final class LibraryModel: ObservableObject {
     ///
     /// A request from a reader chat waits until the reply that made it is on
     /// disk; see `ReaderChatWritingCopy.isReady`. One take-in runs at a time,
-    /// and one asked for while another runs is run after it.
+    /// and one asked for while another runs is run after it; either way it
+    /// returns once what was waiting when it was asked has been taken in.
     func takeInRequestedWritings() async {
         guard !isTakingInWritings else {
             takeInWritingsAgain = true
+            await withCheckedContinuation { takeInWaiters.append($0) }
             return
         }
         isTakingInWritings = true
-        defer { isTakingInWritings = false }
         repeat {
             takeInWritingsAgain = false
             await takeInRequestedWritingsOnce()
         } while takeInWritingsAgain
+        isTakingInWritings = false
+        let waiters = takeInWaiters
+        takeInWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Whether a link to this writing must wait for it to be made: it isn't
+    /// listed, and an agent's request to start it is waiting.
+    func isWaitingToStart(_ id: String) -> Bool {
+        guard title(ofWriting: id) == nil, let support = agentApplicationSupportURL else { return false }
+        return LampWritingStarts.pending(inApplicationSupport: support).contains { LampExactID.same($0.id, id) }
+    }
+
+    /// A reply finished in one of Lamp's chats: what it asked for is taken
+    /// in now.
+    func chatTurnFinished(_ end: AgentChatTurnEnd) {
+        noteTurnFinished(end)
+        Task { await takeInRequestedWritings() }
+    }
+
+    /// Keeps the writing the reply that finished asked to open, for the
+    /// next pass to try once: only if its turn may open one, and only if
+    /// one could open now (`mayOpenAWriting`). Otherwise nothing opens,
+    /// and the chat's line is there for the person to use.
+    func noteTurnFinished(_ end: AgentChatTurnEnd) {
+        guard let open = end.open, end.mayOpen, mayOpenAWriting() else { return }
+        opensAsked.append(open)
+    }
+
+    /// Whether a writing an agent asked for may open now: AI features on,
+    /// Lamp not quitting, the person's caret not in a writing, whose
+    /// keystrokes must never land in another, and a window open to open it
+    /// from. Asked as a turn ends, and again just before each opens, with
+    /// nothing awaited after it.
+    private func mayOpenAWriting() -> Bool {
+        settleAIFeatures() && !lampIsQuitting() && !caretIsInAWriting() && hasAWindowToOpenFrom()
     }
 
     private func takeInRequestedWritingsOnce() async {
+        // What ended turns had asked to open as this pass begins, by id:
+        // each is looked up again when its turn to open comes, so one the
+        // store has let go of since (the switch turned off) is not opened.
+        // One asked while this pass runs is the next pass's: a writing its
+        // reply started may have been asked for after this pass read the
+        // starts, and would not be there yet.
+        let asked = opensAsked.map(\.requestID)
+        // Nor as Lamp quits, when nothing is made or opened: what was
+        // asked to start waits for the next launch.
+        guard !lampIsQuitting() else {
+            opensAsked = []
+            return
+        }
         guard settleAIFeatures(), let applicationSupportURL = agentApplicationSupportURL else { return }
         await takeInRequestedWritingImport()
+        takeInReached?(.importTakenIn)
+        // Asked again after the wait: the switch may have been turned off,
+        // or Lamp begun to quit, while the import was planned. What was
+        // asked to start waits, as it does with the switch off.
+        guard !lampIsQuitting(), settleAIFeatures() else { return }
+        await takeInRequestedStarts(applicationSupportURL: applicationSupportURL)
+        // After the starts, so a writing started and opened in one reply is
+        // there to open.
+        for id in asked { await routeAskedOpen(id) }
+    }
+
+    /// Opens, in a writing window of its own with its assistant, a writing
+    /// an ended turn asked to open (`opensAsked`, by its request's id).
+    /// Through the route a clicked turn notification takes, which brings
+    /// forward a window already showing the writing: no editor is changed
+    /// in place. One try: taken out of the store whether or not it opens,
+    /// and never put back. It opens only if the library holds it and the
+    /// list has it (`listsOwnWriting`), it is still asked for after that
+    /// wait, and a writing may open now (`mayOpenAWriting`), asked last,
+    /// with nothing awaited after it. The chat keeps its line, with a
+    /// button to open it, whether or not it opens.
+    ///
+    /// Only what each turn's end carries: the chat that took the turn's
+    /// requests owns their files, and nothing here reads or removes one.
+    private func routeAskedOpen(_ id: UUID) async {
+        guard let asked = opensAsked.first(where: { $0.requestID == id }) else { return }
+        let listed = await listsOwnWriting(asked.writingID)
+        guard let index = opensAsked.firstIndex(where: { $0.requestID == id }) else { return }
+        opensAsked.remove(at: index)
+        guard listed, mayOpenAWriting() else { return }
+        NotificationCenter.default.post(name: .lampShowAgentTurn, object: AgentTurnRoute.writing(asked.writingID))
+    }
+
+    /// Whether the list an editor opens from holds the person's own
+    /// writing by this exact identifier, putting the library's copy in it
+    /// where the list lacks it: during a read of the library still under
+    /// way, or a sync's refresh. An editor sent to a writing its list
+    /// doesn't hold starts an empty new one (`WritingEditorLoad.open`), so
+    /// nothing is routed to one until the list has it.
+    func listsOwnWriting(_ id: String) async -> Bool {
+        // The library first, even where the list has it: a list not yet
+        // refreshed can hold one since deleted, and an editor sent to it
+        // would start an empty new one. One the library says it doesn't
+        // hold is taken out of the list, so what shows it (a chat's line,
+        // say) shows it gone; a read that fails leaves the list as it is.
+        let held: LampDevotional?
+        do { held = try await library.heldWriting(id: id) } catch { return false }
+        guard held != nil else {
+            if Self.title(ofWriting: id, in: devotionals) != nil { await absorbDevotional(id: id, orElse: nil) }
+            return false
+        }
+        // As the list stands after that wait.
+        if Self.title(ofWriting: id, in: devotionals) == nil { await absorbDevotional(id: id, orElse: nil) }
+        return Self.title(ofWriting: id, in: devotionals) != nil
+    }
+
+    /// One of the person's own writings' title, from the list, or nil where
+    /// the list has no editable writing with this exact identifier: an
+    /// installed collection's entry of the same id is not one Lamp opens.
+    func title(ofWriting id: String) -> String? {
+        Self.title(ofWriting: id, in: devotionals)
+    }
+
+    static func title(ofWriting id: String, in list: [LampDevotional]) -> String? {
+        list.first { $0.isEditable && LampExactID.same($0.id, id) }?.title
+    }
+
+    /// The title of the person's own writing whose workspace is `folder`,
+    /// as a chat that asked for something names it; nil where none is.
+    static func title(ofFolder folder: String, in list: [LampDevotional]) -> String? {
+        list.first { $0.isEditable && LampWritingWorkspace.directoryName(for: $0.id) == folder }?.title
+    }
+
+    /// Where a take-in of writings has got to, at the points where it has
+    /// waited and something can change before it goes on.
+    enum TakeInStep {
+        /// An import asked for has been planned: the AI switch can have
+        /// been turned off meanwhile.
+        case importTakenIn
+        /// The writings asked to be started have been read, and are about
+        /// to be made: a reply can end meanwhile.
+        case startsRead
+    }
+
+    /// For a test: told as a take-in reaches each `TakeInStep`.
+    var takeInReached: (@MainActor (TakeInStep) -> Void)?
+
+    private func takeInRequestedStarts(applicationSupportURL: URL) async {
         let waiting = LampWritingStarts.pending(inApplicationSupport: applicationSupportURL)
+        takeInReached?(.startsRead)
         guard !waiting.isEmpty else { return }
-        var started: [String] = []
+        // Those asked for outside a reader chat, which says where its own
+        // are: by the folder of the writing whose chat asked, or nil for an
+        // app outside Lamp.
+        var started: [(title: String, askedIn: String?)] = []
         for request in waiting {
             var providerID: String?
             var upTo: UUID?
@@ -2216,7 +2399,13 @@ final class LibraryModel: ObservableObject {
             // title and body with the ones the request was made with. Found
             // by a Codex review of the launch change, with a reproduction.
             let held = try? await library.heldWriting(id: request.id)
-            guard held == nil else {
+            if let held {
+                // Listed first, as the list may not have it yet (the read
+                // after launch still under way): a link waiting for it
+                // would otherwise be let go as never made.
+                if Self.title(ofWriting: request.id, in: devotionals) == nil {
+                    _ = await absorbDevotional(id: request.id, orElse: held)
+                }
                 LampWritingStarts.forget(id: request.id, inApplicationSupport: applicationSupportURL)
                 continue
             }
@@ -2238,16 +2427,35 @@ final class LibraryModel: ObservableObject {
                     startedWritingsRevision += 1
                 }
                 LampWritingStarts.forget(id: request.id, inApplicationSupport: applicationSupportURL)
-                if request.readerChatID == nil { started.append(saved.title) }
+                if request.readerChatID == nil { started.append((saved.title, request.writingWorkspaceFolder)) }
             } catch {
                 errorMessage = "Could not start the writing \u{201C}\(request.title)\u{201D}: \(error.localizedDescription)"
             }
         }
-        if started.count == 1 {
-            startedWritingMessage = "Started the writing \u{201C}\(started[0])\u{201D}, asked for in another app."
-        } else if started.count > 1 {
-            startedWritingMessage = "Started \(started.count) writings asked for in another app."
+        if let message = Self.startedMessage(started, titleOfFolder: { Self.title(ofFolder: $0, in: self.devotionals) }) {
+            startedWritingMessage = message
         }
+    }
+
+    /// What Lamp says of writings it started for agents: where each was
+    /// asked for, a writing's chat in Lamp or another app.
+    static func startedMessage(
+        _ started: [(title: String, askedIn: String?)],
+        titleOfFolder: (String) -> String?
+    ) -> String? {
+        guard let first = started.first else { return nil }
+        let inLamp = started.filter { $0.askedIn != nil }.count
+        if started.count == 1 {
+            guard let folder = first.askedIn else {
+                return "Started the writing \u{201C}\(first.title)\u{201D}, asked for in another app."
+            }
+            return titleOfFolder(folder).map {
+                "Started the writing \u{201C}\(first.title)\u{201D}, asked for in the chat of \u{201C}\($0)\u{201D}."
+            } ?? "Started the writing \u{201C}\(first.title)\u{201D}, asked for in a writing\u{2019}s chat."
+        }
+        if inLamp == 0 { return "Started \(started.count) writings asked for in another app." }
+        if inLamp == started.count { return "Started \(started.count) writings asked for in writings\u{2019} chats." }
+        return "Started \(started.count) writings asked for in writings\u{2019} chats and in other apps."
     }
 
     func setPlanSelected(_ planID: String, selected: Bool) {

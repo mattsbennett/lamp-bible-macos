@@ -183,7 +183,7 @@ struct WritingLampFilesTests {
         try fake(writing, provider: .antigravity, action: "rm -f .mcp.json")
         let model = chat(writing, provider: .antigravity)
         #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
-        #expect(writing.bytes(".mcp.json") == Data(writing.server.claudeJSON.utf8))
+        #expect(writing.bytes(".mcp.json") == Data(writing.server.answering(provider: "claude", turn: .file).claudeJSON.utf8))
         #expect(linesSaid(writing, provider: .antigravity) == [
             "Lamp restored this writing’s settings (.mcp.json), which the assistant had changed.",
         ])

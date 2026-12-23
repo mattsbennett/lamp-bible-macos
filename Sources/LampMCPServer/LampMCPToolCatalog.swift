@@ -654,7 +654,7 @@ public enum LampMCPToolCatalog {
         // `workspaceTools` is offered either way now: with a workspace it
         // serves that writing, and without one it takes a named writing.
         tools + deckTools(workspace: workspace) + writingTools + chatTools + writeTools + writingImportTools + workspaceTools
-            + (workspace ? animationTools : [])
+            + windowTools + (workspace ? animationTools : [])
     }
 
     /// Reading Lamp's own record of the reader's other chats, so a question
@@ -801,6 +801,47 @@ public enum LampMCPToolCatalog {
                 // is replaced or removed.
                 destructiveHint: false,
                 idempotentHint: false,
+                openWorldHint: false
+            )
+        ),
+    ]
+
+    /// Tools that change what Lamp shows, and nothing of the user's. Not
+    /// read-only, since a window opens, so an app may ask first.
+    public static let windowTools: [Tool] = [
+        Tool(
+            name: "open_writing",
+            description: """
+            Open one of the user's writings in Lamp, when they ask to go to \
+            it. From a Lamp chat, Lamp opens it in a window of its own, with \
+            its assistant, once your reply has finished; the chat you are in \
+            stays where it is, with a line to open the writing again, and no \
+            other editor is closed or changed. A writing you start with \
+            start_writing in the same reply can be opened by the identifier \
+            it returned. From a Terminal session, or an OpenCode chat, \
+            nothing opens: tell the person the writing's title, to open it \
+            from Writing in Lamp. From an app outside Lamp, nothing opens \
+            either: the reply gives \
+            a lampbible:// link to hand to the person. Needs "Allow \
+            agents to query Lamp modules"; the reply says nothing about the \
+            writing itself.
+            """,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "writing_id": string(
+                        "The writing's identifier, from list_writings or start_writing."
+                    ),
+                ]),
+                "additionalProperties": .bool(false),
+                "required": .array([.string("writing_id")]),
+            ]),
+            annotations: .init(
+                readOnlyHint: false,
+                destructiveHint: false,
+                // Asked twice, it opens once: the window that shows the
+                // writing is brought forward.
+                idempotentHint: true,
                 openWorldHint: false
             )
         ),

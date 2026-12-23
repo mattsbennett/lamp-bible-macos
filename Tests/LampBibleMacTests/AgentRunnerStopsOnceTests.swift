@@ -54,6 +54,7 @@ struct AgentRunnerStopsOnceTests {
         let turnKnown = Locked(false)
         let run = Task.detached {
             await runner.runCodexAppServer(
+                helperTurn: UUID(),
                 executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
                 threadID: nil, model: nil, effort: nil, prompt: "Go on", answerSeconds: 30,
                 onLine: { line in

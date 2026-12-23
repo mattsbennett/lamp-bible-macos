@@ -212,13 +212,7 @@ final class WritingEditorFocusViews {
 
     // SwiftUI can wrap either marker in several native views. Stop before
     // their first shared ancestor, which can also contain the floating list.
-    private var pane: NSView? {
-        guard var root = inside, let outside, let window = root.window, outside.window === window else { return nil }
-        while let parent = root.superview, !outside.isDescendant(of: parent) {
-            root = parent
-        }
-        return root
-    }
+    private var pane: NSView? { nativeSubtree(inside: inside, outside: outside) }
 
     func resignFirstResponderInside() {
         var roots = views.allObjects + editors.allObjects.compactMap { $0.webView }
@@ -231,6 +225,68 @@ final class WritingEditorFocusViews {
             window.makeFirstResponder(nil)
             return
         }
+    }
+}
+
+/// The native subtree that two markers bound, as `writingEditorFocus`
+/// places them: from `inside` up to, not including, the first ancestor
+/// that also holds `outside`.
+@MainActor
+private func nativeSubtree(inside: NSView?, outside: NSView?) -> NSView? {
+    guard var root = inside, let outside, let window = root.window, outside.window === window else { return nil }
+    while let parent = root.superview, !outside.isDescendant(of: parent) {
+        root = parent
+    }
+    return root
+}
+
+/// A writing's Details pane, marked as `writingEditorFocus` marks the
+/// editor: the native subtree its fields are in, which the chat beside it
+/// and the window's other fields are not. Its title, subtitle and summary
+/// are the writing's text as much as its page is (`WritingCaret`).
+@MainActor
+final class WritingDetailsPane {
+    private static let panes = NSHashTable<WritingDetailsPane>.weakObjects()
+    fileprivate weak var inside: NSView?
+    fileprivate weak var outside: NSView?
+    /// Whether the pane is showing: hidden, or covered by the assistant, it
+    /// stays mounted, and a field of it can keep the keys, which then go
+    /// nowhere the person can see.
+    fileprivate var isShown = true
+
+    init() { Self.panes.add(self) }
+
+    /// Whether `view` is in a Details pane that is showing.
+    static func holds(_ view: NSView) -> Bool {
+        pane(holding: view)?.isShown == true
+    }
+
+    /// Whether `view` is in a Details pane, and if so whether it shows:
+    /// nil where it is in none.
+    static func isShown(holding view: NSView) -> Bool? {
+        pane(holding: view)?.isShown
+    }
+
+    private static func pane(holding view: NSView) -> WritingDetailsPane? {
+        panes.allObjects.first { pane in
+            nativeSubtree(inside: pane.inside, outside: pane.outside).map { view.isDescendant(of: $0) } ?? false
+        }
+    }
+}
+
+/// Marks a writing's Details pane (`WritingDetailsPane`), and whether it is
+/// showing.
+struct WritingDetailsPaneMark: ViewModifier {
+    var isShown = true
+    @State private var pane = WritingDetailsPane()
+
+    func body(content: Content) -> some View {
+        content
+            .background { WritingEditorFocusProbe { pane.inside = $0 }.allowsHitTesting(false) }
+            .compositingGroup()
+            .background { WritingEditorFocusProbe { pane.outside = $0 }.allowsHitTesting(false) }
+            .onAppear { pane.isShown = isShown }
+            .onChange(of: isShown) { _, shown in pane.isShown = shown }
     }
 }
 
@@ -408,6 +464,17 @@ enum OpenWritingEditors {
         return window(showing: writingID) === key
     }
 
+    /// Whether an editor registered on any writing shows in `window`. By
+    /// the registry's own exact keys: two writings whose identifiers differ
+    /// only in their Unicode form are both counted, which a set of their
+    /// strings would make one.
+    ///
+    /// `shown` is where a pane is drawn: a test says it for panes it has
+    /// put in no window.
+    static func showsAWriting(in window: NSWindow, shown: ((PaneVisibility) -> NSWindow?)? = nil) -> Bool {
+        editors.values.contains { $0.values.contains { (shown?($0) ?? $0.shownWindow) === window } }
+    }
+
     /// The key window if it shows the writing, else the frontmost that does.
     static func window(showing writingID: String) -> NSWindow? {
         let shown = (editors[LampExactID(writingID)]?.values).map { $0.compactMap(\.shownWindow) } ?? []
@@ -432,6 +499,42 @@ enum OpenWritingEditors {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         return true
+    }
+}
+
+/// Whether the person's caret is in a writing's text: the writing editor's
+/// page, its Markdown view, or a field of its Details pane, holding the
+/// keys in the window that has them, with that window showing a writing.
+/// Asked before Lamp opens a writing on its own, which would take the keys
+/// to another window: a chat's composer, a search field or the reader
+/// doesn't count.
+@MainActor
+enum WritingCaret {
+    static func isInAWriting() -> Bool {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              OpenWritingEditors.showsAWriting(in: window)
+        else { return false }
+        return holdsTheKeys(window)
+    }
+
+    /// Whether `window`'s keys go to a writing's text.
+    static func holdsTheKeys(_ window: NSWindow) -> Bool {
+        guard let responder = window.firstResponder as? NSView else { return false }
+        // A page's text, or a Details pane's (its footnotes), which counts
+        // only while the pane shows.
+        if let text = responder as? MeasuredTextView {
+            return text.isEditable && WritingDetailsPane.isShown(holding: text) != false
+        }
+        var view: NSView? = responder
+        while let current = view {
+            if current is TipTapWebView { return true }
+            view = current.superview
+        }
+        // A text field's keys go to the window's field editor, which is
+        // the field's while it edits it.
+        let text = responder as? NSTextView
+        let field = text?.isFieldEditor == true ? text?.delegate as? NSView : nil
+        return WritingDetailsPane.holds(field ?? responder)
     }
 }
 
@@ -502,7 +605,12 @@ struct OpenWritingEditorRegistration: ViewModifier {
 /// window open at all, a click only brings Lamp forward.
 @MainActor
 enum AgentTurnRouteWindows {
+    /// Each window while its receiver is there: out once it has gone, so a
+    /// closed window AppKit still holds is not counted.
     fileprivate static let windows = NSHashTable<NSWindow>.weakObjects()
+
+    /// Whether a window is open to answer a route.
+    static var hasAReceiver: Bool { !windows.allObjects.isEmpty }
 
     static func target() -> NSWindow? {
         if let key = NSApp.keyWindow, windows.contains(key) { return key }
@@ -534,8 +642,13 @@ struct AgentTurnRouteReceiver: ViewModifier {
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
+                let previous = host?.window
                 host?.window = window
-                if let window { AgentTurnRouteWindows.windows.add(window) }
+                guard let window else {
+                    if let previous { AgentTurnRouteWindows.windows.remove(previous) }
+                    return
+                }
+                AgentTurnRouteWindows.windows.add(window)
             }
         }
 
@@ -554,6 +667,9 @@ struct AgentTurnRouteReceiver: ViewModifier {
                 Registrar(host: host)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
+            }
+            .onDisappear {
+                if let window = host.window { AgentTurnRouteWindows.windows.remove(window) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowAgentTurn)) { note in
                 guard let route = note.object as? AgentTurnRoute else { return }

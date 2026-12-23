@@ -448,7 +448,7 @@ struct LampWritingStartsTests {
             workspace: ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: library, chatID: id)
         )
         #expect(configuration.readerChatID == id)
-        let arguments = configuration.arguments
+        let arguments = configuration.answering(provider: "claude", turn: .file).arguments
         let flag = try? #require(arguments.firstIndex(of: "--reader-chat"))
         #expect(flag.map { arguments[$0 + 1] } == id.uuidString)
 
@@ -457,7 +457,7 @@ struct LampWritingStartsTests {
             libraryRootURL: library,
             policyURL: URL(fileURLWithPath: "/tmp/policy.json")
         )
-        #expect(!writing.arguments.contains("--reader-chat"))
+        #expect(!writing.answering(provider: "claude", turn: .file).arguments.contains("--reader-chat"))
     }
 
     /// Each provider's helper is told it is that provider's, so a writing
@@ -475,17 +475,18 @@ struct LampWritingStartsTests {
             policyURL: URL(fileURLWithPath: "/tmp/policy.json"),
             workspace: workspace
         )
-        #expect(!configuration.arguments.contains("--reader-chat-provider"))
-        let claude = configuration.answering(provider: "claude").arguments
+        let claude = configuration.answering(provider: "claude", turn: .file).arguments
         let flag = try #require(claude.firstIndex(of: "--reader-chat-provider"))
         #expect(claude[flag + 1] == "claude")
 
         let launched = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Hi", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration)
         )
         #expect(launched.contains { $0.contains("--reader-chat-provider") && $0.contains("claude") })
         let codex = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Hi", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration)
         )

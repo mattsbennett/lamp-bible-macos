@@ -263,6 +263,8 @@ struct XcodeProjectSourcesTests {
             "ReadingPlanRequestSupport.swift",
             // `start_writing` writes a writing down for Lamp to start.
             "WritingStartSupport.swift",
+            // `open_writing` writes down a writing for Lamp to open.
+            "WritingOpenSupport.swift",
             "BundledSkillSupport.swift",
         ] {
             #expect(

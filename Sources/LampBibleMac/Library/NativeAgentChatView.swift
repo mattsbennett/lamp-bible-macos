@@ -551,6 +551,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// output, line by line, which `AgentChatWireParser` reads as for any
     /// provider. Lamp's own requests are not in it.
     func runACP(
+        helperTurn: UUID,
         executableName: String,
         workingDirectory: URL,
         mode: AgentChatMode,
@@ -568,6 +569,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 continuation.resume(returning: runACPSynchronously(
+                    helperTurn: helperTurn,
                     executableName: executableName, workingDirectory: workingDirectory, mode: mode,
                     writingServer: writingServer,
                     sessionID: sessionID, model: model, effort: effort, sessionMode: sessionMode, prompt: prompt, access: access,
@@ -578,6 +580,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     }
 
     private func runACPSynchronously(
+        helperTurn: UUID,
         executableName: String,
         workingDirectory: URL,
         mode: AgentChatMode,
@@ -607,7 +610,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             let output = Pipe()
             process.executableURL = executableURL
             process.arguments = AgentChatLaunchArguments.make(
-                provider: .antigravity, prompt: prompt, sessionID: resumed, proposedSessionID: nil, mode: mode
+                helperTurn: helperTurn, provider: .antigravity, prompt: prompt, sessionID: resumed, proposedSessionID: nil, mode: mode
             )
             process.currentDirectoryURL = workingDirectory
             AgentHelperProcesses.refuseSIGPIPE(input)
@@ -901,7 +904,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     case "initialize":
                         let open = AgentACPRun.open(
                             sessionID: resumed, workspace: workingDirectory,
-                            mcpServers: AgentACPRun.mcpServers(mode: mode, writingServer: writingServer)
+                            mcpServers: AgentACPRun.mcpServers(helperTurn: helperTurn, mode: mode, writingServer: writingServer)
                         )
                         _ = request(open.method, open.params)
                     case "session/new", "session/resume":
@@ -975,6 +978,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// `answerApproval`; unanswered, it is declined after
     /// `AgentCodexRun.answerSeconds`, and on Stop, never allowed.
     func runCodexAppServer(
+        helperTurn: UUID,
         executableName: String,
         workingDirectory: URL,
         writingServer: LampAgentMCPConfiguration?,
@@ -991,6 +995,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 continuation.resume(returning: runCodexAppServerSynchronously(
+                    helperTurn: helperTurn,
                     executableName: executableName, workingDirectory: workingDirectory,
                     writingServer: writingServer, threadID: threadID, model: model, effort: effort,
                     prompt: prompt, access: access, answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals,
@@ -1066,6 +1071,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     }
 
     private func runCodexAppServerSynchronously(
+        helperTurn: UUID,
         executableName: String,
         workingDirectory: URL,
         writingServer: LampAgentMCPConfiguration?,
@@ -1089,7 +1095,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             let input = Pipe()
             let output = Pipe()
             process.executableURL = executableURL
-            process.arguments = AgentCodexRun.launchArguments(writingServer: writingServer, effort: effort)
+            process.arguments = AgentCodexRun.launchArguments(
+                helperTurn: helperTurn, writingServer: writingServer, effort: effort
+            )
             process.currentDirectoryURL = workingDirectory
             AgentHelperProcesses.refuseSIGPIPE(input)
             process.standardInput = input
@@ -1875,6 +1883,11 @@ struct CopiedConversationContent {
 
 /// A turn that ran with full access (`AgentChatTranscript.Event.fullAccess`).
 struct FullAccessTurnContent {}
+
+/// A writing the turn asked Lamp to open (`LampWritingOpens.eventKind`).
+struct OpenWritingContent {
+    let writingID: String
+}
 
 /// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
 struct LampRestoredContent {
@@ -2891,6 +2904,65 @@ struct LampRestoredRow: View {
     }
 }
 
+/// The line under a turn that asked Lamp to open a writing: Lamp opened it
+/// when the reply finished, unless the person was typing in a writing or
+/// asked from their phone, and the button opens it again either way. It
+/// goes to the window that shows the writing, or a window of its own, never
+/// in place of the editor this chat sits beside.
+///
+/// A quiet line like the others under a turn, with its button in words
+/// alone at the line's own size, as the reader chat's "Started" line offers
+/// Open: a capsule is a button's smallest size at 12 points with padding,
+/// and stood a size above the caption beside it.
+///
+/// Only one of the person's own writings opens. For one the list has no
+/// editable writing by (deleted, or asked for and not made yet) the button
+/// is off and says why; pressed, it opens only a writing the library still
+/// holds, which a sync can have deleted before the list was read again.
+/// Routed anyway, either opened an empty new writing.
+struct OpenWritingRow: View {
+    let writingID: String
+    /// What the host says of a writing by its exact identifier: its title,
+    /// or nil where its list holds no editable writing by it. Asked as the
+    /// line is drawn.
+    let title: (String) -> String?
+    /// Whether the library holds the writing, and the list has it, asked
+    /// when the button is pressed (`LibraryModel.listsOwnWriting`).
+    let lists: (String) async -> Bool
+
+    var body: some View {
+        let shown = title(writingID)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Label {
+                Text(shown.map { "Asked to open the writing \u{201C}\($0)\u{201D}" } ?? "Asked to open a writing")
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "macwindow")
+            }
+            .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button("Open") { Task { await Self.open(writingID, lists: lists) } }
+                .buttonStyle(.lampText)
+                .disabled(shown == nil)
+                .help(shown == nil
+                    ? "This writing isn\u{2019}t in your library: it hasn\u{2019}t been made yet, or it was deleted."
+                    : "Open this writing, or bring forward the window showing it")
+        }
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+
+    /// Opens the writing, if the library still holds it as one of the
+    /// person's own: whether it went.
+    @discardableResult
+    static func open(_ writingID: String, lists: (String) async -> Bool) async -> Bool {
+        guard await lists(writingID) else { return false }
+        NotificationCenter.default.post(name: .lampShowAgentTurn, object: AgentTurnRoute.writing(writingID))
+        return true
+    }
+}
+
 /// What a writing chat shows above its composer while full access is on: it
 /// is never on unseen.
 struct FullAccessStrip: View {
@@ -3202,6 +3274,14 @@ enum KeptAgentChats {
     /// Whether any kept chat has a reply running.
     @MainActor
     static var anyRunning: Bool { models.values.contains { $0.isRunning } }
+
+    /// The AI switch was seen off: no reply running now opens what it
+    /// asks for, even with the switch on again by its end. The replies go
+    /// on; switching AI off doesn't stop them.
+    @MainActor
+    static func openNothingThisTurn() {
+        for model in models.values where model.isRunning { model.openNothingThisTurn() }
+    }
 
     /// Stops every reply still running, as Stop does, and waits until each
     /// has ended or `seconds` pass. For quitting: a headless run otherwise
@@ -3549,6 +3629,21 @@ final class NativeAgentChatModel: ObservableObject {
     /// Whether the run in progress should say when it ends: not one a phone
     /// asked for, whose person is on the phone.
     private var notifiesThisRun = true
+    /// The token the run in progress made, which its helper is started
+    /// with (`LampAgentMCPConfiguration.HelperTurn`): what the turn asked
+    /// to open bears it. A retry within the turn keeps it.
+    private var helperTurn: UUID?
+    /// The AI switch was seen off while this turn ran
+    /// (`KeptAgentChats.openNothingThisTurn`): a writing it asked for does
+    /// not open, even if the switch is on again by its end. Cleared as a
+    /// turn begins, as `cancelRequested` is.
+    private(set) var opensNothingThisTurn = false
+    /// Where the helper leaves a writing asked to be opened
+    /// (`LampWritingOpens`), for a chat made from now on: Application
+    /// Support, set once by the app as it starts. Nil until then, so a chat
+    /// a test makes reads nothing there unless it is given a folder.
+    static var defaultWritingOpensSupportURL: URL?
+    var writingOpensSupportURL = NativeAgentChatModel.defaultWritingOpensSupportURL
     /// How the last turn ended, as a notification would say it, or nil for
     /// one the reader stopped. Read by the phone's host once its turn's send
     /// returns, to tell a phone that has gone to sleep (`AgentTurnPush`).
@@ -3974,6 +4069,9 @@ final class NativeAgentChatModel: ObservableObject {
         runningTurnKey = nil
         lastTurnOutcome = nil
         isRunning = true
+        opensNothingThisTurn = false
+        let helperTurn = UUID()
+        self.helperTurn = helperTurn
         // Counted for a Terminal launch checking this writing; see
         // `KeptAgentChats.turnsBegun`.
         KeptAgentChats.noteTurnBegun(in: workspace)
@@ -4115,7 +4213,7 @@ final class NativeAgentChatModel: ObservableObject {
         let checksLampFiles = !mode.isReadOnly && AgentChatAccessRule.isWritingWorkspace(workspace)
         let lampFilesAtStart = checksLampFiles
             ? await DevotionalAgentWorkspaceStore.lampFileDigests(in: workspace) : [:]
-        var outcome = await run(prompt: firstPrompt, resuming: sessionID, access: access)
+        var outcome = await run(prompt: firstPrompt, resuming: sessionID, access: access, helperTurn: helperTurn)
 
         if outcome.resumedSessionID != nil,
            !cancelRequested,
@@ -4132,7 +4230,8 @@ final class NativeAgentChatModel: ObservableObject {
             outcome = await run(
                 prompt: AgentChatContinuation.prompt(continuing: earlier, with: contextualPrompt),
                 resuming: nil,
-                access: access
+                access: access,
+                helperTurn: helperTurn
             )
         }
         // Every turn of a writing's, whatever its provider and however it
@@ -4146,7 +4245,7 @@ final class NativeAgentChatModel: ObservableObject {
         #endif
         let lampFiles = checksLampFiles
             ? await DevotionalAgentWorkspaceStore.restoreLampFiles(
-                in: workspace, lampServer: lampServerForLampFiles, digestsAtStart: lampFilesAtStart
+                in: workspace, lampServer: lampServer, digestsAtStart: lampFilesAtStart
             )
             : nil
         finish(outcome, lampFiles: lampFiles)
@@ -4235,6 +4334,12 @@ final class NativeAgentChatModel: ObservableObject {
             stoppedNotice = notice.text
             if notice.holdsQueue { holdQueue() }
         }
+    }
+
+    /// The AI switch was seen off while this reply runs: what it asks to
+    /// open doesn't open. The next turn clears it as it begins.
+    func openNothingThisTurn() {
+        opensNothingThisTurn = true
     }
 
     /// Why Lamp, rather than the person, stopped the running reply.
@@ -4396,23 +4501,29 @@ final class NativeAgentChatModel: ObservableObject {
     /// The program a test runs in the provider's place.
     var executableForTesting: String?
     private var executable: String { executableForTesting ?? provider.executable }
-    /// Lamp's server a test's writing is checked against after a turn, where
-    /// the app's helper isn't there to make one.
+    /// Lamp's server for a test's writing, where the app's helper isn't
+    /// there to make one: started with each turn, and what the writing's
+    /// files are checked against after it.
     var lampServerForTesting: LampAgentMCPConfiguration?
     /// Run once a writing turn's run has ended, before Lamp's files are
     /// checked: where a test looks at what the chat offers meanwhile.
     var beforeLampFilesCheckForTesting: (@MainActor () async -> Void)?
-    private var lampServerForLampFiles: LampAgentMCPConfiguration? {
+    private var lampServer: LampAgentMCPConfiguration? {
         lampServerForTesting ?? WritingChatTurns.mcpConfiguration(forWorkspace: workspace)
     }
     #else
     private var executable: String { provider.executable }
-    private var lampServerForLampFiles: LampAgentMCPConfiguration? {
+    /// Lamp's server for this writing, made from its path, never read from
+    /// a file the agent can change: started with each turn, and what the
+    /// writing's files are checked against after it.
+    private var lampServer: LampAgentMCPConfiguration? {
         WritingChatTurns.mcpConfiguration(forWorkspace: workspace)
     }
     #endif
 
-    private func run(prompt: String, resuming resumedSessionID: String?, access: AgentChatAccess) async -> RunOutcome {
+    private func run(
+        prompt: String, resuming resumedSessionID: String?, access: AgentChatAccess, helperTurn: UUID
+    ) async -> RunOutcome {
         // Each attempt shows its own progress: a run retried after a session
         // could not be resumed starts from nothing, as it does.
         streamedReply = ""
@@ -4646,9 +4757,10 @@ final class NativeAgentChatModel: ObservableObject {
             }
             runnerApprovals = true
             result = await runner.runCodexAppServer(
+                helperTurn: helperTurn,
                 executableName: executable,
                 workingDirectory: workspace,
-                writingServer: WritingChatTurns.mcpConfiguration(forWorkspace: workspace),
+                writingServer: lampServer,
                 threadID: resumedSessionID,
                 model: chosenModel,
                 effort: chosenEffort,
@@ -4679,11 +4791,12 @@ final class NativeAgentChatModel: ObservableObject {
             runnerApprovals = true
             defer { runnerApprovals = false }
             result = await runner.runACP(
+                helperTurn: helperTurn,
                 executableName: executable,
                 workingDirectory: workspace,
                 mode: mode,
                 // Made by Lamp, never read from the workspace.
-                writingServer: mode == .writing ? WritingChatTurns.mcpConfiguration(forWorkspace: workspace) : nil,
+                writingServer: mode == .writing ? lampServer : nil,
                 sessionID: resumedSessionID,
                 model: chosenModel,
                 effort: chosenEffort,
@@ -4697,6 +4810,7 @@ final class NativeAgentChatModel: ObservableObject {
             result = await runner.run(
                 executableName: executable,
                 arguments: AgentChatLaunchArguments.make(
+                    helperTurn: helperTurn,
                     provider: wire,
                     prompt: prompt,
                     sessionID: resumedSessionID,
@@ -4709,7 +4823,7 @@ final class NativeAgentChatModel: ObservableObject {
                     codexIgnoresRules: codexIgnoresRules,
                     // Made by Lamp from the workspace's path, never read
                     // from a file the agent can change.
-                    writingServer: mode == .writing ? WritingChatTurns.mcpConfiguration(forWorkspace: workspace) : nil,
+                    writingServer: mode == .writing ? lampServer : nil,
                     writingInstructionsFile: writingInstructionsFile,
                     claudeSnapshots: claudeSnapshots,
                     access: access
@@ -4907,6 +5021,8 @@ final class NativeAgentChatModel: ObservableObject {
         let result = outcome.result
         isRunning = false
         runningTurnAccess = .standard
+        // A turn asked from the phone opens no window on the Mac.
+        let askedOnTheMac = runningTurnOrigin == .mac
         runningTurnOrigin = .mac
         steeringReady = false
         runningTurnKey = nil
@@ -5020,12 +5136,35 @@ final class NativeAgentChatModel: ObservableObject {
         if let line = lampFiles?.line {
             record(AgentChatTranscript.Event.lampRestored, text: line)
         }
+        // The writing this turn asked Lamp to open, as a line under it with
+        // a button to open it again, under the request's own id. Recorded
+        // here, in the turn's own save, since this chat owns its transcript
+        // while the reply arrives; carried in the turn's end, so what Lamp
+        // opens is what this turn asked, read once; and the requests taken
+        // removed once that save is made (`LampWritingOpens`).
+        var askedToOpen: LampWritingOpens.Open?
+        var taken: [LampWritingOpens.Request] = []
+        // Only a helper started with the turn's token writes a request.
+        // OpenCode's reads its settings from a file, so it has none, and
+        // is told nothing opens.
+        if let asker = writingOpenAsker, let support = writingOpensSupportURL, let helperTurn {
+            (askedToOpen, taken) = LampWritingOpens.take(turn: helperTurn, by: asker, inApplicationSupport: support)
+            if let askedToOpen {
+                record(LampWritingOpens.eventKind, name: askedToOpen.writingID, id: askedToOpen.requestID)
+            }
+        }
+        helperTurn = nil
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
         persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
         runLaunch = nil
         addedThisRun = []
+        // After the save, whatever it came to: no other turn bears this
+        // turn's token.
+        if let support = writingOpensSupportURL {
+            LampWritingOpens.remove(taken, inApplicationSupport: support)
+        }
         // A reservation outlives nothing. If the save that should have
         // completed the receipt failed earlier, the message is still held
         // — unsendable, unremovable, and uneditable — while the reply it
@@ -5063,6 +5202,26 @@ final class NativeAgentChatModel: ObservableObject {
         // would wait for the next launch.
         if case .reader = mode {
             NotificationCenter.default.post(name: .lampReaderChatTurnFinished, object: workspace)
+        }
+        if let asker = writingOpenAsker {
+            // A stopped turn, or one the AI switch went off during, opens
+            // nothing; what it asked to start is still made, and its line
+            // stays for the person to use. Quitting is Lamp's to judge as
+            // the end arrives (`LibraryModel.noteTurnFinished`).
+            AgentChatTurnEnd.post(
+                asker: asker, workspace: workspace,
+                mayOpen: askedOnTheMac && !wasStopped && !opensNothingThisTurn, open: askedToOpen
+            )
+        }
+    }
+
+    /// This chat as the helper names it when it asks Lamp to start or open
+    /// a writing: a reader chat by its identifier, a writing's by its
+    /// workspace.
+    private var writingOpenAsker: LampWritingOpens.Asker? {
+        switch mode {
+        case .reader(let configuration): configuration.readerChatID.map { .readerChat($0) }
+        case .writing: .writing(workspace: workspace)
         }
     }
 
@@ -5129,6 +5288,16 @@ final class NativeAgentChatModel: ObservableObject {
                         id: event.id,
                         user: agentUser,
                         messageKind: .custom(LampRestoredContent(text: text)),
+                        isSender: false,
+                        date: event.date
+                    ))
+                    continue
+                }
+                if event.kind == LampWritingOpens.eventKind, let writingID = event.name {
+                    rows.append(NativeAgentChatMessage(
+                        id: event.id,
+                        user: agentUser,
+                        messageKind: .custom(OpenWritingContent(writingID: writingID)),
                         isSender: false,
                         date: event.date
                     ))
@@ -5221,11 +5390,12 @@ final class NativeAgentChatModel: ObservableObject {
         name: String? = nil,
         text: String? = nil,
         at date: Date = Date(),
-        turn: UUID? = nil
+        turn: UUID? = nil,
+        id: UUID? = nil
     ) {
         guard let recordingTurn = turn ?? recordingTurn else { return }
         events.append(AgentChatTranscript.Event(
-            id: kind == AgentChatTranscript.Event.said && role == .user ? recordingTurn : UUID(),
+            id: id ?? (kind == AgentChatTranscript.Event.said && role == .user ? recordingTurn : UUID()),
             turn: recordingTurn, date: date, kind: kind, role: role, name: name, text: text
         ))
     }
@@ -5767,6 +5937,11 @@ struct NativeAgentChatView: View {
     /// `newChatShownByHost(asked:available:)`.
     private var newChatAsked: Binding<Bool>?
     private var newChatAvailable: ((Bool) -> Void)?
+    /// A writing's title by its identifier, for the line a turn leaves when
+    /// it asked Lamp to open one, and whether the library holds it, for the
+    /// line's button; see `writingTitles(_:lists:)`.
+    private var writingTitle: ((String) -> String?)?
+    private var writingListed: ((String) async -> Bool)?
     /// What the next message is sent with beside its words, shown over the
     /// field; see `attachment(_:dismiss:)`.
     private var attachment: ChatAttachment?
@@ -6245,6 +6420,11 @@ struct NativeAgentChatView: View {
                         FullAccessTurnRow(providerName: provider.shortName)
                     } else if let content = payload as? LampRestoredContent {
                         LampRestoredRow(text: content.text)
+                    } else if let content = payload as? OpenWritingContent {
+                        OpenWritingRow(
+                            writingID: content.writingID, title: { [writingTitle] in writingTitle?($0) },
+                            lists: { [writingListed] in await writingListed?($0) ?? false }
+                        )
                     }
                 }
                 .environment(\.chatStyle, chatStyle)
@@ -6495,6 +6675,18 @@ struct NativeAgentChatView: View {
     /// Whether a Claude Terminal holds this chat's writing now.
     private var isHeldByTerminal: Bool {
         !terminalHolds.launches.isEmpty && terminalHolds.isHeld(in: workspaceFolder)
+    }
+
+    /// Names a writing a turn asked Lamp to open by its title, where the
+    /// host can look one up, and says whether the library holds it, for
+    /// the line's button.
+    func writingTitles(
+        _ title: @escaping (String) -> String?, lists: @escaping (String) async -> Bool
+    ) -> NativeAgentChatView {
+        var copy = self
+        copy.writingTitle = title
+        copy.writingListed = lists
+        return copy
     }
 
     func attachment(_ attachment: ChatAttachment?, dismiss: (() -> Void)?) -> NativeAgentChatView {
@@ -6972,6 +7164,39 @@ private func readableCLIError(in output: String) -> String? {
 extension Notification.Name {
     /// A reader chat's reply has finished. The object is the chat's workspace.
     static let lampReaderChatTurnFinished = Notification.Name("lampReaderChatTurnFinished")
+    /// A reply in any of Lamp's chats has finished, a writing's Terminal
+    /// turn included. The object is an `AgentChatTurnEnd`.
+    static let lampChatTurnFinished = Notification.Name("lampChatTurnFinished")
+}
+
+/// A reply finished in one of Lamp's chats: what Lamp needs to take in a
+/// writing it asked to start or open.
+struct AgentChatTurnEnd: Equatable {
+    let asker: LampWritingOpens.Asker
+    /// The chat's workspace, which says whose library the chat is in.
+    let workspace: URL
+    /// False for a turn asked from the phone: no window opens on the Mac
+    /// for it, and the chat's line is there instead.
+    let mayOpen: Bool
+    /// The writing this turn asked to open, as the chat that took the
+    /// turn's requests found it (`LampWritingOpens`): what Lamp opens. The
+    /// request files are the taker's, and gone once its line is saved.
+    var open: LampWritingOpens.Open? = nil
+
+    /// Said by the chat rather than its pane, because a reply outlives its
+    /// pane: closed while the agent was answering, the pane is not there to
+    /// hear the turn end, and a writing the reply asked for would wait.
+    static func post(asker: LampWritingOpens.Asker, workspace: URL, mayOpen: Bool, open: LampWritingOpens.Open? = nil) {
+        NotificationCenter.default.post(
+            name: .lampChatTurnFinished,
+            object: AgentChatTurnEnd(asker: asker, workspace: workspace, mayOpen: mayOpen, open: open)
+        )
+    }
+
+    /// Whether the chat is one of this library's: its workspace is inside it.
+    func isIn(libraryRootURL root: URL) -> Bool {
+        workspace.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/")
+    }
 }
 
 /// Where each connected provider's account stands against its plan's limits,

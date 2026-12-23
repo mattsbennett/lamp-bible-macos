@@ -31,8 +31,17 @@ public actor LampMCPToolHandler {
     /// The reader chat this session answers in, whose conversation a writing
     /// started from it takes along. Nil for any other session.
     private let readerChatID: UUID?
-    /// Whose conversation in that chat this session is.
-    private let readerChatProviderID: String?
+    /// Whose conversation in the reader chat this session serves, as Lamp
+    /// started it. Nil for any other session.
+    private let providerID: String?
+    /// The token of the one turn of Lamp's this helper was started for,
+    /// which every writing it asks Lamp to open bears, so that turn's end
+    /// takes it and no other's. Nil for a helper started from a settings
+    /// file, and for an app outside Lamp.
+    private let turn: UUID?
+    /// How many writings this helper has asked Lamp to open: the order of
+    /// two asked in the same millisecond.
+    private var opensAsked = 0
     private let encoder: JSONEncoder
     /// The policy as last read, kept because some tools have to ask about it
     /// rather than let the library enforce it.
@@ -113,7 +122,8 @@ public actor LampMCPToolHandler {
         workspaceURL: URL? = nil,
         skillsURL: URL? = nil,
         readerChatID: UUID? = nil,
-        readerChatProviderID: String? = nil
+        providerID: String? = nil,
+        turn: UUID? = nil
     ) {
         self.library = library
         self.libraryRootURL = libraryRootURL
@@ -123,7 +133,8 @@ public actor LampMCPToolHandler {
         self.workspaceURL = workspaceURL
         self.skillsURL = skillsURL
         self.readerChatID = readerChatID
-        self.readerChatProviderID = readerChatProviderID
+        self.providerID = providerID
+        self.turn = turn
         encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
@@ -224,6 +235,9 @@ public actor LampMCPToolHandler {
 
         case "start_writing":
             return try startWriting(arguments)
+
+        case "open_writing":
+            return try await openWriting(arguments)
 
         case "plan_writing_import":
             let files = try writingImportFiles(arguments)
@@ -1049,6 +1063,122 @@ public actor LampMCPToolHandler {
         return lines.joined(separator: " ")
     }
 
+    /// The writing whose chat this session answers in, by its workspace's
+    /// folder: nil for a reader chat, which passes no workspace, and for an
+    /// app outside Lamp.
+    private var askingWritingFolder: String? {
+        workspaceURL?.standardizedFileURL.lastPathComponent
+    }
+
+    /// Asks Lamp to open a writing in a window of its own once this reply
+    /// has finished, or, for an app outside Lamp, gives the link that opens
+    /// it. It needs the library to be shared with agents, and nothing more:
+    /// it opens a window and reads nothing. So the identifier is checked
+    /// only where personal writing is shared too, and the answer says
+    /// nothing about the writing either way; Lamp, which has the library,
+    /// opens nothing for an identifier it doesn't hold.
+    private func openWriting(_ arguments: [String: Value]) async throws -> CallTool.Result {
+        guard policy.isEnabled else { throw LampMCPToolError.accessDisabled }
+        // As given, byte for byte, as the other writing tools take it: an
+        // identifier is exact, and trimming one could name another.
+        let writingID = try requiredString("writing_id", in: arguments)
+        // Its place among this helper's requests, as it was asked: one asked
+        // after it, checked sooner, still comes after it.
+        let order = (sequence: opensAsked, askedAt: Date())
+        opensAsked += 1
+        // This chat's own writing: open already, here. By the folder's name,
+        // which core derives from the exact identifier. Only for a turn that
+        // takes its requests: a helper with no token is told what any is.
+        if let turn, let folder = askingWritingFolder, readerChatID == nil,
+           LampWritingWorkspace.directoryName(for: writingID) == folder {
+            // The last asked for in a turn is what opens, and this is it:
+            // written down as opening nothing, so one asked before it in
+            // the same turn doesn't open.
+            if let applicationSupportURL {
+                try writeOpen(nil, asker: .writing(workspaceFolder: folder), turn: turn, order: order, in: applicationSupportURL)
+            }
+            return try result(WritingOpen(
+                writingID: writingID, queued: false, link: nil,
+                message: "That is this chat's own writing, already open here. Nothing else was opened."
+            ))
+        }
+        if policy.includesPersonalContent {
+            let waitingToStart = applicationSupportURL.map {
+                LampWritingStarts.pending(inApplicationSupport: $0).contains { LampExactID.same($0.id, writingID) }
+            } ?? false
+            guard try await library.heldWritingRevision(writingID) != nil || waitingToStart else {
+                throw LampMCPToolError.invalidArgument("writing_id", "No writing has this identifier. See list_writings.")
+            }
+        }
+        let link = LampApplicationLink.writingURL(id: writingID).absoluteString
+        let asker: LampWritingOpens.Asker
+        if let readerChatID {
+            asker = .readerChat(readerChatID)
+        } else if let folder = askingWritingFolder {
+            asker = .writing(workspaceFolder: folder)
+        } else {
+            // An app outside Lamp: no window opens behind the person's back
+            // in another app. The link is theirs to click.
+            return try result(WritingOpen(
+                writingID: writingID, queued: false, link: link,
+                message: """
+                Lamp opens no window for an app outside it. Give the person \
+                this link, which opens the writing in Lamp: \(link)
+                """
+            ))
+        }
+        // Written down only for the turn Lamp started this helper for,
+        // which bears its token. A helper of Lamp's with none (a Terminal's,
+        // an OpenCode chat's, which reads its settings from a file, or a CLI
+        // run by hand) can't say which turn asked, and is told nothing opens.
+        // A link can't be clicked in Lamp's Terminal: the person is told
+        // where to find the writing instead, in words that fit a chat too.
+        guard let turn else {
+            return try result(WritingOpen(writingID: writingID, queued: false, link: nil, message: Self.opensNothingHere))
+        }
+        guard let applicationSupportURL else { throw LampMCPToolError.nowhereToLeaveAPlan }
+        try writeOpen(writingID, asker: asker, turn: turn, order: order, in: applicationSupportURL)
+        let stays = readerChatID == nil ? "this chat stays with its writing" : "this reader chat stays where it is"
+        return try result(WritingOpen(
+            writingID: writingID, queued: true, link: nil,
+            message: """
+            Lamp opens the writing in a window of its own, with its assistant, \
+            once this reply has finished; \(stays), with a line to open the \
+            writing again. If the person is typing in a writing when the reply \
+            ends, or asked from their phone, Lamp opens nothing and the line \
+            is there for them to use. Only the last writing asked for in a \
+            reply opens.
+            """
+        ))
+    }
+
+    /// The reply where nothing opens: a helper of Lamp's with no turn's
+    /// token, in a Terminal or a chat.
+    static let opensNothingHere = "Nothing opens from this session. Tell the person the writing\u{2019}s title; they can open it from Writing in Lamp."
+
+    /// Writes one request down for the turn to take, in a file of its own.
+    /// `writingID` nil: the chat's own writing, which opens nothing.
+    /// `order`: its count and time, taken when it was asked.
+    private func writeOpen(
+        _ writingID: String?, asker: LampWritingOpens.Asker, turn: UUID, order: (sequence: Int, askedAt: Date),
+        in applicationSupportURL: URL
+    ) throws {
+        // A call its client has cancelled asks for nothing: checked last,
+        // after every wait, so nothing is written for it.
+        try Task.checkCancellation()
+        do {
+            try LampWritingOpens.write(
+                .init(writingID: writingID, asker: asker, turn: turn,
+                      sequence: order.sequence, askedAt: order.askedAt),
+                inApplicationSupport: applicationSupportURL
+            )
+        } catch is LampWritingOpens.TooLarge {
+            throw LampMCPToolError.invalidArgument(
+                "writing_id", "This identifier is too long to be a writing's. Nothing was opened."
+            )
+        }
+    }
+
     private func startWriting(_ arguments: [String: Value]) throws -> CallTool.Result {
         guard allowsWritingStarts else { throw LampMCPToolError.writingStartsNotAllowed }
         guard let applicationSupportURL else { throw LampMCPToolError.nowhereToLeaveAPlan }
@@ -1066,30 +1196,41 @@ public actor LampMCPToolHandler {
             category: optional("category")?.trimmingCharacters(in: .whitespacesAndNewlines),
             draft: optional("draft"),
             readerChatID: readerChatID,
-            readerChatProviderID: readerChatID == nil ? nil : readerChatProviderID
+            readerChatProviderID: readerChatID == nil ? nil : providerID,
+            writingWorkspaceFolder: readerChatID == nil ? askingWritingFolder : nil
         )
         try LampWritingStarts.write(start, inApplicationSupport: applicationSupportURL)
         let carried = readerChatID != nil
+        let message: String
+        if carried {
+            message = """
+            Written down for Lamp to start. When this reply has finished, \
+            Lamp makes the writing and copies this conversation into its \
+            chat, once; the reader can open it from this chat. It is not \
+            in the library yet, so it will not appear in list_writings \
+            until then.
+            """
+        } else if askingWritingFolder != nil {
+            message = """
+            Written down for Lamp to start. When this reply has finished, \
+            Lamp makes the writing; this chat stays with this writing. It is \
+            not in the library yet, so it will not appear in list_writings \
+            until then.
+            """
+        } else {
+            message = """
+            Written down for Lamp to start. Lamp makes the writing the next \
+            time it is brought to the front, or opened, or sooner if its \
+            Writing section is showing. It is not in the library yet, so it \
+            will not appear in list_writings until then.
+            """
+        }
         return try result(WritingStart(
             writingID: start.id,
             title: title,
             queued: true,
             carriesConversation: carried,
-            message: carried
-                ? """
-                Written down for Lamp to start. When this reply has finished, \
-                Lamp makes the writing and copies this conversation into its \
-                chat, once; the reader can open it from this chat. It is not \
-                in the library yet, so it will not appear in list_writings \
-                until then.
-                """
-                : """
-                Written down for Lamp to start, which it does the next time it \
-                reads its library — at once if Lamp is running and its Writing \
-                section is opened, otherwise when it is next opened. It is not \
-                in the library yet, so it will not appear in list_writings \
-                until then.
-                """
+            message: message
         ))
     }
 
@@ -1408,6 +1549,15 @@ struct WritingImportStatus: Codable, Sendable {
     var writings: [LampWritingImportRequests.WritingParts]?
     /// What went wrong after the writings were written.
     var problems: [String]?
+    var message: String
+}
+
+/// What `open_writing` answers: whether Lamp will open the writing, or the
+/// link for the person to click. Nothing about the writing itself.
+struct WritingOpen: Codable, Sendable {
+    var writingID: String
+    var queued: Bool
+    var link: String?
     var message: String
 }
 

@@ -105,6 +105,7 @@ struct AgentACPCommandRunnerTests {
         onApprovals: (@Sendable (AgentCLIProcessRunner, [AgentToolApprovalRequest]) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await runner.runACP(
+            helperTurn: UUID(),
             executableName: fake.script.path, workingDirectory: fake.folder, mode: .writing,
             sessionID: nil, model: nil, effort: nil, prompt: "Check the version", access: access, answerSeconds: answerSeconds,
             onLine: { onLine?(runner, $0) },

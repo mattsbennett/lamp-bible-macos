@@ -132,6 +132,9 @@ public struct ReaderChatContext: Equatable, Sendable {
     would write one, say it can't be saved in this chat and offer to start a writing for it, whose own
     chat can carry the work on. If `start_writing` is refused because its setting is off, give the
     result here in the conversation, and say that Settings ▸ AI & Agents ▸ Reader Chats can allow it.
+    When they ask to go to one of their writings, `open_writing` opens it in a window of its own once
+    your reply has finished; this chat stays where it is. Where its reply says nothing opens, tell them
+    the writing's title, and they can open it from Writing in Lamp.
     Use only the read-only `lamp` module tools for research. Start by listing available modules.
     Read passages before quoting them; use the current translation unless the user requests another.
     Read scripture before interpretive sources. Consult commentaries and books when the question

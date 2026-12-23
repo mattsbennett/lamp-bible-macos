@@ -477,6 +477,15 @@ final class LampAppObjects: ObservableObject {
 
     init() {
         libraryModel.installController = syncController
+        // Where a chat finds the writing its reply asked Lamp to open.
+        let support = LampAgentDescriptorStore.defaultApplicationSupportURL()
+        NativeAgentChatModel.defaultWritingOpensSupportURL = support
+        // A reply running as the AI switch goes off opens nothing.
+        libraryModel.aiSeenOff = { KeptAgentChats.openNothingThisTurn() }
+        // Each asked in a reply that ended with an earlier run of Lamp, and
+        // a window opened for it now would come out of nowhere. Before any
+        // chat has a turn, so none of this run's is taken.
+        if let support { LampWritingOpens.forgetAll(inApplicationSupport: support) }
     }
 
     let scrollLink = ReaderScrollLink()

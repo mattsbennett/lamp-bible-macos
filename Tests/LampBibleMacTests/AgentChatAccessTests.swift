@@ -42,9 +42,11 @@ struct AgentChatAccessTests {
     /// Byte for byte, for all four providers, new and resumed.
     @Test(arguments: [nil, "s1"] as [String?])
     func readerArgumentsAreTheSameWhateverTheAccessSays(session: String?) {
+        let turn = UUID()
         for provider in [AgentChatWireProvider.codex, .claude, .openCode, .antigravity] {
             func arguments(_ access: AgentChatAccess) -> [String] {
                 AgentChatLaunchArguments.make(
+                    helperTurn: turn,
                     provider: provider, prompt: "Explain John 1", sessionID: session, proposedSessionID: "p1",
                     mode: .reader(reader), model: "m", effort: "high", providerMajorVersion: 2, access: access
                 )
@@ -96,6 +98,7 @@ struct AgentChatAccessTests {
         }
         func arguments(_ access: AgentChatAccess) -> [String] {
             AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: .openCode, prompt: "Build", sessionID: "s1", proposedSessionID: nil,
                 providerMajorVersion: 2, access: access
             )
@@ -109,8 +112,10 @@ struct AgentChatAccessTests {
             helperExecutableURL: URL(fileURLWithPath: "/A/lamp-mcp"), libraryRootURL: URL(fileURLWithPath: "/lib"),
             policyURL: URL(fileURLWithPath: "/p.json"), workspaceURL: writing
         )
+        let turn = UUID()
         func arguments(_ access: AgentChatAccess) -> [String] {
             AgentChatLaunchArguments.make(
+                helperTurn: turn,
                 provider: .claude, prompt: "Build the deck", sessionID: nil, proposedSessionID: "p1",
                 permissionHookSettings: "/tmp/hook.json", writingServer: server,
                 writingInstructionsFile: URL(fileURLWithPath: "/tmp/i.md"), access: access

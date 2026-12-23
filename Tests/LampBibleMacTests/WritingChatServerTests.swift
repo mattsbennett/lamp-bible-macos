@@ -18,7 +18,7 @@ struct WritingChatServerTests {
         #expect(made.libraryRootURL.path == "/Users/Reader/Lamp Bible/Library")
         #expect(made.policyURL.path == "/Users/Reader/Lamp Bible/AgentAccessPolicy.json")
         #expect(made.workspaceURL == workspace)
-        #expect(made.arguments.contains(workspace.path))
+        #expect(made.answering(provider: "claude", turn: .file).arguments.contains(workspace.path))
     }
 
     @Test func aFolderThatIsNoWritingsWorkspaceGetsNoServer() {
@@ -42,6 +42,7 @@ struct WritingChatServerTests {
             .write(to: workspace.appendingPathComponent(".mcp.json"))
         let made = WritingChatTurns.mcpConfiguration(forWorkspace: workspace, helperExecutableURL: helper)
         let arguments = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Write", sessionID: nil, proposedSessionID: nil, writingServer: made
         )
         let override = try #require(arguments.firstIndex(of: "-c").map { arguments[$0 + 1] })
@@ -57,6 +58,7 @@ struct WritingChatServerTests {
         let workspace = URL(fileURLWithPath: "/tmp/library/AgentWorkspaces/Writing/talk", isDirectory: true)
         let made = try #require(WritingChatTurns.mcpConfiguration(forWorkspace: workspace, helperExecutableURL: helper))
         let arguments = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Write", sessionID: nil, proposedSessionID: "s",
             permissionHookSettings: #"{"hooks":{}}"#, writingServer: made,
             writingInstructionsFile: URL(fileURLWithPath: "/Users/Reader/Library/Application Support/Lamp Bible/Chat Instructions/run.md")
@@ -77,12 +79,13 @@ struct WritingChatServerTests {
         #expect(arguments.firstIndex(of: "--setting-sources")! < arguments.firstIndex(of: "--")!)
         // A Claude Code with no prompt snapshot is not given the flag.
         let older = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Write", sessionID: nil, proposedSessionID: nil,
             writingInstructionsFile: URL(fileURLWithPath: "/tmp/run.md"), claudeSnapshots: false
         )
         #expect(!older.contains("--system-prompt-snapshot") && older.contains("--append-system-prompt-file"))
         // Without Lamp's server, still not the workspace's settings.
-        let bare = AgentChatLaunchArguments.make(provider: .claude, prompt: "Write", sessionID: nil, proposedSessionID: nil)
+        let bare = AgentChatLaunchArguments.make(helperTurn: UUID(), provider: .claude, prompt: "Write", sessionID: nil, proposedSessionID: nil)
         #expect(bare.firstIndex(of: "--setting-sources").map { bare[$0 + 1] } == "user")
         #expect(!bare.contains("--mcp-config"))
     }

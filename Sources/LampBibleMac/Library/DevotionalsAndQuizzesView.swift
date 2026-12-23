@@ -504,6 +504,33 @@ struct NewWritingControl: View {
 struct WritingDestination: Equatable {
     let id: LampExactID
     var module: LampExactID?
+    /// A link's, to a writing an agent asked to start that Lamp hasn't made
+    /// yet (`holdUntilMade`): one of its own for each click, so a click's
+    /// wait never takes for its own a later click on the same link.
+    var waitToken: UUID?
+    /// Leaving Writing remembers the writing shown there over a link that
+    /// waits, as it would over no request at all.
+    var waitsToBeMade: Bool { waitToken != nil }
+
+    /// For a link to a writing an agent has asked to start and Lamp hasn't
+    /// made yet, held as `requested` (`DevotionalsView.takeRequestedDevotional`):
+    /// takes in what agents asked for, then withdraws the request, if it is
+    /// still this one, where the library doesn't hold the writing or the
+    /// list can't have it (`LibraryModel.listsOwnWriting`), or where
+    /// Writing is no longer showing (`stillInWriting`), made or not: no
+    /// pane is there to take it, and it would jump to it when Writing is
+    /// next shown. Otherwise the pane takes it, or a hand choice, a new
+    /// draft or a newer link has taken its place.
+    @MainActor
+    func holdUntilMade(
+        in requested: Binding<WritingDestination?>, model: LibraryModel, stillInWriting: () -> Bool
+    ) async {
+        await model.takeInRequestedWritings()
+        let listed = await model.listsOwnWriting(id.string)
+        // As things stand after the last wait.
+        guard requested.wrappedValue == self, !listed || !stillInWriting() else { return }
+        requested.wrappedValue = nil
+    }
 }
 
 @MainActor
@@ -701,13 +728,23 @@ struct DevotionalsView: View {
     /// before they are, unless the writing is listed already: a save lists
     /// its own writing before the first read, and after a failed one. Another
     /// module's copy with the same id isn't the one asked for.
+    ///
+    /// Held too while an agent's request to start the writing waits, for a
+    /// link given before Lamp has made it: until it is made and listed, or
+    /// until the take-in the link began returns without it
+    /// (`holdUntilMade`). A link is the person's own act, so it moves the
+    /// pane when its writing comes, as any writing link does, from a
+    /// writing open here too: that one is saved as it goes. Lamp never
+    /// opens a writing over the caret by itself; this is not that.
     private func takeRequestedDevotional() {
         guard opening.frame.stage != .ground, let destination = requestedWriting else { return }
-        guard model.writings.readState == .ready
-            || model.devotionals.contains(where: {
-                LampExactID($0.id) == destination.id
-                    && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
-            }) else { return }
+        let listed = model.devotionals.contains(where: {
+            LampExactID($0.id) == destination.id
+                && (destination.module ?? LampExactID($0.moduleID)) == LampExactID($0.moduleID)
+        })
+        guard listed
+            || (model.writings.readState == .ready && !model.isWaitingToStart(destination.id.string))
+        else { return }
         filters.reveal(destination, in: model.devotionals, bodyMatches: matchingBodies, precedes: devotionalPrecedes)
         // It may ask for another copy of the writing come back to, which
         // `choose` takes for the one chosen.
@@ -1087,7 +1124,9 @@ struct DevotionalsView: View {
             // Keep the displayed copy. A draft may first save as the editor
             // leaves, before there is a row to supply its module.
             let chosen = opening.frame.stage == .highlight ? selection : nil
-            if let id = chosen ?? lastPaneWritingID ?? selection, requestedWriting == nil {
+            // Over a link still waiting too: it lets go once no pane is here.
+            if let id = chosen ?? lastPaneWritingID ?? selection,
+               requestedWriting == nil || requestedWriting?.waitsToBeMade == true {
                 // An editor's is the writer's own, whichever copy is listed.
                 let row = chosen == nil && lastPaneWritingID != nil
                     ? model.devotionals.first { $0.isEditable && LampExactID.same($0.id, id) } : selectedDevotional

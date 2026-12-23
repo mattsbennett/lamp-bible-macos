@@ -28,11 +28,6 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
     /// asking is the one in that chat, and it has no way to name the chat
     /// itself, nor should it be trusted to.
     public let readerChatID: UUID?
-    /// Which provider the reader chat's helper answers for. A chat can hold a
-    /// conversation with each provider, and a writing started from one must
-    /// take the conversation that asked for it, not whichever the chat has
-    /// moved on to by the time Lamp makes the writing.
-    public let readerChatProviderID: String?
 
     public init(
         helperExecutableURL: URL,
@@ -41,8 +36,7 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         policyURL: URL,
         workspaceURL: URL? = nil,
         skillsURL: URL? = nil,
-        readerChatID: UUID? = nil,
-        readerChatProviderID: String? = nil
+        readerChatID: UUID? = nil
     ) {
         self.helperExecutableURL = helperExecutableURL
         self.libraryRootURL = libraryRootURL
@@ -51,44 +45,26 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         self.workspaceURL = workspaceURL
         self.skillsURL = skillsURL
         self.readerChatID = readerChatID
-        self.readerChatProviderID = readerChatProviderID
     }
 
-    /// This configuration as one provider's helper is started with it: the
-    /// same, telling a reader chat's helper whose conversation it serves.
-    public func answering(provider providerID: String) -> LampAgentMCPConfiguration {
-        guard readerChatID != nil else { return self }
-        return LampAgentMCPConfiguration(
-            helperExecutableURL: helperExecutableURL,
-            libraryRootURL: libraryRootURL,
-            bundledModulesArchiveURL: bundledModulesArchiveURL,
-            policyURL: policyURL,
-            workspaceURL: workspaceURL,
-            skillsURL: skillsURL,
-            readerChatID: readerChatID,
-            readerChatProviderID: providerID
-        )
+    /// How a helper is started: by a native turn of Lamp's, with that
+    /// turn's arguments, or by whatever reads a settings file Lamp wrote.
+    /// No default, so every launch path says which it is.
+    public enum HelperTurn: Equatable, Sendable {
+        /// Started for one turn, which made this token: the requests its
+        /// helper writes bear it, and the turn's end takes exactly those
+        /// (`LampWritingOpens`).
+        case turn(UUID)
+        /// Started from a file: a Terminal's, or an OpenCode chat's, which
+        /// reads its settings from the workspace. No token.
+        case file
     }
 
-    public var arguments: [String] {
-        var result = ["--library-root", libraryRootURL.path]
-        if let bundledModulesArchiveURL {
-            result += ["--bundled-modules-archive", bundledModulesArchiveURL.path]
-        }
-        result += ["--policy", policyURL.path]
-        if let workspaceURL {
-            result += ["--workspace", workspaceURL.path]
-        }
-        if let skillsURL {
-            result += ["--skills", skillsURL.path]
-        }
-        if let readerChatID {
-            result += ["--reader-chat", readerChatID.uuidString]
-            if let readerChatProviderID {
-                result += ["--reader-chat-provider", readerChatProviderID]
-            }
-        }
-        return result
+    /// This configuration as one provider's helper is started with it, for
+    /// one turn or from a file: the only way to its settings, so each
+    /// launch path names the provider and the turn.
+    public func answering(provider providerID: String, turn: HelperTurn) -> Answering {
+        Answering(configuration: self, providerID: providerID, turn: turn)
     }
 
     /// Writes the same files as `writeProviderConfigurations`, confined to
@@ -111,9 +87,9 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
     /// writes, by their paths in the workspace.
     public var writingProviderFiles: [(provider: AgentChatWireProvider, path: String, content: String)] {
         [
-            (.codex, ".codex/config.toml", answering(provider: AgentChatWireProvider.codex.rawValue).codexTOML),
-            (.claude, ".mcp.json", answering(provider: AgentChatWireProvider.claude.rawValue).claudeJSON),
-            (.openCode, "opencode.json", answering(provider: AgentChatWireProvider.openCode.rawValue).openCodeJSON),
+            (.codex, ".codex/config.toml", answering(provider: AgentChatWireProvider.codex.rawValue, turn: .file).codexTOML),
+            (.claude, ".mcp.json", answering(provider: AgentChatWireProvider.claude.rawValue, turn: .file).claudeJSON),
+            (.openCode, "opencode.json", answering(provider: AgentChatWireProvider.openCode.rawValue, turn: .file).openCodeJSON),
         ]
     }
 
@@ -130,17 +106,17 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         let codexDirectory = workspace.appendingPathComponent(".codex", isDirectory: true)
         try fileManager.createDirectory(at: codexDirectory, withIntermediateDirectories: true)
         // Each file is read by one provider only, so each names that one.
-        try answering(provider: AgentChatWireProvider.codex.rawValue).codexTOML.write(
+        try answering(provider: AgentChatWireProvider.codex.rawValue, turn: .file).codexTOML.write(
             to: codexDirectory.appendingPathComponent("config.toml"),
             atomically: true,
             encoding: .utf8
         )
-        try answering(provider: AgentChatWireProvider.claude.rawValue).claudeJSON.write(
+        try answering(provider: AgentChatWireProvider.claude.rawValue, turn: .file).claudeJSON.write(
             to: workspace.appendingPathComponent(".mcp.json"),
             atomically: true,
             encoding: .utf8
         )
-        let openCode = answering(provider: AgentChatWireProvider.openCode.rawValue)
+        let openCode = answering(provider: AgentChatWireProvider.openCode.rawValue, turn: .file)
         try (readerInstructions.map { openCode.readOnlyOpenCodeJSON(instructions: $0, openCodeMajorVersion: openCodeMajorVersion) }
             ?? openCode.openCodeJSON).write(
             to: workspace.appendingPathComponent("opencode.json"),
@@ -156,123 +132,11 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         to workspace: URL, instructions: String, openCodeMajorVersion: Int?
     ) throws -> Bool {
         let url = workspace.appendingPathComponent("opencode.json")
-        let content = answering(provider: AgentChatWireProvider.openCode.rawValue)
+        let content = answering(provider: AgentChatWireProvider.openCode.rawValue, turn: .file)
             .readOnlyOpenCodeJSON(instructions: instructions, openCodeMajorVersion: openCodeMajorVersion)
         if (try? String(contentsOf: url, encoding: .utf8)) == content { return false }
         try content.write(to: url, atomically: true, encoding: .utf8)
         return true
-    }
-
-    /// Ten minutes for a call: a workspace's tools include making an
-    /// animation and preparing a video, which encode, and may wait their
-    /// turn at the encoder (`decisions/0026`).
-    ///
-    /// `"auto"` here: the Codex terminal reads this file in a workspace the
-    /// person trusted, and can ask them. Lamp's own headless chats, which
-    /// cannot, are given the server approved on their command line
-    /// (`codexCommandLineOverrides`, `codexWritingOverrides`).
-    public var codexTOML: String {
-        let encodedArguments = arguments.map(Self.quoted).joined(separator: ", ")
-        return """
-        # Generated by Lamp Bible. Recreated when this agent workspace opens.
-        [mcp_servers.lamp]
-        command = \(Self.quoted(helperExecutableURL.path))
-        args = [\(encodedArguments)]
-        required = true
-        startup_timeout_sec = 15
-        tool_timeout_sec = 600
-        default_tools_approval_mode = "auto"
-        """ + "\n"
-    }
-
-    public var codexCommandLineOverrides: [String] {
-        [
-            // Replace the server table so a reader session cannot inherit unrelated
-            // writable MCP tools from the user's global coding configuration.
-            "-c", "mcp_servers={lamp={command=\(Self.quoted(helperExecutableURL.path)),args=[\(arguments.map(Self.quoted).joined(separator: ", "))],required=true,tool_timeout_sec=600,default_tools_approval_mode=\"approve\"}}",
-        ]
-    }
-
-    /// Lamp's server for a headless Codex writing chat, on its command line.
-    ///
-    /// Codex reads a project's own `.codex/config.toml` only in a folder the
-    /// person trusted, and no writing workspace is one, so a Codex writing
-    /// chat had none of Lamp's tools (tried, 2026-11-26). Built from this
-    /// configuration, which Lamp makes, never from a file in the workspace,
-    /// which the agent can change: a server named there would be started
-    /// outside the sandbox. Approved, since `codex exec` cannot ask: under
-    /// `"auto"` it refused every Lamp tool marked as changing anything. Set
-    /// as one server, so the person's others stay.
-    public var codexWritingOverrides: [String] {
-        [
-            "-c", "mcp_servers.lamp={command=\(Self.quoted(helperExecutableURL.path)),args=[\(arguments.map(Self.quoted).joined(separator: ", "))],required=true,startup_timeout_sec=15,tool_timeout_sec=600,default_tools_approval_mode=\"approve\"}",
-        ]
-    }
-
-    public var claudeJSON: String {
-        Self.prettyJSON([
-            "mcpServers": [
-                "lamp": [
-                    "type": "stdio",
-                    "command": helperExecutableURL.path,
-                    "args": arguments,
-                ] as [String: Any],
-            ],
-        ])
-    }
-
-    public var openCodeJSON: String {
-        Self.prettyJSON(openCodeConfiguration)
-    }
-
-    /// A reader chat's OpenCode settings: Lamp's server, and an agent that
-    /// may use its tools and nothing else.
-    ///
-    /// For version 2 and later, V2's documented shape: the server under `mcp.servers`
-    /// with `codemode` off, and the agent under `agents` with `system` and a
-    /// `permissions` list, where the last matching rule wins. In V1's shape
-    /// OpenCode 2.0.32 still starts the server, but in Code Mode, whose tools
-    /// are reached only through `execute`; the agent's deny of everything
-    /// denies that too, and a reader chat had no Lamp tools at all. With
-    /// `codemode` off its tools are listed by name (`lamp_<tool>`), and they
-    /// are all the agent is offered: no `execute`, whose code may `fetch`,
-    /// and no shell, edit or web tools (tried 2026-11-29 against a fake
-    /// model, with the person's own settings allowing everything). An
-    /// unknown version gets V1's, which OpenCode 2 still runs, without the
-    /// tools; V2's would fail OpenCode 1's validation outright.
-    public func readOnlyOpenCodeJSON(instructions: String, openCodeMajorVersion: Int? = nil) -> String {
-        guard (openCodeMajorVersion ?? 1) < 2 else {
-            return Self.prettyJSON([
-                "$schema": "https://opencode.ai/config.json",
-                "mcp": [
-                    "servers": [
-                        "lamp": [
-                            "type": "local",
-                            "command": [helperExecutableURL.path] + arguments,
-                            "codemode": false,
-                        ] as [String: Any],
-                    ],
-                ],
-                "agents": [
-                    "lamp-reader": [
-                        "description": "Discuss scripture using read-only Lamp module tools",
-                        "mode": "primary",
-                        "system": instructions,
-                        "permissions": Self.readerPermissions,
-                    ] as [String: Any],
-                ],
-            ])
-        }
-        var configuration = openCodeConfiguration
-        configuration["agent"] = [
-            "lamp-reader": [
-                "description": "Discuss scripture using read-only Lamp module tools",
-                "mode": "primary",
-                "prompt": instructions,
-                "permission": ["*": "deny", "lamp_*": "allow"],
-            ] as [String: Any],
-        ]
-        return Self.prettyJSON(configuration)
     }
 
     /// Everything denied, then Lamp's own tools allowed; in order, since the
@@ -282,20 +146,7 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         ["action": "lamp_*", "resource": "*", "effect": "allow"],
     ]
 
-    private var openCodeConfiguration: [String: Any] {
-        [
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": [
-                "lamp": [
-                    "type": "local",
-                    "command": [helperExecutableURL.path] + arguments,
-                    "enabled": true,
-                ] as [String: Any],
-            ],
-        ]
-    }
-
-    private static func quoted(_ value: String) -> String {
+    fileprivate static func quoted(_ value: String) -> String {
         let escaped = value
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -305,12 +156,171 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         return "\"\(escaped)\""
     }
 
-    private static func prettyJSON(_ object: [String: Any]) -> String {
+    fileprivate static func prettyJSON(_ object: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(
             withJSONObject: object,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         ) else { return "{}\n" }
         return String(decoding: data, as: UTF8.self) + "\n"
+    }
+}
+
+extension LampAgentMCPConfiguration {
+    /// One provider's helper, as a launch path starts it: the settings
+    /// Lamp gives that provider, telling the helper whose conversation it
+    /// serves and, for a native turn, the turn's token.
+    public struct Answering: Equatable, Sendable {
+        public let configuration: LampAgentMCPConfiguration
+        public let providerID: String
+        public let turn: HelperTurn
+
+        public var helperExecutableURL: URL { configuration.helperExecutableURL }
+
+        public var arguments: [String] {
+            var result = ["--library-root", configuration.libraryRootURL.path]
+            if let bundledModulesArchiveURL = configuration.bundledModulesArchiveURL {
+                result += ["--bundled-modules-archive", bundledModulesArchiveURL.path]
+            }
+            result += ["--policy", configuration.policyURL.path]
+            if let workspaceURL = configuration.workspaceURL {
+                result += ["--workspace", workspaceURL.path]
+            }
+            if let skillsURL = configuration.skillsURL {
+                result += ["--skills", skillsURL.path]
+            }
+            if let readerChatID = configuration.readerChatID {
+                result += ["--reader-chat", readerChatID.uuidString, "--reader-chat-provider", providerID]
+            }
+            if case .turn(let token) = turn {
+                result += ["--turn", token.uuidString]
+            }
+            return result
+        }
+
+        /// Ten minutes for a call: a workspace's tools include making an
+        /// animation and preparing a video, which encode, and may wait their
+        /// turn at the encoder (`decisions/0026`).
+        ///
+        /// `"auto"` here: the Codex terminal reads this file in a workspace the
+        /// person trusted, and can ask them. Lamp's own headless chats, which
+        /// cannot, are given the server approved on their command line
+        /// (`codexCommandLineOverrides`, `codexWritingOverrides`).
+        public var codexTOML: String {
+            let encodedArguments = arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", ")
+            return """
+            # Generated by Lamp Bible. Recreated when this agent workspace opens.
+            [mcp_servers.lamp]
+            command = \(LampAgentMCPConfiguration.quoted(helperExecutableURL.path))
+            args = [\(encodedArguments)]
+            required = true
+            startup_timeout_sec = 15
+            tool_timeout_sec = 600
+            default_tools_approval_mode = "auto"
+            """ + "\n"
+        }
+
+        public var codexCommandLineOverrides: [String] {
+            [
+                // Replace the server table so a reader session cannot inherit unrelated
+                // writable MCP tools from the user's global coding configuration.
+                "-c", "mcp_servers={lamp={command=\(LampAgentMCPConfiguration.quoted(helperExecutableURL.path)),args=[\(arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", "))],required=true,tool_timeout_sec=600,default_tools_approval_mode=\"approve\"}}",
+            ]
+        }
+
+        /// Lamp's server for a headless Codex writing chat, on its command line.
+        ///
+        /// Codex reads a project's own `.codex/config.toml` only in a folder the
+        /// person trusted, and no writing workspace is one, so a Codex writing
+        /// chat had none of Lamp's tools (tried, 2026-11-26). Built from this
+        /// configuration, which Lamp makes, never from a file in the workspace,
+        /// which the agent can change: a server named there would be started
+        /// outside the sandbox. Approved, since `codex exec` cannot ask: under
+        /// `"auto"` it refused every Lamp tool marked as changing anything. Set
+        /// as one server, so the person's others stay.
+        public var codexWritingOverrides: [String] {
+            [
+                "-c", "mcp_servers.lamp={command=\(LampAgentMCPConfiguration.quoted(helperExecutableURL.path)),args=[\(arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", "))],required=true,startup_timeout_sec=15,tool_timeout_sec=600,default_tools_approval_mode=\"approve\"}",
+            ]
+        }
+
+        public var claudeJSON: String {
+            LampAgentMCPConfiguration.prettyJSON([
+                "mcpServers": [
+                    "lamp": [
+                        "type": "stdio",
+                        "command": helperExecutableURL.path,
+                        "args": arguments,
+                    ] as [String: Any],
+                ],
+            ])
+        }
+
+        public var openCodeJSON: String {
+            LampAgentMCPConfiguration.prettyJSON(openCodeConfiguration)
+        }
+
+        /// A reader chat's OpenCode settings: Lamp's server, and an agent that
+        /// may use its tools and nothing else.
+        ///
+        /// For version 2 and later, V2's documented shape: the server under `mcp.servers`
+        /// with `codemode` off, and the agent under `agents` with `system` and a
+        /// `permissions` list, where the last matching rule wins. In V1's shape
+        /// OpenCode 2.0.32 still starts the server, but in Code Mode, whose tools
+        /// are reached only through `execute`; the agent's deny of everything
+        /// denies that too, and a reader chat had no Lamp tools at all. With
+        /// `codemode` off its tools are listed by name (`lamp_<tool>`), and they
+        /// are all the agent is offered: no `execute`, whose code may `fetch`,
+        /// and no shell, edit or web tools (tried 2026-11-29 against a fake
+        /// model, with the person's own settings allowing everything). An
+        /// unknown version gets V1's, which OpenCode 2 still runs, without the
+        /// tools; V2's would fail OpenCode 1's validation outright.
+        public func readOnlyOpenCodeJSON(instructions: String, openCodeMajorVersion: Int? = nil) -> String {
+            guard (openCodeMajorVersion ?? 1) < 2 else {
+                return LampAgentMCPConfiguration.prettyJSON([
+                    "$schema": "https://opencode.ai/config.json",
+                    "mcp": [
+                        "servers": [
+                            "lamp": [
+                                "type": "local",
+                                "command": [helperExecutableURL.path] + arguments,
+                                "codemode": false,
+                            ] as [String: Any],
+                        ],
+                    ],
+                    "agents": [
+                        "lamp-reader": [
+                            "description": "Discuss scripture using read-only Lamp module tools",
+                            "mode": "primary",
+                            "system": instructions,
+                            "permissions": LampAgentMCPConfiguration.readerPermissions,
+                        ] as [String: Any],
+                    ],
+                ])
+            }
+            var configuration = openCodeConfiguration
+            configuration["agent"] = [
+                "lamp-reader": [
+                    "description": "Discuss scripture using read-only Lamp module tools",
+                    "mode": "primary",
+                    "prompt": instructions,
+                    "permission": ["*": "deny", "lamp_*": "allow"],
+                ] as [String: Any],
+            ]
+            return LampAgentMCPConfiguration.prettyJSON(configuration)
+        }
+
+        private var openCodeConfiguration: [String: Any] {
+            [
+                "$schema": "https://opencode.ai/config.json",
+                "mcp": [
+                    "lamp": [
+                        "type": "local",
+                        "command": [helperExecutableURL.path] + arguments,
+                        "enabled": true,
+                    ] as [String: Any],
+                ],
+            ]
+        }
     }
 }
 

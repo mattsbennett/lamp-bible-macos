@@ -732,7 +732,10 @@ public enum AgentChatLaunchArguments {
         provider == .openCode ? prompt : nil
     }
 
+    /// `helperTurn`: the token of the turn this launch runs, which its
+    /// helper is started with (`LampAgentMCPConfiguration.HelperTurn`).
     public static func make(
+        helperTurn: UUID,
         provider: AgentChatWireProvider,
         prompt: String,
         sessionID: String?,
@@ -777,11 +780,11 @@ public enum AgentChatLaunchArguments {
                 // Not on a Codex too old to take the flag, which would
                 // refuse every reader chat.
                 if codexIgnoresRules { arguments += ["--ignore-rules"] }
-                arguments += configuration.answering(provider: provider.rawValue).codexCommandLineOverrides
+                arguments += configuration.answering(provider: provider.rawValue, turn: .turn(helperTurn)).codexCommandLineOverrides
             } else if let writingServer {
                 // A writing workspace is not trusted either, so its own
                 // settings file goes unread; Lamp's server is given here.
-                arguments += writingServer.codexWritingOverrides
+                arguments += writingServer.answering(provider: provider.rawValue, turn: .turn(helperTurn)).codexWritingOverrides
             }
             if let sessionID { arguments += ["resume", sessionID] }
             arguments += ["--", prompt]
@@ -797,7 +800,7 @@ public enum AgentChatLaunchArguments {
                 arguments += [
                     "--tools", "", "--allowedTools", "mcp__lamp__*",
                     "--strict-mcp-config", "--mcp-config",
-                    configuration.answering(provider: provider.rawValue).claudeJSON,
+                    configuration.answering(provider: provider.rawValue, turn: .turn(helperTurn)).claudeJSON,
                     "--disable-slash-commands",
                 ]
             } else {
@@ -813,7 +816,7 @@ public enum AgentChatLaunchArguments {
                 // longer than a command line holds.
                 arguments += ["--setting-sources", "user"]
                 if let writingServer {
-                    arguments += ["--mcp-config", writingServer.answering(provider: provider.rawValue).claudeJSON]
+                    arguments += ["--mcp-config", writingServer.answering(provider: provider.rawValue, turn: .turn(helperTurn)).claudeJSON]
                 }
                 if let writingInstructionsFile {
                     // Rendered afresh each request: by default Claude Code
@@ -2516,14 +2519,23 @@ public enum AgentACPRun {
     /// the workspace's path (`WritingChatTurns.mcpConfiguration`), never the
     /// workspace's `.mcp.json`, which the agent can rewrite to name any
     /// program for Antigravity to start.
-    public static func mcpServers(mode: AgentChatMode, writingServer: LampAgentMCPConfiguration?) -> [[String: Any]] {
+    ///
+    /// Given at `session/new` and at `session/resume` alike, so a resumed
+    /// session's helper is started with this turn's token.
+    public static func mcpServers(
+        helperTurn: UUID, mode: AgentChatMode, writingServer: LampAgentMCPConfiguration?
+    ) -> [[String: Any]] {
         switch mode {
         case .reader(let configuration):
-            let answering = configuration.answering(provider: AgentChatWireProvider.antigravity.rawValue)
+            let answering = configuration.answering(
+                provider: AgentChatWireProvider.antigravity.rawValue, turn: .turn(helperTurn)
+            )
             return [server(command: answering.helperExecutableURL.path, arguments: answering.arguments)]
         case .writing:
             guard let writingServer else { return [] }
-            let answering = writingServer.answering(provider: AgentChatWireProvider.antigravity.rawValue)
+            let answering = writingServer.answering(
+                provider: AgentChatWireProvider.antigravity.rawValue, turn: .turn(helperTurn)
+            )
             return [server(command: answering.helperExecutableURL.path, arguments: answering.arguments)]
         }
     }
@@ -2537,7 +2549,7 @@ public enum AgentACPRun {
     public static let lampToolNames: Set<String> = [
         "add_reading_plan", "analyze_strongs", "build_deck", "draft_reading_plan", "find_place", "import_writings",
         "list_book_sections", "list_books", "list_chats", "list_modules", "list_quiz_modules",
-        "list_reading_plans", "list_writings", "lookup_dictionary_keys", "plan_writing_import",
+        "list_reading_plans", "list_writings", "lookup_dictionary_keys", "open_writing", "plan_writing_import",
         "read_book_section", "read_chat", "read_commentary", "read_devotional", "read_dictionary_article", "read_passage",
         "prepare_video", "read_plan_day", "read_quiz_questions", "read_skill", "read_study_material", "read_writing",
         "render_animation", "render_deck", "render_design", "search_dictionary", "search_library", "start_writing", "survey_backdrop",
@@ -2771,9 +2783,14 @@ public enum AgentCodexRun {
     /// The server, with Lamp's own MCP server and the chosen thinking level
     /// on its command line, where Codex reads settings for a folder it has
     /// not been told to trust.
-    public static func launchArguments(writingServer: LampAgentMCPConfiguration?, effort: String?) -> [String] {
+    /// `helperTurn`: the turn's token, which its helper is started with.
+    public static func launchArguments(
+        helperTurn: UUID, writingServer: LampAgentMCPConfiguration?, effort: String?
+    ) -> [String] {
         ["app-server"]
-            + (writingServer?.codexWritingOverrides ?? [])
+            + (writingServer?.answering(
+                provider: AgentChatWireProvider.codex.rawValue, turn: .turn(helperTurn)
+            ).codexWritingOverrides ?? [])
             + AgentChatEffortChoice.arguments(for: effort, provider: .codex)
     }
 

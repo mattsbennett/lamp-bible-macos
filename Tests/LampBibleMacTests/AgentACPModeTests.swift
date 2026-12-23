@@ -441,6 +441,7 @@ struct AgentACPModeRunTests {
         let fake = try fake(refusesMode: true)
         defer { try? FileManager.default.removeItem(at: fake.folder) }
         let result = await AgentCLIProcessRunner().runACP(
+            helperTurn: UUID(),
             executableName: fake.script.path, workingDirectory: fake.workspace, mode: .writing,
             sessionID: nil, model: nil, effort: nil, sessionMode: "plan", prompt: "Plan the talk"
         )

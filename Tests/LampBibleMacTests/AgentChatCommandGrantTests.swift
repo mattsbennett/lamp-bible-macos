@@ -150,6 +150,7 @@ struct AgentChatCommandGrantRunnerTests {
         runner.useChatGrants(key)
         let shown = Locked<[String]>([])
         let result = await runner.runCodexAppServer(
+            helperTurn: UUID(),
             executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
             threadID: nil, model: nil, effort: nil, prompt: "Render it", answerSeconds: 30,
             onApprovals: { list in
@@ -173,6 +174,7 @@ struct AgentChatCommandGrantRunnerTests {
         runner.useChatGrants("codex|\(fake.folder.path)|\(UUID().uuidString)")
         let shown = Locked<Int>(0)
         _ = await runner.runCodexAppServer(
+            helperTurn: UUID(),
             executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
             threadID: nil, model: nil, effort: nil, prompt: "Render it", answerSeconds: 30,
             onApprovals: { list in
@@ -195,6 +197,7 @@ struct AgentChatCommandGrantRunnerTests {
         runner.useChatGrants(key)
         let shown = Locked<Int>(0)
         _ = await runner.runCodexAppServer(
+            helperTurn: UUID(),
             executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
             threadID: nil, model: nil, effort: nil, prompt: "Render it", answerSeconds: 30,
             onApprovals: { list in

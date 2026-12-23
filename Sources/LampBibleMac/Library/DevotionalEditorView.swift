@@ -3791,6 +3791,9 @@ struct DevotionalEditorView: View, Equatable {
             .padding(.horizontal, 18)
             .padding(.vertical, 18)
         }
+        // Its fields are the writing's text, for whether the caret is in a
+        // writing (`WritingCaret`), while the pane shows.
+        .modifier(WritingDetailsPaneMark(isShown: showsDetails && !showingAgentWorkspace))
         // No ground of its own: it is inside the side pane, which carries the
         // one step for everything in it. Its old colour overshot that step
         // and read as a hole (0.1408 against the window's 0.1863).

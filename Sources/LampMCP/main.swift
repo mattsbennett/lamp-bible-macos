@@ -86,7 +86,8 @@ struct LampMCPCommand {
                 workspaceURL: options.workspaceURL,
                 skillsURL: options.skillsURL,
                 readerChatID: options.readerChatID,
-                readerChatProviderID: options.readerChatProviderID
+                providerID: options.providerID,
+                turn: options.turn
             )
         } catch {
             FileHandle.standardError.write(Data("lamp-mcp: \(error.localizedDescription)\n".utf8))
@@ -235,8 +236,13 @@ private struct Options {
     /// The reader chat this helper answers in, so `start_writing` can bring
     /// its conversation along.
     let readerChatID: UUID?
-    /// Whose conversation in that chat this helper serves.
-    let readerChatProviderID: String?
+    /// Whose conversation in that chat this helper serves
+    /// (`--reader-chat-provider`).
+    let providerID: String?
+    /// The token of the one turn of Lamp's this helper was started for
+    /// (`--turn`), which each writing it asks Lamp to open bears. Nil for a
+    /// helper started from a settings file, and for an app outside Lamp.
+    let turn: UUID?
     /// Whether to fill in what wasn't given from the descriptor Lamp writes.
     /// Set by `--external`, and by being started with no arguments at all:
     /// that is what an outside app's config looks like, since a config cannot
@@ -264,7 +270,8 @@ private struct Options {
         var workspaceURL: URL?
         var skillsURL: URL?
         var readerChatID: UUID?
-        var readerChatProviderID: String?
+        var providerID: String?
+        var turn: UUID?
         var usesDescriptor = arguments.isEmpty
         var index = 0
         while index < arguments.count {
@@ -351,7 +358,14 @@ private struct Options {
             case "--reader-chat-provider":
                 index += 1
                 guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
-                readerChatProviderID = arguments[index]
+                providerID = arguments[index]
+            case "--turn":
+                index += 1
+                guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
+                guard let token = UUID(uuidString: arguments[index]) else {
+                    throw OptionError.invalidValue(argument, "Use the token Lamp made for the turn.")
+                }
+                turn = token
             case "--slides":
                 index += 1
                 guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
@@ -405,7 +419,8 @@ private struct Options {
         self.workspaceURL = workspaceURL
         self.skillsURL = skillsURL
         self.readerChatID = readerChatID
-        self.readerChatProviderID = readerChatProviderID
+        self.providerID = providerID
+        self.turn = turn
         self.usesDescriptor = usesDescriptor
     }
 }
@@ -420,7 +435,7 @@ private enum OptionError: Error, LocalizedError {
     var errorDescription: String? {
         let usage = """
         Usage: lamp-mcp [--external]
-               lamp-mcp --library-root PATH [--bundled-modules-archive PATH] [--policy PATH] [--workspace DIR] [--skills DIR] [--reader-chat ID [--reader-chat-provider NAME]] [--health-check]
+               lamp-mcp --library-root PATH [--bundled-modules-archive PATH] [--policy PATH] [--workspace DIR] [--skills DIR] [--reader-chat ID [--reader-chat-provider NAME]] [--turn ID] [--health-check]
                lamp-mcp --render-deck PATH [--output DIR] [--overview FILE] [--slides 1,3,5] [--width 1600] [--library-root PATH [--bundled-modules-archive PATH] [--policy PATH]] [--manuscript PATH]
                lamp-mcp --render-design PAGE --workspace DIR (--deck PATH [--slide N] | --theme JSON) [--settings JSON]
                lamp-mcp --build-deck PATH --manuscript PATH [--library-root PATH [--bundled-modules-archive PATH] [--policy PATH]]

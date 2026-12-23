@@ -197,7 +197,7 @@ struct AgentCodexRunTests {
             helperExecutableURL: URL(fileURLWithPath: "/A/lamp-mcp"), libraryRootURL: URL(fileURLWithPath: "/lib"),
             policyURL: URL(fileURLWithPath: "/p.json"), workspaceURL: workspace
         )
-        let arguments = AgentCodexRun.launchArguments(writingServer: server, effort: "high")
+        let arguments = AgentCodexRun.launchArguments(helperTurn: UUID(), writingServer: server, effort: "high")
         #expect(arguments.first == "app-server")
         #expect(arguments.contains { $0.hasPrefix("mcp_servers.lamp={command=\"/A/lamp-mcp\"") })
         #expect(arguments.contains { $0.hasPrefix("model_reasoning_effort=") && $0.contains("high") })
@@ -346,6 +346,7 @@ struct AgentCodexRunnerTests {
         onApprovals: (@Sendable (AgentCLIProcessRunner, [AgentToolApprovalRequest]) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await runner.runCodexAppServer(
+            helperTurn: UUID(),
             executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
             threadID: threadID, model: nil, effort: nil, prompt: "Render it", access: access, answerSeconds: answerSeconds,
             onLine: { onLine?(runner, $0) },
@@ -475,6 +476,7 @@ struct AgentCodexRunnerTests {
         try "#!/bin/sh\necho 'Error: CODEX_HOME is not a directory' >&2\nexit 1\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let result = await AgentCLIProcessRunner().runCodexAppServer(
+            helperTurn: UUID(),
             executableName: script.path, workingDirectory: folder, writingServer: nil,
             threadID: nil, model: nil, effort: nil, prompt: "Hi"
         )

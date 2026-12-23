@@ -11,8 +11,8 @@ struct AgentMCPConfigurationSupportTests {
             policyURL: URL(fileURLWithPath: "/Users/Reader/Lamp Bible/Agent Access.json")
         )
 
-        #expect(configuration.codexTOML.contains(#"command = "/Applications/Lamp Bible.app/Contents/Helpers/lamp-mcp""#))
-        let claude = try #require(configuration.claudeJSON.data(using: .utf8))
+        #expect(configuration.answering(provider: "codex", turn: .file).codexTOML.contains(#"command = "/Applications/Lamp Bible.app/Contents/Helpers/lamp-mcp""#))
+        let claude = try #require(configuration.answering(provider: "claude", turn: .file).claudeJSON.data(using: .utf8))
         let claudeObject = try #require(
             JSONSerialization.jsonObject(with: claude) as? [String: Any]
         )
@@ -21,14 +21,14 @@ struct AgentMCPConfigurationSupportTests {
         #expect(lamp["command"] as? String == configuration.helperExecutableURL.path)
         #expect((lamp["args"] as? [String])?.contains(configuration.policyURL.path) == true)
 
-        let openCode = try #require(configuration.openCodeJSON.data(using: .utf8))
+        let openCode = try #require(configuration.answering(provider: "openCode", turn: .file).openCodeJSON.data(using: .utf8))
         let openCodeObject = try #require(
             JSONSerialization.jsonObject(with: openCode) as? [String: Any]
         )
         #expect(openCodeObject["$schema"] as? String == "https://opencode.ai/config.json")
         let openCodeServers = try #require(openCodeObject["mcp"] as? [String: Any])
         let openCodeLamp = try #require(openCodeServers["lamp"] as? [String: Any])
-        #expect(openCodeLamp["command"] as? [String] == [configuration.helperExecutableURL.path] + configuration.arguments)
+        #expect(openCodeLamp["command"] as? [String] == [configuration.helperExecutableURL.path] + configuration.answering(provider: "openCode", turn: .file).arguments)
         #expect(openCodeLamp["enabled"] as? Bool == true)
         #expect(openCodeObject["agent"] == nil)
     }
@@ -44,9 +44,9 @@ struct AgentMCPConfigurationSupportTests {
             policyURL: URL(fileURLWithPath: "/tmp/policy.json"),
             workspaceURL: workspace
         )
-        #expect(withWorkspace.arguments.contains("--workspace"))
-        #expect(withWorkspace.arguments.contains(workspace.path))
-        #expect(withWorkspace.codexTOML.contains(workspace.path))
+        #expect(withWorkspace.answering(provider: "claude", turn: .file).arguments.contains("--workspace"))
+        #expect(withWorkspace.answering(provider: "claude", turn: .file).arguments.contains(workspace.path))
+        #expect(withWorkspace.answering(provider: "codex", turn: .file).codexTOML.contains(workspace.path))
 
         // A reader chat has no writing, so it names no workspace.
         let reader = LampAgentMCPConfiguration(
@@ -54,7 +54,7 @@ struct AgentMCPConfigurationSupportTests {
             libraryRootURL: URL(fileURLWithPath: "/tmp/library"),
             policyURL: URL(fileURLWithPath: "/tmp/policy.json")
         )
-        #expect(!reader.arguments.contains("--workspace"))
+        #expect(!reader.answering(provider: "claude", turn: .file).arguments.contains("--workspace"))
     }
 
     /// Codex reads a project's own settings only in a folder the person
@@ -71,9 +71,10 @@ struct AgentMCPConfigurationSupportTests {
             policyURL: URL(fileURLWithPath: "/tmp/policy.json"),
             workspaceURL: workspace
         )
-        #expect(configuration.codexTOML.contains(#"default_tools_approval_mode = "auto""#))
+        #expect(configuration.answering(provider: "codex", turn: .file).codexTOML.contains(#"default_tools_approval_mode = "auto""#))
 
         let writing = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Write", sessionID: "thread-1", proposedSessionID: nil, writingServer: configuration
         )
         let override = try #require(writing.firstIndex(of: "-c").map { writing[$0 + 1] })
@@ -85,11 +86,13 @@ struct AgentMCPConfigurationSupportTests {
         #expect(writing.firstIndex(of: "-c")! < resume)
         // Without a server Lamp made, none is named.
         #expect(!AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Write", sessionID: nil, proposedSessionID: nil
         ).contains("-c"))
 
         // A reader chat's own server, approved too, and no rules read.
         let reader = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Read", sessionID: nil, proposedSessionID: nil, mode: .reader(configuration)
         )
         #expect(reader.contains { $0.hasPrefix("mcp_servers={lamp=") && $0.contains(#"default_tools_approval_mode="approve""#) })
@@ -97,6 +100,7 @@ struct AgentMCPConfigurationSupportTests {
         #expect(!writing.contains("--ignore-rules"))
         // Except on a Codex too old to take it, which would refuse the chat.
         #expect(!AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration), codexIgnoresRules: false
         ).contains("--ignore-rules"))

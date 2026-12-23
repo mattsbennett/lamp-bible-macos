@@ -30,8 +30,10 @@ struct ReaderChatSupportTests {
     @Test(arguments: [false, true])
     func readerRestrictionsApplyToNewAndResumedSessions(resuming: Bool) {
         let session = resuming ? "existing-session" : nil
+        let turn = UUID()
         func arguments(_ provider: AgentChatWireProvider) -> [String] {
             AgentChatLaunchArguments.make(
+                helperTurn: turn,
                 provider: provider, prompt: "Explain John 1", sessionID: session,
                 proposedSessionID: "proposed-session", mode: .reader(configuration)
             )
@@ -48,7 +50,7 @@ struct ReaderChatSupportTests {
         #expect(value(after: "--permission-mode", in: claude) == "dontAsk")
         #expect(value(after: "--tools", in: claude) == "")
         #expect(value(after: "--allowedTools", in: claude) == "mcp__lamp__*")
-        #expect(value(after: "--mcp-config", in: claude) == configuration.claudeJSON)
+        #expect(value(after: "--mcp-config", in: claude) == configuration.answering(provider: "claude", turn: .turn(turn)).claudeJSON)
         #expect(claude.contains("--strict-mcp-config"))
         #expect(!claude.contains("acceptEdits"))
         #expect(value(after: resuming ? "--resume" : "--session-id", in: claude)
@@ -65,15 +67,18 @@ struct ReaderChatSupportTests {
 
     @Test func writingRetainsEditingAndDefaultProviderTools() {
         let codex = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Write", sessionID: nil, proposedSessionID: nil
         )
         #expect(value(after: "--sandbox", in: codex) == "workspace-write")
         let claude = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Write", sessionID: nil, proposedSessionID: nil
         )
         #expect(value(after: "--permission-mode", in: claude) == "acceptEdits")
         #expect(!claude.contains("--tools"))
         let openCode = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Write", sessionID: nil, proposedSessionID: nil
         )
         #expect(!openCode.contains("--agent"))
@@ -84,6 +89,7 @@ struct ReaderChatSupportTests {
         // pin every chat to whatever was current when the build was made.
         for provider in [AgentChatWireProvider.claude, .codex, .openCode] {
             let arguments = AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: provider, prompt: "Read", sessionID: nil, proposedSessionID: nil
             )
             #expect(!arguments.contains("--model"))
@@ -93,16 +99,19 @@ struct ReaderChatSupportTests {
 
     @Test func eachProviderIsToldTheModelInItsOwnFlag() {
         let claude = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             model: "opus"
         )
         #expect(value(after: "--model", in: claude) == "opus")
         let codex = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             model: "a-codex-model"
         )
         #expect(value(after: "-m", in: codex) == "a-codex-model")
         let openCode = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             model: "anthropic/claude#thinking"
         )
@@ -113,6 +122,7 @@ struct ReaderChatSupportTests {
         // `resume` takes the flags after it as its own, so the model has to be
         // named before it or it is read as an argument of the subcommand.
         let codex = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Read", sessionID: "session-1", proposedSessionID: nil,
             model: "a-codex-model"
         )
@@ -124,6 +134,7 @@ struct ReaderChatSupportTests {
     @Test func aBlankModelMeansTheProvidersOwnDefault() {
         for blank in ["", "   ", "\n"] {
             let arguments = AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: .claude, prompt: "Read", sessionID: nil, proposedSessionID: nil,
                 model: blank
             )
@@ -149,6 +160,7 @@ struct ReaderChatSupportTests {
     @Test func effortIsSilentUnlessTheReaderPicksOne() {
         for provider in [AgentChatWireProvider.claude, .codex, .openCode] {
             let arguments = AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: provider, prompt: "Read", sessionID: nil, proposedSessionID: nil
             )
             #expect(!arguments.contains("--effort"))
@@ -158,6 +170,7 @@ struct ReaderChatSupportTests {
 
     @Test func eachProviderIsToldTheEffortTheWayItTakesIt() {
         let claude = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             effort: "high"
         )
@@ -165,6 +178,7 @@ struct ReaderChatSupportTests {
         // Codex has no flag for it: `-c` overrides the one key for this run,
         // leaving the reader's own config.toml as they wrote it.
         let codex = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             effort: "high"
         )
@@ -176,6 +190,7 @@ struct ReaderChatSupportTests {
         // Codex takes any level, so it is typed, and a quote, backslash or
         // newline in it must not end the string `-c` parses.
         let codex = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .codex, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             effort: "high\"\nsandbox_mode=\"danger-full-access\\"
         )
@@ -187,6 +202,7 @@ struct ReaderChatSupportTests {
         // `opencode run` has no effort flag; a variant of the model is what
         // sets its reasoning, so the level is written onto the name.
         let openCode = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             model: "anthropic/claude-opus-5-5", effort: "high"
         )
@@ -200,6 +216,7 @@ struct ReaderChatSupportTests {
         // until a model is named — which the control says rather than
         // appearing to work.
         let openCode = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             effort: "high"
         )
@@ -217,6 +234,7 @@ struct ReaderChatSupportTests {
         // They named it more exactly than a picker can, so the picked level
         // does not overwrite it.
         let openCode = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             model: "anthropic/claude-opus-5-5#max", effort: "low"
         )
@@ -239,6 +257,7 @@ struct ReaderChatSupportTests {
 
     @Test func effortAndModelAreKeptApartAndCanBeSetTogether() {
         let claude = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             model: "opus", effort: "max"
         )
@@ -263,6 +282,7 @@ struct ReaderChatSupportTests {
         // Version 2 answers an unknown flag by printing its usage and
         // stopping, so a reader chat came back as the CLI's help text.
         let two = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration), providerMajorVersion: 2
         )
@@ -271,6 +291,7 @@ struct ReaderChatSupportTests {
         #expect(value(after: "--agent", in: two) == "lamp-reader")
 
         let one = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration), providerMajorVersion: 1
         )
@@ -284,6 +305,7 @@ struct ReaderChatSupportTests {
         // dropped it breaks every chat, so an unknown version takes the
         // harmless branch rather than the status quo.
         let unknown = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration), providerMajorVersion: nil
         )
@@ -301,6 +323,7 @@ struct ReaderChatSupportTests {
         // when stopped (`AgentCLIStopOrder`).
         for mode in [AgentChatMode.writing, .reader(configuration)] {
             let arguments = AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: .openCode, prompt: "Go on", sessionID: "ses_1", proposedSessionID: nil,
                 mode: mode, providerMajorVersion: 2
             )
@@ -317,6 +340,7 @@ struct ReaderChatSupportTests {
         // flag; what it reads on its input reaches the model as written.
         for mode in [AgentChatMode.writing, .reader(configuration)] {
             let arguments = AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: .openCode, prompt: prompt, sessionID: "ses_1", proposedSessionID: nil,
                 mode: mode, providerMajorVersion: 2
             )
@@ -328,6 +352,7 @@ struct ReaderChatSupportTests {
         // The others keep theirs on the command line, and their input empty.
         for provider in [AgentChatWireProvider.claude, .codex] {
             #expect(AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: provider, prompt: prompt, sessionID: nil, proposedSessionID: nil
             ).last == prompt)
             #expect(AgentChatLaunchArguments.standardInput(provider: provider, prompt: prompt) == nil)
@@ -405,6 +430,7 @@ struct ReaderChatSupportTests {
         // Writing keeps the reader's own OpenCode setup; the restriction and
         // the agent belong to the read-only chat.
         let writing = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .openCode, prompt: "Write", sessionID: nil, proposedSessionID: nil,
             providerMajorVersion: 2
         )
@@ -415,6 +441,7 @@ struct ReaderChatSupportTests {
     @Test func writingAsksAboutToolCallsOnlyWhereItCanAnswer() {
         let settings = #"{"hooks":{}}"#
         let claude = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Write", sessionID: nil, proposedSessionID: nil,
             permissionHookSettings: settings
         )
@@ -424,6 +451,7 @@ struct ReaderChatSupportTests {
 
         // A reader chat is read-only and asks about nothing.
         let reader = AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .claude, prompt: "Read", sessionID: nil, proposedSessionID: nil,
             mode: .reader(configuration), permissionHookSettings: settings
         )
@@ -758,7 +786,7 @@ struct ReaderChatSupportTests {
     /// keeps V1's.
     @Test(arguments: [2, 3])
     func aReaderChatsOpenCodeSettingsAreVersionTwosShape(major: Int) throws {
-        let json = configuration.answering(provider: "openCode")
+        let json = configuration.answering(provider: "openCode", turn: .file)
             .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: major)
         let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let mcp = try #require(object["mcp"] as? [String: Any])
@@ -788,7 +816,7 @@ struct ReaderChatSupportTests {
     func versionOneKeepsItsOwnShapeAndATurnWritesTheOneItFinds(major: Int?) throws {
         // An unknown version too: V2's shape would fail OpenCode 1's
         // validation, while V1's runs on OpenCode 2, without the tools.
-        let json = configuration.answering(provider: "openCode")
+        let json = configuration.answering(provider: "openCode", turn: .file)
             .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: major)
         let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let mcp = try #require(object["mcp"] as? [String: Any])
@@ -1142,6 +1170,7 @@ struct ReaderChatSupportTests {
         // What each run is told, with the app remembering something else again.
         func arguments(_ workspace: URL) -> [String] {
             AgentChatLaunchArguments.make(
+                helperTurn: UUID(),
                 provider: .claude, prompt: "Read", sessionID: nil, proposedSessionID: nil,
                 model: AgentChatChoicesStore.load(in: workspace)
                     .value(for: key, orAppDefault: "sonnet")

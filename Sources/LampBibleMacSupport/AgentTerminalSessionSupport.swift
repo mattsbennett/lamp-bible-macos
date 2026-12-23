@@ -34,6 +34,10 @@ public enum AgentTerminalCaptureEvent: Equatable, Sendable {
     /// Lamp's OpenCode plugin loaded.
     case integrationLoaded
     case messages(sessionID: String, [AgentChatTranscript.Message])
+    /// The agent finished answering: Claude Code's or Codex's `Stop`, or
+    /// OpenCode going idle. Said whether or not the turn ended with words,
+    /// and never for a prompt sent.
+    case turnEnded(sessionID: String, at: Date)
     /// The launch script couldn't set something up, and says what that costs.
     case launchNotice(String)
 }
@@ -61,7 +65,7 @@ public enum AgentTerminalCaptureParser {
         case .claude, .codex:
             return parseLifecycleHook(object, provider: provider, eventKey: eventKey, recordedAt: recordedAt)
         case .openCode:
-            return parseOpenCode(object)
+            return parseOpenCode(object, recordedAt: recordedAt)
         // No Terminal session for Antigravity, so nothing is captured.
         case .antigravity:
             return nil
@@ -98,7 +102,8 @@ public enum AgentTerminalCaptureParser {
         case "UserPromptSubmit":
             return nonEmpty(object["prompt"]).map { [message(.user, $0)] } ?? []
         case "Stop":
-            return nonEmpty(object["last_assistant_message"]).map { [message(.assistant, $0)] } ?? []
+            let reply = nonEmpty(object["last_assistant_message"]).map { [message(.assistant, $0)] } ?? []
+            return reply + [.turnEnded(sessionID: sessionID, at: recordedAt)]
         default:
             return []
         }
@@ -106,7 +111,7 @@ public enum AgentTerminalCaptureParser {
 
     /// Lamp's own plugin writes Lamp's own format, so this parses nothing of
     /// OpenCode's; the plugin is where the SDK's shapes are read.
-    private static func parseOpenCode(_ object: [String: Any]) -> [AgentTerminalCaptureEvent]? {
+    private static func parseOpenCode(_ object: [String: Any], recordedAt: Date) -> [AgentTerminalCaptureEvent]? {
         guard object["lamp"] as? String == AgentTerminalOpenCodePlugin.formatName else { return nil }
         switch object["event"] as? String {
         case "loaded":
@@ -128,7 +133,8 @@ public enum AgentTerminalCaptureParser {
                     date: Date(timeIntervalSince1970: created / 1_000)
                 )
             }
-            return [.messages(sessionID: sessionID, messages)]
+            // Written when the session goes idle: its turn has ended.
+            return [.messages(sessionID: sessionID, messages), .turnEnded(sessionID: sessionID, at: recordedAt)]
         default:
             return []
         }
@@ -202,6 +208,12 @@ public struct AgentTerminalLaunchRecord: Codable, Equatable, Sendable {
 public struct AgentTerminalIngestResult: Equatable, Sendable {
     public var integrationReported = false
     public var absorbedMessageCount = 0
+    /// Turns the session's agent finished answering, read in this pass:
+    /// what says a Terminal turn has ended, which a prompt sent does not.
+    /// A writing a Terminal's agent asks to open is never written down
+    /// (its helper has no turn's token: `LampWritingOpens`), so this is
+    /// the turn's end for what it asked to start.
+    public var endedTurnCount = 0
     public var unreadableFileCount = 0
     public var linkedSessionID: String?
     public var notices: [String] = []
@@ -467,6 +479,18 @@ public enum AgentTerminalCaptureStore {
                     )
                     result.absorbedMessageCount += messages.count
                     result.linkedSessionID = sessionID
+                case .turnEnded(let sessionID, _):
+                    result.integrationReported = true
+                    if launch.sessionID == nil {
+                        launch.sessionID = sessionID
+                        launchChanged = true
+                    }
+                    // OpenCode's plugin reports only top-level sessions, and
+                    // never a session started: one the person starts or
+                    // switches to in the Terminal is never linked, yet its
+                    // turns are theirs, and end all the same.
+                    guard sessionID == launch.sessionID || provider == .openCode else { continue }
+                    result.endedTurnCount += 1
                 }
             }
         }
@@ -1453,9 +1477,9 @@ public enum AgentTerminalLaunchCheck {
         var counted = 0
         let expected: [String: String] = lampServer.map { server in
             [
-                ".mcp.json": server.answering(provider: AgentChatWireProvider.claude.rawValue).claudeJSON,
-                ".codex/config.toml": server.answering(provider: AgentChatWireProvider.codex.rawValue).codexTOML,
-                "opencode.json": server.answering(provider: AgentChatWireProvider.openCode.rawValue).openCodeJSON,
+                ".mcp.json": server.answering(provider: AgentChatWireProvider.claude.rawValue, turn: .file).claudeJSON,
+                ".codex/config.toml": server.answering(provider: AgentChatWireProvider.codex.rawValue, turn: .file).codexTOML,
+                "opencode.json": server.answering(provider: AgentChatWireProvider.openCode.rawValue, turn: .file).openCodeJSON,
             ]
         } ?? [:]
         // What can't be looked at is incomplete, never nothing: a provider

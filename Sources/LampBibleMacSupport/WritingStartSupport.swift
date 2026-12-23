@@ -5,8 +5,8 @@ import Foundation
 /// `start_writing` runs in `lamp-mcp`, a process of its own, and Lamp has the
 /// library open. As with a reading plan, the helper writes down what was
 /// asked for and Lamp makes the writing — at once when the request came from
-/// a reader chat whose reply has finished, otherwise when it next reads its
-/// library.
+/// one of Lamp's chats whose reply has finished, otherwise when it next
+/// reads its library.
 ///
 /// In Application Support beside the descriptor, outside the library, so a
 /// request is never synced to the user's server as a side effect of where it
@@ -31,6 +31,11 @@ public enum LampWritingStarts {
         /// took the request. Nil from a helper that was not told, where the
         /// chat's current provider is the best answer there is.
         public let readerChatProviderID: String?
+        /// The folder of the writing whose chat asked, so Lamp can say the
+        /// writing was asked for there rather than in another app. Nil from
+        /// a reader chat, from an app outside Lamp, and from a helper older
+        /// than this.
+        public let writingWorkspaceFolder: String?
         public let askedAt: Date
 
         public init(
@@ -40,6 +45,7 @@ public enum LampWritingStarts {
             draft: String? = nil,
             readerChatID: UUID? = nil,
             readerChatProviderID: String? = nil,
+            writingWorkspaceFolder: String? = nil,
             askedAt: Date = Date()
         ) {
             self.id = id
@@ -48,6 +54,7 @@ public enum LampWritingStarts {
             self.draft = draft
             self.readerChatID = readerChatID
             self.readerChatProviderID = readerChatProviderID
+            self.writingWorkspaceFolder = writingWorkspaceFolder
             self.askedAt = askedAt
         }
     }

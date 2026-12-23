@@ -199,7 +199,7 @@ struct ReaderSkillAccessTests {
         )
 
         // Read back as `lamp-mcp` reads its options.
-        let arguments = configuration.arguments
+        let arguments = configuration.answering(provider: "claude", turn: .file).arguments
         func value(of option: String) -> URL? {
             guard let index = arguments.firstIndex(of: option),
                   arguments.indices.contains(index + 1) else { return nil }

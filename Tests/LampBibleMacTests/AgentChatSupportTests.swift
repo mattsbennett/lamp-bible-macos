@@ -518,6 +518,7 @@ struct AgentACPTests {
 
     @Test func itsLaunchIsTheACPServerAndNothingElse() {
         #expect(AgentChatLaunchArguments.make(
+            helperTurn: UUID(),
             provider: .antigravity, prompt: "hi", sessionID: "s", proposedSessionID: nil
         ) == ["acp"])
         #expect(AgentChatModelChoice.arguments(for: "gemini-3.8-flash", provider: .antigravity) == [])
@@ -635,12 +636,12 @@ struct AgentACPTests {
             policyURL: URL(fileURLWithPath: "/policy.json"),
             workspaceURL: URL(fileURLWithPath: "/lib/AgentWorkspaces/Writing/talk")
         )
-        let servers = AgentACPRun.mcpServers(mode: .writing, writingServer: made)
+        let servers = AgentACPRun.mcpServers(helperTurn: UUID(), mode: .writing, writingServer: made)
         #expect(servers.count == 1)
         #expect(servers.first?["name"] as? String == "lamp")
         #expect(servers.first?["command"] as? String == "/Applications/Lamp Bible.app/Contents/Helpers/lamp-mcp")
         #expect((servers.first?["args"] as? [String])?.contains("/lib/AgentWorkspaces/Writing/talk") == true)
-        #expect(AgentACPRun.mcpServers(mode: .writing, writingServer: nil).isEmpty)
+        #expect(AgentACPRun.mcpServers(helperTurn: UUID(), mode: .writing, writingServer: nil).isEmpty)
     }
 
     private func request(_ call: [String: Any]) -> [String: Any] {
