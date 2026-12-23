@@ -110,6 +110,9 @@ final class RecorderRun: @unchecked Sendable {
     }
 
     func send(_ line: String) throws {
+        // A write to a reader that has gone throws EPIPE rather than ending
+        // this whole test process with SIGPIPE.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
     }
 

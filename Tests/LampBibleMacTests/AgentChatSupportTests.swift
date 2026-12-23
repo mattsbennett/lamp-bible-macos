@@ -862,8 +862,14 @@ struct AgentACPContainmentTests {
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("scripts/check-mcp-clients.py")
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ClientCheckPort-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let casesFile = folder.appendingPathComponent("cases.json")
+        try JSONEncoder().encode(cases).write(to: casesFile)
         let process = Process()
-        let input = Pipe(), output = Pipe()
+        let output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["python3", "-I", "-B", "-c", """
             import importlib.util, json, sys
@@ -871,18 +877,20 @@ struct AgentACPContainmentTests {
             module = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = module
             spec.loader.exec_module(module)
-            answers = [module.agy_reader_refusal(case.encode()) for case in json.load(sys.stdin)]
+            with open(sys.argv[2], encoding="utf-8") as cases:
+                answers = [module.agy_reader_refusal(case.encode()) for case in json.load(cases)]
             print(json.dumps([answer and answer[0] for answer in answers]))
-            """, script.path]
-        process.standardInput = input
+            """, script.path, casesFile.path]
+        // The cases go in a file, not down a pipe: a write to a Python that
+        // has already exited would end this whole test process with SIGPIPE.
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errors
         try process.run()
-        try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(cases))
-        try input.fileHandleForWriting.close()
         let data = output.fileHandleForReading.readDataToEndOfFile()
+        let complaint = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
+        #expect(process.terminationStatus == 0, "\(complaint)")
         let ported = try JSONDecoder().decode([String?].self, from: data)
         try #require(ported.count == cases.count)
         for (index, settings) in cases.enumerated() {
