@@ -58,9 +58,13 @@ python3 scripts/bundle_all.py --book-modules outputs/books -o modules_db/bundled
 ```
 
 Never use `--include-pending-rights` for a release. Without it, the bundler includes only modules
-whose `CONTENT_RIGHTS.json` status is releasable — `cleared`, `owner-approved` (with a dated
-`releaseDecision`), or `territory-restricted` (with its territory control) — and fails closed on
-anything else. See that repository's `RELEASE_RIGHTS_CHECKLIST.md`.
+whose `CONTENT_RIGHTS.json` status is releasable — `cleared` or `owner-approved` (with a dated
+`releaseDecision`) — and fails closed on anything else. See that repository's
+`RELEASE_RIGHTS_CHECKLIST.md`.
+
+**The first disk image is built from a bundle without the KJV.** Lamp doesn't offer the KJV in the
+UK, and a disk image is the same file everywhere, so the app offers it as a download in Bibles
+instead (core's decision record 0203).
 
 ### 2. Third-party notices are complete
 

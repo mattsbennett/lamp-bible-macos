@@ -16,14 +16,14 @@ defended from texts rather than used as one.
 
 **Does the claim survive a change of translation?** Compare the relevant installed
 English translations with compatible coverage and numbering. Bundled candidates
-are `KJV`, `BSB`, `ASV`, `WEB` and `YLT`; use the module inventory, not an assumed
-guarantee of access. `Brenton` renders the Greek OT with its own numbering, so read
-[septuagint.md](septuagint.md) before treating its reference as a parallel.
+are `BSB`, `ASV`, `WEB` and `YLT`. A library may hold `KJV` too: use the module
+inventory, not an assumed guarantee of access. `Brenton` renders the Greek
+OT with its own numbering, so read [septuagint.md](septuagint.md) before treating its reference as a parallel.
 
 A claim that holds in one translation and dissolves in the rest rests on a
-translator, not on the text. Romans 8:3 is the standing example: four of the five
-bundled translations read *in the likeness of sinful flesh*, and the Berean reads *in
-the likeness of sinful man*. An argument that turns on either word should say which
+translator, not on the text. Romans 8:3 is the standing example: `KJV`, `ASV`,
+`WEB` and `YLT` read *in the likeness of sinful flesh*, and the Berean reads *in the
+likeness of sinful man*. An argument that turns on either word should say which
 translations carry it, whichever conclusion it is heading for — the finding is the
 unnamed dependence on one rendering, not the conclusion.
 

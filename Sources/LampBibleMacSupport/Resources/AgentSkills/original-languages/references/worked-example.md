@@ -1,6 +1,7 @@
 # A worked example
 
-Romans 8:3, comparing the bundled English `KJV`, `BSB`, `ASV`, `WEB` and `YLT`.
+Romans 8:3, comparing the English `KJV`, `BSB`, `ASV`, `WEB` and `YLT`, in a library
+that holds all five.
 The evidence below is a recorded tool result illustrating the method, not live
 evidence: retrieve the current module's data for a real answer.
 

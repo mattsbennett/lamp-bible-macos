@@ -79,4 +79,22 @@ struct BundledSkillsTests {
             }
         }
     }
+
+    /// A library holds the KJV only once the reader has downloaded it, or
+    /// from an earlier bundle: no skill may promise it.
+    @Test func noSkillCallsTheKJVBundled() throws {
+        var clauses = 0
+        let files = try #require(FileManager.default.enumerator(at: catalogURL, includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "md" {
+            let words = try String(contentsOf: file, encoding: .utf8)
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            #expect(!words.contains("bundled five"), "\(file.lastPathComponent)")
+            for clause in words.replacingOccurrences(of: ". ", with: ";").split(separator: ";")
+            where clause.contains("KJV") {
+                clauses += 1
+                #expect(!clause.localizedCaseInsensitiveContains("bundled"), "\(file.lastPathComponent): \(clause)")
+            }
+        }
+        #expect(clauses > 0)
+    }
 }

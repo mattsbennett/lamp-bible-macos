@@ -86,17 +86,18 @@ The modules named below are Lamp's bundled defaults. A library can hold others.
    `strongs_hebrew` and `strongs_greek` are also bundled, but their glosses index
    renderings and must not stand in for a semantic argument.
 4. For a rendering-dependent claim, compare the installed English translations
-   that bear on the question — not only the bundled five, which are `KJV`, `BSB`,
-   `ASV`, `WEB`, `YLT`. A translation the reader keeps and reads is usually one of
-   them, and needs no offer first: what it says is the evidence, and you name it.
+   that bear on the question. `BSB`, `ASV`, `WEB` and `YLT` are bundled; `KJV` is
+   there only where `list_modules` shows it. Don't stop at those: a translation the
+   reader keeps and reads usually bears on it too, and needs no offer first. What it
+   says is the evidence, and you name it.
    Name the ones actually compared.
    Do not request every translation regardless of language, book coverage or
    versification. One unsupported book fails a combined call; remove that module
    and retry the compatible selection.
 5. If usage or rendering distribution matters, call `analyze_strongs` with `key`
    and explicit relevant `translation_ids`; narrow `range` when the claim is local.
-   Ask only for translations `list_modules` marks `tagsStrongs: true`; of the
-   bundled English that is `KJV` and `BSB`, and an installed one marked the same
+   Ask only for translations `list_modules` marks `tagsStrongs: true`: `BSB`
+   is, Lamp's `KJV` is where the library holds it, and any other marked the same
    way counts too. A translation without tags is left out of the result without
    comment, so report the rows that came back, not the ones requested.
    Attribute every count to its translation and tagging. Unequal totals can reflect
@@ -121,10 +122,10 @@ For a substantive translation comparison read
   phrase attachment, dependencies or discourse function. Describe word order directly, and mark an
   argument about what it does as a reading. Dictionary forms and parsing are the
   dataset's analyses, not a substitute for evidence of an alternative analysis.
-- **No Hebrew morphology in the bundled `KJV`.** The Strong's edition's numeric `TH`
+- **No Hebrew morphology in `KJV`.** The Strong's edition's numeric `TH`
   codes are not decoded; use `TAHOT`. A library may hold a different, plain-text
-  module under the same id, carrying no codes at all — `list_modules` says which is
-  there. Hebrew/Aramaic morphemes can be joined with `/`; the decoded parsing
+  module under the same id, carrying no codes at all, or no `KJV` — `list_modules`
+  says which. Hebrew/Aramaic morphemes can be joined with `/`; the decoded parsing
   belongs to the morpheme aligned with the key, not necessarily the content word.
 - **The Septuagint is a translation.** `LXX` and Brenton's English `Brenton` are
   untagged and differently numbered. Before comparing their passages or using a
