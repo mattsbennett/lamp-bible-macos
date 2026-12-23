@@ -312,13 +312,24 @@ extension LibrarySyncControllerPassTests {
         let (harness, outage) = try await outage()
         defer { harness.tearDown() }
         try await outage.write("So loved")
-        // The other window looks while the first one's pass is asking.
+        // Neither pass is running as the two begin: each stops first at its own read of
+        // the library, which only a later turn of the main actor answers. The pass
+        // one starts then asks nothing until the other has been turned away.
         let requests = Counter()
+        let (oneTurnedAway, turnedAway) = AsyncStream.makeStream(of: Void.self)
         harness.server.onRequest { _ in
-            if requests.next() == 1 { await outage.pollLocal() }
+            if requests.next() == 1 { for await _ in oneTurnedAway { break } }
             throw URLError(.badServerResponse)
         }
-        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        #expect(await outage.passes {
+            let windows = (0..<2).map { _ in
+                Task { @MainActor in
+                    await outage.pollLocal()
+                    turnedAway.yield()
+                }
+            }
+            for window in windows { await window.value }
+        } == 1)
         try #require(harness.controller.errorMessage != nil)
 
         // Both windows' probes are out before either is answered.
@@ -518,6 +529,24 @@ extension LibrarySyncControllerPassTests {
         #expect(Set(harness.server.connections.dropFirst(before).map(\.url.absoluteString)) == [elsewhere])
     }
 
+    /// Owed at the last destination, a pass makes the next one wait for
+    /// nothing: neither the same work nor a probe that can't be answered.
+    @Test(arguments: [false, true])
+    func aPassOwedElsewhereHoldsNothingBack(refusesProbes: Bool) async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        try await outage.write("So loved")
+        outage.server(.failsPasses)
+        #expect(await outage.passes { await outage.pollLocal() } == 1)
+        try #require(harness.controller.errorMessage != nil)
+        outage.server(refusesProbes ? .refusesProbes : .well)
+        func poll() async { if refusesProbes { await outage.pollRemote() } else { await outage.pollLocal() } }
+        #expect(await outage.passes { await poll() } == 0, "the same destination")
+        harness.controller.endpoint = "https://elsewhere.invalid/dav/"
+        #expect(await outage.passes { await poll() } == 1)
+        #expect(harness.controller.errorMessage == nil)
+    }
+
     /// The Mac's clock set back a day, with the wait after a pass as it is
     /// in the app. Neither an owed pass nor a look at the folders is held
     /// until the clock catches up.
@@ -672,6 +701,24 @@ extension LibrarySyncControllerPassTests {
         harness.server.onRequest(nil)
         #expect(await outage.passes { await outage.pollRemote() } == 1)
         #expect(try await outage.noteElsewhere() == ["So loved"])
+    }
+
+    /// A probe that fails once a pass has reached the server says nothing of
+    /// it now.
+    @Test func aProbeOvertakenByAPassLeavesTheLibraryReached() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        let requests = Counter()
+        harness.server.onRequest { _ in
+            guard requests.next() == 1 else { return }
+            #expect(await harness.controller.sync(library: harness.library))
+            throw URLError(.timedOut)
+        }
+        await outage.pollRemote()
+        #expect(harness.controller.reachedLibrary)
+        harness.server.onRequest { _ in throw URLError(.timedOut) }
+        await outage.pollRemote()
+        #expect(!harness.controller.reachedLibrary)
     }
 
     /// A pass that got no answer about a deleted file leaves the deletion

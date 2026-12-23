@@ -50,6 +50,8 @@ struct NotesInspectorTests {
         var holds: String?
         /// Typed since it was last read, so it refuses the text it is given in place of its own.
         var typedSince: String?
+        /// Whether it takes the text it is given in place of its own.
+        var takesText = false
         /// What it was given.
         var loaded = "As loaded"
         /// Kept here for a test, as its editor would keep it.
@@ -61,6 +63,8 @@ struct NotesInspectorTests {
                 completionHandler?(loaded, nil)
             } else if script.contains("replaced: false"), let typedSince {
                 completionHandler?(["replaced": false, "markdown": typedSince], nil)
+            } else if script.contains("replaced: false"), takesText {
+                completionHandler?(["replaced": true, "markdown": loaded], nil)
             } else if script.contains("editorAPI.getContent()") {
                 if let holds { completionHandler?(holds, nil) } else { answers.append { completionHandler?($0, nil) } }
             } else {
@@ -1340,17 +1344,15 @@ struct NotesInspectorTests {
         defer { reads.patience = patience }
         try await withPane(tabs: tabs) { shown in
             let (draft, web) = openSlowPage(on: eight, shown)
-            defer { web.coordinator = nil }
-            let other = shown.pane.openNoteDraft(on: six, in: NoteTarget(mine, in: shown.model))
-            let letGo = reads.begin(other.pageKey)
+            let (other, otherWeb) = openSlowPage(on: six, shown)
+            defer { (web.coordinator, otherWeb.coordinator) = (nil, nil) }
+            try letGo(otherWeb, of: other, shown)
             tabs.pressCommandW()
             for reply in web.answers { reply("As loaded") }
             web.answers = []
             await turn()
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
-            reads.end(other.pageKey, letGo)
-            other.isSaving = true
-            other.isSaving = false
+            answer(otherWeb, "As loaded")
             try await wait(shown.host) { !web.answers.isEmpty || !tabs.closed.isEmpty || !tabs.kept.isEmpty }
             #expect(tabs.closed.isEmpty && tabs.kept.isEmpty)
             // No such note is stored now, so what is typed on with can't be saved over it.

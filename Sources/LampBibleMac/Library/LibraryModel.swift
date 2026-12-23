@@ -2734,6 +2734,8 @@ final class LibraryModel: ObservableObject {
         var closedHere = false
         /// By verse, the words last saved in My Notes because the module had gone.
         var recoveredNotes: [Int: LampVerseNote] = [:]
+        /// By verse, the save of such words that is on its way.
+        var recoveries: [Int: Task<(note: LampVerseNote?, appended: Bool, droppedPictures: Bool), Error>] = [:]
     }
 
     func editors(in id: String) -> ModuleEditors {

@@ -12,12 +12,21 @@ struct NotesAtQuit {
         let window: NSWindow
         let tab: UUID
         let draft: PersonalNoteDraft
+        /// What it had to say when the question was asked.
+        private let said: (errors: [String?], isCopying: Bool)
         /// Has its words replace the version it held when it was found unsaved, and no later one.
         let keepMine: () -> Void
 
         init(window: NSWindow, tab: UUID, draft: PersonalNoteDraft) {
             (self.window, self.tab, self.draft) = (window, tab, draft)
             keepMine = draft.keepingTheseWords()
+            said = ([draft.otherError, draft.saveError], draft.isAttaching)
+        }
+
+        /// Whether it is still unsaved, or has something to say that a question about `asked` didn't.
+        func isNews(since asked: [Unsaved]) -> Bool {
+            guard !draft.hasWordsNotBeingSaved, let told = asked.first(where: { $0.draft === draft })?.said else { return true }
+            return said.isCopying && !told.isCopying || said.errors.contains { $0 != nil && !told.errors.contains($0) }
         }
 
         var name: String {
@@ -28,12 +37,12 @@ struct NotesAtQuit {
 
     let model: LibraryModel
     /// The Reader's tabs in each window, the frontmost window first.
-    var readers = CommandPaletteWindows.registry.readers
+    var readers: () -> [(window: NSWindow, tabs: ReaderTabPool)] = { CommandPaletteWindows.registry.readers }
     var ask: ([Unsaved]) -> Answer = { NotesAtQuit.ask(about: $0) }
     var show: (Unsaved) -> Void = { CommandPaletteWindows.registry.show($0.draft.key, in: $0.tab, of: $0.window) }
 
     private var panes: [(window: NSWindow, tab: UUID, pane: StudyPaneState, verse: Int?)] {
-        readers.flatMap { window, tabs in tabs.notePanes.map { (window, $0.tab, $0.pane, $0.verse) } }
+        readers().flatMap { window, tabs in tabs.notePanes.map { (window, $0.tab, $0.pane, $0.verse) } }
     }
 
     /// Whether any note has words to save, a page that may hold some, or a failure nobody has seen.
@@ -46,8 +55,9 @@ struct NotesAtQuit {
         switch ask(unsaved) {
         case .keepOther: return true
         case .keepMine:
-            for note in unsaved { note.keepMine() }
-            unsaved = await saveAll()
+            let asked = unsaved
+            for note in asked { note.keepMine() }
+            unsaved = await saveAll().filter { $0.isNews(since: asked) }
         case .cancel: break
         }
         guard let first = unsaved.first else { return true }
@@ -59,11 +69,16 @@ struct NotesAtQuit {
     func saveAgain() async { _ = await saveAll() }
 
     /// Every window's notes go together, so that one page that doesn't answer
-    /// holds up quitting no longer than one wait.
+    /// holds up quitting no longer than one wait. Those of a tab or a window
+    /// opened before they are all saved go with them.
     private func saveAll() async -> [Unsaved] {
-        let panes = panes
+        var panes = panes
         return await withCheckedContinuation { done in
-            NotesClosing.save(panes.map { ($0.pane, $0.verse) }, for: .quitting, model: model) { lost in
+            NotesClosing.save(panes.map { ($0.pane, $0.verse) }, for: .quitting, model: model, panesNow: {
+                // One closed meanwhile is still known, to say what it lost.
+                panes += self.panes.filter { now in !panes.contains { $0.pane === now.pane } }
+                return panes.map { ($0.pane, $0.verse) }
+            }) { lost in
                 done.resume(returning: lost.compactMap { note in
                     panes.first { $0.pane === note.pane }.map { Unsaved(window: $0.window, tab: $0.tab, draft: note.draft) }
                 })

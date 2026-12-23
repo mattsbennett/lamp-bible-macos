@@ -1146,10 +1146,13 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// was last read. One that hasn't holds nothing it has yet to report.
     private(set) var mayHoldTyping = false
 
+    /// Whether the page has a document to read.
+    var canBeRead: Bool { webView != nil && isReady && hasLoadedContent }
+
     /// As above, and says whether the host now has the page's words: false
     /// from a page that didn't answer, or whose answer wasn't delivered.
     func flush(answered: @escaping (Bool) -> Void) {
-        guard webView != nil, isReady, hasLoadedContent else {
+        guard canBeRead else {
             answered(true)
             return
         }

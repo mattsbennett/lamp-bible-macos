@@ -37,7 +37,10 @@ final class NotesClosing {
         var isOver = false
     }
 
-    private let panes: [(pane: StudyPaneState, verse: Int?)]
+    typealias Panes = [(pane: StudyPaneState, verse: Int?)]
+    private var panes: Panes
+    /// The panes there are now, where those opened meanwhile go too.
+    private let panesNow: (() -> Panes)?
     private let exit: Exit
     private let model: LibraryModel
     private var answer: (([Note]) -> Void)?
@@ -58,23 +61,34 @@ final class NotesClosing {
     /// Answers with the notes that would still be lost, in the order of
     /// `panes` and each pane's `verse` first: at once where there is nothing to
     /// wait for. A tab or window asked to close again before it has answered
-    /// does nothing more. Quitting always has its answer.
+    /// does nothing more. Quitting always has its answer. A pane that `panesNow`
+    /// has and `panes` hadn't is taken in once, so only the reader can go on adding to them.
     static func save(
-        _ panes: [(pane: StudyPaneState, verse: Int?)], for exit: Exit, model: LibraryModel,
+        _ panes: Panes, for exit: Exit, model: LibraryModel, panesNow: (() -> Panes)? = nil,
         then answer: @escaping ([Note]) -> Void
     ) {
         guard exit == .quitting || !panes.contains(where: \.pane.isClosing) else { return }
-        let closing = NotesClosing(panes, for: exit, model: model, then: answer)
+        let closing = NotesClosing(panes, for: exit, model: model, panesNow: panesNow, then: answer)
         for (pane, _) in panes { pane.closings.append(closing) }
         closing.read(closing.notes)
         closing.step()
     }
 
     private init(
-        _ panes: [(pane: StudyPaneState, verse: Int?)], for exit: Exit, model: LibraryModel,
-        then answer: @escaping ([Note]) -> Void
+        _ panes: Panes, for exit: Exit, model: LibraryModel, panesNow: (() -> Panes)?, then answer: @escaping ([Note]) -> Void
     ) {
-        (self.panes, self.exit, self.model, self.answer) = (panes, exit, model, answer)
+        (self.panes, self.exit, self.model, self.panesNow, self.answer) = (panes, exit, model, panesNow, answer)
+    }
+
+    /// Takes in the panes opened since the last step, whose pages were never read.
+    private func takeNewPanes() {
+        for new in panesNow?() ?? [] where !panes.contains(where: { $0.pane === new.pane }) {
+            panes.append(new)
+            new.pane.closings.append(self)
+            guard new.pane.hasNotesToSettle else { continue }
+            stale.formUnion(new.pane.keptNoteDrafts.map { Note(pane: new.pane, draft: $0).place })
+            hasWaited = true
+        }
     }
 
     private var notes: [Note] {
@@ -92,6 +106,7 @@ final class NotesClosing {
     /// Goes on as far as it can. Each change to a draft brings it back here (`StudyPaneState.noteDraftChanged`).
     func step() {
         guard answer != nil else { return }
+        takeNewPanes()
         let notes = notes
         notes.forEach(follow)
         let ready = notes.filter { canBeSaved($0, among: notes) }
@@ -133,7 +148,7 @@ final class NotesClosing {
         let draft = note.draft
         if draft.owesWords {
             // One let go of, rather than read here, may take long.
-            if !draft.isOnAPage { hasWaited = true }
+            if draft.isPageOwed { hasWaited = true }
         } else if draft.isUnread, silent.insert(note.place).inserted {
             hasWaited = true
         }
@@ -181,10 +196,11 @@ final class NotesClosing {
               tried[note.place] != draft.current else { return false }
         return !notes.contains { other in
             guard other.draft !== draft, other.draft.reference == draft.reference else { return false }
-            if other.draft.key == draft.key { return isAwaited(other) }
+            // A save given up on can still land, over whatever was saved meanwhile.
+            let isBusy = isAwaited(other) || other.draft.isSaving
+            if other.draft.key == draft.key { return isBusy }
             // A note whose module has gone is added under the one in My Notes, which is therefore saved first.
-            return !draft.isInMyNotes && other.draft.isInMyNotes
-                && (isAwaited(other) || canBeSaved(other, among: notes))
+            return !draft.isInMyNotes && other.draft.isInMyNotes && (isBusy || canBeSaved(other, among: notes))
         }
     }
 
@@ -201,7 +217,8 @@ final class NotesClosing {
         for (pane, _) in panes { pane.closings.removeAll { $0 === self } }
         let lost = notes.filter { note in
             if failed.contains(note.place), note.draft.errorMessage != nil { return true }
-            return exit == .closing ? note.draft.isLostByClosing : note.draft.isLostByQuitting
+            if exit == .closing { return note.draft.isLostByClosing }
+            return note.draft.isLostByQuitting(beside: notes.map(\.draft).filter { $0.key == note.draft.key })
         }
         for note in lost where exit == .closing ? note.draft.isUnread : note.draft.mayMissTyping { note.draft.failToRead() }
         answer?(panes.flatMap { pane, verse in

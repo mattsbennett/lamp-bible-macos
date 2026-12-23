@@ -1444,7 +1444,8 @@ final class LibrarySyncController: ObservableObject {
         let asked = LampSyncRequest.takePending()
         if !asked {
             guard let work = await localWork(library: library) else { return false }
-            if let owed = owedPass, owed.failed {
+            // A pass that failed at another destination holds nothing back here.
+            if let owed = owedPass, owed.failed, owed.destination == destination {
                 guard work != owed.work, hasPassed(Self.retrySpacing, since: owed.at) else { return false }
             } else {
                 guard work != lastPublishedWork else { return false }
@@ -1736,22 +1737,25 @@ final class LibrarySyncController: ObservableObject {
             }
         } catch {
             probe = Self.saysNothingAnswered(error) ? .unreachable : .failed
-            // The cheapest check there is, and it could not be made: say so,
-            // rather than leaving a mark claiming a file is gone from a
-            // library nothing can reach.
-            reachedLibrary = false
         }
         guard !Task.isCancelled, generation == destinationGeneration, ended == passesEnded,
               !isPassRunning, provider != .off,
               defaults.bool(forKey: "sync.automatic") else { return false }
         switch probe {
+        // The cheapest check there is, and it could not be made: say so,
+        // rather than leaving a mark claiming a file is gone from a
+        // library nothing can reach.
         case .unreachable:
+            reachedLibrary = false
             return false
         case .failed:
+            reachedLibrary = false
             // Tried all the same, at the longest spacing, or a probe that
             // always fails would hold the owed pass for ever.
+            // One owed at another destination doesn't make this one wait.
             guard let owed = owedPass, moveOffer == nil,
-                  hasPassed(LampSyncFilePlan.probeRetryInterval, since: owed.at) else { return false }
+                  owed.destination != destination
+                      || hasPassed(LampSyncFilePlan.probeRetryInterval, since: owed.at) else { return false }
             return await passForTheRemoteCheck(library: library, because: .owedUnprobed)
         case .revision, .conflicted:
             break
