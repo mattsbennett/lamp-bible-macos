@@ -18,8 +18,8 @@ Sources, all checked rather than assumed:
   is checked is the packages rather than the bytes: the Mac's copy must still be the one
   MAC_EDITOR_SHA256 records, and the editor project's lockfile in the iOS repo must list the same
   packages now as at MAC_EDITOR_FROM, the build that copy came from.
-- Bundled content: the CrossWire KJV notice is included only when the bundled module database
-  actually contains the CrossWire KJV translation, under either spelling of its id.
+- Bundled content: the bundled module database must not hold the KJV, under either spelling of
+  its id. The app offers it as a download, whose file carries its own notice.
 
 Usage:
     swift package resolve
@@ -190,7 +190,6 @@ EDITOR_NOTICE_FILES = [
     "rope-sequence-MIT.txt",
 ]
 
-CROSSWIRE_NOTICE = "CrossWire-KJV-v3.1-NOTICE.txt"
 VERSIFICATION_NOTICE = "SIL-libpalaso-versification-MIT.txt"
 MAP_NOTICE = "Bible-maps-OpenBible-CC-BY-4.0-Natural-Earth.txt"
 # three.js and the addons Lamp ships for the animation renderer (scripts/vendor_three.py). Its
@@ -349,6 +348,16 @@ def bundled_translation_ids() -> set[str]:
             connection.close()
 
 
+def check_no_kjv() -> None:
+    held = {"KJV", "KJVs"} & bundled_translation_ids()
+    if held:
+        raise NoticeError(
+            f"the bundled library holds the KJV ({', '.join(sorted(held))}). Lamp doesn't offer the KJV "
+            "in the UK, so the app offers it as a download instead of shipping it. Rebuild the bundle "
+            "without it."
+        )
+
+
 def editor_packages(text: str, source: str) -> dict[str, str]:
     """Every package the iOS editor project installs, by its place in the dependency tree, with
     the version installed there. Keyed by the lockfile's own path, so a nested copy of a package
@@ -472,6 +481,8 @@ def main() -> int:
         )
 
     reviewed_divergence = editor_divergence()
+    # Before anything is written: a bundle holding it can't be released.
+    check_no_kjv()
 
     if OUTPUT.exists():
         shutil.rmtree(OUTPUT)
@@ -525,19 +536,6 @@ def main() -> int:
     check_three()
     shutil.copy2(THREE_DIRECTORY / "LICENSE", OUTPUT / THREE_NOTICE)
 
-    content_lines = []
-    # Either spelling: the Strong's KJV was "KJVs" until translation ids dropped
-    # their tagging suffix, and the plain KJV that now holds the bare id has never
-    # been bundled, so in this database both names mean the CrossWire module. A
-    # notice left out because a bundle was built on the other side of the rename
-    # would be a licence failure, not a cosmetic one.
-    if {"KJV", "KJVs"} & bundled_translation_ids():
-        shutil.copy2(IOS_NOTICES / CROSSWIRE_NOTICE, OUTPUT / CROSSWIRE_NOTICE)
-        content_lines.append(
-            "The bundled library includes the CrossWire KJV v3.1 module, so its source, contributor\n"
-            f"credits, licence statements and Lamp Bible conversion record are in {CROSSWIRE_NOTICE}.\n"
-        )
-
     editor_heading = (
         "Writing editor (the iPhone and iPad app's bundle; the Mac's copy is styled for the Mac\n"
         "and adds no packages of its own):"
@@ -569,7 +567,7 @@ Reference data (in lamp-bible-core):
 These notices apply to the third-party components only. They do not change the licence of Lamp
 Bible itself or the rights in bundled Bible content. Bundled-content notices are published at
 https://lampbible.com/content-licences.
-{("" if not content_lines else chr(10) + "".join(content_lines))}"""
+"""
     (OUTPUT / "README.txt").write_text(readme, encoding="utf-8")
 
     print(f"Wrote {len(list(OUTPUT.iterdir()))} files to {OUTPUT.relative_to(ROOT)}")

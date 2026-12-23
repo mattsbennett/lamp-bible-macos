@@ -39,6 +39,3 @@ Reference data (in lamp-bible-core):
 These notices apply to the third-party components only. They do not change the licence of Lamp
 Bible itself or the rights in bundled Bible content. Bundled-content notices are published at
 https://lampbible.com/content-licences.
-
-The bundled library includes the CrossWire KJV v3.1 module, so its source, contributor
-credits, licence statements and Lamp Bible conversion record are in CrossWire-KJV-v3.1-NOTICE.txt.

@@ -79,6 +79,8 @@ Help → Third-Party Notices. It exits non-zero, and the release stops, when:
 - a shipped dependency publishes no licence, unless the script's `ACCEPTED_GAPS` table records a
   dated decision to ship it anyway (currently only SwiftUIEKtensions). `--allow-gaps` skips this
   check entirely and is for development builds only;
+- the content database holds the KJV, under either spelling of its id (`KJV`, or `KJVs` before the
+  translation rename). The download carries its own notice inside its file;
 - a newly resolved package has no entry in the script's `PACKAGES` or `EXCLUDED` tables;
 - the Mac's TipTap editor bundle is not the copy the script's `MAC_EDITOR_SHA256` records, or the
   editor's packages have moved since `MAC_EDITOR_FROM`, the iOS build that copy was taken from.
@@ -89,10 +91,8 @@ Help → Third-Party Notices. It exits non-zero, and the release stops, when:
   bundle into the Mac means updating both constants and `MAC_EDITOR_REVIEW`, which is also what
   stops the notices claiming the two bundles are identical.
 
-The notices depend on the content database, so run this *after* gate 1. The CrossWire KJV notice
-is included only when the database contains the CrossWire KJV, under either spelling of its id
-(`KJV`, or `KJVs` in a bundle built before the translation rename). Commit the regenerated folder,
-and update the Mac section of `lamp-bible-web/app/software-licences/page.tsx` if any component or
+The script reads the content database, so run it *after* gate 1. Commit the regenerated folder, and
+update the Mac section of `lamp-bible-web/app/software-licences/page.tsx` if any component or
 version changed.
 
 ## Building a release
