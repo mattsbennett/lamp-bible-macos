@@ -716,7 +716,20 @@ final class LibrarySyncController: ObservableObject {
     /// over.
     @discardableResult
     func sync(library: LampLibrary) async -> Bool {
-        lastPublishedWork = await localWork(library: library)
+        await startPass(library: library, because: .asked)
+    }
+
+    /// What a pass is started for.
+    private enum PassReason {
+        /// Asked for, by a press or by a change seen on the server.
+        case asked
+        /// Work done on this Mac since the last pass.
+        case localWork
+        /// What the last pass left, now that the server answers.
+        case owed
+    }
+
+    private func startPass(library: LampLibrary, because reason: PassReason) async -> Bool {
         // A hand install has no follow-up pass to drain a request.
         // A manual sync with automatic sync off would otherwise be lost.
         while installingOutsidePass { await waitForPass() }
@@ -740,7 +753,16 @@ final class LibrarySyncController: ObservableObject {
         // await, and a second pass starting in that gap would gather a newer
         // view while this one deleted on the older.
         passGate = true
-        let finished = await passAndItsAftermath(library: library)
+        let destination = destinationGeneration
+        // Read as the pass starts, and counted as published only if it
+        // finishes: a call refused above has carried nothing.
+        let work = await localWork(library: library)
+        // A pass Lamp starts by itself after a failure leaves the error up
+        // until it knows better, so trying again doesn't make it blink.
+        let finished = await passAndItsAftermath(
+            library: library, keepsError: reason != .asked && owedPass != nil
+        )
+        settle(work, finished: finished, retrying: reason == .owed, destination: destination)
         releasePassGate()
         // An ask made while this pass ran — a Download pressed after the
         // gather had already looked — is answered now, whether or not this
@@ -750,6 +772,66 @@ final class LibrarySyncController: ObservableObject {
             return await sync(library: library)
         }
         return finished
+    }
+
+    /// A pass still to be made: the last one failed, or finished without
+    /// carrying everything.
+    private struct OwedPass {
+        /// What this Mac had to publish as the last pass started.
+        let work: LocalWork?
+        /// Whether that pass failed outright, rather than finishing with a
+        /// file it couldn't carry.
+        let failed: Bool
+        /// How many passes in a row the server has failed after answering the
+        /// probe.
+        let failedRetries: Int
+        let destination: Int
+        let at: Date
+    }
+
+    private var owedPass: OwedPass?
+    /// Whether the last pass to finish named a file it couldn't carry.
+    private var passHadFailures = false
+    /// How long after a failure the same server is tried again, doubled each
+    /// time it fails again, up to `LampSyncFilePlan.probeRetryInterval`.
+    private static let retrySpacing: TimeInterval = 120
+
+    /// Records what a pass came to. Its work counts as published only once
+    /// it has finished. Until a pass carries everything, one is owed.
+    private func settle(_ work: LocalWork?, finished: Bool, retrying: Bool = false, destination: Int) {
+        if finished { lastPublishedWork = work }
+        guard !finished || passHadFailures else {
+            owedPass = nil
+            return
+        }
+        // Another server's failures say nothing about this one.
+        var failedRetries = owedPass.map { $0.destination == destination ? $0.failedRetries : 0 } ?? 0
+        if retrying { failedRetries += 1 }
+        // A pass that finished reached the server, so trying again waits.
+        if finished { failedRetries = max(failedRetries, 1) }
+        owedPass = OwedPass(
+            work: work, failed: !finished, failedRetries: failedRetries,
+            destination: destination, at: checkTime()
+        )
+    }
+
+    /// Whether to make the owed pass, now that the server has answered with
+    /// `revision` for the bundle. The first try after a failure is at once,
+    /// since the server may only have been away.
+    private func isDue(_ owed: OwedPass, bundleRevision revision: String?) -> Bool {
+        guard owed.destination == destinationGeneration else { return true }
+        // Only a Move, here or on another device, lets a pass by.
+        if moveOffer != nil, judgedArchiveRevision == .some(revision) { return false }
+        guard owed.failedRetries > 0 else { return true }
+        let spacing = Self.retrySpacing * pow(2, Double(owed.failedRetries - 1))
+        return hasPassed(min(spacing, LampSyncFilePlan.probeRetryInterval), since: owed.at)
+    }
+
+    /// A clock set back reads as the time having passed, rather than holding
+    /// everything until it catches up.
+    private func hasPassed(_ interval: TimeInterval, since date: Date) -> Bool {
+        let elapsed = checkTime().timeIntervalSince(date)
+        return elapsed < 0 || elapsed >= interval
     }
 
     /// Held from the start of a pass until its offloads are done. While it
@@ -787,12 +869,16 @@ final class LibrarySyncController: ObservableObject {
     /// through, a pass would gather one way and plan the other.
     private var syncsWorkspaceFilesThisPass = true
 
-    private func passAndItsAftermath(library: LampLibrary) async -> Bool {
-        let finished = await runSyncPass(library: library)
-        // Both forgotten on purpose: the next probe takes a fresh mark to
-        // measure from, once the server has had time to settle.
+    /// Has the next probe take a fresh mark to measure from, once the server
+    /// has had time to settle after a pass.
+    private func quietTheRemoteCheck() {
         lastSeenBundleRevision = nil
         lastPassFinishedAt = Date()
+    }
+
+    private func passAndItsAftermath(library: LampLibrary, keepsError: Bool) async -> Bool {
+        let finished = await runSyncPass(library: library, keepsError: keepsError)
+        quietTheRemoteCheck()
         lastObservation = finished ? pendingObservation : nil
         pendingObservation = nil
         if finished {
@@ -1268,8 +1354,8 @@ final class LibrarySyncController: ObservableObject {
         }
     }
 
-    /// What this Mac had to publish when the last pass started, so work done
-    /// since can be told from what that pass already carried.
+    /// What this Mac had to publish when the last pass to finish started, so
+    /// work done since can be told from what that pass already carried.
     private var lastPublishedWork: LocalWork?
 
     /// Asked every few seconds, so each part is cheap: two indexed aggregates
@@ -1319,12 +1405,22 @@ final class LibrarySyncController: ObservableObject {
     /// a pass rather than after: an edit made while the pass ran would
     /// otherwise be taken as something that pass had already carried, and
     /// wait for the next change to be noticed at all.
+    ///
+    /// After a pass that failed, what it left waits for the remote check,
+    /// which first asks whether the server answers. Only work newer than that
+    /// pass starts one from here, and not straight away.
     @discardableResult
     func syncLocalWorkIfAppeared(library: LampLibrary) async -> Bool {
         guard !isPassRunning, defaults.bool(forKey: "sync.automatic"), provider != .off else { return false }
         // A requested download need not change the local work stamp.
-        if !LampSyncRequest.takePending() {
-            guard let work = await localWork(library: library), work != lastPublishedWork else { return false }
+        let asked = LampSyncRequest.takePending()
+        if !asked {
+            guard let work = await localWork(library: library) else { return false }
+            if let owed = owedPass, owed.failed {
+                guard work != owed.work, hasPassed(Self.retrySpacing, since: owed.at) else { return false }
+            } else {
+                guard work != lastPublishedWork else { return false }
+            }
         }
         // A queued follow-up can replace the first pass's report.
         let changes = libraryChanges
@@ -1332,7 +1428,9 @@ final class LibrarySyncController: ObservableObject {
         // alone. Core applies it without returning a downloaded path.
         // Only read the ledger for an actual pass, never on an idle poll.
         let plans = try? await library.planProgressLedger()
-        await sync(library: library)
+        // Another window's check can have started a pass for the same work.
+        guard asked || !isPassRunning else { return false }
+        _ = await startPass(library: library, because: .localWork)
         if libraryChanges != changes { return true }
         guard let plans, let current = try? await library.planProgressLedger() else { return false }
         return plans != current
@@ -1542,7 +1640,8 @@ final class LibrarySyncController: ObservableObject {
     ///
     /// The companion to `syncLocalWorkIfAppeared`: that publishes what is made
     /// here, this collects what was made elsewhere. It costs one request with
-    /// no body. A change or a pending daily writing check can start a pass.
+    /// no body. A change, a pending daily writing check or a pass still owed
+    /// can start a pass.
     ///
     /// Nothing is compared for a while after this Mac's own pass. A server can
     /// answer with the revision it held before the write for a short time,
@@ -1562,7 +1661,7 @@ final class LibrarySyncController: ObservableObject {
             let revision = try await connection.store.revision(path: LampSyncFolderLayout.bundlePath)
             return (revision, attemptKey(connection.source, connection.account))
         }
-        guard let (possibleRevision, key) = probe, let revision = possibleRevision else {
+        guard let (possibleRevision, key) = probe else {
             // The cheapest check there is, and it could not be made: say so,
             // rather than leaving a mark claiming a file is gone from a
             // library nothing can reach.
@@ -1572,6 +1671,21 @@ final class LibrarySyncController: ObservableObject {
         guard !Task.isCancelled, generation == destinationGeneration,
               !isPassRunning, provider != .off,
               defaults.bool(forKey: "sync.automatic") else { return false }
+        if let owed = owedPass {
+            if isDue(owed, bundleRevision: possibleRevision) {
+                let changes = libraryChanges
+                let ran = await startPass(library: library, because: .owed)
+                return ran || libraryChanges != changes
+            }
+            // Whatever else there is to ask for, a pass would fail as the
+            // last did.
+            guard !owed.failed else { return false }
+        }
+        guard let revision = possibleRevision else {
+            // No bundle where the last pass left one.
+            reachedLibrary = false
+            return false
+        }
         if syncsWorkspaceFiles, moveOffer == nil,
            let attempted = defaults.object(forKey: key) as? NSNumber, attempted.int64Value != checkDay {
             // Reserve before sync suspends. Two windows can probe the same day.
@@ -1615,11 +1729,12 @@ final class LibrarySyncController: ObservableObject {
         }
     }
 
-    private func runSyncPass(library: LampLibrary) async -> Bool {
+    private func runSyncPass(library: LampLibrary, keepsError: Bool) async -> Bool {
         guard !isSyncing else { return false }
         isSyncing = true
         Self.log.notice("Sync pass started (\(self.provider.rawValue, privacy: .public))")
-        errorMessage = nil
+        let keptError = keepsError ? errorMessage : nil
+        if !keepsError { errorMessage = nil }
         statusMessage = "Preparing sync…"
         let workspace = fileManager.temporaryDirectory
             .appendingPathComponent("lamp-sync-\(UUID().uuidString)", isDirectory: true)
@@ -1676,6 +1791,8 @@ final class LibrarySyncController: ObservableObject {
             await refreshConflicts(library: library)
             return false
         }
+        // Only the one it began with: anything said meanwhile stays.
+        if let keptError, errorMessage == keptError { errorMessage = nil }
         isSyncing = false
         Self.log.notice("Sync pass finished")
         await refreshConflicts(library: library)
@@ -1947,6 +2064,7 @@ extension LibrarySyncController {
             moveOffer = nil
             judgedArchiveRevision = nil
             statusMessage = "Moved. Checking every file once…"
+            let work = await localWork(library: library)
             try await runBundlePass(
                 library: library,
                 store: store,
@@ -1954,8 +2072,14 @@ extension LibrarySyncController {
                 preferenceSource: preferenceSource,
                 workspace: workspace
             )
+            settle(work, finished: true, destination: generation)
+            quietTheRemoteCheck()
             return true
         } catch {
+            // Moved, and only the pass after it failed. The pass that found
+            // the library waiting is still owed, and carries it once the
+            // server has had time to show what the move wrote.
+            if moveOffer == nil { quietTheRemoteCheck() }
             print("[LibrarySync] move failed: \(error)")
             errorMessage = LampSyncErrorText.sentence(for: error)
             return false
@@ -2151,6 +2275,7 @@ extension LibrarySyncController {
             await readRescueNotices(library: library)
             throw error
         }
+        passHadFailures = !result.outcome.failures.isEmpty
         // Cancellation after commit returns no inventory. Keep the last
         // complete snapshot and its date, including across a cancelled retry.
         if syncsWorkspaceFilesThisPass, let inventory = result.workspaceInventory {
