@@ -214,7 +214,7 @@ extension LampAgentMCPConfiguration {
             args = [\(encodedArguments)]
             required = true
             startup_timeout_sec = 15
-            tool_timeout_sec = 600
+            tool_timeout_sec = \(LampCodexLimits.toolTimeoutSeconds)
             default_tools_approval_mode = "auto"
             """ + "\n"
         }
@@ -223,7 +223,7 @@ extension LampAgentMCPConfiguration {
             [
                 // Replace the server table so a reader session cannot inherit unrelated
                 // writable MCP tools from the user's global coding configuration.
-                "-c", "mcp_servers={lamp={command=\(LampAgentMCPConfiguration.quoted(helperExecutableURL.path)),args=[\(arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", "))],required=true,tool_timeout_sec=600,default_tools_approval_mode=\"approve\"}}",
+                "-c", "mcp_servers={lamp={command=\(LampAgentMCPConfiguration.quoted(helperExecutableURL.path)),args=[\(arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", "))],required=true,tool_timeout_sec=\(LampCodexLimits.toolTimeoutSeconds),default_tools_approval_mode=\"approve\"}}",
             ]
         }
 
@@ -239,7 +239,7 @@ extension LampAgentMCPConfiguration {
         /// as one server, so the person's others stay.
         public var codexWritingOverrides: [String] {
             [
-                "-c", "mcp_servers.lamp={command=\(LampAgentMCPConfiguration.quoted(helperExecutableURL.path)),args=[\(arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", "))],required=true,startup_timeout_sec=15,tool_timeout_sec=600,default_tools_approval_mode=\"approve\"}",
+                "-c", "mcp_servers.lamp={command=\(LampAgentMCPConfiguration.quoted(helperExecutableURL.path)),args=[\(arguments.map(LampAgentMCPConfiguration.quoted).joined(separator: ", "))],required=true,startup_timeout_sec=15,tool_timeout_sec=\(LampCodexLimits.toolTimeoutSeconds),default_tools_approval_mode=\"approve\"}",
             ]
         }
 

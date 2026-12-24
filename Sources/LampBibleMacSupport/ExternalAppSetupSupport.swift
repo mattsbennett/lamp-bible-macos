@@ -138,6 +138,8 @@ public struct LampExternalAppSetup: Equatable, Sendable {
         ])
     }
 
+    /// A deck's render can run past a minute, so an outside Codex waits as
+    /// long as Lamp's own chats do.
     public var codexTOML: String {
         """
         # Add to ~/.codex/config.toml
@@ -145,7 +147,7 @@ public struct LampExternalAppSetup: Equatable, Sendable {
         command = \(Self.quoted(launcherURL.path))
         args = []
         startup_timeout_sec = 15
-        tool_timeout_sec = 60
+        tool_timeout_sec = \(LampCodexLimits.toolTimeoutSeconds)
         """ + "\n"
     }
 
@@ -286,4 +288,13 @@ public enum LampExternalAppInstaller {
         )
         return directory
     }
+}
+
+/// How long Codex waits on one of Lamp's tools, in every configuration Lamp
+/// gives it, its own chats' and an outside app's: a deck's render or a video
+/// can run past a minute, and Codex gives up at this limit whatever progress
+/// it is told of. Here rather than beside Lamp's chat configuration, since
+/// lamp-mcp compiles this file and not that one.
+public enum LampCodexLimits {
+    public static let toolTimeoutSeconds = 600
 }

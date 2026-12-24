@@ -78,6 +78,13 @@ struct ExternalAppSetupTests {
         #expect(setup.codexTOML.contains("args = []"))
     }
 
+    /// Long enough for a deck's render: Codex gives up on a call at this
+    /// limit, and Lamp's own chats give it the same, ten minutes.
+    @Test func codexTOMLWaitsAsLongAsLampsOwnChats() {
+        #expect(LampCodexLimits.toolTimeoutSeconds == 600)
+        #expect(setup.codexTOML.contains("tool_timeout_sec = 600\n"))
+    }
+
     // MARK: - The bundle
 
     /// Version 0.3's required fields, and a relative command, so Claude
