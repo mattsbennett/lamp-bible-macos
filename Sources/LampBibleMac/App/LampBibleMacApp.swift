@@ -547,6 +547,26 @@ struct SyncStatusLine: View {
     }
 }
 
+/// The writings waiting to sync, a line each, for as long as any waits.
+struct WaitingWritingsRow: View {
+    let lines: [String]
+
+    var body: some View {
+        if !lines.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { Text(verbatim: $0.element) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.callout)
+        }
+    }
+}
+
 /// The WebDAV address, username and password. Moving among the three uses
 /// nothing. The address and username are used on Return or on leaving the
 /// fields, unless a password is typed: then all three wait for Save or Sync
@@ -1549,6 +1569,7 @@ private struct ReaderSettingsView: View {
                         } message: {
                             Text("This removes the folder, WebDAV address and username, and the password in your keychain, and turns sync off. Nothing already synced is deleted, here or on the server.")
                         }
+                        WaitingWritingsRow(lines: syncController.waitingWritings)
                         HStack {
                             Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
                                 Task {

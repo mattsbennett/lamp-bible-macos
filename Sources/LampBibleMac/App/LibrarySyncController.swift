@@ -979,6 +979,9 @@ final class LibrarySyncController: ObservableObject {
     var checkTime: () -> Date = { Date() }
     var passLog: LampSyncLog = LibrarySyncController.coreLog
     @Published private(set) var writingFolders: DeletedWritingFolders?
+    /// What Settings says of the writings waiting to sync, as the last pass to
+    /// finish here found them. Empty after a relaunch until a pass finishes.
+    @Published private(set) var waitingWritings: [String] = []
     private var destinationGeneration = 0
 
     /// Which destination sync points at, counted up as it is pointed
@@ -994,6 +997,7 @@ final class LibrarySyncController: ObservableObject {
         moveOffer = nil
         judgedArchiveRevision = nil
         conflictActedOnAt = .distantPast
+        waitingWritings = []
         forgetFolderReport()
     }
 
@@ -2287,7 +2291,7 @@ extension LibrarySyncController {
             try await runBundlePass(
                 library: library,
                 store: store,
-                source: source, account: account, generation: generation,
+                source: source, account: account, generation: generation, destination: destination,
                 preferenceSource: preferenceSource,
                 workspace: workspace
             )
@@ -2430,7 +2434,7 @@ extension LibrarySyncController {
             try await runBundlePass(
                 library: library,
                 store: store,
-                source: source, account: account, generation: generation,
+                source: source, account: account, generation: generation, destination: destination,
                 preferenceSource: preferenceSource,
                 workspace: workspace
             )
@@ -2459,6 +2463,7 @@ extension LibrarySyncController {
         source: String,
         account: String,
         generation: Int,
+        destination: Int,
         preferenceSource: String,
         workspace: URL
     ) async throws {
@@ -2576,6 +2581,9 @@ extension LibrarySyncController {
         }
         missingFiles = result.outcome.missing
         reachedLibrary = true
+        if destination == self.destination {
+            waitingWritings = LampWritingPictureFault.waitingLines(result.heldWritings)
+        }
         report(result, before: before)
     }
 
@@ -2634,9 +2642,6 @@ extension LibrarySyncController {
             parts.append(
                 "\(gaps.count) not sent: \(gaps.prefix(3).map(\.path).joined(separator: ", "))"
             )
-        }
-        if let waiting = LampWritingPictureFault.line(result.heldWritings.map(\.waitingToSync)) {
-            parts.append(waiting)
         }
         if !skippedHighlightSets.isEmpty {
             parts.append(

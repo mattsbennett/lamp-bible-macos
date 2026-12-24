@@ -742,21 +742,89 @@ struct LibrarySyncControllerPassTests {
         #expect(!changed)
     }
 
-    @Test func aWritingWaitingForItsPictureIsReportedByTitle() async throws {
+    private func saveWriting(_ id: String, _ title: String, _ content: String, in harness: SyncHarness) async throws {
+        try await harness.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: title, content: content
+        ))
+    }
+
+    @Test func writingsWaitingForAPictureHaveLinesOfTheirOwn() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
-        try await harness.library.savePersonalDevotional(LampDevotional(
-            id: "lent", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: "Lent",
-            content: "![Sun](lamp-media://other/sun.png)", created: Date(), lastModified: Date()
-        ))
+        let link = "![Sun](lamp-media://other/sun.png)"
+        try await saveWriting("lent", "Lent", link, in: harness)
         #expect(await harness.controller.sync(library: harness.library))
-        let parts = try #require(harness.controller.statusMessage?.components(separatedBy: " — "))
-        #expect(parts.contains(
+        #expect(harness.controller.waitingWritings == [
             "“Lent” is waiting to sync. It links to another writing’s picture, “sun.png”. "
                 + "Take the link out, and add the picture to this writing if you want it here. "
                 + "The writing is only on this device."
-        ))
-        #expect(!parts.contains { $0.contains("not sent") })
+        ])
+        let status = try #require(harness.controller.statusMessage)
+        #expect(status.contains(" — sent ") && status.contains("writing.lamp"))
+        #expect(!status.contains("Lent") && !status.contains("waiting") && !status.contains("not sent"))
+
+        for title in ["Advent", "Easter", "Epiphany", "Pentecost"] {
+            try await saveWriting(title.lowercased(), title, link, in: harness)
+        }
+        #expect(await harness.controller.sync(library: harness.library))
+        let lines = harness.controller.waitingWritings
+        #expect(lines.count == 4)
+        #expect(lines.prefix(3).allSatisfy { $0.contains("is waiting to sync.") })
+        #expect(lines.last == "2 more writings are waiting.")
+        #expect(NSHostingView(rootView: WaitingWritingsRow(lines: lines)).fittingSize.height > 0)
+        #expect(NSHostingView(rootView: WaitingWritingsRow(lines: [])).fittingSize.height == 0)
+    }
+
+    @Test func waitingWritingsStayUntilAFinishedPassFindsNone() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try await saveWriting("lent", "Lent", "![Sun](lamp-media://other/sun.png)", in: harness)
+        #expect(await controller.sync(library: harness.library))
+        let waiting = controller.waitingWritings
+        try #require(waiting.count == 1)
+
+        // Mended here, but no pass has finished to say so.
+        try await saveWriting("lent", "Lent", "No picture", in: harness)
+        struct Down: Error {}
+        harness.server.onRequest { _ in throw Down() }
+        #expect(await controller.sync(library: harness.library) == false)
+        #expect(controller.waitingWritings == waiting, "failed")
+
+        var pass: Task<Bool, Never>?
+        var whileSyncing: [String]?
+        harness.server.onRequest { _ in
+            await MainActor.run {
+                whileSyncing = controller.waitingWritings
+                pass?.cancel()
+            }
+        }
+        pass = Task { await controller.sync(library: harness.library) }
+        #expect(await pass?.value == false)
+        #expect(whileSyncing == waiting)
+        #expect(controller.waitingWritings == waiting, "cancelled")
+
+        harness.server.onRequest(nil)
+        #expect(await controller.sync(library: harness.library))
+        #expect(controller.waitingWritings.isEmpty)
+    }
+
+    /// The lines speak of what one server has.
+    @Test func waitingWritingsGoWithTheServerTheyWaitFor() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try await saveWriting("lent", "Lent", "![Sun](lamp-media://other/sun.png)", in: harness)
+        #expect(await controller.sync(library: harness.library))
+        try #require(controller.waitingWritings.count == 1)
+        controller.provider = .off
+        #expect(controller.waitingWritings.isEmpty)
+
+        // Turned off while a pass runs, which then finishes.
+        controller.provider = .webDAV
+        harness.duringThePass { controller.provider = .off }
+        #expect(await controller.sync(library: harness.library))
+        #expect(controller.waitingWritings.isEmpty)
     }
 
     @Test func aMarkedUploadIsReportedByFilename() async throws {

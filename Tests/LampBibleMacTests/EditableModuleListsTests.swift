@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import class GRDB.DatabaseQueue
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import SwiftUI
 import Testing
@@ -224,16 +224,25 @@ struct EditableModuleListsTests {
         }
     }
 
-    @Test func exportingMyWritingSaysWhichPicturesAreMissing() async throws {
-        try await withLibrary { model, _, _, _ in
-            try await model.library.savePersonalDevotional(LampDevotional(
-                id: "lent", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: "Lent",
-                content: "![Sun](lamp-media://other/sun.png)"
-            ))
-            let faults = try await ModuleExportChoice.personal(.writing).export(
-                from: model.library, format: .lamp, to: root.appendingPathComponent("writing.lamp")
-            )
-            #expect(faults.map(\.leftOut) == ["“Lent” was included, but it links to another writing’s picture, “sun.png”."])
+    /// One bad picture link once failed the whole export.
+    @Test func aWritingWithABadPictureLinkIsExportedAsWritten() async throws {
+        try await withLibrary { model, _, _, writing in
+            let content = "Ash and dust. ![Sun](lamp-media://other/sun.png)"
+            let choices = [
+                (LampPersonalModule.writing.id, ModuleExportChoice.personal(.writing)),
+                (writing.id, .editable(writing)),
+            ]
+            for (index, (moduleID, choice)) in choices.enumerated() {
+                try await model.library.savePersonalDevotional(LampDevotional(
+                    id: "lent-\(index)", moduleID: moduleID, moduleName: choice.name, title: "Lent", content: content
+                ))
+                let file = root.appendingPathComponent("writing-\(index).lamp")
+                try await choice.export(from: model.library, format: .lamp, to: file)
+                let id = LampExactID("lent-\(index)")
+                let row = try #require(try LampPersonalWritingFile.rows(inFileAt: file, for: [id])[id])
+                let words = LampPortableDevotionalMedia.plainMarkdown(from: row.contentJSON) ?? row.contentJSON
+                #expect(words == content, "\(moduleID)")
+            }
         }
     }
 

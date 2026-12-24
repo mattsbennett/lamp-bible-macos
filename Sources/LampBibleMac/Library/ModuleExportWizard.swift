@@ -64,19 +64,14 @@ struct ModuleExportChoice: Identifiable {
         }
     }
 
-    /// The writings it holds whose pictures aren't all where they point.
-    @discardableResult
-    func export(
-        from library: LampLibrary, format: LampModuleExportFormat, to url: URL
-    ) async throws -> [LampWritingPictureFault] {
+    func export(from library: LampLibrary, format: LampModuleExportFormat, to url: URL) async throws {
         switch source {
         case .personal(let module):
-            return try await library.exportPersonalModule(module, format: format, to: url)
+            try await library.exportPersonalModule(module, format: format, to: url)
         case .editable:
-            return try await library.exportModuleAsWritten(moduleID: exportIdentifier, format: format, to: url)
+            try await library.exportModuleAsWritten(moduleID: exportIdentifier, format: format, to: url)
         case .installed:
             try await library.exportModule(moduleID: exportIdentifier, format: format, to: url)
-            return []
         }
     }
 }
@@ -184,7 +179,8 @@ struct ModuleExportWizard: View {
             Divider()
             HStack(spacing: 8) {
                 if let exported = media.exported {
-                    Label(exported, systemImage: "checkmark.circle")
+                    // No tick: it can go on to say what was left out.
+                    Text(exported)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Done") { dismiss() }
@@ -314,12 +310,8 @@ struct ModuleExportWizard: View {
         media.start(.plain)
         Task {
             do {
-                let faults = try await choice.export(from: model.library, format: format, to: destinationURL)
-                if let words = LampWritingPictureFault.line(faults.map(\.leftOut)) {
-                    media.end(.exported(words))
-                } else {
-                    dismiss()
-                }
+                try await choice.export(from: model.library, format: format, to: destinationURL)
+                dismiss()
             } catch {
                 errorMessage = error.localizedDescription
             }
