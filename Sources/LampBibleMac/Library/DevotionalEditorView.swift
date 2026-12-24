@@ -2586,6 +2586,14 @@ struct DevotionalEditorView: View, Equatable {
         defer { model.writings.summaries.testRecording?.autosavesOver += 1 }
         #endif
         try? await Task.sleep(for: .milliseconds(1_500))
+        guard !Task.isCancelled else { return }
+        #if DEBUG
+        model.writings.summaries.testRecording?.autosavesDue += 1
+        #endif
+        // A save still going has its copy from before this typing, and
+        // `save()` would do nothing. Tried once when it ends, however it
+        // ends: a store that keeps failing is tried again by the next edit.
+        await writes.waitUntilIdle()
         // Saved another way in the meantime, there is nothing to write: the
         // same words again would only give the writing a later time.
         guard !Task.isCancelled, isDirty else { return }

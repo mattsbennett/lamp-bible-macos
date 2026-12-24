@@ -345,6 +345,46 @@ struct WritingFootnoteStorageTests {
         }
     }
 
+    /// Typed while a save is going, with the typing's own autosave due
+    /// before that save ends: it follows the save. Where the save fails it
+    /// is tried once more, and not over and over.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func anAutosaveDueDuringASaveFollowsIt(failing: Bool) async throws {
+        try await withModel { model, root, temporary in
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            var saves = 0, goesOn = false
+            model.testHeldSave = {
+                saves += 1
+                while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+                if failing { throw CocoaError(.fileWriteOutOfSpace) }
+                return nil
+            }
+            try editor.type(" And more.")
+            try await editor.until { saves == 1 }
+            try editor.type(" And last.")
+            try await editor.until { editor.recording.autosavesDue == 2 }
+            #expect(saves == 1)
+            goesOn = true
+            try await editor.until { saves == 2 && editor.recording.autosavesOver == 2 }
+            let words = Self.prose + " And more. And last."
+            if failing {
+                var turns = 0
+                try await editor.until { turns += 1; return turns > 50 }
+                #expect(saves == 2)
+                #expect(editor.controls?.text() == words)
+            } else {
+                // Answers once that save is over.
+                #expect(try await editor.save(id) == .stored)
+                #expect(saves == 2)
+                #expect(try await model.library.heldWriting(id: id)?.displayMarkdown == words)
+            }
+        }
+    }
+
     /// A key can come as the editor goes over to a recovered copy, before
     /// its text view has been drawn again.
     @Test func wordsTypedAsTheEditorFollowsARecoveryAreStored() async throws {
