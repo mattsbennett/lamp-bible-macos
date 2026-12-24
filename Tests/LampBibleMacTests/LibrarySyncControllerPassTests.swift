@@ -752,8 +752,9 @@ struct LibrarySyncControllerPassTests {
         #expect(await harness.controller.sync(library: harness.library))
         let parts = try #require(harness.controller.statusMessage?.components(separatedBy: " — "))
         #expect(parts.contains(
-            "“Lent” hasn’t synced because it links to a picture that belongs to another writing. "
-                + "It’s safe here and will sync once that’s fixed"
+            "“Lent” is waiting to sync. It links to another writing’s picture, “sun.png”. "
+                + "Take the link out, and add the picture to this writing if you want it here. "
+                + "It’s only on this device."
         ))
         #expect(!parts.contains { $0.contains("not sent") })
     }

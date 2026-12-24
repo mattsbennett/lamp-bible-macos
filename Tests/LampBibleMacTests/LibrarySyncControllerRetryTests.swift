@@ -234,6 +234,46 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes { await outage.pollLocal() } == 0, "nothing is left")
     }
 
+    /// A server that goes on answering with an old copy keeps a file back.
+    /// It is asked again by itself, less and less often.
+    @Test func anOutOfDateAnswerIsAskedForAgainButNotForEver() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        let path = "Writing/writing.lamp"
+        func save(_ id: String, _ text: String) async throws {
+            try await harness.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: id, content: text
+            ))
+        }
+        try await save("lent", "First")
+        #expect(await outage.passes() == 1)
+        let old = LampSyncRemoteFile(
+            data: try #require(harness.server.data(at: path)), revision: try #require(harness.server.revision(at: path))
+        )
+        try await save("lent", "Second")
+        #expect(await outage.passes() == 1)
+        let revision = harness.server.revision(at: path)
+
+        harness.server.answer(path, with: old)
+        try await save("lent", "![Sun](lamp-media://other/sun.png)")
+        try await save("fine", "Fine")
+        #expect(await outage.passes(polls: 5) == 1)
+        for spacing in [120.0, 240, 480] {
+            outage.wait(spacing - 1)
+            #expect(await outage.passes(polls: 3) == 0)
+            outage.wait(1)
+            #expect(await outage.passes(polls: 3) == 1)
+        }
+        #expect(harness.server.revision(at: path) == revision)
+
+        harness.server.answer(path, with: nil)
+        outage.wait(960)
+        #expect(await outage.passes(polls: 3) == 1)
+        #expect(harness.server.revision(at: path) != revision)
+        outage.wait(86_400)
+        #expect(await outage.passes { await outage.pollLocal() } == 0, "nothing is left")
+    }
+
     /// The first pass to a server with nothing on it yet. The probe finds no
     /// bundle, which is an answer.
     @Test func aFirstSyncThatFailedIsTriedAgain() async throws {

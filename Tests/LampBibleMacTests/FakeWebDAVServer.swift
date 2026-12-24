@@ -56,6 +56,12 @@ final class FakeWebDAVServer: @unchecked Sendable {
     func omitDownloadTag(for path: String) {
         lock.withLock { _ = untaggedDownloads.insert(normalized(path)) }
     }
+    private var outOfDate: [String: LampSyncRemoteFile] = [:]
+
+    /// Reads of `path` give this copy until told otherwise, whatever is there.
+    func answer(_ path: String, with old: LampSyncRemoteFile?) {
+        lock.withLock { outOfDate[normalized(path)] = old }
+    }
     private var _connections: [Connection] = []
     private var _requests: [Request] = []
     private var _hook: (@Sendable (Request) async throws -> Void)?
@@ -183,7 +189,7 @@ final class FakeWebDAVServer: @unchecked Sendable {
     fileprivate func read(_ path: String, as method: Request.Method) async throws -> LampSyncRemoteFile? {
         let path = normalized(path)
         return try await perform(Request(method: method, path: path)) {
-            files[path].map { LampSyncRemoteFile(data: $0.data, revision: untaggedDownloads.contains(path) ? nil : $0.etag) }
+            outOfDate[path] ?? files[path].map { LampSyncRemoteFile(data: $0.data, revision: untaggedDownloads.contains(path) ? nil : $0.etag) }
         }
     }
 

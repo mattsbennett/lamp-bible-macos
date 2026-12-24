@@ -224,6 +224,19 @@ struct EditableModuleListsTests {
         }
     }
 
+    @Test func exportingMyWritingSaysWhichPicturesAreMissing() async throws {
+        try await withLibrary { model, _, _, _ in
+            try await model.library.savePersonalDevotional(LampDevotional(
+                id: "lent", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: "Lent",
+                content: "![Sun](lamp-media://other/sun.png)"
+            ))
+            let faults = try await ModuleExportChoice.personal(.writing).export(
+                from: model.library, format: .lamp, to: root.appendingPathComponent("writing.lamp")
+            )
+            #expect(faults.map(\.leftOut) == ["“Lent” was included, but it links to another writing’s picture, “sun.png”."])
+        }
+    }
+
     /// Give LAMP_EDITABLE_MODULE_CAPTURES a directory, or use 1 for a temporary directory.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_EDITABLE_MODULE_CAPTURES"] != nil))
     func theShelfAndSheetDrawOffScreen() async throws {

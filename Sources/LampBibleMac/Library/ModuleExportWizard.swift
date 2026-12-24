@@ -71,8 +71,7 @@ struct ModuleExportChoice: Identifiable {
     ) async throws -> [LampWritingPictureFault] {
         switch source {
         case .personal(let module):
-            try await library.exportPersonalModule(module, format: format, to: url)
-            return []
+            return try await library.exportPersonalModule(module, format: format, to: url)
         case .editable:
             return try await library.exportModuleAsWritten(moduleID: exportIdentifier, format: format, to: url)
         case .installed:

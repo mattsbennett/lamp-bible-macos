@@ -2513,8 +2513,9 @@ extension LibrarySyncController {
             await readRescueNotices(library: library)
             throw error
         }
-        // A deletion the server gave no answer about is still queued.
-        passHadFailures = !result.outcome.failures.isEmpty || !result.outcome.deferred.isEmpty
+        // A deletion the server gave no answer about is still queued, and a
+        // pass can leave a writing for the next, too.
+        passHadFailures = !result.outcome.failures.isEmpty || !result.outcome.deferred.isEmpty || result.needsAnotherPass
         // Cancellation after commit returns no inventory. Keep the last
         // complete snapshot and its date, including across a cancelled retry.
         if syncsWorkspaceFilesThisPass, let inventory = result.workspaceInventory {
