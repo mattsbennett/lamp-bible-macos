@@ -1180,7 +1180,7 @@ struct NotesInspectorTests {
             registry.register(tabs.host, in: window)
             #expect(!tabs.host.canSave && registry.formatTarget == .none)
             registry.step(.save)
-            #expect(!draft.isSavingAsAsked)
+            #expect(!draft.isSaving)
 
             @MainActor func say(focused: Bool) {
                 page.userContentController(WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": focused]))
@@ -1191,8 +1191,12 @@ struct NotesInspectorTests {
             try await wait(shown.host) { registry.formatTarget == .visual }
             // Nothing typed: nothing is written, whatever date it would give the note.
             let before = try await shown.model.library.verseNotes(reference: six).map(\.lastModified)
+            let ended = draft.finishedWrites
             registry.step(.save)
-            try await wait(shown.host) { !draft.isSavingAsAsked }
+            #expect(!draft.isSaving)
+            // The page answers in order.
+            await pages.pageHasAnswered(web)
+            #expect(!draft.isSaving && draft.finishedWrites == ended)
             #expect(try await shown.model.library.verseNotes(reference: six).map(\.lastModified) == before)
 
             // Bold from the menu, on the page's words, and off again.
@@ -1223,8 +1227,7 @@ struct NotesInspectorTests {
 
             // Typed and not yet told of, it is saved whole.
             registry.step(.save)
-            #expect(draft.isSavingAsAsked)
-            try await wait(shown.host) { !draft.isSavingAsAsked }
+            try await wait(shown.host) { draft.finishedWrites == ended + 1 }
             #expect(draft.saved.content == "**Body 6**")
             #expect(try await shown.model.library.verseNotes(reference: six).map(\.content) == ["**Body 6**"])
 
@@ -1277,9 +1280,11 @@ struct NotesInspectorTests {
             }
             try #require(isOffered)
             #expect(draft.hasUnsavedEdits == answers)
+            let ended = draft.finishedWrites
             registry.step(.save)
-            #expect(draft.isSavingAsAsked)
-            try await wait(shown.host) { !draft.isSavingAsAsked }
+            // Only words it has are being saved before the page answers.
+            #expect(draft.isSaving == answers)
+            try await wait(shown.host) { draft.finishedWrites == ended + 1 }
             #expect(draft.saved.content == text)
             #expect(try await shown.model.personalNote(for: six)?.content == text)
             // It has told all it had.
@@ -1288,31 +1293,42 @@ struct NotesInspectorTests {
         }
     }
 
+    /// Save as chosen in the notes of this pane, for the note of its verse.
+    func press(_ draft: PersonalNoteDraft, _ shown: Shown) -> NoteSavePress {
+        NoteSavePress(draft: draft, pane: shown.pane, reader: shown.reader, model: shown.model)
+    }
+
     /// With a page or without one, as before it is ready.
     @Test func aSaveWithNothingToSaveWritesNothing() async throws {
         try await withPane { shown in
-            let draft = try await open(six, shown), ended = draft.finishedWrites
-            await draft.save(reading: nil, studyPane: shown.pane, model: shown.model).value
-            #expect(draft.finishedWrites == ended)
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft = try await open(six, shown), ended = draft.finishedWrites, press = press(draft, shown)
+            try await wait(shown.host) { press.isOnScreen }
+            press(reading: nil)
             #expect(!draft.isSaving)
-            await draft.save(reading: { $0() }, studyPane: shown.pane, model: shown.model).value
-            #expect(draft.finishedWrites == ended && !draft.isSaving && !draft.isSavingAsAsked)
+            var wasSaving: Bool?
+            press { then in
+                wasSaving = draft.isSaving
+                then()
+            }
+            #expect(wasSaving == false)
+            #expect(draft.finishedWrites == ended && !draft.isSaving)
             // Nor while the note is being deleted, which would bring it back.
             draft.current.content = "Typed"
             draft.isSaving = true
-            await draft.save(reading: nil, studyPane: shown.pane, model: shown.model).value
+            press(reading: nil)
+            press { $0() }
             draft.isSaving = false
-            #expect(!draft.isSavingAsAsked)
+            for _ in 0..<20 { await turn() }
+            #expect(draft.finishedWrites == ended + 1)
             #expect(try await shown.model.personalNote(for: six)?.content == "Body 6")
         }
     }
 
     enum NewsLands: CaseIterable {
         case afterTheSave, asThePageIsRead
-        /// Saved by another draft: as the page is read, before that has begun,
-        /// and with the save asked for again meanwhile.
-        case fromAnotherDraft, atOnce, askedTwice
-        var isHeard: Bool { [.fromAnotherDraft, .atOnce, .askedTwice].contains(self) }
+        /// Saved by another draft: as the page is read, and just before it answers.
+        case fromAnotherDraft, atOnce
     }
 
     /// A save that finds nothing typed is no write, so a note stored before
@@ -1320,87 +1336,89 @@ struct NotesInspectorTests {
     @Test(arguments: NewsLands.allCases)
     func aSaveWithNothingToSaveTurnsNoNewsAway(_ lands: NewsLands) async throws {
         try await withPane(editorOnly: true) { shown in
-            let draft = try #require(shown.pane.noteDraft(on: six, in: mine)), library = shown.model.library
-            try await wait(shown.host) { draft.hasLoaded }
+            shown.pane.showVerseNotes(in: shown.model)
+            let (draft, web) = try await openPage(on: six, shown), library = shown.model.library
+            let press = press(draft, shown)
+            try await wait(shown.host) { press.isOnScreen }
+            try await library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
             var answer: (() -> Void)?
-            @MainActor func save() -> Task<Void, Never> {
-                draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
-            }
-            if lands.isHeard {
-                // On its page, which is read before a note heard of is taken.
-                let (_, web) = try await openPage(on: six, shown)
-                try #require(draft.isOnAPage)
-                try await library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
-                let news = try await shown.model.personalNote(for: six)
-                let saving = save()
-                if lands != .atOnce { try await wait(shown.host) { answer != nil } }
-                if lands == .askedTwice { _ = save() }
-                draft.hear(of: news, holdsRecovery: false)
-                if lands == .askedTwice {
-                    answer?()
-                    answer = nil
-                    // Taken with the page being read again.
-                    try await wait(shown.host) { answer != nil && draft.current.content == "From elsewhere" }
-                }
-                try await wait(shown.host) {
-                    answer?()
-                    answer = nil
-                    return !draft.isSavingAsAsked
-                }
-                await saving.value
-                await pages.runHeldTimers(web)
-            } else {
-                try await library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
-                let release = DispatchSemaphore(value: 0)
-                defer { release.signal() }
+            press { answer = $0 }
+            let answers = try #require(answer), release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            @MainActor func isTaken() -> Bool { !draft.isLoading && draft.current.content == "From elsewhere" }
+            switch lands {
+            case .fromAnotherDraft, .atOnce:
+                draft.hear(of: try await shown.model.personalNote(for: six), holdsRecovery: false)
+                if lands == .fromAnotherDraft { try await wait(shown.host, until: isTaken) }
+            case .afterTheSave, .asThePageIsRead:
                 holdNow(library, until: release)
                 shown.reloads.token = UUID()
                 try await wait(shown.host) { draft.isLoading }
-                let saving = save()
-                try await wait(shown.host) { answer != nil }
-                if lands == .afterTheSave {
-                    answer?()
-                    await saving.value
+                if lands == .asThePageIsRead {
                     release.signal()
-                } else {
-                    release.signal()
-                    _ = try await shown.model.personalNote(for: six)
-                    for _ in 0..<20 { await turn() }
-                    #expect(draft.isSavingAsAsked)
-                    answer?()
-                    await saving.value
+                    try await wait(shown.host, until: isTaken)
                 }
             }
-            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
-            #expect(!draft.hasUnsavedEdits && !draft.changedElsewhere)
+            answers()
+            release.signal()
+            try await wait(shown.host, until: isTaken)
+            #expect(!draft.isSaving && !draft.hasUnsavedEdits && !draft.changedElsewhere)
+            await pages.runHeldTimers(web)
         }
     }
 
-    /// The note can be deleted while the page is read for a save, which then
-    /// writes nothing: not the note again, nor one begun after it.
-    @Test(arguments: [true, false])
-    func aDeletionStopsTheSaveWhosePageIsBeingRead(isDeletedFirst: Bool) async throws {
+    /// With words to save, it is saving from the press, and a note being
+    /// saved isn't deleted.
+    @Test func aNoteIsNotDeletedWhileItsPageIsReadForASave() async throws {
         try await withPane { shown in
-            let draft = try await open(six, shown)
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft = try await open(six, shown), press = press(draft, shown), ended = draft.finishedWrites
             draft.current.content = "Typed"
             var answer: (() -> Void)?
-            let saving = draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
+            press { answer = $0 }
             try await wait(shown.host) { answer != nil }
-            let release = DispatchSemaphore(value: 0)
-            defer { release.signal() }
-            if !isDeletedFirst { holdNow(shown.model.library, until: release) }
-            let deleting = try #require(NoteDeletion(reference: six, target: draft.target, draft: draft).confirm(in: shown.model))
-            if isDeletedFirst {
-                await deleting.value
-                draft.current.content = "Begun since"
-            }
+            let deletion = NoteDeletion(reference: six, target: draft.target, draft: draft)
+            #expect(deletion.confirm(in: shown.model) == nil)
             answer?()
-            for _ in 0..<20 { await turn() }
-            release.signal()
-            await deleting.value
-            await saving.value
+            try await wait(shown.host) { draft.finishedWrites > ended }
+            #expect(draft.finishedWrites == ended + 1)
+            #expect(try await shown.model.personalNote(for: six)?.content == "Typed")
+            await deletion.confirm(in: shown.model)?.value
             #expect(try await shown.model.personalNote(for: six) == nil)
-            #expect(draft.current.content == (isDeletedFirst ? "Begun since" : ""))
+        }
+    }
+
+    enum Meanwhile: CaseIterable { case heardOfAnotherNote, readAnotherNote, askedByAClosing, left }
+
+    /// What the page brings is saved only in the note as it was when Save was
+    /// chosen. Otherwise it stays in the draft, unsaved.
+    @Test(arguments: Meanwhile.allCases)
+    func aNoteThatHasMovedOnIsNotSavedAsItsPageAnswers(_ meanwhile: Meanwhile) async throws {
+        try await withPane { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let (draft, web) = try await openPage(on: six, shown), press = press(draft, shown)
+            try await wait(shown.host) { press.isOnScreen }
+            var answer: (() -> Void)?
+            press { answer = $0 }
+            let answers = try #require(answer)
+            if [.heardOfAnotherNote, .readAnotherNote].contains(meanwhile) {
+                try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
+            }
+            let news = try await shown.model.personalNote(for: six), stored = news?.content
+            draft.current.content = "Typed"
+            switch meanwhile {
+            case .heardOfAnotherNote: draft.hear(of: news, holdsRecovery: false)
+            case .readAnotherNote: draft.take(news, readAfter: draft.finishedWrites)
+            case .askedByAClosing: draft.readPage()
+            case .left: shown.reader.focusVerse(seven)
+            }
+            answers()
+            #expect(!draft.isSaving)
+            #expect(draft.current.content == "Typed" && draft.hasUnsavedEdits)
+            #expect(draft.changedElsewhere == (stored == "From elsewhere"))
+            for _ in 0..<20 { await turn() }
+            #expect(try await shown.model.personalNote(for: six)?.content == stored)
+            await pages.runHeldTimers(web)
         }
     }
 
@@ -1426,10 +1444,9 @@ struct NotesInspectorTests {
         }
     }
 
-    /// One save at a time. Asked for again meanwhile, it saves once more as
-    /// the first ends. Not asked for, the words wait until the tab closes.
-    @Test(arguments: [true, false])
-    func whatIsTypedDuringASaveIsSavedAfterIt(isAskedAgain: Bool) async throws {
+    /// One save at a time. Save is refused meanwhile, and what is typed then
+    /// is offered again after, or saved as the tab closes.
+    @Test func whatIsTypedDuringASaveIsLeftForTheNext() async throws {
         let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             shown.pane.showVerseNotes(in: shown.model)
@@ -1440,28 +1457,23 @@ struct NotesInspectorTests {
             say(focused: true, page)
             try await wait(shown.host) { tabs.host.canSave }
             let ended = draft.finishedWrites, release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
             holdNow(shown.model.library, until: release)
             registry.step(.save)
-            try await wait(shown.host) { draft.hasUnsavedEdits && !draft.hasWordsNotBeingSaved }
+            try await wait(shown.host) { draft.isSaving }
             let second = await pages.evaluate(
                 web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String
             try #require(second != first && draft.current.content == first)
-            for _ in 0..<20 {
-                await turn()
-                shown.host.layoutSubtreeIfNeeded()
-            }
-            #expect(tabs.host.canSave)
-            if isAskedAgain { for _ in 0..<3 { registry.step(.save) } }
+            try await wait(shown.host) { !tabs.host.canSave }
+            for _ in 0..<3 { registry.step(.save) }
             #expect(draft.finishedWrites == ended && draft.isSaving)
             release.signal()
-            try await wait(shown.host) { !draft.isSavingAsAsked }
-            #expect(draft.finishedWrites == ended + (isAskedAgain ? 2 : 1))
-            #expect(try await shown.model.personalNote(for: six)?.content == (isAskedAgain ? second : first))
-            if !isAskedAgain {
-                tabs.pressCommandW()
-                try await wait(shown.host) { tabs.closed.count == 1 }
-                #expect(try await shown.model.personalNote(for: six)?.content == second)
-            }
+            try await wait(shown.host) { !draft.isSaving && tabs.host.canSave }
+            #expect(draft.finishedWrites == ended + 1)
+            #expect(try await shown.model.personalNote(for: six)?.content == first)
+            tabs.pressCommandW()
+            try await wait(shown.host) { tabs.closed.count == 1 }
+            #expect(try await shown.model.personalNote(for: six)?.content == second)
             #expect(tabs.kept == [])
             await pages.runHeldTimers(web)
         }
@@ -1493,10 +1505,10 @@ struct NotesInspectorTests {
             case .module: #expect(shown.pane.chooseNoteModule(other.id, in: shown.model))
             }
             registry.step(.save)
-            #expect(!draft.isSavingAsAsked)
+            #expect(!draft.isSaving)
             try await wait(shown.host) { !tabs.host.canSave && draft.hasUnsavedEdits }
             registry.step(.save)
-            #expect(draft.finishedWrites == ended && !draft.isSavingAsAsked)
+            #expect(draft.finishedWrites == ended && !draft.isSaving)
             tabs.closeWindow()
             try await wait(shown.host) { tabs.windowsClosed == 1 }
             #expect(try await shown.model.personalNote(for: six)?.content == text)

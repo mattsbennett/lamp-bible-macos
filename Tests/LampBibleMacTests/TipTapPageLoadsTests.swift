@@ -1067,6 +1067,25 @@ extension TipTapReviewMarksPageTests {
         #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "The host's next.")
     }
 
+    /// Passes on what a page is asked, and keeps back what it answers.
+    private final class HeldAnswers: WKWebView {
+        var page: WKWebView?
+        private var answers: [() -> Void]? = []
+        override func evaluateJavaScript(
+            _ script: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil
+        ) {
+            page?.evaluateJavaScript(script) { result, error in
+                let answer = { completionHandler?(result, error) ?? () }
+                if self.answers == nil { answer() } else { self.answers?.append(answer) }
+            }
+        }
+        func release() {
+            let held = answers ?? []
+            answers = nil
+            for answer in held { answer() }
+        }
+    }
+
     /// A style chosen while a newer copy goes in would be of that copy. It is
     /// offered again once the copy is in.
     @Test func nothingIsStyledWhileANewerCopyGoesIn() async throws {
@@ -1085,18 +1104,23 @@ extension TipTapReviewMarksPageTests {
         coordinator.userContentController(
             WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
         try await waitUntil("the page has the caret") { caret.target == .visual }
-        var taken: Bool?, offered = LampMenuContext.FormatTarget.none, isTold = false
+        let held = HeldAnswers()
+        held.page = webView
+        coordinator.webView = held
+        defer { coordinator.webView = webView }
+        var taken: Bool?
         coordinator.takeNewerCopy("Newer.") {
-            // The page can answer before the menu has been told of the wait.
-            if isTold { offered = caret.target }
             box.held = "Newer."
             taken = $0
         }
-        DispatchQueue.main.async { isTold = true }
         #expect(coordinator.formatTarget == .none)
         coordinator.format("format.bold")
+        // The menus are told on the main queue's next turn.
+        await withCheckedContinuation { told in DispatchQueue.main.async { told.resume() } }
+        #expect(taken == nil && caret.target == .none)
+        held.release()
         try await waitUntil("the copy is in") { taken != nil }
-        #expect(taken == true && offered == .none)
+        #expect(taken == true)
         #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "Newer.")
         try await waitUntil("a style is offered again") { caret.target == .visual }
     }

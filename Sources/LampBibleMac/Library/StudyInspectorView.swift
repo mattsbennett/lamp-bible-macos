@@ -2320,12 +2320,6 @@ final class PersonalNoteDraft {
     }
     /// Where the save on its way is counted.
     @ObservationIgnored private var countedWrites: LampPendingWrites?
-    /// From Save or ⌘S until what it asked for is done: the page read, then
-    /// any words written, which alone is saving. The page goes on taking words
-    /// meanwhile, so another can be asked for.
-    private(set) var isSavingAsAsked = false
-    /// Reads the page for the save asked for during that one.
-    @ObservationIgnored private var askedAgain: PageRead?
     var isAttaching = false { didSet { changed() } }
     var confirmingDeletion = false
     private(set) var editorID = UUID()
@@ -2783,56 +2777,20 @@ final class PersonalNoteDraft {
     /// Saves what the page holds. TipTap reports typing on a debounce, so a
     /// save straight after a keystroke has the page bring its words here first.
     /// A page that can't answer brings none, which is not an emptied note.
-    /// Asked by ⌘S where only the caret is, with nothing typed, it writes nothing.
-    /// Until there is something to write the draft isn't saving, so a note read
-    /// or saved elsewhere meanwhile is taken as at any other time.
-    ///
-    /// Asked again while it runs, it saves once more as it ends, however often
-    /// that was: what was typed meanwhile isn't in it, and nothing else would
-    /// save that before the tab closes. It doesn't follow a deletion, nor the
-    /// save made as the tab closes, which reads the page again by itself.
     @discardableResult
     func save(reading page: PageRead?, studyPane: StudyPaneState, model: LibraryModel) -> Task<Void, Never> {
-        guard !isSavingAsAsked else {
-            askedAgain = page ?? { $0() }
-            return Task {}
-        }
-        guard !isSaving, page != nil || hasUnsavedEdits else { return Task {} }
-        isSavingAsAsked = true
-        // Counted at once, so that a tab closing now waits for this save
-        // rather than make its own.
-        pageReads += 1
-        // The note the reader knew of. One saved elsewhere as the page is read
-        // may be a rescue they haven't seen, which this mustn't replace.
-        var known = base
+        guard let page else { return submit(studyPane: studyPane, model: model) }
+        isSaving = true
         return OpenNoteEditors.Hold(reference).run { [self] in
-            var next = page
-            while true {
-                askedAgain = nil
-                let editor = editorID
-                if let page = next { await withCheckedContinuation { read in page { read.resume() } } }
-                pageReads -= 1
-                // Deleted since, or being deleted.
-                guard !isSaving, editorID == editor else { break }
-                if hasUnsavedEdits { await submit(studyPane: studyPane, model: model, over: known).value }
-                next = askedAgain
-                guard next != nil, !isSaving else { break }
-                pageReads += 1
-                known = base
-            }
-            askedAgain = nil
-            isSavingAsAsked = false
-            changed()
+            await withCheckedContinuation { read in page { read.resume() } }
+            await submit(studyPane: studyPane, model: model).value
         }
     }
 
     /// `unasked` is a save Lamp makes by itself. It writes nothing blank, and
-    /// nothing over a note changed since these words were begun. `known` is the
-    /// note that one asked for knew of, where that isn't the last one heard of.
+    /// nothing over a note changed since these words were begun.
     @discardableResult
-    func submit(
-        studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false, over known: LampVerseNote?? = nil
-    ) -> Task<Void, Never> {
+    func submit(studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false) -> Task<Void, Never> {
         if unasked, current.hasFootnoteWithoutID {
             refuse(.footnoteWithoutID)
             return Task {}
@@ -2844,7 +2802,7 @@ final class PersonalNoteDraft {
         isSaving = true
         // Nobody has just looked at the note, so word of anything else that failed stays.
         if unasked { saveError = nil } else { errorMessage = nil }
-        let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen(over: known ?? base)
+        let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen(over: base)
         return OpenNoteEditors.Hold(reference).run { [self] in
             defer {
                 self.submitted = nil
@@ -2910,6 +2868,44 @@ final class PersonalNoteDraft {
         editorID = UUID()
         errorMessage = nil
         load(nil)
+    }
+}
+
+/// One choice of Save for the note an editor shows. It keeps nothing: what it
+/// finds as the page answers decides whether anything is saved.
+@MainActor
+struct NoteSavePress {
+    let draft: PersonalNoteDraft
+    let pane: StudyPaneState
+    let reader: ReaderWorkspace
+    let model: LibraryModel
+
+    /// Not while its pane closes, nor once another tool, verse or module is
+    /// chosen, before that is drawn.
+    var isOnScreen: Bool {
+        draft.hasLoaded && !draft.isLoading && pane.isOpen && pane.isSelectedTab && pane.isStudyOnScreen
+            && pane.study.showing == .tool(.notes) && reader.selectedVerseReference == draft.reference
+            && LampExactID.same(pane.target(in: model).id, draft.target.id)
+    }
+
+    /// With nothing reported yet, the page is only asked, and the draft isn't
+    /// saving: it can be deleted, or take another tab's note, meanwhile. What
+    /// the page brings is saved only in the same note, with nothing written,
+    /// heard or still to be read since. Otherwise it stays, unsaved.
+    func callAsFunction(reading page: PersonalNoteDraft.PageRead?) {
+        guard draft.hasLoaded, !draft.isLoading, !draft.isSaving else { return }
+        if draft.hasUnsavedEdits {
+            draft.save(reading: page, studyPane: pane, model: model)
+            return
+        }
+        guard let page else { return }
+        let editor = draft.editorID, writes = draft.finishedWrites
+        page {
+            // A deletion that fails keeps the editor, but counts as a write.
+            guard draft.editorID == editor, draft.finishedWrites == writes, isOnScreen, !draft.isSaving,
+                  !draft.owesWords, !draft.changedElsewhere, draft.hasUnsavedEdits else { return }
+            draft.save(reading: nil, studyPane: pane, model: model)
+        }
     }
 }
 
@@ -3251,17 +3247,16 @@ private struct NoteDraftEditor: View {
 
     /// Whether File's Save is this note's: it is on screen, and has words to
     /// save or may have, since its page tells of typing only after a pause.
-    /// Not while its pane closes, nor once another tool, verse or module is
-    /// chosen, before that is drawn. Hidden, a note keeps its words unsaved in
-    /// its tab, as it does while another verse is chosen, and they are saved
-    /// as the tab or its window closes (`NotesClosing`).
+    /// Not while it is saved or deleted: what is typed meanwhile is offered
+    /// again after. Hidden, a note keeps its words unsaved in its tab, as it
+    /// does while another verse is chosen, and they are saved as the tab or
+    /// its window closes (`NotesClosing`).
     private var takesSave: Bool {
-        draft.hasLoaded && !draft.isLoading && studyPane.isOpen && studyPane.isSelectedTab && studyPane.isStudyOnScreen
-            && studyPane.study.showing == .tool(.notes) && reader.selectedVerseReference == reference
-            && LampExactID.same(studyPane.target(in: model).id, moduleID)
-            && (draft.isSaving ? draft.isSavingAsAsked
-                : hasUnsavedEdits || editorIsFocused || editorIsUnread || focusedField != nil)
+        press.isOnScreen && !draft.isSaving
+            && (hasUnsavedEdits || editorIsFocused || editorIsUnread || focusedField != nil)
     }
+
+    private var press: NoteSavePress { NoteSavePress(draft: draft, pane: studyPane, reader: reader, model: model) }
 
     private func load() async {
         draft.isLoading = true
@@ -3315,16 +3310,15 @@ private struct NoteDraftEditor: View {
     }
 
     private func save() {
-        guard draft.hasLoaded, !draft.isLoading else { return }
         let isUnread = $editorIsUnread
-        draft.save(reading: editorCoordinator.map { page in
+        press(reading: editorCoordinator.map { page in
             { then in
                 page.flush {
                     isUnread.wrappedValue = isUnread.wrappedValue && page.mayHoldTyping
                     then()
                 }
             }
-        }, studyPane: studyPane, model: model)
+        })
     }
 
     /// The same visual editor the devotional editor uses, in its compact layout so

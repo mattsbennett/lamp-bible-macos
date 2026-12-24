@@ -1328,11 +1328,70 @@ extension NotesInspectorTests {
             let saving = draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
             try await wait(shown.host) { answer != nil }
             await first.submit(studyPane: other, model: shown.model).value
-            try #require(draft.changedElsewhere)
             answer?()
             await saving.value
             #expect(try await stored(eight, shown)?.content == "Theirs\n\n---\n\nMine")
         } }
+    }
+
+    /// A page can bring more of a note already moved to My Notes while what
+    /// was begun since is being saved. The save is then of both, and replaces
+    /// the draft's own rescue.
+    @Test func wordsAMovedPageGivesDuringASaveReplaceItsRescue() async throws {
+        let tabs = Tabs(self)
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let study = try await deletedStudy(shown)
+            let draft = try await leave("First", on: eight, in: shown.pane, shown.model, module: study.id)
+            let page = draft.editorContent(for: draft.editorID)
+            try await study.delete()
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            try #require(try await stored(eight, shown)?.content == "First")
+            try #require(draft.current.content.isEmpty)
+            draft.current.content = "Begun since"
+            var answer: (() -> Void)?
+            let saving = draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
+            try await wait(shown.host) { answer != nil }
+            page.wrappedValue = "First, and more"
+            answer?()
+            await saving.value
+            #expect(try await stored(eight, shown)?.content == "Begun since\n\nFirst, and more")
+        } }
+    }
+
+    /// Save, chosen with nothing reported, is followed by a deletion before
+    /// the page answers. What the page then holds isn't saved, whether the
+    /// deletion failed, and says so, or a new note has been begun since.
+    @Test(arguments: [true, false])
+    func aDeletionEndsTheSaveChosenBeforeIt(fails: Bool) async throws {
+        try await withPane { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft = try await open(six, shown), press = press(draft, shown), editor = draft.editorID
+            try await wait(shown.host) { press.isOnScreen }
+            var answer: (() -> Void)?
+            press { answer = $0 }
+            let answers = try #require(answer)
+            if fails {
+                run("CREATE TRIGGER kept BEFORE DELETE ON personal_notes BEGIN SELECT RAISE(ABORT, 'It is kept.'); END", shown)
+            }
+            let deletion = NoteDeletion(reference: six, target: draft.target, draft: draft)
+            await (try #require(deletion.confirm(in: shown.model))).value
+            if fails { run("DROP TRIGGER kept", shown) }
+            #expect((draft.editorID == editor) == fails)
+            let error = draft.errorMessage
+            #expect((error != nil) == fails)
+            draft.current.content = "Begun since"
+            try await wait(shown.host) { press.isOnScreen }
+            answers()
+            #expect(!draft.isSaving)
+            for _ in 0..<20 { await turn() }
+            #expect(draft.errorMessage == error)
+            #expect(try await stored(six, shown)?.content == (fails ? "Body 6" : nil))
+            // Chosen again, it is saved.
+            press(reading: nil)
+            #expect(draft.isSaving)
+            try await wait(shown.host) { !draft.isSaving }
+            #expect(try await stored(six, shown)?.content == "Begun since")
+        }
     }
 
     /// Words recovered before are written again where My Notes has lost them since.
