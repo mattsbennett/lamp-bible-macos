@@ -1658,13 +1658,13 @@ extension LampMeasure {
                 }
             }
             // A writing window has an editor ready, and ⌘S with it. Elsewhere
-            // the library's Writing can, and nothing else is being written.
+            // the library's Writing can, or what the caller has opened.
             let writing = CommandPaletteWindows.registry.front?.writing()
             guard context.window != .writing || writing?.isEditing == true else {
                 throw MeasureError("\(name): no editor in the writing window")
             }
             context.writing = writing
-            context.canSave = writing?.isEditing == true
+            context.canSave = context.canSave || writing?.isEditing == true
             let recent = model.devotionals.filter(\.isEditable).map {
                 LampMenuBar.RecentWriting(
                     id: LampMenuBar.writingKey(module: $0.moduleID, id: $0.id),
@@ -1955,7 +1955,10 @@ extension LampMeasure {
         context.steps = .init(previous: true, next: true)
         context.bibleBooks = context.steps
         context.tabs = .init(kind: .reader, count: 2)
+        // The caret is in it, and its page tells of typing only after a pause.
+        context.canSave = true
         try await audit("reader, a note open", context)
+        context.canSave = false
         try await pressStudy("Hide Study Tools", of: "View", 34, with: .maskShift, "from inside a note, the column shut") {
             pane.column == nil
         }
