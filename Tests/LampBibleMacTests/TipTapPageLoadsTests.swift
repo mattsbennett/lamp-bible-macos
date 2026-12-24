@@ -1085,18 +1085,49 @@ extension TipTapReviewMarksPageTests {
         coordinator.userContentController(
             WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
         try await waitUntil("the page has the caret") { caret.target == .visual }
-        var taken: Bool?, offered = LampMenuContext.FormatTarget.visual
+        var taken: Bool?, offered = LampMenuContext.FormatTarget.none, isTold = false
         coordinator.takeNewerCopy("Newer.") {
-            offered = caret.target
+            // The page can answer before the menu has been told of the wait.
+            if isTold { offered = caret.target }
             box.held = "Newer."
             taken = $0
         }
+        DispatchQueue.main.async { isTold = true }
         #expect(coordinator.formatTarget == .none)
         coordinator.format("format.bold")
         try await waitUntil("the copy is in") { taken != nil }
         #expect(taken == true && offered == .none)
         #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "Newer.")
         try await waitUntil("a style is offered again") { caret.target == .visual }
+    }
+
+    /// The caret can go just as a newer copy is sent, and the page says so of
+    /// the text before it. It doesn't have the caret once the copy is in.
+    @Test func aCaretLostAsANewerCopyGoesInStaysLost() async throws {
+        let (coordinator, _, box) = try await keyedEditor("doc-\(UUID().uuidString)", "Alpha.")
+        defer { coordinator.detach() }
+        let caret = EditorWithCaret()
+        coordinator.caret = caret
+        var focus: [Bool] = []
+        coordinator.onFocusChanged = { focus.append($0) }
+        func say(_ focused: Bool) {
+            coordinator.userContentController(WKUserContentController(), didReceive: PageReport(
+                ["type": "focusChanged", "focused": focused, "token": -1]))
+        }
+        coordinator.userContentController(
+            WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
+        try await waitUntil("the page has the caret") { caret.target == .visual }
+        box.held = "Newer."
+        coordinator.setContent("Newer.", asNewDocument: true)
+        try #require(coordinator.awaitingReadBack)
+        say(false)
+        #expect(focus == [true, false])
+        try await waitUntil("the copy is in") { !coordinator.awaitingReadBack }
+        await withCheckedContinuation { told in DispatchQueue.main.async { told.resume() } }
+        #expect(coordinator.formatTarget == .none && caret.target == .none)
+        // Given to a document that has gone, the caret isn't this one's.
+        say(true)
+        #expect(coordinator.formatTarget == .none && focus.last == false)
     }
 
     private static let picture = "![A map](lamp-media://page-test/map.png)"

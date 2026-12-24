@@ -903,6 +903,8 @@ struct WritingOpenTally {
         var autosavesBegun = 0
         var autosavesDue = 0
         var autosavesOver = 0
+        /// Has none of them save, so that only what is asked for does.
+        var holdsAutosaves = false
         /// Called as a newer stored copy is about to go in the page, which
         /// was read before it.
         var newerCopyGoesIn: (@MainActor () async -> Void)?
@@ -2920,6 +2922,12 @@ extension LampMeasure {
         let select: @MainActor (String?) -> Void
         /// Saves what is in front, as ⌘S does.
         let save: @MainActor () -> Void
+        /// The decks its deck control opens, by id.
+        let decks: @MainActor () -> [String]
+        /// What Restore does in the offer that is open, or nil with none open.
+        let restore: @MainActor () -> (() -> Void)?
+        /// Why the last restore was refused, while that is being said.
+        let restoreRefusal: @MainActor () -> String?
         /// The way out it takes as Lamp quits, with its window still open.
         let quit: @MainActor () -> Void
         /// Makes a document beside the writing, as New Markdown File does,

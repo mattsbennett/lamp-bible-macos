@@ -2307,7 +2307,7 @@ final class PersonalNoteDraft {
     var isLoading = true
     var isSaving = false {
         didSet {
-            if oldValue, !isSaving, !isReadingPage { finishedWrites += 1 }
+            if oldValue, !isSaving { finishedWrites += 1 }
             if isSaving, countedWrites == nil {
                 countedWrites = pane?.pendingWrites
                 countedWrites?.begin()
@@ -2320,15 +2320,10 @@ final class PersonalNoteDraft {
     }
     /// Where the save on its way is counted.
     @ObservationIgnored private var countedWrites: LampPendingWrites?
-    /// Whether the save on its way is one asked for with Save or ⌘S. The page
-    /// goes on taking words meanwhile, so another can be asked for.
+    /// From Save or ⌘S until what it asked for is done: the page read, then
+    /// any words written, which alone is saving. The page goes on taking words
+    /// meanwhile, so another can be asked for.
     private(set) var isSavingAsAsked = false
-    /// Whether that save is still reading the page. It can find nothing to
-    /// write there, and then hasn't been a write.
-    @ObservationIgnored private var isReadingPage = false
-    /// The note another draft saved meanwhile, for if nothing is written here.
-    @ObservationIgnored private var heardWhileReading: (() -> Void)?
-    @ObservationIgnored private var askedSave: Task<Void, Never>?
     /// Reads the page for the save asked for during that one.
     @ObservationIgnored private var askedAgain: PageRead?
     var isAttaching = false { didSet { changed() } }
@@ -2607,9 +2602,6 @@ final class PersonalNoteDraft {
             otherHoldsRecovery = true
             recoveriesHeard += 1
         }
-        if isSaving, isReadingPage {
-            heardWhileReading = { [weak self] in self?.hear(of: note, holdsRecovery: false) }
-        }
         guard !isSaving else { return }
         finishedWrites += 1
         let writes = finishedWrites
@@ -2792,6 +2784,8 @@ final class PersonalNoteDraft {
     /// save straight after a keystroke has the page bring its words here first.
     /// A page that can't answer brings none, which is not an emptied note.
     /// Asked by ⌘S where only the caret is, with nothing typed, it writes nothing.
+    /// Until there is something to write the draft isn't saving, so a note read
+    /// or saved elsewhere meanwhile is taken as at any other time.
     ///
     /// Asked again while it runs, it saves once more as it ends, however often
     /// that was: what was typed meanwhile isn't in it, and nothing else would
@@ -2805,42 +2799,40 @@ final class PersonalNoteDraft {
         }
         guard !isSaving, page != nil || hasUnsavedEdits else { return Task {} }
         isSavingAsAsked = true
-        isSaving = true
-        let saving = OpenNoteEditors.Hold(reference).run { [self] in
+        // Counted at once, so that a tab closing now waits for this save
+        // rather than make its own.
+        pageReads += 1
+        // The note the reader knew of. One saved elsewhere as the page is read
+        // may be a rescue they haven't seen, which this mustn't replace.
+        var known = base
+        return OpenNoteEditors.Hold(reference).run { [self] in
             var next = page
-            repeat {
+            while true {
                 askedAgain = nil
-                isReadingPage = true
-                isSaving = true
+                let editor = editorID
                 if let page = next { await withCheckedContinuation { read in page { read.resume() } } }
-                if hasUnsavedEdits {
-                    isReadingPage = false
-                    heardWhileReading = nil
-                    await submit(studyPane: studyPane, model: model).value
-                } else {
-                    isSaving = false
-                    isReadingPage = false
-                    heardWhileReading?()
-                    heardWhileReading = nil
-                }
+                pageReads -= 1
+                // Deleted since, or being deleted.
+                guard !isSaving, editorID == editor else { break }
+                if hasUnsavedEdits { await submit(studyPane: studyPane, model: model, over: known).value }
                 next = askedAgain
-            } while next != nil && !isSaving
+                guard next != nil, !isSaving else { break }
+                pageReads += 1
+                known = base
+            }
             askedAgain = nil
             isSavingAsAsked = false
-            askedSave = nil
+            changed()
         }
-        askedSave = saving
-        return saving
     }
 
-    /// Waits for a save asked for, so that a note read meanwhile isn't turned
-    /// away by one that finds nothing to write.
-    func askedSaveSettled() async { await askedSave?.value }
-
     /// `unasked` is a save Lamp makes by itself. It writes nothing blank, and
-    /// nothing over a note changed since these words were begun.
+    /// nothing over a note changed since these words were begun. `known` is the
+    /// note that one asked for knew of, where that isn't the last one heard of.
     @discardableResult
-    func submit(studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false) -> Task<Void, Never> {
+    func submit(
+        studyPane: StudyPaneState, model: LibraryModel, unasked: Bool = false, over known: LampVerseNote?? = nil
+    ) -> Task<Void, Never> {
         if unasked, current.hasFootnoteWithoutID {
             refuse(.footnoteWithoutID)
             return Task {}
@@ -2852,7 +2844,7 @@ final class PersonalNoteDraft {
         isSaving = true
         // Nobody has just looked at the note, so word of anything else that failed stays.
         if unasked { saveError = nil } else { errorMessage = nil }
-        let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen(over: base)
+        let saving: StudyPaneState.NoteSaving = unasked ? .unasked(over: origin) : .chosen(over: known ?? base)
         return OpenNoteEditors.Hold(reference).run { [self] in
             defer {
                 self.submitted = nil
@@ -3282,7 +3274,6 @@ private struct NoteDraftEditor: View {
         let writes = draft.finishedWrites
         do {
             let note = try await model.personalNote(for: reference, moduleID: moduleID)
-            await draft.askedSaveSettled()
             // This draft belongs to the verse and module. Selection can leave
             // and return without SwiftUI starting another load for it.
             guard !Task.isCancelled else { return }

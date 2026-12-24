@@ -2439,6 +2439,16 @@ struct DevotionalEditorView: View, Equatable {
                 tabs: { (shownTabs, selectedWorkspaceDocumentID) },
                 select: { selectWorkspaceDocument($0) },
                 save: { saveActiveDocument() },
+                decks: { linkedPresentationDecks.map(\.id) },
+                restore: {
+                    restoreOffer.map { offer in
+                        {
+                            restoreOffer = nil
+                            takeRestore(offer)
+                        }
+                    }
+                },
+                restoreRefusal: { refusedRestore },
                 quit: { leaveEditor() },
                 create: { createWorkspaceDocument(named: $0) },
                 recoverySource: { recoverySource },
@@ -2595,6 +2605,7 @@ struct DevotionalEditorView: View, Equatable {
         guard !Task.isCancelled else { return }
         #if DEBUG
         model.writings.summaries.testRecording?.autosavesDue += 1
+        if model.writings.summaries.testRecording?.holdsAutosaves == true { return }
         #endif
         // A save still going has its copy from before this typing, and
         // `save()` would do nothing. Tried once when it ends, however it
@@ -5005,6 +5016,10 @@ struct DevotionalEditorView: View, Equatable {
     /// from before that would splice in the wrong place — and what comes
     /// back must be the passages they were shown, no others.
     private func takeRestore(_ offer: RestoreOffer) {
+        guard marksAreFollowed else {
+            refusedRestore = "The writing changed while that was open, so nothing was put back."
+            return
+        }
         if case .pageMarks(let ids, let pageText) = offer.target {
             restoreFromPage(ids: ids, pageText: pageText, offered: offer.marks)
             return

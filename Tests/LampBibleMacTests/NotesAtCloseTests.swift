@@ -1315,6 +1315,26 @@ extension NotesInspectorTests {
         } }
     }
 
+    /// Another tab's words, rescued while ⌘S reads the page, are ones the
+    /// reader hadn't seen as they pressed it. They are kept.
+    @Test func aSaveKeepsARescueMadeAsItReadsItsPage() async throws {
+        let tabs = Tabs(self), quitting = Quitting(self)
+        try await waitingLong { try await withPane(tabs: tabs) { shown in
+            let study = try await deletedStudy(shown), other = quitting.other.currentStudyPane
+            let first = try await leave("Theirs", on: eight, in: other, shown.model, module: study.id)
+            let draft = try await leave("Mine", on: eight, in: shown.pane, shown.model, module: study.id)
+            try await study.delete()
+            var answer: (() -> Void)?
+            let saving = draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
+            try await wait(shown.host) { answer != nil }
+            await first.submit(studyPane: other, model: shown.model).value
+            try #require(draft.changedElsewhere)
+            answer?()
+            await saving.value
+            #expect(try await stored(eight, shown)?.content == "Theirs\n\n---\n\nMine")
+        } }
+    }
+
     /// Words recovered before are written again where My Notes has lost them since.
     @Test(arguments: ["there", "deleted", "changed"])
     func aRecoveryIsLookedForInMyNotes(now: String) async throws {

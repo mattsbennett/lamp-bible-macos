@@ -307,6 +307,9 @@ final class EditorWithCaret {
     private(set) var target = LampMenuContext.FormatTarget.none
     /// Watched too: the next window's editor can take the same rows as the last.
     private(set) weak var editor: (any FormattedEditor)?
+    /// The page last given the caret, until it says it has lost it. It may
+    /// have nothing to format meanwhile.
+    @ObservationIgnored weak var page: TipTapEditorCoordinator?
 
     func moved(to editor: any FormattedEditor) {
         if self.editor !== editor { self.editor = editor }

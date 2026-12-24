@@ -940,7 +940,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     private func receiveFromReadyPage(type: String, body: [String: Any]) {
         // About another document: one this page held before, still in flight.
-        if let token = body["token"] as? Int, token != documentToken { return }
+        // The caret has gone all the same, whichever it was in.
+        let hasLostCaret = type == "focusChanged" && body["focused"] as? Bool != true
+        if let token = body["token"] as? Int, token != documentToken, !hasLostCaret { return }
         switch type {
         case "contentChanged":
             // Before this editor's own text is on the page, a change is the last
@@ -977,10 +979,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
         case "focusChanged":
             if body["focused"] as? Bool == true {
-                Self.withCaret = self
+                caret.page = self
                 mayHoldTyping = true
             } else if hasCaret {
-                Self.withCaret = nil
+                caret.page = nil
             }
             tellCaret()
             onFocusChanged?(hasCaret)
@@ -1267,9 +1269,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         flush { _ in then() }
     }
 
-    /// The page last given the caret, until it says it has lost it.
-    private static weak var withCaret: TipTapEditorCoordinator?
-    private var hasCaret: Bool { Self.withCaret === self }
+    private var hasCaret: Bool { caret.page === self }
 
     /// Where Format's rows learn which editor has the caret.
     var caret = EditorWithCaret.shared

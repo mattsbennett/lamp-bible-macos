@@ -1179,25 +1179,29 @@ struct WritingDocumentSaveTests {
     @Test(.timeLimit(.minutes(1))) func aSaveAskedForDuringARecoveryIsOfTheNewWriting() async throws {
         let editor = try await OpenEditor(module: "study")
         defer { editor.remove() }
+        let recording = try #require(editor.model.writings.summaries.testRecording)
         var saves = 0, goesOn = false, recovered = false
         editor.model.testHeldSave = {
             saves += 1
             while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
             return nil
         }
-        editor.model.writings.summaries.testRecording?.recovered = { recovered = true }
+        recording.recovered = { recovered = true }
         try await editor.type(" And more.", after: "Its body.")
         try await editor.waitUntil { saves == 1 }
+        // Only the save asked for can write what is typed from here.
+        recording.holdsAutosaves = true
         try await editor.type(" And last.", after: "Its body.")
         editor.controls?.save()
         try #require(try await editor.library.removeEditableModuleDeletedElsewhere(
             id: "study", kind: .devotional, ifUnchangedSince: nil))
         goesOn = true
-        try await editor.waitUntil { recovered && saves == 2 }
-        try await editor.waitUntil {
-            try await editor.library.personalDevotionals().contains { $0.content == "Its body. And more. And last." }
-        }
+        try await editor.waitUntil { recovered && recording.autosavesOver == recording.autosavesBegun }
+        var turns = 0
+        try await editor.waitUntil { turns += 1; return turns > 40 }
+        #expect(saves == 2)
         let stored = try await editor.library.personalDevotionals()
+        #expect(stored.map(\.content) == ["Its body. And more. And last."])
         #expect(stored.count == 1 && stored.first?.id != editor.id)
     }
 
@@ -1212,13 +1216,14 @@ struct WritingDocumentSaveTests {
         editor.temporary.defaults.set(true, forKey: WritingReviewMarks.key)
         let store = LampWritingReviewStore(rootURL: editor.root)
         try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: "", to: "Its body.", at: Date()))
-        try LampPresentationDeckStore(rootURL: editor.root).save(LampPresentationDeck(
+        let deck = LampPresentationDeck(
             title: "Old", source: .init(kind: .writing, id: id),
-            slides: [LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "Old")])]))
+            slides: [LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "Old")])])
+        try LampPresentationDeckStore(rootURL: editor.root).save(deck)
         try await editor.waitUntil {
             chrome.menuWriting(.review)?.review != nil && chrome.menuWriting(.deck)?.decks.count == 1
         }
-        var goesOn = false, saving = false
+        var goesOn = false, saving = false, decks: [String]?
         editor.model.testHeldSave = {
             saving = true
             while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
@@ -1227,21 +1232,65 @@ struct WritingDocumentSaveTests {
         try await editor.type(" And more.", after: "Its body.")
         try await editor.waitUntil { saving }
         try #require(chrome.menuWriting(.review)?.review != nil)
+        try #require(editor.controls?.decks() == [deck.id])
         editor.field("Its body.")?.setSelectedRange(NSRange(location: 0, length: 9))
         try #require(try await editor.library.removeEditableModuleDeletedElsewhere(
             id: "study", kind: .devotional, ifUnchangedSince: nil))
         try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: "", to: "Its body.", at: Date()))
         editor.model.writings.summaries.testRecording?.recovered = {
             #expect(chrome.choose(row))
+            // As the deck control asks, before any are looked for again.
+            decks = editor.controls?.decks()
         }
         goesOn = true
         try await editor.waitUntil {
             guard let shown = chrome.menuWriting(.deck), !shown.id.isEmpty else { return false }
             return !shown.id.contains(id)
         }
-        #expect(chrome.menuWriting(.deck)?.decks.count == 0)
+        #expect(decks == [])
         await WritingReviewWork.shared.drained()
         #expect(try !store.review(writingID: id).isEmpty)
+    }
+
+    /// Restore answered just as the editor has gone over to a recovered copy
+    /// is of the old writing's marks, so nothing is put back in the copy.
+    @Test(.timeLimit(.minutes(1))) func anOfferToRestoreIsNotOfTheRecoveredCopy() async throws {
+        let editor = try await OpenEditor(module: "study")
+        defer { editor.remove() }
+        editor.temporary.defaults.set(true, forKey: AIFeatures.key)
+        editor.temporary.defaults.set(true, forKey: WritingReviewMarks.key)
+        try LampWritingReviewStore(rootURL: editor.root).save(
+            LampWritingReview(writingID: editor.id).markingAssistantChange(from: "Its text.", to: "Its body.", at: Date()))
+        try await editor.waitUntil { editor.chrome.menuWriting(.review)?.review?.canRestoreWording == true }
+        var goesOn = false, saving = false, refusal: String??
+        editor.model.testHeldSave = {
+            saving = true
+            while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+            return nil
+        }
+        try await editor.type(" And more.", after: "Its body.")
+        try await editor.waitUntil { saving }
+        editor.field("Its body.")?.setSelectedRange(NSRange(location: 0, length: 9))
+        try await editor.waitUntil {
+            if editor.controls?.restore() == nil { _ = editor.chrome.choose("writing.restoreWording") }
+            return editor.controls?.restore() != nil
+        }
+        try #require(try await editor.library.removeEditableModuleDeletedElsewhere(
+            id: "study", kind: .devotional, ifUnchangedSince: nil))
+        editor.model.writings.summaries.testRecording?.recovered = {
+            guard let restore = editor.controls?.restore() else { return }
+            restore()
+            // Before anything is worked out, which could be done before the
+            // copy's own marks are followed.
+            refusal = editor.controls?.restoreRefusal()
+        }
+        goesOn = true
+        try await editor.waitUntil { refusal != nil }
+        #expect(refusal != .some(nil))
+        var turns = 0
+        try await editor.waitUntil { turns += 1; return turns > 40 }
+        #expect(editor.controls?.text() == "Its body. And more.")
+        #expect(try await editor.library.personalDevotionals().map(\.content) == ["Its body. And more."])
     }
 
     /// The window closes while the save that keeping the edits falls back to
