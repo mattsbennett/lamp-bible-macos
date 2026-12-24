@@ -443,12 +443,14 @@ enum WritingChatTurns {
     /// (`stored(_:within:)`), reading its page and saving; nil for an editor
     /// on its way out, which has nothing more to save than its leaving
     /// saves are saving.
+    ///
+    /// `editor` is the token of the claim of the editor whose hold it is.
     static func hold(
-        _ writingID: String, revision: Date, digest: String?,
+        _ writingID: String, revision: Date, digest: String?, editor: UUID? = nil,
         store: (@MainActor () async -> WritingStored)? = nil
     ) -> WritingHold {
         let hold = WritingHold()
-        hold.files = WritingFilesUse(writingID)
+        hold.use = WritingActivity([writingID], editor: editor)
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
         holders[ObjectIdentifier(hold)] = hold
         if let store { answerers[ObjectIdentifier(hold)] = store }
@@ -607,13 +609,11 @@ enum WritingChatTurns {
         }
     }
 
+    /// Those watched or barred. A hold says so for itself (`WritingActivity`).
     static var busyWritingIDs: Set<String> {
-        var ids = Set(watchers.keys)
-        ids.formUnion(holds.values.map(\.writingID))
-        ids.formUnion(barred.keys.map(\.string))
         // A release waiter registers only under a hold and leaves in the
         // same main-actor turn that releases the final hold.
-        return ids
+        Set(watchers.keys).union(barred.keys.map(\.string))
     }
 
     static func isBarred(_ writingID: String) -> Bool {
@@ -884,7 +884,7 @@ final class WritingHold {
     private(set) var isReleased = false
 
     /// Kept through the way out, whose last save can put the writing back.
-    fileprivate var files: WritingFilesUse?
+    fileprivate var use: WritingActivity?
 
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
@@ -908,7 +908,7 @@ final class WritingHold {
         guard !isReleased else { return }
         leftUnstored = leaving
         isReleased = true
-        files = nil
+        use = nil
         WritingChatTurns.release(self)
     }
 }

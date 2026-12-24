@@ -2,36 +2,21 @@ import LampCore
 import LampModuleKit
 import SwiftUI
 
-/// Somebody still needs a writing's files: an editor is open on it, one is on
-/// its way out and can still put the writing back, or a document's save is
-/// still to be recorded. Each holds one of these for exactly as long, and
-/// every sweep of files asks here.
-@MainActor
-final class WritingFilesUse {
-    private static let uses = NSHashTable<WritingFilesUse>.weakObjects()
-    private let writingID: String
-
-    init(_ writingID: String) {
-        self.writingID = writingID
-        Self.uses.add(self)
-    }
-
-    /// The table's temporary array would otherwise keep a finished use alive
-    /// through the next read on this turn.
-    static var writingIDs: Set<String> {
-        autoreleasepool { Set(uses.allObjects.map(\.writingID)) }
-    }
-}
-
-/// A weak registration follows the work through suspension, cancellation and
-/// overlapping uses of the same writing. It never blocks an editor or a save.
+/// Somebody is using these writings' files: an editor is open on one, or on
+/// its way out and can still put it back, a document's save is still to be
+/// recorded, or other work is under way. Each holds one of these for exactly
+/// as long, through suspension, cancellation and overlapping uses of the same
+/// writing. It never blocks an editor or a save.
 @MainActor
 final class WritingActivity {
     private static let active = NSHashTable<WritingActivity>.weakObjects()
     private let ids: [String]
+    private let editor: UUID?
 
-    init(_ ids: [String]) {
+    /// `editor` is the claim's token where an editor does this for itself.
+    init(_ ids: [String], editor: UUID? = nil) {
         self.ids = ids
+        self.editor = editor
         Self.active.add(self)
     }
 
@@ -43,23 +28,28 @@ final class WritingActivity {
         identified[workspace.lastPathComponent] = id
     }
 
-    static func reader() -> @MainActor @Sendable () -> Set<String>? {
-        return {
-            var ids = WritingFilesUse.writingIDs
-            ids.formUnion(WritingChatAsked.ids)
-            ids.formUnion(WritingPaneVisibility.writingIDs)
-            ids.formUnion(WritingChatTurns.busyWritingIDs)
-            // The temporary array from the weak table can otherwise keep
-            // a finished operation alive through the next read on this turn.
-            autoreleasepool {
-                for use in active.allObjects { ids.formUnion(use.ids) }
+    /// Every writing in use on this Mac, for whatever would remove or move a
+    /// writing's files, asked as it does. Nil where a chat runs in a folder
+    /// whose writing isn't known: it could be any (`LampSyncWritingFiles.InUse`).
+    ///
+    /// An editor recovering its own writing leaves out what it registered
+    /// itself. Its assistant's pane and chats still count.
+    static func inUse(otherThan own: WritingEditorClaim? = nil) -> Set<String>? {
+        var ids = WritingChatAsked.ids
+        ids.formUnion(WritingPaneVisibility.writingIDs)
+        ids.formUnion(WritingChatTurns.busyWritingIDs)
+        // The temporary array from the weak table can otherwise keep
+        // a finished operation alive through the next read on this turn.
+        autoreleasepool {
+            for use in active.allObjects where own == nil || use.editor != own?.token {
+                ids.formUnion(use.ids)
             }
-            for folder in KeptAgentChats.busyWritingFolders {
-                guard let id = identified[folder] else { return nil }
-                ids.insert(id)
-            }
-            return ids
         }
+        for folder in KeptAgentChats.busyWritingFolders {
+            guard let id = identified[folder] else { return nil }
+            ids.insert(id)
+        }
+        return ids
     }
 }
 
@@ -205,7 +195,6 @@ struct DeletedWritingFolders {
         case .userDatabase: "Lamp couldn’t read this Mac’s library."
         case .deletions: problem(Inventory.Report.Gap.deletions)
         case .holds: "Lamp couldn’t tell which writings are in use on this Mac."
-        case .openWritings: "Lamp couldn’t tell which writings are open."
         case .clock: "Check the date and time on this Mac."
         case .records: "Lamp couldn’t read the list of synced files."
         case .workspaces: problem(Inventory.Report.Gap.workspaces)

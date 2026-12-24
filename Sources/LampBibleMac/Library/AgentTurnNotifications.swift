@@ -405,10 +405,10 @@ enum WritingPaneVisibility {
 enum OpenWritingEditors {
     /// By exact id: two ids that differ only in their Unicode form are
     /// two writings, as everywhere else.
-    private static var editors: [LampExactID: [UUID: (visibility: PaneVisibility, files: WritingFilesUse)]] = [:]
+    private static var editors: [LampExactID: [UUID: (visibility: PaneVisibility, use: WritingActivity)]] = [:]
 
     static func register(_ visibility: PaneVisibility, writingID: String, token: UUID) {
-        editors[LampExactID(writingID), default: [:]][token] = (visibility, WritingFilesUse(writingID))
+        editors[LampExactID(writingID), default: [:]][token] = (visibility, WritingActivity([writingID], editor: token))
     }
 
     /// Registers the editor `token` on `writingID`, unless another editor
@@ -435,14 +435,6 @@ enum OpenWritingEditors {
         if editors[key]?.isEmpty == true { editors[key] = nil }
         WritingChatTurns.mayOpen(writingID)
     }
-
-    /// The writings an editor is open on.
-    ///
-    /// The unattended source sweep holds these back: an open editor is a
-    /// writing being worked on now, whatever its saved date says. The agent
-    /// pane is inside the editor, so a chat or a Terminal turn mid-flight is
-    /// covered by the same check.
-    static var writingIDs: Set<String> { Set(editors.keys.map(\.string)) }
 
     /// Whether an editor is open on the writing, by its exact id: one that
     /// has claimed it and may not yet hold a copy.
@@ -544,7 +536,8 @@ enum WritingCaret {
 @MainActor
 final class WritingEditorClaim {
     let visibility = PaneVisibility()
-    private let token = UUID()
+    /// Marks what this editor registers itself (`WritingActivity`).
+    let token = UUID()
     private var reserved: String?
 
     func reserve(_ id: String) -> Bool {

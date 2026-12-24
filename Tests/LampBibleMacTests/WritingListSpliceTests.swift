@@ -579,6 +579,7 @@ struct WritingListSpliceTests {
         }
         try #require(store.decks().count == 3)
 
+        await WritingActivity.untilKnown()
         try await model.deletePersonalDevotional(id: mine)
 
         #expect(Set(try store.decks().map(\.title)) == [held, draft])

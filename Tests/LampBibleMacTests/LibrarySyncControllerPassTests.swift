@@ -284,7 +284,7 @@ struct LibrarySyncControllerPassTests {
         // While the files are copied, no other window can open the writing.
         let open = OSAllocatedUnfairLock(initialState: [Set<String>]())
         _ = try await LampWorkspaceCopies.$afterPlacing.withValue({ _ in
-            let ids = DispatchQueue.main.sync { MainActor.assumeIsolated { OpenWritingEditors.writingIDs } }
+            let ids = DispatchQueue.main.sync { MainActor.assumeIsolated { WritingActivity.inUse() ?? [] } }
             open.withLock { $0.append(ids) }
         }) {
             try await model.saveHeldWriting(

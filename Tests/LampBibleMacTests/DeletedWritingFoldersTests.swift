@@ -30,13 +30,11 @@ extension LibrarySyncControllerPassTests {
         let h = try SyncHarness()
         defer { h.tearDown() }
         let unknown = h.workspace("unknown-at-read")
-        let reader = WritingActivity.reader()
         KeptAgentChats.beginTurn(in: unknown)
         defer { KeptAgentChats.endTurn(in: unknown) }
-        #expect(reader() == nil)
-        let during = WritingActivity.reader()
+        #expect(WritingActivity.inUse() == nil)
         WritingActivity.identify(unknown, as: "unknown-at-read")
-        #expect(during()?.contains("unknown-at-read") == true)
+        #expect(WritingActivity.inUse()?.contains("unknown-at-read") == true)
     }
 
     enum Transfer: CaseIterable { case succeeds, offline, damaged }
@@ -131,9 +129,8 @@ extension LibrarySyncControllerPassTests {
         }
         let message = try #require(model.enqueue("Still waiting"))
         defer { model.removeQueued(message) }
-        let reader = WritingActivity.reader()
         WritingChatTurns.bar(["late"])
-        #expect(reader()?.contains("late") == true)
+        #expect(WritingActivity.inUse()?.contains("late") == true)
         try #require(await h.controller.sync(library: h.library))
         let report = try #require(h.controller.writingFolders)
         #expect(report.problems.isEmpty)
@@ -382,7 +379,7 @@ struct DeletedWritingFoldersTests {
             ("AgentRemoteHost", "func model(for chat:", "WritingActivity.identify(workspace, as: id)"),
             ("DevotionalAgentWorkspaceView", "func prepareWorkspace(", "WritingActivity.identify(workspace, as: devotionalID)"),
             ("DevotionalAgentWorkspaceView", "func addContextFiles(_ urls:", "WritingActivity([devotionalID])"),
-            ("DevotionalEditorView", "func saveNow(", "WritingActivity([identifier])"),
+            ("DevotionalEditorView", "func saveNow(", "WritingActivity([identifier], editor: editorClaim.token)"),
             ("DevotionalEditorView", "func saveEditsAsCopy(", "WritingActivity([originalID, copyID])"),
             ("DevotionalsAndQuizzesView", "func choose(_ chosen:", "openingWriting = chosen.map"),
         ]
@@ -439,7 +436,7 @@ struct DeletedWritingFoldersTests {
     @Test func everyGapNamesTheProblem() {
         let checks: [(Gate.Gap, String)] = [
             (.account, "sync account"), (.lock, "library was busy"), (.userDatabase, "Mac’s library"),
-            (.deletions, "server’s record"), (.holds, "in use"), (.openWritings, "are open"),
+            (.deletions, "server’s record"), (.holds, "in use"),
             (.clock, "date and time"), (.records, "synced files"), (.workspaces, "writing folders"),
             (.databases, "installed databases"), (.archives, "saved module files"),
             (.writings, "writings on this Mac"), (.moves, "being moved"), (.localLedger, "Mac’s record"),
@@ -839,7 +836,7 @@ extension LibrarySyncControllerPassTests {
         let report = try #require(h.controller.writingFolders)
         #expect(report.deleted.map(\.name) == [folder])
         #expect(WritingChatTurns.waitingToOpen(id) == 0)
-        #expect(WritingActivity.reader()()?.contains(id) == false)
+        #expect(WritingActivity.inUse()?.contains(id) == false)
     }
 
     @Test func deletedWritingLiveChatHolds() async throws {
@@ -873,33 +870,32 @@ extension LibrarySyncControllerPassTests {
         let h = try SyncHarness()
         defer { h.tearDown() }
         let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
-        let reader = WritingActivity.reader()
         let id = UUID().uuidString
         var duringPublish = [Bool]()
-        let token = model.writings.changes.dropFirst().sink { _ in duringPublish.append(reader()?.contains(id) == true) }
+        let token = model.writings.changes.dropFirst().sink { _ in duringPublish.append(WritingActivity.inUse()?.contains(id) == true) }
         defer { token.cancel() }
         let row = try await model.startWriting(id: id, title: "Day", draft: "Notes")
         #expect(duringPublish.last == true)
-        #expect(reader()?.contains(id) == false)
+        #expect(WritingActivity.inUse()?.contains(id) == false)
         duringPublish.removeAll()
         try await model.savePersonalDevotional(row.withContent("Updated"))
         #expect(duringPublish.last == true)
-        #expect(reader()?.contains(id) == false)
+        #expect(WritingActivity.inUse()?.contains(id) == false)
         var heldWhileOpening = false
         await WritingEditorLoad.open(id: id, in: model, active: { true }, beforeApplying: {
-            heldWhileOpening = reader()?.contains(id) == true
+            heldWhileOpening = WritingActivity.inUse()?.contains(id) == true
         }, apply: { _ in })
         #expect(heldWhileOpening)
-        #expect(reader()?.contains(id) == false)
+        #expect(WritingActivity.inUse()?.contains(id) == false)
         // The inner write has returned when the missing-module recovery asks.
         let missing = LampDevotional(id: "draft", moduleID: "lost", moduleName: "Lost", title: "Day", content: "Text")
         var heldDuringRecovery = false
         _ = try await model.saveHeldWriting(missing, heldAt: nil) {
-            heldDuringRecovery = reader()?.contains(missing.id) == true
+            heldDuringRecovery = WritingActivity.inUse()?.contains(missing.id) == true
             return false
         }
         #expect(heldDuringRecovery)
-        #expect(reader()?.contains(missing.id) == false)
+        #expect(WritingActivity.inUse()?.contains(missing.id) == false)
     }
 
     @Test func deletedWritingImportHoldsSelection() async throws {
@@ -915,11 +911,10 @@ extension LibrarySyncControllerPassTests {
                                                    workspace: LampWritingImportNoWorkspace())
         try #require(plan.items.count == 2)
         let item = plan.items[0]
-        let reader = WritingActivity.reader()
         model.applyWritingImport(PendingWritingImport(sourceName: "Example", plan: plan), selecting: [item.id])
-        #expect(reader()?.contains(item.writingID) == true)
-        #expect(reader()?.contains(plan.items[1].writingID) == false)
+        #expect(WritingActivity.inUse()?.contains(item.writingID) == true)
+        #expect(WritingActivity.inUse()?.contains(plan.items[1].writingID) == false)
         for await busy in model.$isImportingStudyData.values where !busy { break }
-        #expect(reader()?.contains(item.writingID) == false)
+        #expect(WritingActivity.inUse()?.contains(item.writingID) == false)
     }
 }

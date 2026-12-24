@@ -2,25 +2,19 @@ import Foundation
 import LampCore
 import LampModuleKit
 
+public extension LampLibrary {
+    /// Core's sweep of the decks of deleted writings, pruning the pictures no
+    /// deck names once decks have gone.
+    nonisolated func removeDecksOfDeletedWritings(inUse: @escaping LampSyncWritingFiles.InUse) async throws {
+        let root = rootURL
+        try await removeDecksOfDeletedWritings(inUse: inUse, afterRemovingDecks: {
+            try? LampPresentationDeckSync.pruneUnreferencedAssets(in: root)
+        })
+    }
+}
+
 /// The Mac also prunes assets after a deck deletion, respecting Studio and import undo.
 public extension LampPresentationDeckSync {
-    /// `removeDecksOfDeletedWritings`, pruning the pictures no deck names
-    /// once decks have gone, as every caller on the Mac does.
-    @discardableResult
-    static func removeDecksOfDeletedWritings(
-        heldWritingIDs: Set<String>, openWritingIDs: Set<String> = [],
-        deletedWritings: LampPersonalDeletionLedger,
-        in libraryRoot: URL,
-        fileManager: FileManager = .default,
-        now: Date = Date()
-    ) throws -> [String] {
-        try removeDecksOfDeletedWritings(
-            heldWritingIDs: heldWritingIDs, openWritingIDs: openWritingIDs, deletedWritings: deletedWritings,
-            in: libraryRoot, fileManager: fileManager, now: now,
-            afterRemovingDecks: { try? pruneUnreferencedAssets(in: libraryRoot, fileManager: fileManager) }
-        )
-    }
-
     /// Removes images no deck in `libraryRoot` references any more, and
     /// nothing in the app holds (`LampPresentationAssetHolds`): a picture
     /// Studio is adding, a still being drawn, and what Studio's undo or its

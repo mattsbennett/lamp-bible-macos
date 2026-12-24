@@ -1401,8 +1401,8 @@ final class LibrarySyncController: ObservableObject {
             Self.log.error("Offload sweep could not read the writings: \(error.localizedDescription, privacy: .public)")
             return 0
         }
-        // Read on this actor, where the editors register themselves.
-        let held = OpenWritingEditors.writingIDs
+        // Read on this actor, where whatever uses a writing registers itself.
+        guard let held = WritingActivity.inUse() else { return 0 }
         let workspaces = await WorkspaceSourceOffload.workspaces(
             inLibraryAt: libraryRoot, writings: writings, observation: observation, now: now
         )
@@ -1430,9 +1430,7 @@ final class LibrarySyncController: ObservableObject {
             // scan. The scan and the batches before this one are awaits, and
             // a reader who opened this writing during them would lose its
             // sources from under an open editor.
-            guard !OpenWritingEditors.writingIDs.contains(writingID),
-                  !KeptAgentChats.isBusy(in: workspaceURL)
-            else { continue }
+            guard WritingActivity.inUse()?.contains(writingID) == false else { continue }
             willOffload(to: server)
             do {
                 let result = try await WorkspaceContextFileStore.offloadSources(
@@ -1455,8 +1453,7 @@ final class LibrarySyncController: ObservableObject {
                             // And the setting still the one the candidates
                             // were picked under: set to Never, or longer,
                             // while a read was in flight, nothing more goes.
-                            return !OpenWritingEditors.writingIDs.contains(writingID)
-                                && !KeptAgentChats.isBusy(in: workspaceURL)
+                            return WritingActivity.inUse()?.contains(writingID) == false
                                 && WorkspaceSourceOffload.After.chosen(in: self.defaults) == after
                                 && self.isStillTheLook(observation)
                         }
@@ -2489,9 +2486,9 @@ extension LibrarySyncController {
             readingState: readingState, fileManager: fileManager,
             deviceName: deviceName, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
             adoptsEditableModules: true,
-            openWritings: { WritingFilesUse.writingIDs },
+            openWritings: { WritingActivity.inUse() },
             openNotes: { LampSyncOpenNotes(verses: OpenNoteEditors.verses) },
-            workspaceAccount: account, workspaceHolds: WritingActivity.reader(),
+            workspaceAccount: account,
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
             log: passLog,

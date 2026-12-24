@@ -5859,7 +5859,8 @@ struct DevotionalEditorView: View, Equatable {
         // The editor may follow a recovered copy, or have gone, before a
         // retry has its answer.
         let saved = identifier, files = recoveryFiles, exit = workspace.exit, queue = model.writingRecoveries
-        UnrecordedDocumentSaves.shared.take(outcome, for: saved, document: (path, text), deletedHere: { documents in
+        let editor = editorClaim.token
+        UnrecordedDocumentSaves.shared.take(outcome, for: saved, document: (path, text), editor: editor, deletedHere: { documents in
             // One just made can have no words to keep.
             exit.keepLocally(documents.filter { !$0.value.isEmpty }, files: files, queue: queue)
             if LampExactID.same(identifier, saved) { showDeletedHere() }
@@ -6173,7 +6174,7 @@ struct DevotionalEditorView: View, Equatable {
     private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
         var store: (@MainActor () async -> WritingStored)?
         if !editorIsGone { store = { await storeForReader() } }
-        return WritingChatTurns.hold(writingID, revision: revision, digest: digest, store: store)
+        return WritingChatTurns.hold(writingID, revision: revision, digest: digest, editor: editorClaim.token, store: store)
     }
 
     /// What the way out leaves unstored, if anything: said, as the hold is
@@ -6939,7 +6940,7 @@ struct DevotionalEditorView: View, Equatable {
     /// review and was wrong every time.
     @discardableResult
     private func saveNow(_ submittedText: String, keepingEdits: Bool = true) async -> Bool {
-        let saving = WritingActivity([identifier])
+        let saving = WritingActivity([identifier], editor: editorClaim.token)
         defer { withExtendedLifetime(saving) {} }
         var ownsSave = true
         defer {

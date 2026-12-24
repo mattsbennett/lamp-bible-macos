@@ -255,7 +255,7 @@ struct WritingDocumentSaveTests {
             try other.inDatabase { try $0.execute(sql: "ROLLBACK") }
             await editor.saves.retryAll()
             #expect(putBacks == 1 && editor.saves.writingIDs.isEmpty)
-            #expect(try LampLibrary.deckSweepRows(at: editor.root, using: .default).awaiting == [editor.id])
+            #expect(try editor.model.library.sweepRows().awaiting == [editor.id])
         }
     }
 
@@ -374,7 +374,7 @@ struct WritingDocumentSaveTests {
             #expect(editor.saves.writingIDs.isEmpty && writes.registrationCount == 0)
             // Either way the library knows its files are wanted.
             let row = try await editor.model.library.personalDevotional(id: editor.id)
-            let waiting = try LampLibrary.deckSweepRows(at: editor.root, using: .default).awaiting
+            let waiting = try editor.model.library.sweepRows().awaiting
             #expect((row != nil) == editorOpen && waiting == (editorOpen ? [] : [editor.id]))
         }
     }
@@ -389,12 +389,12 @@ struct WritingDocumentSaveTests {
             editor.hold.leave()
             OpenWritingEditors.unregister(writingID: editor.id, token: token)
             #expect(!OpenWritingEditors.isOpen(editor.id))
-            let reader = WritingActivity.reader()
-            #expect(WritingFilesUse.writingIDs.contains(editor.id) && reader()?.contains(editor.id) != false)
+            #expect(WritingActivity.inUse()?.contains(editor.id) != false)
             try await deleteAnother(in: editor)
             #expect(FileManager.default.fileExists(atPath: url.path))
             editor.hold.release()
-            #expect(!WritingFilesUse.writingIDs.contains(editor.id))
+            #expect(WritingActivity.inUse()?.contains(editor.id) != true)
+            await WritingActivity.untilKnown()
             try await deleteAnother(in: editor)
             #expect(!FileManager.default.fileExists(atPath: url.path))
         }
@@ -403,9 +403,9 @@ struct WritingDocumentSaveTests {
     @Test func aSweepAsksOnlyWhoStillNeedsTheFiles() throws {
         let id = "use-\(UUID().uuidString)", token = UUID()
         OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
-        #expect(WritingFilesUse.writingIDs.contains(id))
+        #expect(WritingActivity.inUse()?.contains(id) != false)
         OpenWritingEditors.unregister(writingID: id, token: token)
-        #expect(!WritingFilesUse.writingIDs.contains(id))
+        #expect(WritingActivity.inUse()?.contains(id) != true)
     }
 
     /// The module this writing was in is deleted on this Mac, by another
@@ -449,8 +449,9 @@ struct WritingDocumentSaveTests {
 
     /// The save was made beside a writing whose module had gone. Recovery
     /// moved its document to a copy under a new ID before the library had
-    /// heard of it, so the old ID is owed nothing, nor is the copy.
-    @Test func aSaveKeptForARecoveredWritingAsksForNothing() async throws {
+    /// heard of it, so the old ID is owed nothing, nor is the copy. A save
+    /// that another editor made keeps its document where it is.
+    @Test(arguments: [true, false]) func aSaveKeptForARecoveredWritingAsksForNothing(own: Bool) async throws {
         try await withEditor { editor in
             let library = LampLibrary(rootURL: editor.root, movesWritingFiles: true)
             let model = LibraryModel(
@@ -471,16 +472,21 @@ struct WritingDocumentSaveTests {
                 Data("Edited".utf8), writingID: id, name: "outline.md", replacing: nil,
                 savedBy: .person(besideWriting: id, in: library)))
             var putBacks = 0
-            await editor.saves.take(outcome, for: id, writes: LampPendingWrites()) { putBacks += 1 }?.value
+            let claim = WritingEditorClaim()
+            defer { claim.cancelReservation() }
+            await editor.saves.take(
+                outcome, for: id, editor: own ? claim.token : UUID(), writes: LampPendingWrites()) { putBacks += 1 }?.value
             try #require(editor.saves.writingIDs == [id])
             try other.inDatabase { try $0.execute(sql: "ROLLBACK") }
 
             guard case .saved(let copy, _) = try await model.saveHeldWriting(
-                held, heldAt: held.lastModified, mayPutBack: { true }) else { Issue.record("not recovered"); return }
-            #expect(try documents.documents(writingID: copy.id).map(\.text) == ["Edited"])
+                held, heldAt: held.lastModified, editor: claim, mayPutBack: { true }
+            ) else { Issue.record("not recovered"); return }
+            #expect(try documents.documents(writingID: own ? copy.id : id).map(\.text) == ["Edited"])
+            guard own else { return }
             await editor.saves.retryAll()
             #expect(editor.saves.writingIDs.isEmpty && putBacks == 0)
-            #expect(try LampLibrary.deckSweepRows(at: editor.root, using: .default).awaiting.isEmpty)
+            #expect(try editor.model.library.sweepRows().awaiting.isEmpty)
         }
     }
 
@@ -583,9 +589,9 @@ struct WritingDocumentSaveTests {
             editor.hold.release()
             // Queued behind the retry, so run once that waits for the library.
             await Task {}.value
-            #expect(!writes.isQuiet && WritingFilesUse.writingIDs.contains(editor.id))
+            #expect(!writes.isQuiet && WritingActivity.inUse()?.contains(editor.id) != false)
             editor.saves.forget([editor.id])
-            #expect(!WritingFilesUse.writingIDs.contains(editor.id) && writes.registrationCount == 0)
+            #expect(WritingActivity.inUse()?.contains(editor.id) != true && writes.registrationCount == 0)
             try other.inDatabase { try $0.execute(sql: "ROLLBACK") }
             await retry.value
             #expect(editor.putBacks.isEmpty && writes.isQuiet)
@@ -697,7 +703,7 @@ struct WritingDocumentSaveTests {
         #expect(try documents.documents(writingID: id).isEmpty)
         #expect(try documents.documents(writingID: new).map(\.text) == ["Edited"])
         #expect(try await h.library.personalDevotionals().map(\.id) == [new])
-        #expect(try LampLibrary.deckSweepRows(at: h.root, using: .default).awaiting.isEmpty)
+        #expect(try h.library.sweepRows().awaiting.isEmpty)
         #expect(try String(contentsOf: h.contextFile("Letter.txt", in: new), encoding: .utf8) == "A source")
     }
 

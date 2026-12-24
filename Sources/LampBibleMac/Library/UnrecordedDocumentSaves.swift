@@ -42,7 +42,9 @@ final class UnrecordedDocumentSaves {
         let id: String
         var saves: [String: Kept]
         let writes: LampPendingWrites
-        let files: WritingFilesUse
+        /// Whose they are, where one editor made them all.
+        let editor: UUID?
+        let use: WritingActivity
         let deletedHere: @MainActor ([String: String]) -> Void
         let putBack: @MainActor () -> Void
 
@@ -64,10 +66,11 @@ final class UnrecordedDocumentSaves {
     /// `deletedHere` is given the text of `document`, and of any other the
     /// library was too busy to answer for: their files go with the writing.
     /// Either is called at once, or once a retry has the answer.
+    /// `editor` is the token of the claim of the editor that saved it.
     @discardableResult
     func take(
         _ outcome: LampDocumentSaveOutcome, for writingID: String, document: (path: String, text: String)? = nil,
-        writes: LampPendingWrites? = nil, deletedHere: @escaping @MainActor ([String: String]) -> Void = { _ in },
+        editor: UUID? = nil, writes: LampPendingWrites? = nil, deletedHere: @escaping @MainActor ([String: String]) -> Void = { _ in },
         putBack: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
         let path = document?.path ?? ""
@@ -88,11 +91,13 @@ final class UnrecordedDocumentSaves {
             }
             return nil
         case .notRecorded(let save):
-            var saves = kept[LampExactID(writingID)]?.saves ?? [:]
+            let earlier = kept[LampExactID(writingID)]
+            var saves = earlier?.saves ?? [:]
             saves[path] = Kept(save: save, text: document?.text)
+            let editor = earlier == nil || earlier?.editor == editor ? editor : nil
             forget(writingID)
-            let writing = Writing(id: writingID, saves: saves, writes: writes ?? .shared, files: WritingFilesUse(writingID),
-                                  deletedHere: deletedHere, putBack: putBack)
+            let writing = Writing(id: writingID, saves: saves, writes: writes ?? .shared, editor: editor,
+                                  use: WritingActivity([writingID], editor: editor), deletedHere: deletedHere, putBack: putBack)
             kept[LampExactID(writingID)] = writing
             writing.writes.register(writing.token) { [weak self] in _ = self?.retrySoon(writingID) }
             return retrySoon(writingID)

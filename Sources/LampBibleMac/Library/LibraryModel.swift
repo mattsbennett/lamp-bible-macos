@@ -2565,7 +2565,8 @@ final class LibraryModel: ObservableObject {
         #if DEBUG
         if let answer = try await testHeldSave?() { return answer }
         #endif
-        let saving = WritingActivity([devotional.id])
+        let claim = editor ?? WritingEditorClaim()
+        let saving = WritingActivity([devotional.id], editor: claim.token)
         defer { withExtendedLifetime(saving) {} }
         // The way out can finish reading a draft's page after the module
         // has gone. That first save belongs to the discarded draft.
@@ -2582,7 +2583,8 @@ final class LibraryModel: ObservableObject {
                 await absorbDevotional(id: devotional.id, orElse: nil)
                 return .newer
             }
-            return try await recoverWriting(devotional, savedAt: revision, editor: editor, onRecovery: onRecovery)
+            return try await recoverWriting(
+                devotional, savedAt: revision, claim: claim, handsOff: editor != nil, onRecovery: onRecovery)
         } catch LampLibraryError.invalidPersonalContent(let reason) {
             // Core validates the draft before looking up its module. Never
             // turn an empty draft into a deletion of a writing with this ID.
@@ -2604,14 +2606,14 @@ final class LibraryModel: ObservableObject {
     }
 
     private func recoverWriting(
-        _ draft: LampDevotional, savedAt: Date?, editor: WritingEditorClaim?, onRecovery: (LampWritingRecovery) -> Void
+        _ draft: LampDevotional, savedAt: Date?, claim: WritingEditorClaim, handsOff: Bool,
+        onRecovery: (LampWritingRecovery) -> Void
     ) async throws -> HeldWritingSave {
-        let claim = editor ?? WritingEditorClaim()
         var handOffToEditor = false
         defer { if !handOffToEditor { claim.cancelReservation() } }
         guard let recovery = try await library.recoverWriting(draft, savedAt: savedAt, reserving: { id in
             await claim.reserve(id)
-        }) else {
+        }, inUse: { WritingActivity.inUse(otherThan: claim) }) else {
             // The row went with its module, whichever device deleted that.
             await absorbDevotional(id: draft.id, orElse: nil)
             // Core recovers nothing that was deleted on this Mac.
@@ -2625,7 +2627,7 @@ final class LibraryModel: ObservableObject {
             _ = claim.reserve(saved.id)
         }
         await library.copyRecoveredWorkspace(of: draft.id)
-        handOffToEditor = editor != nil
+        handOffToEditor = handsOff
         // The old row may have gone or another writing may now hold its ID.
         await absorbDevotional(id: draft.id, orElse: nil)
         let listed = await absorbDevotional(id: saved.id, orElse: saved)
@@ -2979,14 +2981,17 @@ final class LibraryModel: ObservableObject {
         try Task.checkCancellation()
     }
 
-    private func sweepWritingDecks() async throws {
+    private func sweepWritingDecks(deleting ids: [String]) async throws {
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at
         // a writing that is gone.
-        // The ledger also names unrelated deletions whose editors may
-        // still put their writings back.
-        try await library.sweepWritingDecks(open: WritingFilesUse.writingIDs)
+        // The ledger also names unrelated deletions, whose writings may be
+        // in use still. These were deleted here, whatever is using them.
+        let deleted = Set(ids.map { LampExactID($0) })
+        try await library.removeDecksOfDeletedWritings {
+            WritingActivity.inUse()?.filter { !deleted.contains(LampExactID($0)) }
+        }
     }
 
     nonisolated static func canNameModule(_ name: String) -> Bool {
@@ -3107,7 +3112,7 @@ final class LibraryModel: ObservableObject {
         defer { moduleEditors[key] = nil }
         var sweepFailed = false
         if module.kind == .devotional {
-            do { try await sweepWritingDecks() } catch { sweepFailed = true }
+            do { try await sweepWritingDecks(deleting: ids) } catch { sweepFailed = true }
         }
         await refreshNow()
         if !recorded {
@@ -3143,7 +3148,7 @@ final class LibraryModel: ObservableObject {
             }
         }
         UnrecordedDocumentSaves.shared.forget([id])
-        try? await sweepWritingDecks()
+        try? await sweepWritingDecks(deleting: [id])
         // Gone from the library, so gone from the list: one row again rather
         // than a read of all of them. Asked of the library rather than
         // assumed, because an autosave or an agent can commit a save of this
@@ -3793,14 +3798,6 @@ private extension Array {
 }
 
 private extension LampLibrary {
-    func sweepWritingDecks(open: Set<String>) throws {
-        try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: Set(try heldWritingIDs()), openWritingIDs: open,
-            deletedWritings: try personalDeletionLedger(),
-            in: rootURL
-        )
-    }
-
     private func moduleWritingIDs(_ module: LampEditableModule) throws -> [String] {
         guard module.kind == .devotional else { return [] }
         return try devotionals(moduleIDs: [module.id], preferringEditable: [LampExactID(module.id)]).map(\.id)
