@@ -323,6 +323,59 @@ struct WritingFootnoteStorageTests {
         }
     }
 
+    /// An autosave waits a while after the typing. A save made meanwhile
+    /// leaves it nothing to write, and the writing its time.
+    @Test func anAutosaveAfterAnotherSaveWritesNothing() async throws {
+        try await withModel { model, root, temporary in
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            #expect(editor.recording.autosavesBegun == 0)
+            try editor.type("[^2]\n\n" + Self.note)
+            try await editor.until { editor.recording.autosavesBegun == 1 }
+            #expect(try await editor.save(id) == .stored)
+            let stored = try #require(try await model.library.heldWriting(id: id))
+            #expect(editor.recording.autosavesOver == 0)
+            try await editor.until { editor.recording.autosavesOver == 1 }
+            // Answers once a save already going is over.
+            #expect(try await editor.save(id) == .stored)
+            #expect(try await model.library.heldWriting(id: id) == stored)
+        }
+    }
+
+    /// A key can come as the editor goes over to a recovered copy, before
+    /// its text view has been drawn again.
+    @Test func wordsTypedAsTheEditorFollowsARecoveryAreStored() async throws {
+        try await withModel { model, root, temporary in
+            try await model.createEditableModule(kind: .devotional, name: "Sunday Talks")
+            let module = try #require(model.editableModules.first { $0.name == "Sunday Talks" })
+            let id = UUID().uuidString
+            try await model.savePersonalDevotional(writing(id, module: module.id))
+            await model.refreshNow()
+            let editor = try await Hosted(id, model: model, root: root, defaults: temporary.defaults)
+            defer { editor.close() }
+            try editor.type("[^2]\n\n" + Self.note)
+            try #require(try await model.library.removeEditableModuleDeletedElsewhere(
+                id: module.id, kind: .devotional, ifUnchangedSince: nil))
+            var typed: Result<Void, Error>?
+            editor.recording.recovered = {
+                typed = Result { try editor.type("More. ", at: 0) }
+                #expect(editor.controls?.text() == "More. " + Self.page)
+            }
+            _ = try await editor.save(id)
+            try #require(typed).get()
+            let recovered = try #require(try await model.library.personalDevotionals().first)
+            #expect(try await editor.save(recovered.id) == .stored)
+            let after = try #require(try await model.library.heldWriting(id: recovered.id))
+            try #require(after.displayMarkdown == "More. " + Self.storedProse)
+            #expect(after.footnotes == Self.storedField)
+            #expect(editor.text?.string == "More. " + Self.page)
+            #expect(editor.text?.selectedRange() == NSRange(location: 6, length: 0))
+        }
+    }
+
     /// The writing's module was deleted on another device, so the save goes to
     /// a copy in My Writing and the editor follows it, with the note still on its page.
     @Test func aNoteOutlivesARecoveryAndTheSaveAfterIt() async throws {

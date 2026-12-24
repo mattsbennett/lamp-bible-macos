@@ -651,6 +651,33 @@ struct WritingEditorRedrawTests {
         #expect(Array(prose.text.utf8) == Array("Caf\u{E9}".utf8))
     }
 
+    /// A page and a Markdown view made before a save was recovered as a copy
+    /// hold the old prose until they are drawn again. What they report by
+    /// then is the copy's, with the copy's links, through a second recovery
+    /// too, and what reads the old writing keeps its text.
+    @Test func aSurfaceOfARecoveredWritingWritesToTheCopy() {
+        let old = WritingProse()
+        old.set("Grace (old)")
+        let page = old.pageBinding { true }, markdown = old.markdownBinding { true }
+        let caret = old.markdownSelectionBinding { true }
+        let copy = old.forRecoveredCopy(updatingLinks: { $0.replacingOccurrences(of: "old", with: "copy") })
+        copy.set("Grace (copy)")
+        #expect(page.wrappedValue == "Grace (copy)")
+        let drawn = copy.hostRevision
+        page.wrappedValue = "Grace (old) alone"
+        #expect(copy.text == "Grace (copy) alone")
+        // The surface has not got the copy's links: the editor hands them on.
+        #expect(copy.hostRevision > drawn)
+        let next = copy.forRecoveredCopy(updatingLinks: { $0.replacingOccurrences(of: "copy", with: "next") })
+        markdown.wrappedValue = "By grace (old) alone"
+        caret.wrappedValue = NSRange(location: 3, length: 0)
+        #expect(next.text == "By grace (next) alone")
+        #expect(caret.wrappedValue == NSRange(location: 3, length: 0))
+        #expect(next.currentSelection == NSRange(location: 3, length: 0))
+        #expect(old.currentText == "Grace (old)")
+        #expect(copy.currentText == "Grace (copy) alone")
+    }
+
     // MARK: - The Markdown view and the page out of sight
 
     /// The Markdown view's typing goes in as the page's does: without

@@ -2581,8 +2581,14 @@ struct DevotionalEditorView: View, Equatable {
     /// opened, untouched editor still never leaves an empty writing behind.
     private func autosave() async {
         guard isDirty, hasSavableContent, newerCopy == nil, !isDeletedHere else { return }
+        #if DEBUG
+        model.writings.summaries.testRecording?.autosavesBegun += 1
+        defer { model.writings.summaries.testRecording?.autosavesOver += 1 }
+        #endif
         try? await Task.sleep(for: .milliseconds(1_500))
-        guard !Task.isCancelled else { return }
+        // Saved another way in the meantime, there is nothing to write: the
+        // same words again would only give the writing a later time.
+        guard !Task.isCancelled, isDirty else { return }
         save()
     }
 
@@ -7084,8 +7090,10 @@ struct DevotionalEditorView: View, Equatable {
                         from: devotional.id, files: recoveryFiles, queue: model.writingRecoveries,
                         obligations: model.reviewObligations, restores: restoresMadeHere)
                     resetWorkspace()
-                    // An outstanding chat callback holds the old prose.
-                    prose = prose.forRecoveredCopy()
+                    // An outstanding chat callback holds the old prose. So do
+                    // the page and the Markdown view until they are next
+                    // drawn, and a key typed before then goes to the copy.
+                    prose = prose.forRecoveredCopy(updatingLinks: recovery.updatingLinks)
                     agentChatTurn = nil
                     reportedChatTurn = nil
                     showingAgentWorkspace = false
@@ -7146,6 +7154,10 @@ struct DevotionalEditorView: View, Equatable {
                 status.saveState = .saved
                 committed = true
                 lookForNewerCopy(in: model.devotionals)
+                #if DEBUG
+                // At once, before anything is drawn of it.
+                if recovery != nil { model.writings.summaries.testRecording?.recovered?() }
+                #endif
                 await recordPrimaryUserRevision(
                     before: previouslySavedContent,
                     after: submitted[WritingFieldsBesideText.textIndex]
@@ -8335,11 +8347,18 @@ final class WritingProse {
     /// `text`, for the bindings, which must not watch it.
     @ObservationIgnored private var unwatchedText = ""
     @ObservationIgnored private var unwatchedSelection = NSRange(location: 0, length: 0)
+    /// The recovered copy's prose, once the editor holds that in place of
+    /// this, and what changes the links of a text from here to the copy's.
+    @ObservationIgnored private var recovered: (prose: WritingProse, updatingLinks: (String) -> String)?
 
-    func forRecoveredCopy() -> WritingProse {
+    /// Prose of its own for the copy a save was recovered as. This one keeps
+    /// its text for whatever still reads the old writing, but a surface not
+    /// yet drawn again with the copy's bindings writes through to the copy.
+    func forRecoveredCopy(updatingLinks: @escaping (String) -> String) -> WritingProse {
         let copy = WritingProse()
         copy.set(currentText)
         copy.setSelection(currentSelection)
+        recovered = (copy, updatingLinks)
         return copy
     }
 
@@ -8390,8 +8409,8 @@ final class WritingProse {
     /// The Markdown view's selection, taken as its text is.
     func markdownSelectionBinding(isShown: @escaping () -> Bool) -> Binding<NSRange> {
         Binding(
-            get: { self.unwatchedSelection },
-            set: { if isShown() { self.storeSelection($0) } else { self.setSelection($0) } }
+            get: { self.surfaceSelection },
+            set: { self.takeSelectionFromSurface($0, isShown: isShown()) }
         )
     }
 
@@ -8414,9 +8433,34 @@ final class WritingProse {
 
     private func surfaceBinding(isShown: @escaping () -> Bool) -> Binding<String> {
         Binding(
-            get: { self.unwatchedText },
-            set: { if isShown() { self.takeFromPage($0) } else { self.set($0) } }
+            get: { self.surfaceText },
+            set: { self.takeFromSurface($0, isShown: isShown()) }
         )
+    }
+
+    private var surfaceText: String { recovered?.prose.surfaceText ?? unwatchedText }
+    private var surfaceSelection: NSRange { recovered?.prose.surfaceSelection ?? unwatchedSelection }
+
+    /// What a surface wrote through a binding to this. To the copy it is as
+    /// any other write, which draws the editor to hand the surface the copy's.
+    private func takeFromSurface(_ newText: String, isShown: Bool) {
+        if let recovered {
+            recovered.prose.takeFromSurface(recovered.updatingLinks(newText), isShown: false)
+        } else if isShown {
+            takeFromPage(newText)
+        } else {
+            set(newText)
+        }
+    }
+
+    private func takeSelectionFromSurface(_ range: NSRange, isShown: Bool) {
+        if let recovered {
+            recovered.prose.takeSelectionFromSurface(range, isShown: false)
+        } else if isShown {
+            storeSelection(range)
+        } else {
+            setSelection(range)
+        }
     }
 
     private func store(_ newText: String) {

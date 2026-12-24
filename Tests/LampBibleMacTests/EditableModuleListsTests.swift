@@ -803,7 +803,7 @@ extension EditableModuleListsTests {
         obligations.owe(owed, for: "old")
         let chatDraft = WritingProse()
         chatDraft.set(text)
-        let recovered = chatDraft.forRecoveredCopy()
+        let recovered = chatDraft.forRecoveredCopy(updatingLinks: { $0 })
         #expect(recovered.currentText == text)
         recovered.set("New edits")
         #expect(chatDraft.currentText == text)

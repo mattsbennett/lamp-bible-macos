@@ -894,6 +894,13 @@ struct WritingOpenTally {
         /// Awaited by a new writing's first save, before it is written.
         var beforeFirstSave: (() async throws -> Void)?
         var firstSaved: (() -> Void)?
+        /// Called as an editor has gone over to the copy its save was
+        /// recovered as, before anything is drawn of it.
+        var recovered: (() -> Void)?
+        /// Autosaves that have started their wait, and those whose wait is
+        /// over, whether they saved, found nothing to save or were stopped.
+        var autosavesBegun = 0
+        var autosavesOver = 0
         /// Called as a newer stored copy is about to go in the page, which
         /// was read before it.
         var newerCopyGoesIn: (@MainActor () async -> Void)?
