@@ -3438,8 +3438,8 @@ struct SaysReadingHistory: ViewModifier {
     let ends: LampMenuContext.Ends
     /// Those it can go back through, the last first.
     let passages: [ReaderLocation]
-    /// Not watched: the view this is on is drawn again as the library changes.
-    let model: LibraryModel
+    /// Watched, since a book's new name changes nothing else given here.
+    @ObservedObject var model: LibraryModel
     @Environment(\.commandHost) private var host
 
     /// All that a passage's name comes from. Naming them at every drawing of

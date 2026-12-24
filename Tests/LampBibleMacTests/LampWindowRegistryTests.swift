@@ -2631,6 +2631,16 @@ struct LampWindowRegistryTests {
                 await turns(view)
             }
             await check(.init(previous: true), ["Acts 1 (BSB)", "John 2 (BSB)", "John 1 (BSB)"])
+            // Another edition comes, with a name of its own for a book.
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            for (name, titles) in [("Yohana", ["Acts 1 (BSB)", "Yohana 2 (BSB)", "Yohana 1 (BSB)"]),
+                                   ("John", ["Acts 1 (BSB)", "John 2 (BSB)", "John 1 (BSB)"])] {
+                _ = try await model.library.install(from: ModuleMediaFixture.translation(
+                    id: "BSB", in: folder.appendingPathComponent(name), books: [(name, 43, 2), ("Acts", 44, 1)]))
+                await model.refreshNow()
+                await check(.init(previous: true), titles)
+            }
             reader.goThroughHistory(forward: false, in: .constant(nil)) { _ in }
             await check(.init(previous: true, next: true), ["John 2 (BSB)", "John 1 (BSB)"])
             await isRead(reader)
