@@ -2634,6 +2634,9 @@ extension LibrarySyncController {
                 "\(gaps.count) not sent: \(gaps.prefix(3).map(\.path).joined(separator: ", "))"
             )
         }
+        if let waiting = LampWritingPictureFault.line(result.heldWritings.map(\.waitingToSync)) {
+            parts.append(waiting)
+        }
         if !skippedHighlightSets.isEmpty {
             parts.append(
                 "waiting on the server for: \(skippedHighlightSets.joined(separator: ", "))"

@@ -64,12 +64,20 @@ struct ModuleExportChoice: Identifiable {
         }
     }
 
-    func export(from library: LampLibrary, format: LampModuleExportFormat, to url: URL) async throws {
+    /// The writings it holds whose pictures aren't all where they point.
+    @discardableResult
+    func export(
+        from library: LampLibrary, format: LampModuleExportFormat, to url: URL
+    ) async throws -> [LampWritingPictureFault] {
         switch source {
         case .personal(let module):
             try await library.exportPersonalModule(module, format: format, to: url)
-        case .editable, .installed:
+            return []
+        case .editable:
+            return try await library.exportModuleAsWritten(moduleID: exportIdentifier, format: format, to: url)
+        case .installed:
             try await library.exportModule(moduleID: exportIdentifier, format: format, to: url)
+            return []
         }
     }
 }
@@ -307,8 +315,12 @@ struct ModuleExportWizard: View {
         media.start(.plain)
         Task {
             do {
-                try await choice.export(from: model.library, format: format, to: destinationURL)
-                dismiss()
+                let faults = try await choice.export(from: model.library, format: format, to: destinationURL)
+                if let words = LampWritingPictureFault.line(faults.map(\.leftOut)) {
+                    media.end(.exported(words))
+                } else {
+                    dismiss()
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }

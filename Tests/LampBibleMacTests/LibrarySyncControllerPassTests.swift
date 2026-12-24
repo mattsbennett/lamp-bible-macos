@@ -742,6 +742,22 @@ struct LibrarySyncControllerPassTests {
         #expect(!changed)
     }
 
+    @Test func aWritingWaitingForItsPictureIsReportedByTitle() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.library.savePersonalDevotional(LampDevotional(
+            id: "lent", moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: "Lent",
+            content: "![Sun](lamp-media://other/sun.png)", created: Date(), lastModified: Date()
+        ))
+        #expect(await harness.controller.sync(library: harness.library))
+        let parts = try #require(harness.controller.statusMessage?.components(separatedBy: " — "))
+        #expect(parts.contains(
+            "“Lent” hasn’t synced because it links to a picture that belongs to another writing. "
+                + "It’s safe here and will sync once that’s fixed"
+        ))
+        #expect(!parts.contains { $0.contains("not sent") })
+    }
+
     @Test func aMarkedUploadIsReportedByFilename() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
