@@ -120,6 +120,10 @@ struct TipTapEditorView: NSViewRepresentable {
     /// come in: text that came with one is given to the page as a document of
     /// its own, and any other as an edit (`setContent`).
     var arrivals = 0
+    /// For a host that can move the document to a copy with other media:
+    /// what turns the text of the document this was made for into the copy's,
+    /// once its binding reads the copy (`TipTapEditorCoordinator.followRelinking`).
+    var relinking: (() -> ((String) -> String)?)?
     var onLoadFailure: (() -> Void)?
     var onCoordinatorReady: (TipTapEditorCoordinator) -> Void
 
@@ -146,6 +150,7 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.updateRichMediaIDs(Set(mediaReferences.map(\.id)))
         coordinator.onContentChanged = bindingUpdater
         coordinator.currentText = bindingReader
+        coordinator.relinking = relinking
         coordinator.documentKey = documentKey
         coordinator.reads = reads
         coordinator.pinScroll = pinScroll
@@ -179,10 +184,13 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.hostWantsVisible = isVisible
         // A pooled page comes back in whatever mode its last host left it.
         coordinator.setViewMode(viewMode)
+        // Under the last document's folder and binding, which these replace.
+        coordinator.followRelinking()
         coordinator.updateMediaScopeID(mediaScopeID)
         coordinator.updateRichMediaIDs(Set(mediaReferences.map(\.id)))
         coordinator.onContentChanged = bindingUpdater
         coordinator.currentText = bindingReader
+        coordinator.relinking = relinking
         coordinator.setFootnoteClicks(footnoteClicks)
         coordinator.setMediaMap(coordinator.mediaMap(
             scopeID: mediaScopeID,
@@ -200,6 +208,8 @@ struct TipTapEditorView: NSViewRepresentable {
         // the Markdown editor and needs to be pushed into the visual editor.
         if markdownContent != coordinator.lastKnownMarkdown {
             coordinator.setContent(markdownContent, asNewDocument: arrivals > coordinator.arrivals)
+        } else {
+            coordinator.giveRelinkedText()
         }
         coordinator.arrivals = arrivals
     }
@@ -533,6 +543,60 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     func updateRichMediaIDs(_ ids: Set<String>) {
         richMediaIDs = ids
+    }
+
+    // MARK: - A document moved to a copy
+
+    /// `TipTapEditorView.relinking`, as of the host's last update.
+    var relinking: (() -> ((String) -> String)?)?
+
+    /// How to read a page that still shows a picture its document's copy has
+    /// not got: as the text of the document before the copy, and then as the
+    /// copy's. Nil once the page has the copy's text.
+    private struct Relinked {
+        let mediaScopeID: String
+        let richMediaIDs: Set<String>
+        let relink: (String) -> String
+        var isAsked = false
+    }
+    private var relinked: Relinked?
+
+    /// The host's binding reads a copy of the document now, with its links
+    /// changed. That is no text the page has yet to see: what the page was
+    /// known to hold is known by the copy's links, and what is typed in it
+    /// and not reported yet is still taken.
+    func followRelinking() {
+        // A page with nothing loaded is given the copy's text as any other.
+        guard let relink = relinking?(), canBeRead else { return }
+        let before = lastKnownMarkdown
+        lastKnownMarkdown = relink(before)
+        lastExchanged = relink(lastExchanged)
+        // A media folder's name is not in the page's text (`editorMarkdown`),
+        // so most often the page has the copy's text already.
+        guard editorMarkdown(from: before) != editorMarkdown(from: lastKnownMarkdown) else { return }
+        let earlier = relinked
+        relinked = Relinked(
+            mediaScopeID: earlier?.mediaScopeID ?? mediaScopeID,
+            richMediaIDs: richMediaIDs.union(earlier?.richMediaIDs ?? []),
+            relink: { relink(earlier?.relink($0) ?? $0) }
+        )
+    }
+
+    /// Gives the page the copy's text once the document has all that was
+    /// typed in it: a page typed in keeps its text, which goes to the document
+    /// first, and is asked again with that.
+    func giveRelinkedText() {
+        guard relinked?.isAsked == false, canBeRead, !hostHasUnseenText else { return }
+        relinked?.isAsked = true
+        let text = lastKnownMarkdown
+        takeNewerCopy(text, if: { [weak self] in
+            guard let self else { return false }
+            return relinked != nil && lastKnownMarkdown == text && !hostHasUnseenText
+        }) { [weak self] _ in
+            // Taken, the page has the copy's text, and there is no more to ask.
+            self?.relinked?.isAsked = false
+            self?.giveRelinkedText()
+        }
     }
 
     private var opening: TipTapOpening?
@@ -977,6 +1041,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         lastExchanged = markdown
         markdownAsLoaded = nil
         hasEdits = false
+        relinked = nil
         loadGeneration += 1
         // Only the first text in a page waits to be shown and read: before it,
         // the page may hold another document. Later text replaces this
@@ -1169,7 +1234,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// page before that text, and is not delivered over it.
     private var hostHasUnseenText: Bool {
         guard let held = currentText?() else { return false }
-        return held != lastExchanged && held != lastKnownMarkdown
+        if held == lastExchanged || held == lastKnownMarkdown { return false }
+        // The same text with a copy's links, until the host's next update.
+        guard let relink = relinking?() else { return true }
+        return held != relink(lastExchanged) && held != relink(lastKnownMarkdown)
     }
 
     /// Brings the page's latest text to the host, then runs `then`. The page
@@ -1346,10 +1414,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.lastExchanged = markdown
                 self.markdownAsLoaded = Self.nativeText(editorMarkdown)
                 self.hasEdits = false
+                self.relinked = nil
                 then(true)
                 self.applyReviewMarks()
                 return
-            } else if self.page === asked {
+            } else if self.page === asked, self.relinked == nil || !self.hostHasUnseenText {
                 // Changed since it was read, so typed into: an edit, which
                 // goes to the document though it holds text the page never
                 // saw. That text is the one being refused.
@@ -2219,11 +2288,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     }
 
     private func portableMarkdown(from editorMarkdown: String) -> String {
-        LampPortableDevotionalMedia.portableMarkdown(
+        let markdown = LampPortableDevotionalMedia.portableMarkdown(
             from: Self.nativeText(editorMarkdown),
-            devotionalID: mediaScopeID,
-            richMediaIDs: richMediaIDs
+            devotionalID: relinked?.mediaScopeID ?? mediaScopeID,
+            richMediaIDs: richMediaIDs.union(relinked?.richMediaIDs ?? [])
         )
+        return relinked?.relink(markdown) ?? markdown
     }
 
     /// Runs `script` in the page. Without a page there is no result, and the

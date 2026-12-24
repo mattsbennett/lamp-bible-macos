@@ -415,7 +415,7 @@ extension TipTapReviewMarksPageTests {
 
     /// Stops a page, as one busy with something else is stopped, until it is
     /// let go on: what it is sent meanwhile waits, and is answered in order.
-    private final class PageHold: NSObject, WKUIDelegate {
+    final class PageHold: NSObject, WKUIDelegate {
         private var goOn: (() -> Void)?
         var isHeld: Bool { goOn != nil }
 
@@ -1021,6 +1021,55 @@ extension TipTapReviewMarksPageTests {
         try await waitUntil("the page answers a fourth time") { taken.count == 4 }
         #expect(taken == [true, true, false, false])
         #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "The host's next.")
+    }
+
+    private static let picture = "![A map](lamp-media://page-test/map.png)"
+
+    /// The document has moved to a copy, whose media folder is another, as
+    /// its page is let go: the read is no older for the links having changed.
+    @Test func wordsReadAsThePageIsLetGoReachACopyWithOtherLinks() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, webView, box) = try await keyedEditor(key, "Its words.\n\n" + Self.picture)
+        let relink = { (text: String) -> String in text.replacingOccurrences(of: "//page-test/", with: "//copy/") }
+        coordinator.onContentChanged = { box.held = relink($0) }
+        await holdTimers(webView)
+        await typeInPage(webView)
+        box.held = relink(box.held)
+        coordinator.relinking = { relink }
+        let giveUps = holdingGiveUps { coordinator.detach() }
+        try await waitUntil("the read is answered") { !PageReleaseReads.shared.isOwed(key) }
+        #expect(box.held.contains("---") && box.held.contains("(lamp-media://copy/map.png)"))
+        giveUps.forEach { $0() }
+        _ = await runHeldTimers(webView)
+    }
+
+    /// The copy has no such picture, so the page is asked to take its text.
+    /// It was typed in, but by the time it says so the document holds newer
+    /// text from the Markdown view, which the page's words must not replace.
+    @Test func aPageAskedToTakeACopysTextPutsNoneOverNewerMarkdown() async throws {
+        let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)", "Its words.\n\n" + Self.picture)
+        defer { coordinator.detach() }
+        let relink = { (text: String) -> String in text.replacingOccurrences(of: Self.picture, with: "A map") }
+        await holdTimers(webView)
+        await typeInPage(webView)
+        let hold = PageHold()
+        defer { hold.letGo() }
+        hold.hold(webView)
+        try await waitUntil("the page has stopped") { hold.isHeld }
+        box.held = relink(box.held)
+        coordinator.relinking = { relink }
+        coordinator.followRelinking()
+        coordinator.relinking = nil
+        coordinator.giveRelinkedText()
+        try #require(coordinator.awaitingReadBack, "the page is asked")
+        box.held = "Typed in Markdown."
+        hold.letGo()
+        try await waitUntil("the page answers") { !coordinator.awaitingReadBack }
+        #expect(box.held == "Typed in Markdown." && box.deliveries == 0)
+        coordinator.setContent(box.held)
+        try await waitUntil("the page has the newer text") { !coordinator.awaitingReadBack }
+        #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "Typed in Markdown.")
+        _ = await runHeldTimers(webView)
     }
 
     /// Half of a pair of code units, which the host reads as a replacement

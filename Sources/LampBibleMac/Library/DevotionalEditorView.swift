@@ -3445,6 +3445,7 @@ struct DevotionalEditorView: View, Equatable {
                     arrivals: pageDocumentID.map { id in
                         workspace.all.first { $0.id == id }?.arrivals ?? 0
                     } ?? prose.arrivals,
+                    relinking: pageDocumentID == nil ? { prose.relinking } : nil,
                     onLoadFailure: {
                         guard pageDocumentID == selectedWorkspaceDocumentID else { return }
                         // No baseline exists to flush. Retire the page and
@@ -8444,6 +8445,17 @@ final class WritingProse {
             get: { self.surfaceText },
             set: { self.takeFromSurface($0, isShown: isShown()) }
         )
+    }
+
+    /// What changes the links of this text to those of the copy its bindings
+    /// read, once the editor holds one in its place.
+    var relinking: ((String) -> String)? {
+        guard let recovered else { return nil }
+        let next = recovered.prose.relinking
+        return { text in
+            let copy = recovered.updatingLinks(text)
+            return next?(copy) ?? copy
+        }
     }
 
     private var surfaceText: String { recovered?.prose.surfaceText ?? unwatchedText }

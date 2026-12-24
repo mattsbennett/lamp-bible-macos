@@ -46,10 +46,10 @@ private final class WritingLibrary {
     @discardableResult
     func add(
         _ title: String, _ content: String = long, id: String = UUID().uuidString,
-        module: (id: String, name: String) = ("personal-devotionals", "My Writing"), category: String? = nil, series: String? = nil, files: [String] = []
+        module: (id: String, name: String) = ("personal-devotionals", "My Writing"), category: String? = nil, series: String? = nil, media: String? = nil, files: [String] = []
     ) async throws -> String {
         _ = try await model.library.savePersonalDevotional(LampDevotional(
-            id: id, moduleID: module.id, moduleName: module.name, title: title, category: category, seriesName: series, content: content, isEditable: true))
+            id: id, moduleID: module.id, moduleName: module.name, title: title, category: category, seriesName: series, content: content, mediaJSON: media, isEditable: true))
         let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
         for name in files {
             let file = workspace.appendingPathComponent(name)
@@ -307,6 +307,70 @@ extension TipTapReviewMarksPageTests {
             let copies = await model.writingRecoveries.copies { [] }
             #expect(copies.map(\.resolvedDocumentPath) == ["Notes.md"])
             #expect(copies.first.map { $0.writingID != id && $0.preview.hasPrefix("Late. Paragraph 1 ") } == true)
+        }
+    }
+
+    enum MovedPicture: CaseIterable { case copied, missing }
+
+    /// Typed in the writing's page as the editor goes over to a recovered
+    /// copy whose text is not quite the writing's: a picture is in another
+    /// folder, or, with its file gone, only its caption is left. The page has
+    /// reported none of it, and may answer only later.
+    @Test(.timeLimit(.minutes(1)), arguments: MovedPicture.allCases, [false, true])
+    func wordsTypedInThePageAsARecoveryChangesItsPictureAreStored(_ picture: MovedPicture, late: Bool) async throws {
+        try await withLibrary { library in
+            let model = library.model
+            try await model.createEditableModule(kind: .devotional, name: "Study")
+            let module = try #require(model.editableModules.first { $0.name == "Study" })
+            let id = UUID().uuidString
+            if picture == .copied {
+                let folder = try #require(LampPortableDevotionalMedia.folderURL(rootURL: library.root, scope: .devotional, ownerID: id))
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data("a picture".utf8).write(to: folder.appendingPathComponent("map.png"))
+            }
+            let link = picture == .copied ? "lamp-media://\(id)/map.png" : "media/map"
+            try await library.add(
+                "A", "Its body.\n\n![A map](\(link))", id: id, module: (module.id, module.name),
+                media: picture == .copied ? nil : #"[{"id":"map","type":"image","filename":"map.png","mimeType":"image/png"}]"#)
+            let window = WritingWindow(library)
+            defer { window.close(); library.recording.recovered = nil }
+            let editor = try await open(id, in: window)
+            let page = try #require(window.page)
+            let owner = try #require((page as? TipTapWebView)?.page?.owner)
+            while await text(of: page)?.hasPrefix("Its body.") != true { try await Task.sleep(for: .milliseconds(25)) }
+            let hold = PageHold()
+            defer { hold.letGo() }
+            try await holdingReports(of: page) {
+                await type("And more. ", in: page)
+                try #require(try await model.library.removeEditableModuleDeletedElsewhere(
+                    id: module.id, kind: .devotional, ifUnchangedSince: nil))
+                var recovered = false
+                library.recording.recovered = {
+                    recovered = true
+                    #expect(owner.relinking?() != nil, "nothing is drawn of the copy yet")
+                    page.evaluateJavaScript(
+                        "document.querySelector('.ProseMirror').editor.commands.insertContentAt(1, 'Late. '); true",
+                        completionHandler: nil)
+                    if late { hold.hold(page) }
+                }
+                editor.save()
+                try await reach("the copy is drawn") { recovered && owner.relinking?() == nil && hold.isHeld == late }
+                hold.letGo()
+                let copy = try #require(try await model.library.personalDevotionals().first)
+                #expect(copy.id != id)
+                let after = picture == .copied ? "![A map](lamp-media://\(copy.id)/map.png)" : "A map"
+                editor.save()
+                try await reach("the words are taken") { editor.text() == "Late. And more. Its body.\n\n" + after }
+                #expect(await text(of: page) == LampPortableDevotionalMedia.editorMarkdown(from: editor.text()))
+                // And what it says next is said of the copy.
+                await type("Last. ", in: page)
+                editor.save()
+                let whole = "Last. Late. And more. Its body.\n\n" + after
+                try await reach("the next words are taken") { editor.text() == whole }
+                while try await model.library.heldWriting(id: copy.id)?.displayMarkdown != whole {
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+            }
         }
     }
 
