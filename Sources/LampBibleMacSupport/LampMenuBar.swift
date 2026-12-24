@@ -489,14 +489,14 @@ public enum LampMenuBar {
         ]
     }
 
-    /// Starts and stops the Reader reading aloud. While it reads it can
-    /// always be stopped.
+    /// Starts the Reader in front reading aloud. While one reads, in any
+    /// window, it can be stopped from anywhere.
     public static func readAloudRows(_ context: LampMenuContext) -> [LampMenuItem] {
-        let reader = context.isReaderInFront, starts = reader && context.canReadAloud
+        let starts = context.isReaderInFront && context.canReadAloud
         let titles = ["Read Aloud", "Stop Read Aloud"], isReading = context.isReadingAloud
         return [
             item("passage.readAloud", titles[isReading ? 1 : 0], .init("r", [.control, .command]),
-                 enabled: starts || (reader && isReading), former: [titles[isReading ? 0 : 1]], built: true),
+                 enabled: starts || isReading, former: [titles[isReading ? 0 : 1]], built: true),
             item("passage.readFromBeginning",
                  context.step == .planReading ? "Read Reading from Beginning" : "Read Chapter from Beginning",
                  enabled: starts, built: true),

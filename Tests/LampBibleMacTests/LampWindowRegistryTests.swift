@@ -67,8 +67,10 @@ struct LampWindowRegistryTests {
                 return canClose
             },
             event: { [unowned self] in event },
-            beep: { [unowned self] in beeps += 1 }
+            beep: { [unowned self] in beeps += 1 }, readingAloud: readingAloud
         )
+        /// The Readers reading aloud, in any of these windows.
+        let readingAloud = ReadingAloud()
         /// How often the window that has the keys was to close, and whether it could.
         var closes = 0
         var canClose = true
@@ -1775,6 +1777,87 @@ struct LampWindowRegistryTests {
         #expect(!menu.items.contains { $0.title.contains("Chat") })
     }
 
+    /// Every row for the Reader, chosen before the menu is drawn again once
+    /// another window or place has come to the front.
+    @Test func aRowForTheReaderActsOnlyOnTheOneInFront() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.behind.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
+        defaults.set(true, forKey: AIFeatures.key)
+        let desk = Desk(), link = ReaderScrollLink(defaults: defaults)
+        let pane = StudyPaneState(defaults: defaults, scrollDefaults: defaults)
+        let (other, otherHost) = desk.open(.library), (writing, _) = desk.open(.writing), (library, host) = desk.open(.library)
+        host.pane = pane
+        host.scrollLink = link
+        host.selectedVerse = .withNote
+        host.translations = [.init(title: "English", rows: [.init(id: "BSB", title: "BSB")])]
+        host.companions = .init(canAdd: true, canSwap: true)
+        host.canReadAloud = true
+        otherHost.place = .books
+        let menu = NSHostingMenu(rootView: Group {
+            StudyColumnRows(windows: desk.registry)
+            ReaderLayoutRows(windows: desk.registry, store: defaults)
+            TranslationMenu(windows: desk.registry)
+            CompanionRows(windows: desk.registry)
+            ReadAloudRows(windows: desk.registry)
+            StudyNoteRow(windows: desk.registry)
+            LinkStudyScrollingRow(windows: desk.registry)
+            DuplicateTabRow(windows: desk.registry)
+        }.defaultAppStorage(defaults))
+        @MainActor func enabled(_ menu: NSMenu) -> [(menu: NSMenu, row: Int)] {
+            var rows: [(menu: NSMenu, row: Int)] = []
+            for (row, item) in menu.items.enumerated() {
+                if let list = item.submenu {
+                    rows += enabled(list)
+                } else if item.isEnabled, !item.isSeparatorItem {
+                    rows.append((menu, row))
+                }
+            }
+            return rows
+        }
+        @MainActor func settings() -> [String] {
+            ["linked \(link.isLinked)", defaults.string(forKey: "reader.layoutMode") ?? "",
+             "\(defaults.object(forKey: ReaderCrossReferenceMarkers.key) as? Bool ?? true)"]
+        }
+        /// Chooses each, and gives the rows' names.
+        @MainActor func chooseAll(once away: () -> Void) async -> [String] {
+            host.place = .reader
+            desk.bringForward(library)
+            await refresh(menu)
+            let rows = enabled(menu)
+            desk.posted = []
+            for window in [library, other] { window.asked = [] }
+            away()
+            for row in rows { row.menu.performActionForItem(at: row.row) }
+            return rows.map { $0.menu.items[$0.row].title }
+        }
+        let names = [
+            "Show Study Tools", "Show Reader Chat", "Cross-Reference Markers", "BSB", "All Translations…",
+            "Add a Companion Translation", "Swap Translations", "Read Aloud", "Read Chapter from Beginning",
+            "Read from Selected Verse", "Edit Note", "Link Study Tool Scrolling", "Duplicate Tab",
+        ]
+        let places: [(name: String, away: () -> Void)] = [
+            ("a writing's window", { desk.bringForward(writing) }),
+            ("the library at Books", { host.place = .books }),
+            ("another library window, at Books", { desk.bringForward(other) }),
+            ("Settings", { desk.bringForward(FakeWindow()) }),
+        ]
+        for (name, away) in places {
+            let before = settings()
+            let chosen = await chooseAll(once: away)
+            #expect(chosen.filter(names.contains) == names && chosen.count == names.count + ReaderLayoutMode.allCases.count, "\(name)")
+            #expect(desk.posted.map(\.command) == [], "\(name)")
+            for (now, was) in zip(settings(), before) { #expect(now == was, "\(name)") }
+            #expect(library.asked == [] && other.asked == [], "\(name)")
+        }
+        // As drawn, each goes to the window in front, or changes its setting.
+        let before = settings()
+        _ = await chooseAll {}
+        #expect(desk.posted.count == names.count - 2 && desk.posted.allSatisfy { $0.window === library })
+        #expect(zip(settings(), before).allSatisfy { $0 != $1 })
+    }
+
     /// Each part is drawn for what it shows, and none for a setting it doesn't read.
     @Test func viewDrawsOnlyTheRowsThatChange() async throws {
         guard #available(macOS 15, *) else { return }
@@ -1980,7 +2063,7 @@ struct LampWindowRegistryTests {
     /// A library window's Reader, as the menus are told of it.
     @Observable fileprivate final class Read {
         var current: String?
-        var aloud = CommandPaletteWindows.Host.ReadAloud()
+        var canReadAloud = false
         var companions = CommandPaletteWindows.Host.Companions()
     }
 
@@ -1990,7 +2073,7 @@ struct LampWindowRegistryTests {
 
         var body: some View {
             Text("John 11").modifier(SaysTranslations(
-                current: read.current, readAloud: read.aloud, companions: read.companions, model: model
+                current: read.current, canReadAloud: read.canReadAloud, companions: read.companions, model: model
             ))
         }
     }
@@ -2087,21 +2170,24 @@ struct LampWindowRegistryTests {
             return menu.items.filter(\.isEnabled).map(\.title)
         }
         #expect(await enabled() == [])
-        host.readAloud = .init(canStart: true)
+        host.canReadAloud = true
         #expect(await enabled() == ["Read Aloud", "Read Chapter from Beginning"])
         host.selectedVerse = .withoutNote
         #expect(await enabled() == ["Read Aloud", "Read Chapter from Beginning", "Read from Selected Verse"])
         for title in ["Read Aloud", "Read Chapter from Beginning", "Read from Selected Verse"] { try choose(title, of: menu) }
         #expect(desk.posted.map(\.command) == [
-            .route(.reader(.toggleReadAloud)), .route(.reader(.readFromBeginning)), .route(.reader(.readFromVerse)),
+            .route(.reader(.readFromVerse)), .route(.reader(.readFromBeginning)), .route(.reader(.readFromVerse)),
         ])
         // By its key, which starts it and stops it.
         let press = try #require(LampMeasure.commandKey(15, .maskControl))
-        host.readAloud = .init(canStart: false, isReading: true)
+        #expect(menu.performKeyEquivalent(with: press))
+        #expect(desk.posted.count == 4 && desk.posted.last?.command == .route(.reader(.readFromVerse)))
+        let reader = read(aloudOn: desk)
+        host.canReadAloud = false
         #expect(await enabled() == ["Stop Read Aloud"])
         #expect(menu.performKeyEquivalent(with: press))
-        #expect(desk.posted.count == 4 && desk.posted.last?.command == .route(.reader(.toggleReadAloud)))
-        host.readAloud = .init(canStart: true)
+        #expect(reader.state == .stopped && desk.posted.count == 4)
+        host.canReadAloud = true
         host.publish(.init(.planReading, .init()), by: UUID())
         #expect(await enabled() == ["Read Aloud", "Read Reading from Beginning", "Read from Selected Verse"])
         host.place = .books
@@ -2117,6 +2203,76 @@ struct LampWindowRegistryTests {
         #expect(await enabled() == [] && desk.posted.count == 4)
     }
 
+    /// A Reader reading aloud, with nothing heard.
+    private func read(aloudOn desk: Desk) -> ReadAloudController {
+        let reader = ReadAloudController(readingAloud: desk.readingAloud) { _ in }
+        reader.play(items: [.init(reference: 43_011_035, verseNumber: 35, text: "Jesus wept.")],
+                    startingAt: nil, language: "en", rate: 0.5) {}
+        return reader
+    }
+
+    /// Whichever window reads, and whatever is in front, Stop ends it where it is.
+    @Test func aReadingIsStoppedFromAnyWindow() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let (behind, behindHost) = desk.open(.library), (writing, _) = desk.open(.writing), (library, host) = desk.open(.library)
+        behindHost.place = .reader
+        let sheet = FakeWindow()
+        sheet.sheetOf = library
+        let menu = NSHostingMenu(rootView: ReadAloudRows(windows: desk.registry))
+        func enabled() async -> [String] {
+            await refresh(menu)
+            return menu.items.filter(\.isEnabled).map(\.title)
+        }
+        let places: [(name: String, place: LampLibraryPlace, front: NSWindow)] = [
+            ("the Reader", .reader, library), ("Books", .books, library), ("a writing's window", .reader, writing),
+            ("Settings", .reader, FakeWindow()), ("a sheet", .reader, sheet),
+        ]
+        for (name, place, front) in places {
+            host.place = place
+            desk.bringForward(front)
+            #expect(await enabled() == [], "\(name)")
+            let readers = [read(aloudOn: desk), read(aloudOn: desk)]
+            #expect(await enabled() == ["Stop Read Aloud"], "\(name)")
+            let help = LampMenuBar.readAloudRows(desk.registry.menuContext(aiEnabled: true))[0]
+            #expect(help.title == "Stop Read Aloud" && help.isEnabled, "\(name)")
+            for window in [library, behind] { window.asked = [] }
+            try choose("Stop Read Aloud", of: menu)
+            #expect(readers.map(\.state) == [.stopped, .stopped], "\(name)")
+            #expect(desk.posted.isEmpty && library.asked == [] && behind.asked == [], "\(name)")
+        }
+        // One whose tab has gone can still be heard, and stopped.
+        _ = read(aloudOn: desk)
+        #expect(await enabled() == ["Stop Read Aloud"])
+        try choose("Stop Read Aloud", of: menu)
+        #expect(await enabled() == [])
+
+        // Ended or begun since the menu was drawn.
+        host.place = .reader
+        host.canReadAloud = true
+        desk.bringForward(library)
+        let ended = read(aloudOn: desk)
+        #expect(await enabled().first == "Stop Read Aloud")
+        ended.stop()
+        try choose("Stop Read Aloud", of: menu)
+        #expect(desk.posted.isEmpty)
+        #expect(await enabled().first == "Read Aloud")
+        let begun = read(aloudOn: desk)
+        try choose("Read Aloud", of: menu)
+        #expect(begun.state == .stopped && desk.posted.isEmpty)
+    }
+
+    /// The windows' own Readers say so to the menu bar itself.
+    @Test func aReaderSaysThatItIsReadingAloud() throws {
+        #expect(CommandPaletteWindows.registry.readingAloud === ReadingAloud.shared)
+        let reader = ReadAloudController { _ in }
+        reader.play(items: [.init(reference: 43_011_035, verseNumber: 35, text: "Jesus wept.")],
+                    startingAt: nil, language: "en", rate: 0.5) {}
+        #expect(ReadingAloud.shared.isOn)
+        reader.stop()
+        #expect(try source("Library/ReaderWorkspace.swift").contains("let readAloud = ReadAloudController()"))
+    }
+
     @Test func passageDrawsOnlyTheRowsThatChange() async {
         guard #available(macOS 15, *) else { return }
         let desk = Desk()
@@ -2129,10 +2285,15 @@ struct LampWindowRegistryTests {
             ReadAloudRows(windows: desk.registry)
         })
         let translation = "Translation", aloud = "Read Aloud", companions = "Companions"
+        var readers: [ReadAloudController] = []
         let changes: [(names: Set<String>, change: () -> Void)] = [
             ([], { host.publish(.init(.chapter, .init(next: true)), by: UUID()) }),
             ([aloud], { host.selectedVerse = .withoutNote }),
-            ([aloud], { host.readAloud = .init(canStart: true) }),
+            ([aloud], { host.canReadAloud = true }),
+            ([aloud], { readers.append(read(aloudOn: desk)) }),
+            ([], { readers.append(read(aloudOn: desk)) }),
+            ([], { readers[0].stop() }),
+            ([aloud], { readers[1].stop() }),
             ([translation], { host.translations = [.init(title: "English", rows: [.init(id: "BSB", title: "BSB")])] }),
             ([companions], { host.companions = .init(canAdd: true) }),
             ([translation, companions, aloud], { host.place = .books }),
@@ -2220,11 +2381,11 @@ struct LampWindowRegistryTests {
         let follow = root[start...].components(separatedBy: "\n    }\n")[0]
         for line in [
             "case .translation(let id): workspace.switchTranslation(to: id)",
-            "if workspace.readAloud.state == .stopped {\n                startReadAloud(at: workspace.selectedVerseReference)",
-            "} else {\n                workspace.readAloud.stop()",
             "case .readFromBeginning: startReadAloud(at: nil)",
             "case .readFromVerse: startReadAloud(at: workspace.selectedVerseReference)",
         ] { #expect(follow.contains(line), "\(line)") }
+        // Nothing is changed in a Reader out of sight.
+        #expect(follow.components(separatedBy: "switch request {")[0].contains("guard isReaderSelection(selection) else { return }"))
         // A request waits for the tabs, as the first one is replaced by those left open.
         #expect(root.contains("""
                     case .reader(let request):
@@ -2232,7 +2393,7 @@ struct LampWindowRegistryTests {
                         follow(request)
             """))
         #expect(root.contains(
-            "current: workspace.selectedTranslationID, readAloud: readAloudOffer, companions: companionOffer, model: model"))
+            "current: workspace.selectedTranslationID, canReadAloud: canReadAloud, companions: companionOffer, model: model"))
         #expect(follow.contains(
             "companionChoices.add(beside: workspace.selectedTranslationID, layout: layoutChoice, in: model)"))
         #expect(root.contains(
@@ -2240,7 +2401,6 @@ struct LampWindowRegistryTests {
         // The page's own button adds the same column.
         #expect(try source("Library/TranslationReaderView.swift").contains(
             "companionChoices.add(beside: chapter.translationID, layout: layoutChoice, in: model)"))
-        #expect(root.contains(".init(canStart: canReadAloud, isReading: workspace.readAloud.state != .stopped)"))
     }
 
     // MARK: - Study
@@ -2406,13 +2566,16 @@ struct LampWindowRegistryTests {
         let (library, host) = desk.open(.library)
         // The host leaves its pane to the window's contents to keep.
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
+        let link = ReaderScrollLink(defaults: temporary.defaults), linking = "Link Study Tool Scrolling"
         host.pane = pane
+        host.scrollLink = link
         host.place = .reader
         desk.bringForward(library)
         let menu = NSHostingMenu(rootView: Group {
             StudyTools(windows: desk.registry)
             StudyPin(windows: desk.registry)
             StudyNoteRow(windows: desk.registry)
+            LinkStudyScrollingRow(windows: desk.registry)
         })
         func drawn(_ change: () -> Void) async -> Set<String> {
             let before = desk.registry.menuRedraws
@@ -2426,10 +2589,14 @@ struct LampWindowRegistryTests {
             (["Study’s pin"], { host.publishPin(Self.bethany, by: UUID()) }),
             ([], { host.history = .init(previous: true) }),
             (["Study’s tools", "Study’s pin"], { pane.follow(.tool(.lexicon)) }),
+            // As a note takes the caret, and gives it up.
+            ([], { link.isSuspended = true }),
+            ([], { link.isSuspended = false }),
+            ([linking], { link.isLinked.toggle() }),
         ]
-        for (names, change) in changes {
+        for (index, (names, change)) in changes.enumerated() {
             let redrawn = await drawn(change)
-            #expect(redrawn == names)
+            #expect(redrawn == names, "change \(index)")
         }
     }
 
@@ -2534,6 +2701,15 @@ struct LampWindowRegistryTests {
             #expect(host.selectedVerse == .withNote)
             let study = try await model.library.createEditableModule(kind: .notes, name: "Study")
             await model.refreshNow()
+            await turns(view)
+            #expect(host.selectedVerse == .withNote)
+            // Chosen in another window, where this pane has chosen none.
+            other.chooseNoteModule(study.id, in: model)
+            await turns(view)
+            #expect(pane.noteTarget == nil && host.selectedVerse == .withoutNote)
+            pane.chooseNoteModule(LampPersonalModule.notes.id, in: model)
+            await turns(view)
+            #expect(host.selectedVerse == .withNote)
             pane.chooseNoteModule(study.id, in: model)
             await turns(view)
             #expect(host.selectedVerse == .withoutNote)

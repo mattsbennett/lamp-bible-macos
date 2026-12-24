@@ -1148,6 +1148,42 @@ extension DictionaryArticleSupportTests {
         #expect(row.stepped(forward: false)?.selected.place == places[places.count - 2])
     }
 
+    /// Dictionaries on an entry pinned beside the Reader has nowhere to open
+    /// it, though a lexicon's entry has no pin button there.
+    @MainActor @Test func anEntryInDictionariesIsTheOneInFront() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let temporary = TemporaryDefaults("lamp.entry.front.")
+        defer { temporary.remove() }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let catalog = try await model.dictionaryCatalog(for: model.dictionaryInventory)
+        for (id, key, isPinnable) in [("example-articles", "synagogue", true), ("lexicon_example", "EX1", false)] {
+            let page = try #require(try await DictionaryArticlePage.read(Place(moduleID: id, key: key), library: library))
+            let pin = isPinnable ? page.dictionaryPin : page.entry.lexiconPin
+            let host = CommandPaletteWindows.Host(kind: .library), pane = StudyPaneState(defaults: temporary.defaults)
+            let detail = DictionaryEntryDetail(
+                row: .init(title: page.title, words: [.init(moduleID: id, key: key, title: page.title)]),
+                linkedPage: page, catalog: catalog, choose: { _ in }, pinBesideReader: { _ in }
+            )
+            let view = NSHostingView(rootView: detail.environmentObject(model).environment(pane)
+                .environment(\.commandHost, host).defaultAppStorage(temporary.defaults))
+            for _ in 0..<5 {
+                view.layoutSubtreeIfNeeded()
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+            }
+            #expect(host.pinnable == (isPinnable ? pin : nil), "\(id)")
+            #expect(host.itemInFront == pin.id, "\(id)")
+            pane.pinBesideReader(pin)
+            var context = LampMenuContext()
+            (context.window, context.place, context.study) = (.library, .dictionaries, pane.study)
+            #expect(LampMenuBar.pinRows(context).first { $0.id == "study.openPin" }?.isEnabled == true)
+            context.itemInFront = host.itemInFront
+            #expect(LampMenuBar.pinRows(context).first { $0.id == "study.openPin" }?.isEnabled == false, "\(id)")
+        }
+    }
+
     @MainActor @Test func entryChipsWrapUnderTheTitle() async throws {
         let groups = try await arkGroups()
         let row = try #require(groups.first?.rows.first?.selecting(Place(moduleID: "one", key: "b")))

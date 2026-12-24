@@ -742,7 +742,8 @@ struct LampMenuBarTests {
         #expect(enabled { $0.isReadingAloud = true } == ["Stop Read Aloud", beginning, verse])
         #expect(enabled { $0.canReadAloud = false } == [])
         #expect(enabled { ($0.canReadAloud, $0.isReadingAloud) = (false, true) } == ["Stop Read Aloud"])
-        #expect(enabled { ($0.place, $0.isReadingAloud) = (.books, true) } == [])
+        #expect(enabled { ($0.place, $0.isReadingAloud) = (.books, true) } == ["Stop Read Aloud"])
+        #expect(enabled { ($0.window, $0.place, $0.isReadingAloud) = (.writing, nil, true) } == ["Stop Read Aloud"])
         // Help finds it by either name.
         #expect(LampMenuBar.readAloudRows(Self.reader())[0].formerNames == ["Stop Read Aloud"])
         #expect(LampMenuBar.readAloudRows(Self.reader { $0.isReadingAloud = true })[0].formerNames == ["Read Aloud"])

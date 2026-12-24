@@ -122,8 +122,8 @@ struct StudyMenuTests {
         #expect(follow.contains("case .note:\n            guard let verse = workspace.verseForNote else { return }"))
         #expect(follow.contains("if studyPane.follow(request) { select(.reader) }"))
         #expect(follow.contains("case .pin(let item): pinBesideReader(item)"))
-        #expect(follow.contains("case .toggleTools: studyPane.toggleTools()"))
-        #expect(follow.contains("case .toggleChat: studyPane.toggleChat(aiEnabled: aiFeaturesEnabled)"))
+        #expect(follow.contains("if isReaderSelection(selection) { studyPane.toggleTools() }"))
+        #expect(follow.contains("if isReaderSelection(selection) { studyPane.toggleChat(aiEnabled: aiFeaturesEnabled) }"))
         // The toolbar's buttons do the same, and say the menu's key.
         let toolbar = try between("private var readerToolbar: some ToolbarContent {", "\n    }\n")
         #expect(toolbar.contains("LampMenuBar.studyColumn(menuContext)"))
@@ -147,7 +147,7 @@ struct StudyMenuTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/LampBibleMac/Library")
         for (file, offered) in [
-            ("DictionariesView.swift", ["OffersPin(item: pin == nil ? nil : (initial ?? page)?.dictionaryPin)"]),
+            ("DictionariesView.swift", ["OffersPin(item: pin == nil ? nil : shown, shown: shown?.id)"]),
             ("BookModulesView.swift", ["OffersPin(item: section.bookPin)"]),
             // A writing is still the one shown on a document that can't be pinned.
             ("DevotionalsAndQuizzesView.swift", [

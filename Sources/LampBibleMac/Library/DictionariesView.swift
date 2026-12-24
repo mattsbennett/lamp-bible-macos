@@ -824,6 +824,12 @@ private struct DictionaryBody: View {
     @State private var page: DictionaryArticlePage?
     @State private var missing = false
 
+    /// The entry as a pin holds it. A lexicon's has no pin button here, but
+    /// can have been pinned from the study pane.
+    private var shown: LampPinnedItem? {
+        (initial ?? page).map { lexicon ? $0.entry.lexiconPin : $0.dictionaryPin }
+    }
+
     var body: some View {
         Group {
             if let page = initial ?? page {
@@ -856,7 +862,7 @@ private struct DictionaryBody: View {
                 ProgressView()
             }
         }
-        .modifier(OffersPin(item: pin == nil ? nil : (initial ?? page)?.dictionaryPin))
+        .modifier(OffersPin(item: pin == nil ? nil : shown, shown: shown?.id))
         .task(id: model.dictionaryBrowseKey(place.moduleID.string)) {
             guard initial == nil else { return }
             let read = try? await DictionaryArticlePage.read(place, library: model.library)

@@ -19,16 +19,23 @@ final class ReadAloudController: NSObject, ObservableObject {
         }
     }
 
-    @Published private(set) var state: State = .stopped
+    @Published private(set) var state: State = .stopped {
+        didSet {
+            guard (state == .stopped) != (oldValue == .stopped) else { return }
+            readingAloud.note(self, isReading: state != .stopped)
+        }
+    }
     @Published private(set) var currentReference: Int?
 
+    private let readingAloud: ReadingAloud
     private let synthesizer = AVSpeechSynthesizer()
     private var references: [ObjectIdentifier: Int] = [:]
     private var awaitingLastStart: ObjectIdentifier?
     private var onFinish: (() -> Void)?
     private let speaker: ((AVSpeechUtterance) -> Void)?
 
-    init(speaker: ((AVSpeechUtterance) -> Void)? = nil) {
+    init(readingAloud: ReadingAloud? = nil, speaker: ((AVSpeechUtterance) -> Void)? = nil) {
+        self.readingAloud = readingAloud ?? .shared
         self.speaker = speaker
         super.init()
         synthesizer.delegate = self
@@ -98,6 +105,27 @@ final class ReadAloudController: NSObject, ObservableObject {
         if synthesizer.isSpeaking || synthesizer.isPaused {
             synthesizer.stopSpeaking(at: .immediate)
         }
+    }
+}
+
+/// The Readers reading aloud now, a paused one included, in any window: each
+/// says so itself, so that the menus can stop it wherever it is.
+@MainActor @Observable
+final class ReadingAloud {
+    static let shared = ReadingAloud()
+
+    private(set) var isOn = false
+    /// Held until they stop, so what is heard can always be stopped.
+    @ObservationIgnored private var readers: [ReadAloudController] = []
+
+    fileprivate func note(_ reader: ReadAloudController, isReading: Bool) {
+        readers.removeAll { $0 === reader }
+        if isReading { readers.append(reader) }
+        isOn = !readers.isEmpty
+    }
+
+    func stop() {
+        for reader in readers { reader.stop() }
     }
 }
 

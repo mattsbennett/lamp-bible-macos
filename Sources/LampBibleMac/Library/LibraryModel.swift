@@ -336,6 +336,8 @@ final class LibraryModel: ObservableObject {
     /// The hidden list exactly as settings hold it, which is what is written
     /// back and what sync carries.
     private var storedHiddenModuleIDs: Set<String>
+    /// The notes module last chosen, in any window, as settings hold it.
+    @Published private var storedNoteModuleID: String?
     /// The background index build, cancelled when the library is read again
     /// so two refreshes do not index at once.
     private var strongsIndexTask: Task<Void, Never>?
@@ -511,6 +513,7 @@ final class LibraryModel: ObservableObject {
         // Nothing is installed yet to resolve against; `resolveHiddenModules`
         // runs when the modules arrive.
         hiddenModuleIDs = storedHidden
+        storedNoteModuleID = defaults.string(forKey: "notes.moduleID")
         selectedTranslationID = locationDefaults.string(forKey: "reader.translationID")
         let storedBook = locationDefaults.integer(forKey: "reader.bookNumber")
         selectedBookNumber = storedBook > 0 ? storedBook : nil
@@ -1798,12 +1801,16 @@ final class LibraryModel: ObservableObject {
 
     var preferredNoteModuleID: String {
         get {
-            guard let id = defaults.string(forKey: "notes.moduleID"),
+            guard let id = storedNoteModuleID,
                   editableNoteModules.contains(where: { LampExactID($0.id) == LampExactID(id) })
             else { return LampPersonalModule.notes.id }
             return id
         }
-        set { defaults.set(newValue, forKey: "notes.moduleID") }
+        set {
+            defaults.set(newValue, forKey: "notes.moduleID")
+            // Published only for a change, which draws every window again.
+            if storedNoteModuleID != newValue { storedNoteModuleID = newValue }
+        }
     }
 
     func noteModuleName(_ id: String) -> String {

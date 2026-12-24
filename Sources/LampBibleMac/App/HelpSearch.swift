@@ -138,8 +138,8 @@ extension CommandPaletteWindows.Registry {
         context.translations = library?.translations ?? []
         context.canAddCompanion = front?.companions.canAdd == true
         context.canSwapCompanion = front?.companions.canSwap == true
-        context.canReadAloud = front?.readAloud.canStart == true
-        context.isReadingAloud = front?.readAloud.isReading == true
+        context.canReadAloud = front?.canReadAloud == true
+        context.isReadingAloud = readingAloud.isOn
         context.history = library?.history ?? .init()
         context.readingHistory = (library?.visits ?? []).enumerated().map { .init(id: "\($0)", title: $1.title) }
         return context

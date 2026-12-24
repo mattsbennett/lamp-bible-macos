@@ -312,7 +312,7 @@ struct StudyColumnRows: View {
             }()
             ForEach(LampMenuBar.studyColumn(context)) { row in
                 CommandRow(row: row) {
-                    windows.sendFromFront(.route(.study(row.id == "view.readerChat" ? .toggleChat : .toggleTools)))
+                    windows.sendToReader(.route(.study(row.id == "view.readerChat" ? .toggleChat : .toggleTools)))
                 }
             }
         }
@@ -327,8 +327,8 @@ struct ReaderLayoutRows: View {
     private var layout: ReaderLayoutChoice
     @AppStorage private var showsMarkers: Bool
 
-    init(windows: CommandPaletteWindows.Registry = CommandPaletteWindows.registry, store: UserDefaults = .standard) {
-        self.windows = windows
+    init(windows: CommandPaletteWindows.Registry? = nil, store: UserDefaults = .standard) {
+        self.windows = windows ?? CommandPaletteWindows.registry
         self.store = store
         layout = ReaderLayoutChoice(store: store)
         _showsMarkers = AppStorage(
@@ -357,12 +357,12 @@ struct ReaderLayoutRows: View {
             Menu(menu.title) {
                 ForEach(Array(zip(menu.items, ReaderLayoutMode.allCases)), id: \.0.id) { row, mode in
                     CommandToggle(row: row) {
-                        if !windows.isCovered { ReaderLayoutChoice(store: store).choose(mode) }
+                        if windows.reader != nil { ReaderLayoutChoice(store: store).choose(mode) }
                     }
                 }
             }
             CommandToggle(row: LampMenuBar.crossReferenceMarkers(in: context)) {
-                if !windows.isCovered { store.set(!showsMarkers, forKey: ReaderCrossReferenceMarkers.key) }
+                if windows.reader != nil { store.set(!showsMarkers, forKey: ReaderCrossReferenceMarkers.key) }
             }
         }
     }
@@ -485,9 +485,9 @@ struct TranslationMenu: View {
                 } else if row.kind == .heading {
                     MenuHeading(title: row.title)
                 } else if let id = ids[row.id] {
-                    CommandToggle(row: row) { windows.sendFromFront(.route(.reader(.translation(id)))) }
+                    CommandToggle(row: row) { windows.sendToReader(.route(.reader(.translation(id)))) }
                 } else {
-                    CommandRow(row: row) { windows.sendFromFront(.showPalette(.translations)) }
+                    CommandRow(row: row) { windows.sendToReader(.showPalette(.translations)) }
                 }
             }
         }
@@ -509,13 +509,14 @@ struct CompanionRows: View {
         let _ = menuDrawn("Companions", reading: windows)
         ForEach(LampMenuBar.companionRows(context)) { row in
             CommandRow(row: row) {
-                windows.sendFromFront(.route(.reader(row.id == "passage.addCompanion" ? .addCompanion : .swapTranslations)))
+                windows.sendToReader(.route(.reader(row.id == "passage.addCompanion" ? .addCompanion : .swapTranslations)))
             }
         }
     }
 }
 
-/// Starts and stops the Reader in front reading aloud. The toolbar pauses it.
+/// Starts the Reader in front reading aloud, and stops any that is, from
+/// whatever window. The toolbar pauses it.
 struct ReadAloudRows: View {
     var windows = CommandPaletteWindows.registry
 
@@ -523,21 +524,23 @@ struct ReadAloudRows: View {
         var context = windows.placeContext
         if windows.front?.inPlan == true { context.step = .planReading }
         context.selectedVerse = windows.front?.selectedVerse ?? .none
-        context.canReadAloud = windows.front?.readAloud.canStart == true
-        context.isReadingAloud = windows.front?.readAloud.isReading == true
+        context.canReadAloud = windows.front?.canReadAloud == true
+        context.isReadingAloud = windows.readingAloud.isOn
         return context
     }
 
     var body: some View {
         let _ = menuDrawn("Read Aloud", reading: windows)
+        let context = context
         ForEach(LampMenuBar.readAloudRows(context)) { row in
             CommandRow(row: row) {
-                let request: ReaderRequest = switch row.id {
-                case "passage.readFromBeginning": .readFromBeginning
-                case "passage.readFromVerse": .readFromVerse
-                default: .toggleReadAloud
+                // Where the reading ended after the row was drawn, Stop doesn't start another.
+                if row.id == "passage.readAloud", context.isReadingAloud || windows.readingAloud.isOn {
+                    windows.readingAloud.stop()
+                } else {
+                    windows.sendToReader(.route(.reader(
+                        row.id == "passage.readFromBeginning" ? .readFromBeginning : .readFromVerse)))
                 }
-                windows.sendFromFront(.route(.reader(request)))
             }
         }
     }
@@ -627,7 +630,7 @@ struct StudyNoteRow: View {
 
     var body: some View {
         let _ = menuDrawn("Add or Edit Note", reading: windows)
-        CommandRow(row: LampMenuBar.note(in: context)) { windows.sendFromFront(.route(.study(.note))) }
+        CommandRow(row: LampMenuBar.note(in: context)) { windows.sendToReader(.route(.study(.note))) }
     }
 }
 
@@ -640,7 +643,7 @@ struct LinkStudyScrollingRow: View {
         if let link = windows.library?.scrollLink {
             Linked(windows: windows, link: link)
         } else {
-            LinkRow(windows: windows, isLinked: ReaderScrollLink.isLinked()) { _ in }
+            LinkRow(windows: windows, isLinked: ReaderScrollLink.isLinked())
         }
     }
 
@@ -648,13 +651,14 @@ struct LinkStudyScrollingRow: View {
         let windows: CommandPaletteWindows.Registry
         @ObservedObject var link: ReaderScrollLink
 
-        var body: some View { LinkRow(windows: windows, isLinked: link.isLinked) { link.isLinked = $0 } }
+        var body: some View { LinkRow(windows: windows, isLinked: link.isLinked) }
     }
 
+    /// Given no closure, as the link changes for more than this row shows:
+    /// it is suspended whenever a note is being written.
     private struct LinkRow: View {
         let windows: CommandPaletteWindows.Registry
         let isLinked: Bool
-        let set: (Bool) -> Void
 
         var body: some View {
             let _ = menuDrawn("Link Study Tool Scrolling", reading: windows)
@@ -664,7 +668,7 @@ struct LinkStudyScrollingRow: View {
                 return context
             }()
             CommandToggle(row: LampMenuBar.linkScrolling(in: context)) {
-                if !windows.isCovered { set(!isLinked) }
+                windows.reader?.scrollLink?.isLinked = !isLinked
             }
         }
     }
@@ -785,7 +789,7 @@ struct DuplicateTabRow: View {
     var body: some View {
         let _ = menuDrawn("Duplicate Tab", reading: windows)
         CommandRow(row: LampMenuBar.duplicateTab(in: context)) {
-            windows.sendIfOpen(.route(.duplicateTab))
+            windows.sendToReader(.route(.duplicateTab))
         }
     }
 }

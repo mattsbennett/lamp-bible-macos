@@ -1120,7 +1120,7 @@ struct LibraryRootView: View {
         .modifier(SaysStudy(verse: workspace.verseForNote, pane: studyPane, model: model))
         .modifier(OffersText(settings: showsReader ? readerText : nil))
         .modifier(SaysTranslations(
-            current: workspace.selectedTranslationID, readAloud: readAloudOffer, companions: companionOffer, model: model
+            current: workspace.selectedTranslationID, canReadAloud: canReadAloud, companions: companionOffer, model: model
         ))
         // The separators inside the content run from here to the bottom of the
         // window and, with nothing across the top, stopped in mid-air under
@@ -1289,10 +1289,6 @@ struct LibraryRootView: View {
 
     private var companionOffer: CommandPaletteWindows.Host.Companions {
         companionChoices.offer(beside: workspace.selectedTranslationID, layout: layoutChoice.mode, in: model)
-    }
-
-    private var readAloudOffer: CommandPaletteWindows.Host.ReadAloud {
-        .init(canStart: canReadAloud, isReading: workspace.readAloud.state != .stopped)
     }
 
     /// The verses on screen.
@@ -2135,9 +2131,9 @@ enum LibraryRoute: Equatable {
 enum ReaderRequest: Equatable {
     case translation(String)
     case addCompanion, swapTranslations
-    /// Starts at the chosen verse, where there is one, as the toolbar does.
-    case toggleReadAloud
-    case readFromBeginning, readFromVerse
+    case readFromBeginning
+    /// The chosen one, or the first where there is none, as the toolbar does.
+    case readFromVerse
 }
 
 extension LibraryRootView {
@@ -2174,12 +2170,17 @@ extension LibraryRootView {
         case .pin(let item): pinBesideReader(item)
         case .tool, .pinned, .previousPin:
             if studyPane.follow(request) { select(.reader) }
-        case .toggleTools: studyPane.toggleTools()
-        case .toggleChat: studyPane.toggleChat(aiEnabled: aiFeaturesEnabled)
+        // They change nothing that can be seen from another place.
+        case .toggleTools:
+            if isReaderSelection(selection) { studyPane.toggleTools() }
+        case .toggleChat:
+            if isReaderSelection(selection) { studyPane.toggleChat(aiEnabled: aiFeaturesEnabled) }
         }
     }
 
     private func follow(_ request: ReaderRequest) {
+        // The window can have gone to another place since the row was drawn.
+        guard isReaderSelection(selection) else { return }
         switch request {
         case .translation(let id): workspace.switchTranslation(to: id)
         case .addCompanion: companionChoices.add(beside: workspace.selectedTranslationID, layout: layoutChoice, in: model)
@@ -2187,12 +2188,6 @@ extension LibraryRootView {
             guard companionOffer.canSwap else { return }
             companionChoices.translations(beside: workspace.selectedTranslationID, in: model).first
                 .map { workspace.switchTranslation(to: $0.id) }
-        case .toggleReadAloud:
-            if workspace.readAloud.state == .stopped {
-                startReadAloud(at: workspace.selectedVerseReference)
-            } else {
-                workspace.readAloud.stop()
-            }
         case .readFromBeginning: startReadAloud(at: nil)
         case .readFromVerse: startReadAloud(at: workspace.selectedVerseReference)
         }
@@ -2834,20 +2829,15 @@ enum CommandPaletteWindows {
         var selectedVerse = LampMenuContext.SelectedVerse.none
         var recentPins: [RecentPin] = []
         /// What Passage lists for its Reader to read in (`SaysTranslations`),
-        /// and whether that is reading aloud or could.
+        /// and whether that can be read aloud.
         var translations: [LampMenuContext.Group] = []
-        var readAloud = ReadAloud()
+        var canReadAloud = false
         /// Whether that can have another column beside it, and swap its two.
         var companions = Companions()
 
         struct Companions: Equatable {
             var canAdd = false
             var canSwap = false
-        }
-
-        struct ReadAloud: Equatable {
-            var canStart = false
-            var isReading = false
         }
 
         struct RecentPin: Equatable {
@@ -2981,6 +2971,8 @@ enum CommandPaletteWindows {
         /// Whether the keys are with a sheet, or a window that doesn't
         /// register: a step in `front` would then happen behind it.
         private(set) var isCovered = false
+        /// The Readers reading aloud, in any window.
+        @ObservationIgnored let readingAloud: ReadingAloud
         @ObservationIgnored private let hosts = NSMapTable<NSWindow, Host>.weakToWeakObjects()
         @ObservationIgnored private let keyWindow: @MainActor () -> NSWindow?
         /// Front to back, any minimised last.
@@ -3016,8 +3008,10 @@ enum CommandPaletteWindows {
             },
             closeKeyWindow: @escaping @MainActor () -> Bool = { CommandPaletteWindows.closeKeyWindow() },
             event: @escaping @MainActor () -> NSEvent? = { NSApp?.currentEvent },
-            beep: @escaping @MainActor () -> Void = { NSSound.beep() }
+            beep: @escaping @MainActor () -> Void = { NSSound.beep() },
+            readingAloud: ReadingAloud? = nil
         ) {
+            self.readingAloud = readingAloud ?? .shared
             self.closeKeyWindow = closeKeyWindow
             self.event = event
             self.beep = beep
@@ -3138,10 +3132,12 @@ enum CommandPaletteWindows {
             send(command) {}
         }
 
-        /// Sends what a row asks of the place in front, unless something has
-        /// come over it since the row was drawn.
-        func sendFromFront(_ command: PendingLibraryCommands.Command) {
-            if !isCovered { sendIfOpen(command) }
+        /// Sends what a row asks of the Reader in front to its own window.
+        /// Another window, or another place, can have come to the front since
+        /// the row was drawn, and then nothing is sent.
+        func sendToReader(_ command: PendingLibraryCommands.Command) {
+            guard let window = reader?.window else { return }
+            send(command, in: window) {}
         }
 
         /// Forgets where the Reader has been in the frontmost library window,
@@ -3192,6 +3188,9 @@ enum CommandPaletteWindows {
         /// The window in front, for the rows that act on what it shows: none
         /// while a sheet or a window that doesn't register has the keys.
         var uncovered: Host? { isCovered ? nil : front }
+
+        /// The window in front where that is a library window on its Reader.
+        var reader: Host? { uncovered.flatMap { $0.kind == .library && $0.place == .reader ? $0 : nil } }
 
         /// What Go's steps do now.
         var steps: Host.Steps? { uncovered?.steps }
@@ -3486,7 +3485,8 @@ struct OffersPin: ViewModifier {
 struct SaysStudy: ViewModifier {
     let verse: Int?
     let pane: StudyPaneState
-    /// Watched, since a note saved or a module renamed changes nothing else given here.
+    /// Watched, since a note saved, a module renamed or another chosen for
+    /// notes in another window changes nothing else given here.
     @ObservedObject var model: LibraryModel
     @Environment(\.commandHost) private var host
     @State private var pins: [LampPinnedItem] = []
@@ -3521,10 +3521,10 @@ struct SaysStudy: ViewModifier {
 }
 
 /// Tells the menus which translations a library window's Reader can read in,
-/// what it can do with its columns, and whether it is reading aloud.
+/// what it can do with its columns, and whether it can be read aloud.
 struct SaysTranslations: ViewModifier {
     let current: String?
-    let readAloud: CommandPaletteWindows.Host.ReadAloud
+    let canReadAloud: Bool
     let companions: CommandPaletteWindows.Host.Companions
     /// Watched, since a translation installed or hidden changes nothing else given here.
     @ObservedObject var model: LibraryModel
@@ -3549,7 +3549,7 @@ struct SaysTranslations: ViewModifier {
                 let shown = LampMenuBar.translations(model.menuTranslations(with: current), current: current, recent: recent)
                 if host?.translations != shown { host?.translations = shown }
             }
-            .onChange(of: readAloud, initial: true) { _, readAloud in host?.readAloud = readAloud }
+            .onChange(of: canReadAloud, initial: true) { _, canReadAloud in host?.canReadAloud = canReadAloud }
             .onChange(of: companions, initial: true) { _, companions in host?.companions = companions }
     }
 }
