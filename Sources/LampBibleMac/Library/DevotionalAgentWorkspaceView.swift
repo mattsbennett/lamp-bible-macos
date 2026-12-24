@@ -3463,6 +3463,8 @@ struct DevotionalAgentWorkspaceView: View {
     /// the page has not reported (`takeInPageText`).
     @discardableResult
     private func undoTurn(_ turns: [UUID]) async -> Bool {
+        let activity = WritingActivity([devotionalID])
+        defer { withExtendedLifetime(activity) {} }
         guard let workspaceURL else { return false }
         return await work.afterEverything {
             do {
