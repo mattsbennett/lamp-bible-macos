@@ -988,6 +988,50 @@ extension TipTapReviewMarksPageTests {
         #expect(box.held == copy.1)
     }
 
+    /// A newer copy that differs above the caret moves it with its text. The
+    /// "!" is where the caret is, and where the next key is to land.
+    @Test(arguments: [
+        ("Above.\n\nOne two! three.", "New words.\n\nAbove.\n\nOne two! three."),
+        ("Gone, all of it.\n\nAbove.\n\nOne two! three.", "Above.\n\nOne two! three."),
+        ("One two! three.", "One and two! three."),
+        // Added to, or taken from, a run of the same text.
+        ("Amen.\n\nAmen.\n\nOne two! three.", "Amen.\n\nAmen.\n\nAmen.\n\nOne two! three."),
+        ("So so so good! then.", "So so good! then."),
+        // Changed only below, once with what is above the caret.
+        ("One two! three.", "One two! three.\n\nMore."),
+        ("Amen!", "Amen!\n\nAmen"),
+        // Changed on both sides: as far in as it was.
+        ("One two! three.", "Ones tw!os threes.")
+    ], [false, true])
+    func theCaretStaysByItsTextAsANewerCopyGoesIn(_ copy: (String, String), selecting: Bool) async throws {
+        let paragraphs = copy.0.components(separatedBy: "\n\n")
+        let index = try #require(paragraphs.firstIndex { $0.contains("!") })
+        let offset = try #require(paragraphs[index].components(separatedBy: "!").first).count
+        let (coordinator, webView, box) = try await keyedEditor(
+            "doc-\(UUID().uuidString)", copy.0.replacingOccurrences(of: "!", with: ""))
+        defer { coordinator.detach() }
+        // Selected from the paragraph's start, the end that moves is the caret.
+        let caret = await evaluate(webView, """
+            (() => {
+              const page = document.querySelector('.ProseMirror');
+              page.focus();
+              const text = page.querySelectorAll('p')[\(index)].firstChild;
+              document.getSelection().setBaseAndExtent(text, \(selecting ? 0 : offset), text, \(offset));
+              document.dispatchEvent(new Event('selectionchange'));
+              return page.editor.state.selection.$head.parentOffset;
+            })()
+            """) as? Int
+        try #require(caret == offset)
+        let newer = copy.1.replacingOccurrences(of: "!", with: "")
+        var taken: Bool?
+        coordinator.takeNewerCopy(newer) { taken = $0; box.held = newer }
+        try await waitUntil("the copy is in") { taken != nil }
+        try #require(taken == true)
+        _ = await evaluate(webView, "document.execCommand('insertText', false, '!')")
+        try await flushed(coordinator)
+        #expect(box.held == copy.1)
+    }
+
     /// Asked to take a newer copy, the page is not held to have it until it
     /// says so: a redraw meanwhile would push the old text over it. And a
     /// page typed in, but not since the host took its text, takes it though

@@ -1117,18 +1117,26 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
-    /// Loads a newer copy over the one shown. The caret stays as far into the
-    /// text as it was, or at its end: at the start, where a load leaves it,
-    /// the next key of someone typing would land. TipTap keeps its editor on
-    /// the element it edits; without it, only the caret is not kept.
+    /// Loads a newer copy over the one shown. The caret stays by the text it
+    /// was in, whatever changed above it: at the start, where a load leaves
+    /// it, the next key of someone typing would land. In text that changed
+    /// itself, it stays as far into the document as it was, or at its end.
+    /// TipTap keeps its editor on the element it edits; without it, only the
+    /// caret is not kept.
     private static func newerCopyScript(_ content: String, token: Int?) -> String {
         """
         (() => {
           const editor = document.querySelector('.ProseMirror')?.editor;
-          const caret = editor?.state.selection.head;
+          const before = editor?.state;
           window.editorAPI.load(\(content), \(token.map(String.init) ?? "null"));
           try {
             const { doc, selection, tr } = editor.state;
+            let caret = before.selection.head;
+            // The two can overlap where text repeats: a caret with nothing
+            // changed before it stays, though the same text follows further on.
+            const start = before.doc.content.findDiffStart(doc.content);
+            const end = before.doc.content.findDiffEnd(doc.content);
+            if (end && caret > start && caret >= end.a) { caret += end.b - end.a; }
             const place = doc.resolve(Math.min(caret, doc.content.size));
             editor.view.dispatch(tr.setSelection(selection.constructor.near(place, -1)));
           } catch (error) {}
