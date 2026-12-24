@@ -3619,9 +3619,9 @@ final class NativeAgentChatModel: ObservableObject {
     private static let waitingStepName = "Waiting for your answer on the Mac"
     private var activityBeforeWaiting: AgentChatActivity?
     /// What the running reply is doing — thinking, a tool call, writing — for
-    /// the pane to show while it does it. Cleared when the run ends. Claude
-    /// only: the other providers' streams don't say, and `AgentChatWireParser`
-    /// invents nothing for them.
+    /// the pane to show while it does it. Cleared when the run ends. Claude,
+    /// Codex's app server and Antigravity report their steps; OpenCode's
+    /// stream doesn't, and `AgentChatWireParser` invents nothing for it.
     @Published private(set) var activity: AgentChatActivity?
     /// The reply so far while it arrives, as the pane shows it: for a paired
     /// phone following this chat (`AgentRemoteHost`). Empty between runs.
@@ -4381,8 +4381,7 @@ final class NativeAgentChatModel: ObservableObject {
         }
         // The note sent with the question, as a row under it, in the same
         // first save, under the note's own id. Recorded once: a note a
-        // stopped or silent turn carried, sent again, keeps the row it has;
-        // a failed turn's row went at its end.
+        // turn that didn't reply carried, sent again, keeps the row it has.
         if let handOff, !events.contains(where: { $0.id == handOff.id }) {
             record(
                 LampWritingHandOffs.eventKind, name: handOff.fromWritingFolder, text: handOff.text,
@@ -5413,22 +5412,10 @@ final class NativeAgentChatModel: ObservableObject {
             }
         }
         helperTurn = nil
-        // A failed turn its provider never began on gave no agent the note:
-        // the row this turn recorded goes, and the next message records it
-        // again under the same id. A provider that began, with a step of
-        // its own (thinking, writing, a tool) recorded for the turn, was
-        // given it; a word from it would have made the turn a reply, and
-        // the failure's own words above are Lamp's. A row an earlier turn
-        // recorded for the same note is that turn's. Both stay.
-        if case .failed = disposition, let carried = carriedHandOff, let turn = currentTurn {
-            let began = result.launchError == nil && events.contains { event in
-                event.turn == turn && (event.kind == AgentChatTranscript.Event.tool
-                    || event.kind == AgentChatTranscript.Event.activity)
-            }
-            if !began {
-                events.removeAll { $0.id == carried && $0.turn == turn && $0.kind == LampWritingHandOffs.eventKind }
-            }
-        }
+        // The note's row, recorded in the turn's first save, stays whatever
+        // the turn came to. Lamp can't tell for certain whether a failed
+        // turn's prompt reached the provider, and a record of a note that
+        // didn't go costs less than losing one that did.
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
