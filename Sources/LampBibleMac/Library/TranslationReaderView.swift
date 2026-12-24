@@ -80,10 +80,8 @@ struct TranslationReaderView: View, Equatable {
     @AppStorage("reader.fontSize") private var fontSize = LampTextScale.readerText.defaultValue
     @AppStorage("reader.lineSpacing") private var lineSpacing = LampTextScale.readerLineSpacing.defaultValue
     @AppStorage("reader.typeface") private var typeface = ProseTypeface.readerDefault
-    @AppStorage("reader.layoutMode") private var readerLayoutMode = ReaderLayoutMode.continuousParagraphs
-    /// The layout side by side was chosen from, which leaving it returns to.
-    @AppStorage("reader.layoutModeBeforeSideBySide") private var layoutModeBeforeSideBySide =
-        ReaderLayoutMode.continuousParagraphs
+    private var layoutChoice = ReaderLayoutChoice()
+    private var readerLayoutMode: ReaderLayoutMode { layoutChoice.mode }
     private var companionChoices = ReaderCompanions()
     @State private var companionText = ReaderCompanionText()
     @AppStorage("reader.readAloud.followAlong") private var followReadAloud = true
@@ -902,42 +900,11 @@ struct TranslationReaderView: View, Equatable {
         companionChoices.choose(ids)
     }
 
-    /// The reader's layout, remembering the one side by side is chosen from.
-    private var readerLayoutSelection: Binding<ReaderLayoutMode> {
-        Binding(
-            get: { readerLayoutMode },
-            set: { mode in
-                if mode == .sideBySide, readerLayoutMode != .sideBySide {
-                    layoutModeBeforeSideBySide = readerLayoutMode
-                }
-                readerLayoutMode = mode
-            }
-        )
-    }
-
-    /// Whether the reader is side by side, for the page's offer and a
-    /// column's close button: off, it goes back to the layout side by side
-    /// was chosen from.
-    private var readsSideBySide: Binding<Bool> {
-        Binding(
-            get: { readerLayoutMode == .sideBySide },
-            set: { isOn in
-                if isOn {
-                    readerLayoutSelection.wrappedValue = .sideBySide
-                } else if readerLayoutMode == .sideBySide {
-                    readerLayoutMode = layoutModeBeforeSideBySide == .sideBySide
-                        ? .continuousParagraphs
-                        : layoutModeBeforeSideBySide
-                }
-            }
-        )
-    }
-
     /// Takes a companion's column away. The last one's leaves side by side,
     /// and is read beside the translation again when side by side comes back.
     private func removeCompanion(at index: Int, among companions: [LampInstalledModule]) {
         guard companions.count > 1 else {
-            readsSideBySide.wrappedValue = false
+            layoutChoice.leaveSideBySide()
             return
         }
         var ids = companions.map(\.id)
@@ -1087,8 +1054,7 @@ struct TranslationReaderView: View, Equatable {
     private func parallelColumnTitles(for chapter: LampChapter, stacked: Bool) -> some View {
         let main = translationName(chapter.translationID)
         let companions = companionTranslations(beside: chapter.translationID)
-        let canAdd = companions.count < ReaderParallel.maximumCompanions
-            && model.translations.count > companions.count + 1
+        let canAdd = companionChoices.adding(beside: chapter.translationID, in: model) != nil
         return HStack(alignment: .firstTextBaseline, spacing: ReaderParallel.columnGap) {
             if stacked {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -1123,7 +1089,7 @@ struct TranslationReaderView: View, Equatable {
             HStack(spacing: 10) {
                 if canAdd {
                     Button("Add a Companion Translation", systemImage: "plus") {
-                        addCompanion(reading: chapter)
+                        companionChoices.add(beside: chapter.translationID, layout: layoutChoice, in: model)
                     }
                     .buttonStyle(.lampSecondary)
                     .controlSize(.small)
@@ -1247,7 +1213,7 @@ struct TranslationReaderView: View, Equatable {
             let heading = "Read Beside \(translationName(chapter.translationID))"
             let choose: (LampInstalledModule) -> Void = { translation in
                 chooseCompanions([translation.id])
-                readsSideBySide.wrappedValue = true
+                layoutChoice.choose(.sideBySide)
             }
             Menu {
                 // Grouped by language as ⌘L's translation picker is. With
@@ -1274,16 +1240,6 @@ struct TranslationReaderView: View, Equatable {
             .help("Read another translation beside this one")
             .accessibilityLabel("Add a Parallel Translation")
         }
-    }
-
-    /// Adds a column for the first installed translation not yet read here.
-    private func addCompanion(reading chapter: LampChapter) {
-        var ids = companionTranslations(beside: chapter.translationID).map(\.id)
-        guard let next = model.translations.first(where: {
-            $0.id != chapter.translationID && !ids.contains($0.id)
-        }) else { return }
-        ids.append(next.id)
-        chooseCompanions(ids)
     }
 
     private func parallelRow(

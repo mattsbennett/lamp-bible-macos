@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import LampCore
+import LampModuleKit
 import SwiftUI
 import Testing
 @testable import LampBibleMac
@@ -407,7 +408,7 @@ struct LampWindowRegistryTests {
             .newReadingPlanSheet(isPresented: $library.makingPlan)
             .modifier(LibraryCommandReceiver(
                 interfaceMounted: library.isMounted, showingRecoveryCopies: $library.showsRecovery, pane: pane, readers: nil,
-                scrollLink: link, tabsReady: true, pin: { _ in library.place = .reader },
+                scrollLink: link,
                 paletteScope: $library.paletteScope, place: library.place,
                 go: library.go, closePassageField: {
                     library.fieldsClosed += 1
@@ -470,9 +471,13 @@ struct LampWindowRegistryTests {
         await turns(view)
         let sheet = try #require(window.attachedSheet)
         let pin = LampPinnedItem.writing(moduleID: "module", id: "id", title: "Morning")
-        NotificationCenter.default.post(name: RequestStudyPinButton.request, object: window, userInfo: ["item": pin])
+        library.place = .books
+        NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
+                                        userInfo: ["command": PendingLibraryCommands.Command.route(.study(.pin(pin)))])
         await turns(view)
-        #expect(CommandPaletteWindows.registry.host(of: window)?.place == .reader)
+        // It would have taken the sheet's own view away.
+        #expect(!library.went.contains(.study(.pin(pin))) && library.beeps == 1)
+        #expect(CommandPaletteWindows.registry.host(of: window)?.place == .books)
         #expect(window.attachedSheet === sheet)
         library.go(try #require(LibraryRoute(macLink: LampMacLink.writing("another").url)))
         await turns(view)
@@ -483,7 +488,8 @@ struct LampWindowRegistryTests {
         #expect(window.attachedSheet == nil)
         NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
                                         userInfo: ["command": PendingLibraryCommands.Command.palette])
-        #expect(library.paletteScope == .everything && library.beeps == 0)
+        #expect(library.paletteScope == .everything && library.beeps == 1)
+        #expect(!library.went.contains(.study(.pin(pin))))
     }
 
     @Test func recoveryWaitsForEachImporterBindingToClear() async throws {
@@ -1626,6 +1632,617 @@ struct LampWindowRegistryTests {
         }
     }
 
+    // MARK: - View
+
+    /// A menu's rows as they show, with those of its submenus after each: a
+    /// submenu's own row always opens.
+    private static func lines(_ items: [LampMenuItem]) -> [String] {
+        items.filter { $0.kind != .separator }.flatMap { row in
+            ["\(row.title) \(row.shortcut?.description ?? "") \(row.state) \(!row.items.isEmpty || row.isEnabled)"] + lines(row.items)
+        }
+    }
+
+    private static func lines(_ menu: NSMenu) -> [String] {
+        menu.items.filter { !$0.isSeparatorItem }.flatMap { item in
+            let row = LampMeasure.MenuRow(item)
+            let shown = "\(row.title) \(row.shortcut?.description ?? "") \(row.state) \(item.submenu != nil || row.isEnabled)"
+            return [shown] + (item.submenu.map(lines) ?? [])
+        }
+    }
+
+    /// Brings a menu and its submenus up to date.
+    private func refresh(_ menu: NSMenu) async {
+        for _ in 0..<5 {
+            menu.update()
+            for each in menu.items.compactMap(\.submenu) { each.update() }
+            await turns(NSView())
+        }
+    }
+
+    private func choose(_ title: String, of menu: NSMenu) throws {
+        let row = try #require(menu.items.firstIndex { $0.title == title }, "\(title)")
+        try #require(menu.items[row].isEnabled, "\(title)")
+        menu.performActionForItem(at: row)
+    }
+
+    /// Holds the parts of `menu` that each change draws again to those it names.
+    private func expect(
+        _ changes: [(names: Set<String>, change: () -> Void)], of menu: NSMenu, on desk: Desk, at line: SourceLocation = #_sourceLocation
+    ) async {
+        // As first drawn, with nothing more to come.
+        var drawn: [String: Int] = [:]
+        repeat {
+            drawn = desk.registry.menuRedraws
+            await refresh(menu)
+        } while desk.registry.menuRedraws != drawn
+        for (index, (names, change)) in changes.enumerated() {
+            let before = desk.registry.menuRedraws
+            change()
+            await refresh(menu)
+            let again = Set(desk.registry.menuRedraws.merging(before) { $0 - $1 }.filter { $0.value != 0 }.keys)
+            #expect(again == names, "change \(index)", sourceLocation: line)
+        }
+    }
+
+    /// The column's rows go to the library window, and the layout and the
+    /// markers are the reader's own settings: off away from the Reader, where
+    /// they keep their checks.
+    @Test func viewsRowsForTheReaderAreItsColumnsAndItsSettings() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.view.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
+        defaults.set(true, forKey: AIFeatures.key)
+        let desk = Desk()
+        let pane = StudyPaneState(defaults: defaults, scrollDefaults: defaults)
+        let menu = NSHostingMenu(rootView: Group {
+            StudyColumnRows(windows: desk.registry)
+            ReaderLayoutRows(windows: desk.registry, store: defaults)
+        }.defaultAppStorage(defaults))
+        func check(_ name: String, _ change: (inout LampMenuContext) -> Void) async {
+            await refresh(menu)
+            var context = LampMenuContext()
+            context.aiEnabled = true
+            change(&context)
+            #expect(Self.lines(menu) == Self.lines(
+                LampMenuBar.studyColumn(context) + [LampMenuBar.layout(in: context), LampMenuBar.crossReferenceMarkers(in: context)]
+            ), "\(name)")
+        }
+        await check("no window") { _ in }
+        let (library, host) = desk.open(.library)
+        host.pane = pane
+        host.place = .reader
+        desk.bringForward(library)
+        await check("the Reader, its column shut") { ($0.window, $0.place) = (.library, .reader) }
+        try choose("Show Study Tools", of: menu)
+        try choose("Show Reader Chat", of: menu)
+        #expect(desk.posted.map(\.command) == [.route(.study(.toggleTools)), .route(.study(.toggleChat))])
+        #expect(desk.posted.allSatisfy { $0.window === library })
+
+        pane.column = .chat
+        func chat(_ context: inout LampMenuContext) {
+            (context.window, context.place, context.isStudyColumnOpen) = (.library, .reader, true)
+            context.study = pane.study
+        }
+        await check("under Chat", chat)
+        #expect(menu.items.prefix(2).map(\.title) == ["Show Study Tools", "Hide Reader Chat"])
+
+        // Side by side goes back to the layout it was chosen from.
+        let layouts = try #require(menu.items.first { $0.title == "Layout" }?.submenu)
+        for (title, mode, before) in [
+            ("Verse per Line", ReaderLayoutMode.versePerLine, nil as ReaderLayoutMode?), ("Side by Side", .sideBySide, .versePerLine),
+            ("Side by Side", .sideBySide, .versePerLine),
+        ] {
+            try choose(title, of: layouts)
+            #expect(defaults.string(forKey: "reader.layoutMode") == mode.rawValue)
+            #expect(defaults.string(forKey: "reader.layoutModeBeforeSideBySide") == before?.rawValue, "\(title)")
+            await check(title) { chat(&$0); $0.layout = .init(rawValue: mode.rawValue)! }
+        }
+        try choose("Cross-Reference Markers", of: menu)
+        #expect(defaults.object(forKey: ReaderCrossReferenceMarkers.key) as? Bool == false)
+        func set(_ context: inout LampMenuContext) {
+            context.study = pane.study
+            context.isStudyColumnOpen = true
+            context.layout = .sideBySide
+            context.showsCrossReferenceMarkers = false
+        }
+        await check("the markers off") { chat(&$0); set(&$0) }
+
+        host.place = .books
+        await check("Books") { set(&$0); ($0.window, $0.place) = (.library, .books) }
+        #expect(menu.items.allSatisfy { $0.submenu != nil || !$0.isEnabled } && layouts.items.allSatisfy { !$0.isEnabled })
+        #expect(layouts.items.filter { $0.state == .on }.map(\.title) == ["Side by Side"])
+        let (writing, _) = desk.open(.writing)
+        desk.bringForward(writing)
+        await check("a writing's window") { set(&$0); $0.window = .writing }
+
+        desk.bringForward(library)
+        host.place = .reader
+        for _ in 0..<2 { await refresh(menu) }
+        let posted = desk.posted.count, markers = defaults.object(forKey: ReaderCrossReferenceMarkers.key) as? Bool
+        desk.bringForward(FakeWindow())
+        // Chosen before the menu is drawn again, then as it is drawn.
+        for title in ["Hide Reader Chat", "Cross-Reference Markers"] { try choose(title, of: menu) }
+        try choose("Verse per Line", of: layouts)
+        #expect(desk.posted.count == posted)
+        #expect(defaults.object(forKey: ReaderCrossReferenceMarkers.key) as? Bool == markers)
+        #expect(defaults.string(forKey: "reader.layoutMode") == ReaderLayoutMode.sideBySide.rawValue)
+        await check("behind Settings") { set(&$0) }
+        #expect(layouts.items.allSatisfy { !$0.isEnabled })
+        desk.bringForward(library)
+        defaults.set(false, forKey: AIFeatures.key)
+        await check("AI off") { chat(&$0); set(&$0); $0.aiEnabled = false }
+        #expect(!menu.items.contains { $0.title.contains("Chat") })
+    }
+
+    /// Each part is drawn for what it shows, and none for a setting it doesn't read.
+    @Test func viewDrawsOnlyTheRowsThatChange() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.viewDraws.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults, desk = Desk()
+        let (library, host) = desk.open(.library)
+        let pane = StudyPaneState(defaults: defaults, scrollDefaults: defaults)
+        host.pane = pane
+        host.place = .reader
+        desk.bringForward(library)
+        let menu = NSHostingMenu(rootView: Group {
+            StudyColumnRows(windows: desk.registry)
+            ReaderLayoutRows(windows: desk.registry, store: defaults)
+            TextRows(windows: desk.registry)
+        }.defaultAppStorage(defaults))
+        let column = "View’s study column", layout = "Layout and markers", text = "View’s text", id = UUID()
+        let larger = LampTextAppearance(size: 21, lineSpacing: 6, typeface: nil, defaultTypeface: nil,
+                                        sizes: .readerText, lineSpacings: .readerLineSpacing)
+        let changes: [(names: Set<String>, change: () -> Void)] = [
+            ([], { defaults.set(1, forKey: "lamp.test.unread") }),
+            ([], { host.selectedVerse = .withNote }),
+            ([column], { pane.column = .study }),
+            ([layout], { defaults.set(ReaderLayoutMode.versePerLine.rawValue, forKey: "reader.layoutMode") }),
+            ([layout], { defaults.set(false, forKey: ReaderCrossReferenceMarkers.key) }),
+            ([text], { host.publishText(larger, by: id) }),
+            ([], { host.publishText(larger, by: id) }),
+            ([column, layout], { host.place = .books }),
+            ([text], { host.publishText(nil, by: id) }),
+        ]
+        await expect(changes, of: menu, on: desk)
+    }
+
+    /// A window's places as View sees their text: the reader's from around
+    /// every place, as in the library window, a book's from its own menu, and
+    /// an article's, whose menu isn't View's.
+    private struct Proses: View {
+        let shown: Shown
+        @AppStorage("reader.fontSize") private var size = LampTextScale.readerText.defaultValue
+        @AppStorage("reader.lineSpacing") private var spacing = LampTextScale.readerLineSpacing.defaultValue
+        @AppStorage("reader.typeface") private var typeface = ProseTypeface.readerDefault
+        @AppStorage("books.fontSize") private var bookSize = LampTextScale.bookText.defaultValue
+        @AppStorage("books.lineSpacing") private var bookSpacing = LampTextScale.bookLineSpacing.defaultValue
+
+        var reader: ProseTextSettings {
+            ProseTextSettings(fontSize: $size, lineSpacing: $spacing, typeface: $typeface, defaultTypeface: .readerDefault,
+                              fontScale: .readerText, lineSpacingScale: .readerLineSpacing)
+        }
+
+        var body: some View {
+            ZStack {
+                Text("John 11")
+                if shown.place != .reader {
+                    TextSizeMenu(fontSize: $bookSize, lineSpacing: $bookSpacing, fontScale: .bookText,
+                                 lineSpacingScale: .bookLineSpacing, isInViewMenu: shown.place == .books)
+                }
+            }
+            .modifier(OffersText(settings: shown.place == .reader ? reader : nil))
+        }
+    }
+
+    /// The Reader's own menu, whose rows View's do the same as.
+    private struct ReadersMenu: View {
+        @AppStorage("reader.fontSize") private var size = LampTextScale.readerText.defaultValue
+        @AppStorage("reader.lineSpacing") private var spacing = LampTextScale.readerLineSpacing.defaultValue
+        @AppStorage("reader.typeface") private var typeface = ProseTypeface.readerDefault
+
+        var body: some View {
+            TextSizeMenuItems(text: ProseTextSettings(
+                fontSize: $size, lineSpacing: $spacing, typeface: $typeface, defaultTypeface: .readerDefault,
+                fontScale: .readerText, lineSpacingScale: .readerLineSpacing
+            ))
+        }
+    }
+
+    @Test func viewSetsTheTextOfThePlaceInFront() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.text.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults, desk = Desk(notifications: .default), shown = Shown()
+        let (window, host) = desk.open(.library), (other, _) = desk.open(.library)
+        defer { for window in [window, other] { window.contentView = nil } }
+        let view = NSHostingView(rootView: Proses(shown: shown).environment(\.commandHost, host).defaultAppStorage(defaults))
+        window.contentView = view
+        desk.bringForward(window)
+        let menu = NSHostingMenu(rootView: TextRows(windows: desk.registry))
+        let own = NSHostingMenu(rootView: ReadersMenu().defaultAppStorage(defaults))
+        func settle() async {
+            await turns(view)
+            await refresh(menu)
+            await refresh(own)
+        }
+        func everyRow(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(everyRow) ?? []) } }
+        func isOn(_ title: String, in menu: NSMenu) throws -> Bool {
+            try #require(everyRow(menu).first { $0.title == title && $0.submenu == nil }, "\(title)").isEnabled
+        }
+        func choose(_ title: String) throws {
+            let row = try #require(everyRow(menu).first { $0.title == title && $0.submenu == nil }, "\(title)")
+            try #require(row.isEnabled, "\(title)")
+            row.menu?.performActionForItem(at: try #require(row.menu?.index(of: row)))
+        }
+        // At every end, and at the defaults, View's rows are on just where the reader's own are.
+        let sizes = LampTextScale.readerText, spacings = LampTextScale.readerLineSpacing
+        // The view has to be there to be told of a change.
+        await settle()
+        for size in [sizes.minimum, sizes.defaultValue, sizes.maximum] {
+            for spacing in [spacings.minimum, spacings.defaultValue, spacings.maximum] {
+                defaults.set(size, forKey: "reader.fontSize")
+                defaults.set(spacing, forKey: "reader.lineSpacing")
+                await settle()
+                #expect(Self.lines(menu) == Self.lines(LampMenuBar.textRows(host.text)))
+                for (title, expected) in [
+                    ("Larger", size < sizes.maximum), ("Smaller", size > sizes.minimum),
+                    ("Looser", spacing < spacings.maximum), ("Tighter", spacing > spacings.minimum),
+                    ("Reset Text Appearance", size != sizes.defaultValue || spacing != spacings.defaultValue),
+                ] {
+                    #expect(try isOn(title, in: menu) == expected, "\(title) at \(size), \(spacing)")
+                    #expect(try isOn(title, in: own) == expected, "\(title) at \(size), \(spacing), in the reader's menu")
+                }
+            }
+        }
+        try choose("Reset Text Appearance")
+        #expect(defaults.double(forKey: "reader.fontSize") == sizes.defaultValue)
+        #expect(defaults.double(forKey: "reader.lineSpacing") == spacings.defaultValue)
+        await settle()
+        for title in ["Looser", "Sans Serif"] { try choose(title) }
+        #expect(defaults.double(forKey: "reader.lineSpacing") == spacings.stepped(spacings.defaultValue, by: 1))
+        #expect(defaults.string(forKey: "reader.typeface") == ProseTypeface.sansSerif.rawValue)
+
+        // By its keys, each press from the size the last one left.
+        for (code, others, size) in [(24, .maskShift, 1), (24, .maskShift, 2), (27, [], 1)] as [(UInt16, CGEventFlags, Double)] {
+            let press = try #require(LampMeasure.commandKey(code, others))
+            #expect(menu.performKeyEquivalent(with: press))
+            #expect(defaults.double(forKey: "reader.fontSize") == sizes.defaultValue + size)
+        }
+
+        // A book's is its own, with no typeface here to choose.
+        shown.place = .books
+        await settle()
+        #expect(host.text?.sizes == .bookText)
+        try choose("Larger")
+        #expect(defaults.double(forKey: "books.fontSize") == LampTextScale.bookText.defaultValue + 1)
+        #expect(defaults.double(forKey: "reader.fontSize") == sizes.defaultValue + 1)
+        #expect(try !isOn("Serif", in: menu))
+        // One whose menu isn't View's leaves nothing to set, as a sheet over the text does.
+        shown.place = .dictionaries
+        await settle()
+        #expect(everyRow(menu).allSatisfy { $0.submenu != nil || !$0.isEnabled })
+        shown.place = .reader
+        await settle()
+        #expect(try isOn("Larger", in: menu))
+        let sheet = FakeWindow()
+        sheet.sheetOf = window
+        desk.bringForward(sheet)
+        await settle()
+        #expect(everyRow(menu).allSatisfy { $0.submenu != nil || !$0.isEnabled })
+        desk.bringForward(other)
+        await settle()
+        #expect(try !isOn("Larger", in: menu))
+    }
+
+    /// Where two views in a window have a text, View names one and sets that one.
+    @Test func onlyTheTextViewNamesIsSet() async throws {
+        let desk = Desk(notifications: .default)
+        let (window, host) = desk.open(.library)
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        final class Sizes { var of = [16.0, 24.0] }
+        let sizes = Sizes()
+        func text(_ index: Int) -> ProseTextSettings {
+            ProseTextSettings(fontSize: Binding { sizes.of[index] } set: { sizes.of[index] = $0 }, lineSpacing: .constant(6))
+        }
+        let view = NSHostingView(rootView: ZStack {
+            Text("John 11").modifier(OffersText(settings: text(0)))
+            Text("John 12").modifier(OffersText(settings: text(1)))
+        }.environment(\.commandHost, host))
+        window.contentView = view
+        await turns(view)
+        let named = try #require(sizes.of.firstIndex { $0 == host.text?.size })
+        var expected = sizes.of
+        expected[named] += 1
+        desk.registry.step(.text(.larger))
+        #expect(sizes.of == expected)
+    }
+
+    /// The places that have a text for View, and no others.
+    @Test func theReaderABookAndAWritingBeingReadOfferTheirText() throws {
+        #expect(try source("Library/LibraryRootView.swift").contains(".modifier(OffersText(settings: showsReader ? readerText : nil))"))
+        let library = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/Library")
+        var given: [String] = []
+        for file in try FileManager.default.contentsOfDirectory(at: library, includingPropertiesForKeys: nil).sorted(by: { $0.path < $1.path })
+        where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            given += text.matches(of: #/fontSize: \$(\w+),(?:(?!TextSizeMenu\()[\s\S])*?isInViewMenu: true/#).map { "\(file.lastPathComponent) \($0.output.1)" }
+        }
+        #expect(given == ["BookModulesView.swift fontSize", "DevotionalsAndQuizzesView.swift devotionalFontSize"])
+    }
+
+    // MARK: - Passage
+
+    /// A library window's Reader, as the menus are told of it.
+    @Observable fileprivate final class Read {
+        var current: String?
+        var aloud = CommandPaletteWindows.Host.ReadAloud()
+        var companions = CommandPaletteWindows.Host.Companions()
+    }
+
+    private struct PassageReader: View {
+        let read: Read
+        @ObservedObject var model: LibraryModel
+
+        var body: some View {
+            Text("John 11").modifier(SaysTranslations(
+                current: read.current, readAloud: read.aloud, companions: read.companions, model: model
+            ))
+        }
+    }
+
+    /// Runs `body` with eight translations installed, one of them hidden.
+    private func withTranslations(_ body: (LibraryModel) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temporary = TemporaryDefaults("lamp.menu.translations.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        for id in ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH"] {
+            _ = try await library.install(from: ModuleMediaFixture.translation(id: id, in: root))
+        }
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        model.setModuleHidden("BBB", hidden: true)
+        try await body(model)
+    }
+
+    /// The Reader's, then those its own window read last, then the library's,
+    /// each switched to in the library window.
+    @Test func passageListsTheTranslationsItsWindowReadLast() async throws {
+        guard #available(macOS 15, *) else { return }
+        try await withTranslations { model in
+            let desk = Desk(), read = Read(), otherRead = Read()
+            read.current = "AAA"
+            otherRead.current = "HHH"
+            let (window, host) = desk.open(.library), (other, otherHost) = desk.open(.library)
+            defer { for window in [window, other] { window.contentView = nil } }
+            let view = NSHostingView(rootView: PassageReader(read: read, model: model).environment(\.commandHost, host))
+            let otherView = NSHostingView(rootView: PassageReader(read: otherRead, model: model).environment(\.commandHost, otherHost))
+            window.contentView = view
+            other.contentView = otherView
+            host.place = .reader
+            otherHost.place = .reader
+            desk.bringForward(window)
+            let menu = NSHostingMenu(rootView: TranslationMenu(windows: desk.registry))
+            func check(_ names: [String], on: [String], at line: SourceLocation = #_sourceLocation) async throws {
+                await turns(view)
+                await turns(otherView)
+                await refresh(menu)
+                let list = try #require(menu.items.first?.submenu)
+                #expect(list.items.filter { !$0.isSeparatorItem }.map(\.title) == names + ["All Translations…"], sourceLocation: line)
+                #expect(list.items.filter { $0.state == .on }.map(\.title) == on, sourceLocation: line)
+            }
+            // Six of the library's, without the hidden one.
+            try await check(["AAA", "CCC", "DDD", "EEE", "FFF", "GGG"], on: ["AAA"])
+            read.current = "HHH"
+            try await check(["AAA", "CCC", "DDD", "EEE", "FFF", "HHH"], on: ["HHH"])
+            // Those read stay, wherever the library has them, while the rest give way.
+            read.current = "GGG"
+            try await check(["AAA", "CCC", "DDD", "EEE", "GGG", "HHH"], on: ["GGG"])
+            // One being read is there though it is hidden.
+            read.current = "BBB"
+            try await check(["AAA", "CCC", "DDD", "GGG", "HHH", "BBB"], on: ["BBB"])
+            read.current = "CCC"
+            try await check(["AAA", "CCC", "DDD", "EEE", "GGG", "HHH"], on: ["CCC"])
+            model.setModuleHidden("DDD", hidden: true)
+            try await check(["AAA", "CCC", "EEE", "FFF", "GGG", "HHH"], on: ["CCC"])
+
+            let list = try #require(menu.items.first?.submenu)
+            try choose("GGG", of: list)
+            try choose("All Translations…", of: list)
+            #expect(desk.posted.map(\.command) == [.route(.reader(.translation("GGG"))), .showPalette(.translations)])
+            #expect(desk.posted.allSatisfy { $0.window === window })
+
+            // The other window read none of these.
+            desk.bringForward(other)
+            try await check(["AAA", "CCC", "EEE", "FFF", "GGG", "HHH"], on: ["HHH"])
+            #expect(list.items.allSatisfy { $0.isSeparatorItem || $0.isEnabled })
+            let row = try #require(list.items.firstIndex { $0.title == "GGG" })
+            desk.bringForward(FakeWindow())
+            list.performActionForItem(at: row)
+            #expect(desk.posted.count == 2)
+            desk.bringForward(other)
+            otherHost.place = .books
+            try await check(["AAA", "CCC", "EEE", "FFF", "GGG", "HHH"], on: ["HHH"])
+            #expect(list.items.allSatisfy { !$0.isEnabled })
+        }
+    }
+
+    @Test func passageStartsAndStopsReadAloud() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let (window, host) = desk.open(.library)
+        host.place = .reader
+        desk.bringForward(window)
+        let menu = NSHostingMenu(rootView: ReadAloudRows(windows: desk.registry))
+        func enabled() async -> [String] {
+            await refresh(menu)
+            return menu.items.filter(\.isEnabled).map(\.title)
+        }
+        #expect(await enabled() == [])
+        host.readAloud = .init(canStart: true)
+        #expect(await enabled() == ["Read Aloud", "Read Chapter from Beginning"])
+        host.selectedVerse = .withoutNote
+        #expect(await enabled() == ["Read Aloud", "Read Chapter from Beginning", "Read from Selected Verse"])
+        for title in ["Read Aloud", "Read Chapter from Beginning", "Read from Selected Verse"] { try choose(title, of: menu) }
+        #expect(desk.posted.map(\.command) == [
+            .route(.reader(.toggleReadAloud)), .route(.reader(.readFromBeginning)), .route(.reader(.readFromVerse)),
+        ])
+        // By its key, which starts it and stops it.
+        let press = try #require(LampMeasure.commandKey(15, .maskControl))
+        host.readAloud = .init(canStart: false, isReading: true)
+        #expect(await enabled() == ["Stop Read Aloud"])
+        #expect(menu.performKeyEquivalent(with: press))
+        #expect(desk.posted.count == 4 && desk.posted.last?.command == .route(.reader(.toggleReadAloud)))
+        host.readAloud = .init(canStart: true)
+        host.publish(.init(.planReading, .init()), by: UUID())
+        #expect(await enabled() == ["Read Aloud", "Read Reading from Beginning", "Read from Selected Verse"])
+        host.place = .books
+        #expect(await enabled() == [])
+        // A sheet over the Reader has the keys.
+        host.place = .reader
+        #expect(await enabled().count == 3)
+        let sheet = FakeWindow()
+        sheet.sheetOf = window
+        desk.bringForward(sheet)
+        // Chosen before the menu is drawn again.
+        menu.performActionForItem(at: 0)
+        #expect(await enabled() == [] && desk.posted.count == 4)
+    }
+
+    @Test func passageDrawsOnlyTheRowsThatChange() async {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let (window, host) = desk.open(.library)
+        host.place = .reader
+        desk.bringForward(window)
+        let menu = NSHostingMenu(rootView: Group {
+            TranslationMenu(windows: desk.registry)
+            CompanionRows(windows: desk.registry)
+            ReadAloudRows(windows: desk.registry)
+        })
+        let translation = "Translation", aloud = "Read Aloud", companions = "Companions"
+        let changes: [(names: Set<String>, change: () -> Void)] = [
+            ([], { host.publish(.init(.chapter, .init(next: true)), by: UUID()) }),
+            ([aloud], { host.selectedVerse = .withoutNote }),
+            ([aloud], { host.readAloud = .init(canStart: true) }),
+            ([translation], { host.translations = [.init(title: "English", rows: [.init(id: "BSB", title: "BSB")])] }),
+            ([companions], { host.companions = .init(canAdd: true) }),
+            ([translation, companions, aloud], { host.place = .books }),
+        ]
+        await expect(changes, of: menu, on: desk)
+    }
+
+    @Test func passageAddsAColumnAndSwapsTwo() async throws {
+        guard #available(macOS 15, *) else { return }
+        try await withTranslations { model in
+            let temporary = TemporaryDefaults("lamp.menu.companions.")
+            defer { temporary.remove() }
+            let defaults = temporary.defaults
+            let companions = ReaderCompanions(store: defaults), layout = ReaderLayoutChoice(store: defaults)
+            @MainActor func offer() -> [Bool] {
+                let offer = companions.offer(beside: "AAA", layout: layout.mode, in: model)
+                return [offer.canAdd, offer.canSwap]
+            }
+            @MainActor func add() -> [String] {
+                companions.add(beside: "AAA", layout: layout, in: model)
+                return companions.translations(beside: "AAA", in: model).map(\.id)
+            }
+            // One column has nothing to swap, and goes side by side.
+            layout.choose(.versePerLine)
+            #expect(offer() == [true, false])
+            #expect(add() == ["CCC"] && layout.mode == .sideBySide)
+            #expect(defaults.string(forKey: "reader.companionTranslationIDs") ?? "" == "")
+            #expect(offer() == [true, true])
+            // Then each that isn't read here and isn't hidden, until there is no room.
+            #expect(add() == ["CCC", "DDD"] && offer() == [true, false])
+            #expect(add() == ["CCC", "DDD", "EEE"] && offer() == [false, false])
+            #expect(add() == ["CCC", "DDD", "EEE"])
+            // The columns last read come back.
+            layout.leaveSideBySide()
+            #expect(layout.mode == .versePerLine && offer() == [true, false])
+            #expect(add() == ["CCC", "DDD", "EEE"] && layout.mode == .sideBySide)
+            // No other to read, and no passage.
+            for id in ["CCC", "DDD", "EEE", "FFF", "GGG"] { model.setModuleHidden(id, hidden: true) }
+            #expect(offer() == [false, true])
+            model.setModuleHidden("HHH", hidden: true)
+            #expect(offer() == [false, false])
+            layout.leaveSideBySide()
+            #expect(offer() == [false, false])
+            model.setModuleHidden("HHH", hidden: false)
+            #expect(companions.offer(beside: nil, layout: layout.mode, in: model) == .init())
+
+            let desk = Desk(), read = Read()
+            let (window, host) = desk.open(.library)
+            defer { window.contentView = nil }
+            let view = NSHostingView(rootView: PassageReader(read: read, model: model).environment(\.commandHost, host))
+            window.contentView = view
+            host.place = .reader
+            desk.bringForward(window)
+            let menu = NSHostingMenu(rootView: CompanionRows(windows: desk.registry))
+            let offers: [(CommandPaletteWindows.Host.Companions, [Bool])] = [
+                (.init(), [false, false]), (.init(canAdd: true), [true, false]),
+                (.init(canSwap: true), [false, true]), (.init(canAdd: true, canSwap: true), [true, true]),
+            ]
+            for (offer, enabled) in offers {
+                read.companions = offer
+                await turns(view)
+                await refresh(menu)
+                #expect(menu.items.map(\.isEnabled) == enabled)
+            }
+            #expect(menu.items.map(\.title) == ["Add a Companion Translation", "Swap Translations"])
+            for row in 0..<2 { menu.performActionForItem(at: row) }
+            #expect(desk.posted.map(\.command) == [.route(.reader(.addCompanion)), .route(.reader(.swapTranslations))])
+            host.place = .books
+            await refresh(menu)
+            #expect(menu.items.allSatisfy { !$0.isEnabled })
+            host.place = .reader
+            await refresh(menu)
+            desk.bringForward(FakeWindow())
+            menu.performActionForItem(at: 0)
+            #expect(desk.posted.count == 2)
+            await refresh(menu)
+            #expect(menu.items.allSatisfy { !$0.isEnabled })
+        }
+    }
+
+    /// `LibraryRootView` is too much to host, so its source is read.
+    @Test func theLibraryWindowReadsWhatPassageAsks() throws {
+        let root = try source("Library/LibraryRootView.swift")
+        let start = try #require(root.range(of: "private func follow(_ request: ReaderRequest) {")).upperBound
+        let follow = root[start...].components(separatedBy: "\n    }\n")[0]
+        for line in [
+            "case .translation(let id): workspace.switchTranslation(to: id)",
+            "if workspace.readAloud.state == .stopped {\n                startReadAloud(at: workspace.selectedVerseReference)",
+            "} else {\n                workspace.readAloud.stop()",
+            "case .readFromBeginning: startReadAloud(at: nil)",
+            "case .readFromVerse: startReadAloud(at: workspace.selectedVerseReference)",
+        ] { #expect(follow.contains(line), "\(line)") }
+        // A request waits for the tabs, as the first one is replaced by those left open.
+        #expect(root.contains("""
+                    case .reader(let request):
+                        guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingRoute = route; return }
+                        follow(request)
+            """))
+        #expect(root.contains(
+            "current: workspace.selectedTranslationID, readAloud: readAloudOffer, companions: companionOffer, model: model"))
+        #expect(follow.contains(
+            "companionChoices.add(beside: workspace.selectedTranslationID, layout: layoutChoice, in: model)"))
+        #expect(root.contains(
+            "companionChoices.offer(beside: workspace.selectedTranslationID, layout: layoutChoice.mode, in: model)"))
+        // The page's own button adds the same column.
+        #expect(try source("Library/TranslationReaderView.swift").contains(
+            "companionChoices.add(beside: chapter.translationID, layout: layoutChoice, in: model)"))
+        #expect(root.contains(".init(canStart: canReadAloud, isReading: workspace.readAloud.state != .stopped)"))
+    }
+
     // MARK: - Study
 
     private static let judea = LampPinnedItem(kind: .bookSection, moduleID: "atlas", key: "judea", title: "Villages of Judea")
@@ -1646,16 +2263,6 @@ struct LampWindowRegistryTests {
             StudyNoteRow(windows: desk.registry)
             LinkStudyScrollingRow(windows: desk.registry)
         })
-        func rows(_ items: [LampMenuItem]) -> [String] {
-            items.filter { $0.kind != .separator }.map {
-                "\($0.title) \($0.shortcut?.description ?? "") \($0.state) \($0.kind == .list || $0.isEnabled)"
-            }
-        }
-        func rows(_ menu: NSMenu) -> [String] {
-            menu.items.map(LampMeasure.MenuRow.init).map { row in
-                "\(row.title) \(row.shortcut?.description ?? "") \(row.state) \(!row.items.isEmpty || row.isEnabled)"
-            }
-        }
         var recent: NSMenu? { menu.items.first { $0.title == "Recent Pins" }?.submenu }
         /// Holds the menu against the model, and the model against what is given here.
         func check(_ name: String, _ change: (inout LampMenuContext) -> Void) async throws {
@@ -1667,8 +2274,7 @@ struct LampWindowRegistryTests {
             var context = LampMenuContext()
             change(&context)
             let model = try #require(LampMenuBar.menus(context).first { $0.title == "Study" }).items
-            #expect(rows(menu) == rows(model), "\(name)")
-            #expect(try rows(#require(recent)) == rows(#require(model.first { $0.id == "study.recentPins" }).items), "\(name)")
+            #expect(Self.lines(menu) == Self.lines(model), "\(name)")
         }
         @discardableResult func choose(_ title: String) throws -> PendingLibraryCommands.Command? {
             let row = try #require(menu.items.firstIndex { $0.title == title }, "\(title)")
@@ -1715,20 +2321,51 @@ struct LampWindowRegistryTests {
         #expect(!link.isLinked)
         try await check("unlinked") { pinned(&$0); $0.linksStudyScrolling = false }
         host.place = .dictionaries
-        host.publishPin(Self.bethany, by: UUID())
+        let offered = UUID()
+        host.publishPin(Self.bethany, by: offered)
         try await check("Dictionaries, on the pinned article") {
             pinned(&$0)
             $0.place = .dictionaries
             $0.pinnable = Self.bethany
+            $0.itemInFront = Self.bethany.id
             $0.linksStudyScrolling = false
         }
 
-        // From a writing's window the pin goes to the library, which comes forward for it.
-        var pins: [(LampPinnedItem?, NSWindow?)] = []
-        let watch = desk.notifications.publisher(for: RequestStudyPinButton.request).sink {
-            pins.append(($0.userInfo?["item"] as? LampPinnedItem, $0.object as? NSWindow))
+        // Settings, or a sheet, in front of it or of the Reader: nothing
+        // there is acted on or checked, and the library's own rows stay.
+        let sheet = FakeWindow()
+        sheet.sheetOf = library
+        for place in [LampLibraryPlace.dictionaries, .reader] {
+            for cover in [FakeWindow(), sheet] {
+                desk.bringForward(library)
+                host.place = place
+                pane.follow(.tool(.verse))
+                host.publishPin(place == .reader ? nil : Self.bethany, by: offered)
+                for _ in 0..<5 { menu.update(); await turns(NSView()) }
+                let rows = menu.items.filter { ["Pin Bethany Beside Reader", "Edit Note", "Link Study Tool Scrolling"].contains($0.title) }
+                #expect(rows.filter(\.isEnabled).map(\.title) == (place == .reader
+                    ? ["Edit Note", "Link Study Tool Scrolling"] : ["Pin Bethany Beside Reader"]))
+                let before = (desk.posted.count, link.isLinked)
+                desk.bringForward(cover)
+                // Chosen before the menu is drawn again.
+                for row in rows where row.isEnabled { menu.performActionForItem(at: menu.index(of: row)) }
+                #expect(desk.posted.count == before.0)
+                #expect(link.isLinked == before.1)
+                try await check("\(place), covered") {
+                    pinned(&$0)
+                    ($0.window, $0.place) = (.none, nil)
+                    $0.linksStudyScrolling = false
+                }
+                #expect(menu.items.first { $0.title == "Choose Pin…" }?.isEnabled == true)
+                #expect(menu.items.first { $0.title == "Open in Dictionaries" }?.isEnabled == true)
+                // Help lists the rows as they are for the window behind it.
+                let help = desk.registry.menuContext(aiEnabled: true)
+                #expect(help.window == .library && help.place == place && help.selectedVerse == .withNote)
+                #expect(help.pinnable == (place == .reader ? nil : Self.bethany) && help.itemInFront == help.pinnable?.id)
+            }
         }
-        defer { watch.cancel() }
+
+        // From a writing's window the pin goes to the library, which comes forward for it.
         let (writing, writingHost) = desk.open(.writing)
         let waited = LampPinnedItem.writing(moduleID: "writing", id: "waited", title: "Why Jesus Waited")
         writingHost.publishPin(waited, by: UUID())
@@ -1736,17 +2373,27 @@ struct LampWindowRegistryTests {
         try await check("a writing's window") {
             pinned(&$0)
             ($0.window, $0.place, $0.pinnable, $0.selectedVerse) = (.writing, nil, waited, .none)
+            $0.itemInFront = waited.id
             $0.linksStudyScrolling = false
         }
         library.asked = []
         #expect(try choose("Unpin Bethany") == .unpin)
         #expect(library.asked == [], "unpinning brought the library forward")
-        try choose("Pin Why Jesus Waited Beside Reader")
+        #expect(try choose("Pin Why Jesus Waited Beside Reader") == .route(.study(.pin(waited))))
         #expect(library.asked == ["key"])
         try #require(recent).performActionForItem(at: 0)
-        #expect(pins.map(\.0) == [waited, Self.judea] && pins.allSatisfy { $0.1 === library })
+        #expect(desk.posted.last?.command == .route(.study(.pin(Self.judea))))
         #expect(try choose("Notes") == .route(.study(.tool(.notes))))
         #expect(desk.posted.allSatisfy { $0.window === library })
+
+        // The library closed as Recent Pins was open: nothing opens for the
+        // pin, and a window opened later doesn't take it.
+        let posted = desk.posted.count
+        desk.windows.removeAll { $0 === library }
+        try #require(recent).performActionForItem(at: 0)
+        _ = desk.open(.library)
+        desk.turn()
+        #expect(desk.posted.count == posted)
     }
 
     /// Moving about the library draws again only what names where it is, and
@@ -1791,17 +2438,32 @@ struct LampWindowRegistryTests {
         let desk = Desk()
         _ = desk.open(.writing)
         var opened = 0
-        CommandPaletteWindows.pinForNextWindow = nil
-        desk.registry.pin(Self.bethany) { opened += 1 }
-        #expect(CommandPaletteWindows.pinForNextWindow == Self.bethany && opened == 1)
-        CommandPaletteWindows.pinForNextWindow = nil
-
+        let pin = PendingLibraryCommands.Command.route(.study(.pin(Self.bethany)))
+        let search = PendingLibraryCommands.Command.route(.section(.search))
+        // One window for two requests, which follows the last.
+        for (asked, taken) in [([pin, pin], pin), ([search, pin], pin), ([pin, search], search)] {
+            opened = 0
+            for command in asked { desk.registry.send(command) { opened += 1 } }
+            #expect(opened == 1 && desk.posted.isEmpty)
+            let (window, _) = desk.open(.library)
+            desk.turn()
+            #expect(desk.posted.map(\.command) == [taken] && desk.posted.allSatisfy { $0.window === window })
+            desk.posted = []
+            desk.windows.removeAll { $0 === window }
+        }
+        // Not one opened long after for another reason.
+        desk.registry.send(pin) {}
+        desk.now += 60
         let (behind, _) = desk.open(.library)
+        desk.turn()
+        #expect(desk.posted.isEmpty)
+
+        // The button's own window, whichever is in front.
         behind.minimised = true
-        let (named, _) = desk.open(.library)
-        desk.registry.pin(Self.bethany, in: behind) { opened += 1 }
-        #expect(behind.asked == ["restore", "key"] && named.asked.isEmpty && opened == 1)
-        #expect(CommandPaletteWindows.pinForNextWindow == nil)
+        let (front, _) = desk.open(.library)
+        desk.registry.send(pin, in: behind) { opened += 1 }
+        #expect(behind.asked == ["restore", "key"] && front.asked.isEmpty && opened == 1)
+        #expect(desk.posted.count == 1 && desk.posted[0].window === behind)
     }
 
     /// As one place gives way to another, the new one can offer its item
@@ -1813,7 +2475,9 @@ struct LampWindowRegistryTests {
             let shown: Shown
             var body: some View {
                 if shown.place == .dictionaries { Text("Bethany").modifier(OffersPin(item: LampWindowRegistryTests.bethany)) }
-                if shown.place == .books { Text("Judea").modifier(OffersPin(item: shown.inPlan ? nil : LampWindowRegistryTests.judea)) }
+                if shown.place == .books { Text("Judea").modifier(OffersPin(
+                    item: shown.inPlan ? nil : LampWindowRegistryTests.judea, shown: LampWindowRegistryTests.judea.id
+                )) }
             }
         }
         let view = NSHostingView(rootView: Places(shown: shown).environment(\.commandHost, host))
@@ -1824,6 +2488,8 @@ struct LampWindowRegistryTests {
             (shown.place, shown.inPlan) = (place, inPlan)
             await turns(view)
             #expect(host.pinnable == item, "\(place)")
+            // Judea in a plan stands for a document that can't be pinned.
+            #expect(host.itemInFront == (place == .books ? Self.judea : item)?.id, "\(place)")
         }
         let first = UUID(), second = UUID()
         host.publishPin(Self.bethany, by: first)
@@ -1840,7 +2506,7 @@ struct LampWindowRegistryTests {
         let pane: StudyPaneState
 
         var body: some View {
-            Text("John 1").modifier(SaysStudy(verse: reader.selectedVerseReference, pane: pane, model: model))
+            Text("John 1").modifier(SaysStudy(verse: reader.verseForNote, pane: pane, model: model))
         }
     }
 
@@ -1884,6 +2550,13 @@ struct LampWindowRegistryTests {
             pane.unpin()
             await turns(view)
             #expect(host.recentPins.map(\.item) == [Self.bethany, waited, Self.judea])
+
+            // A verse of a book this Bible hasn't got has no page to write beside.
+            reader.openChapter(holding: 1_001_001)
+            await isRead(reader)
+            await turns(view)
+            #expect(reader.missingBook == 1 && reader.selectedVerseReference == 1_001_001)
+            #expect(reader.verseForNote == nil && host.selectedVerse == .none)
         }
     }
 
@@ -1911,6 +2584,21 @@ struct LampWindowRegistryTests {
         #expect(pane.study.pinned == nil && pane.column == .chat)
         #expect(others.study.pinned == Self.bethany)
         #expect(library.went.isEmpty && library.place == .books && library.beeps == 0)
+
+        // A pin is a route, which the palette closes for.
+        library.paletteScope = .everything
+        NotificationCenter.default.post(name: .lampLibraryCommand, object: window,
+                                        userInfo: ["command": PendingLibraryCommands.Command.route(.study(.pin(Self.judea)))])
+        #expect(library.went == [.study(.pin(Self.judea))] && library.paletteScope == nil)
+
+        // Another tab brings its pane, and the window's link is the same one.
+        final class Told { var count = 0 }
+        let told = Told(), host = try #require(CommandPaletteWindows.registry.host(of: window))
+        withObservationTracking { _ = host.scrollLink } onChange: { told.count += 1 }
+        let shown = try #require(window.contentView as? NSHostingView<LibraryContents>)
+        shown.rootView = LibraryContents(library: library, pane: others, link: link)
+        await turns(shown)
+        #expect(host.pane === others && host.scrollLink === link && told.count == 0)
     }
 
     private struct Reading: View {
@@ -2502,7 +3190,8 @@ struct LampWindowRegistryTests {
         let root = try source("Library/LibraryRootView.swift")
         let menu = try #require(root.range(of: "ReadAloudStartRows(")).upperBound
         let content = root[menu...].components(separatedBy: "} label: {")[0]
-        #expect(content.contains("canStart: !readAloudVerses.isEmpty && readAloudHasVoice,"))
+        #expect(content.contains("canStart: canReadAloud,"))
+        #expect(root.contains("private var canReadAloud: Bool { !readAloudVerses.isEmpty && readAloudHasVoice }"))
         #expect(content.components(separatedBy: ".disabled(").count == 2)
         #expect(content.contains(".disabled(workspace.readAloud.state == .stopped)"))
     }

@@ -36,6 +36,32 @@ enum ReaderLayoutMode: String, CaseIterable, Identifiable {
     var drawsVerseRows: Bool { self != .continuousParagraphs }
 }
 
+/// The reader's layout as it is stored, for the reader, its toolbar and the
+/// View menu. It remembers the one that side by side was chosen from.
+@MainActor
+struct ReaderLayoutChoice: DynamicProperty {
+    @AppStorage private(set) var mode: ReaderLayoutMode
+    @AppStorage private var modeBefore: ReaderLayoutMode
+
+    init(store: UserDefaults? = nil) {
+        _mode = AppStorage(wrappedValue: .continuousParagraphs, "reader.layoutMode", store: store)
+        _modeBefore = AppStorage(wrappedValue: .continuousParagraphs, "reader.layoutModeBeforeSideBySide", store: store)
+    }
+
+    func choose(_ chosen: ReaderLayoutMode) {
+        if chosen == .sideBySide, mode != .sideBySide { modeBefore = mode }
+        mode = chosen
+    }
+
+    /// Back to the layout that side by side was chosen from.
+    func leaveSideBySide() {
+        guard mode == .sideBySide else { return }
+        mode = modeBefore == .sideBySide ? .continuousParagraphs : modeBefore
+    }
+
+    var selection: Binding<ReaderLayoutMode> { Binding(get: { mode }, set: { choose($0) }) }
+}
+
 /// Which column a verse is drawn in, and so what it carries with it.
 enum ReaderVerseColumn: Equatable {
     /// The translation being read, on its own: its marks in the margin beside it.

@@ -244,7 +244,8 @@ public struct LampMenuContext: Equatable, Sendable {
     public var selectedVerse = SelectedVerse.none
     public var layout = Layout.continuousParagraphs
     public var showsCrossReferenceMarkers = true
-    public var typeface = LampProseTypeface.serif
+    /// The text of the place in front, where it shows prose with a size of its own.
+    public var text: LampTextAppearance?
 
     public var study = LampStudyPane()
     /// Whether the column holding the study tools and Chat is open.
@@ -253,6 +254,9 @@ public struct LampMenuContext: Equatable, Sendable {
     public var linksStudyScrolling = true
     /// The article, book section or writing in front, where it can be pinned.
     public var pinnable: LampPinnedItem?
+    /// What is on show there, where it is something that could be pinned: a
+    /// writing whichever of its documents is in front.
+    public var itemInFront: LampPinnedItem.ID?
     public var isEditingNote = false
 
     public var tabs: Tabs?
@@ -397,6 +401,110 @@ public enum LampMenuBar {
     /// The library window, brought forward or opened.
     public static let library = item("window.library", "Lamp Bible", .init("0"), built: true)
 
+    // MARK: - View
+
+    /// The column beside the Reader in front: its study tools, and with AI on
+    /// its chat, each shown or hidden.
+    public static func studyColumn(_ context: LampMenuContext) -> [LampMenuItem] {
+        let reader = context.isReaderInFront
+        let isOpen = reader && context.isStudyColumnOpen
+        let tools = pane("view.studyTools", "Study Tools", .init("i", [.shift, .command]),
+                         shown: isOpen && !context.study.isChatOpen, enabled: reader, built: true)
+        guard context.aiEnabled else { return [tools] }
+        return [tools, pane("view.readerChat", "Reader Chat", .init("j", [.shift, .command]),
+                            shown: isOpen && context.study.isChatOpen, enabled: reader, former: ["Reader Chat"], built: true)]
+    }
+
+    /// The Reader's layouts, with a check on the one it has.
+    public static func layout(in context: LampMenuContext) -> LampMenuItem {
+        let reader = context.isReaderInFront
+        return item("view.layout", "Layout", kind: .submenu, enabled: reader, built: true, items: LampMenuContext.Layout.allCases.map {
+            item("view.layout.\($0.rawValue)", $0.title, kind: .choice, enabled: reader, on: $0 == context.layout, built: true)
+        })
+    }
+
+    public static func crossReferenceMarkers(in context: LampMenuContext) -> LampMenuItem {
+        item("view.crossReferenceMarkers", "Cross-Reference Markers", kind: .toggle,
+             enabled: context.isReaderInFront, on: context.showsCrossReferenceMarkers, built: true)
+    }
+
+    /// The rows that set the text of the place in front, each off where it
+    /// has no further to go, and all of them where nothing in front has a
+    /// text size.
+    public static func textRows(_ text: LampTextAppearance?) -> [LampMenuItem] {
+        func row(_ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil) -> LampMenuItem {
+            item(id, title, shortcut, enabled: textChanges[id].map { text?.allows($0) == true } ?? false, built: true)
+        }
+        func typeface(_ id: String, _ title: String) -> LampMenuItem {
+            var choice = row(id, title)
+            choice.kind = .choice
+            choice.state = text?.typeface.map { textChanges[id] == .typeface($0) } == true ? .on : .off
+            return choice
+        }
+        let spacings = [row("view.looser", "Looser"), row("view.tighter", "Tighter")]
+        let typefaces = [typeface("view.typeface.serif", "Serif"), typeface("view.typeface.sansSerif", "Sans Serif")]
+        return [
+            row("view.larger", "Larger", .init("+")),
+            row("view.smaller", "Smaller", .init("-")),
+            item("view.lineSpacing", "Line Spacing", kind: .submenu, enabled: text != nil, built: true, items: spacings),
+            item("view.typeface", "Typeface", kind: .submenu, enabled: text?.typeface != nil, built: true, items: typefaces),
+            row("view.resetText", "Reset Text Appearance"),
+        ]
+    }
+
+    /// What each of those rows does, by its id.
+    public static let textChanges: [String: LampTextAppearance.Change] = [
+        "view.larger": .larger, "view.smaller": .smaller, "view.looser": .looser, "view.tighter": .tighter,
+        "view.typeface.serif": .typeface(.serif), "view.typeface.sansSerif": .typeface(.sansSerif), "view.resetText": .reset,
+    ]
+
+    // MARK: - Passage
+
+    /// The translations to read in, with a check on the Reader's, and the way
+    /// to all of them.
+    public static func translation(in context: LampMenuContext) -> LampMenuItem {
+        let reader = context.isReaderInFront
+        // As every list of translations has it: one language isn't named.
+        let isNamed = context.translations.count > 1
+        let translations = context.translations.enumerated().flatMap { index, language in
+            (isNamed ? [item("passage.language\(index)", language.title, kind: .heading, built: true)] : [])
+                + language.rows.map {
+                    item("passage.translation.\($0.id)", $0.title, kind: .choice, enabled: reader, on: $0.isOn,
+                         former: $0.formerNames, built: true)
+                }
+        }
+        return item("passage.translation", "Translation", kind: .list, enabled: reader, built: true, items: sections([
+            translations, [item("passage.allTranslations", "All Translations…", enabled: reader, built: true)],
+        ], in: "passage.translation"))
+    }
+
+    /// The Reader's columns: one more, and the two there are the other way round.
+    public static func companionRows(_ context: LampMenuContext) -> [LampMenuItem] {
+        let reader = context.isReaderInFront
+        return [
+            item("passage.addCompanion", "Add a Companion Translation",
+                 enabled: reader && context.canAddCompanion, built: true),
+            item("passage.swapTranslations", "Swap Translations",
+                 enabled: reader && context.canSwapCompanion, built: true),
+        ]
+    }
+
+    /// Starts and stops the Reader reading aloud. While it reads it can
+    /// always be stopped.
+    public static func readAloudRows(_ context: LampMenuContext) -> [LampMenuItem] {
+        let reader = context.isReaderInFront, starts = reader && context.canReadAloud
+        let titles = ["Read Aloud", "Stop Read Aloud"], isReading = context.isReadingAloud
+        return [
+            item("passage.readAloud", titles[isReading ? 1 : 0], .init("r", [.control, .command]),
+                 enabled: starts || (reader && isReading), former: [titles[isReading ? 0 : 1]], built: true),
+            item("passage.readFromBeginning",
+                 context.step == .planReading ? "Read Reading from Beginning" : "Read Chapter from Beginning",
+                 enabled: starts, built: true),
+            item("passage.readFromVerse", "Read from Selected Verse",
+                 enabled: starts && context.selectedVerse != .none, built: true),
+        ]
+    }
+
     // MARK: - Study
 
     /// The study tools and the pinned item, with a check on the one that the
@@ -425,8 +533,7 @@ public enum LampMenuBar {
         let previous = pinned == nil ? nil : context.study.backSteps.first
         let home = pinned.flatMap(place(of:))
         // Its own window is already where a writing opens.
-        let isPinInFront = context.window == .library ? context.place == home
-            : context.window == .writing && context.pinnable?.id == pinned?.id
+        let isPinInFront = [.library, .writing].contains(context.window) && context.itemInFront == pinned?.id
         return [
             item("study.pin", context.pinnable.map { "Pin \($0.title) Beside Reader" } ?? "Pin Beside Reader",
                  .init("p", [.control, .command]), enabled: context.pinnable != nil, built: true),
@@ -776,29 +883,11 @@ private extension LampMenuBar {
     }
 
     static func view(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let reader = context.isReaderInFront
         let editing = context.writing?.isEditing == true
-        let studyShown = reader && context.isStudyColumnOpen && !context.study.isChatOpen
-        let chatShown = reader && context.isStudyColumnOpen && context.study.isChatOpen
-        // Each place that shows prose keeps a text size of its own.
-        let hasText = reader || context.writing != nil || context.window == .bookReader
-            || (context.window == .library && context.place == .books)
-        /// A pane's row, found by the title it isn't showing too.
-        func pane(
-            _ id: String, _ name: String, _ shortcut: LampMenuShortcut? = nil, shown: Bool, enabled: Bool, former: [String] = []
-        ) -> LampMenuItem {
-            item(id, "\(shown ? "Hide" : "Show") \(name)", shortcut, enabled: enabled,
-                 former: ["\(shown ? "Show" : "Hide") \(name)"] + former)
-        }
         var panes = [
             system("view.sidebar", context.window == .library && context.isSidebarShown ? "Hide Sidebar" : "Show Sidebar",
                    .init("s", [.control, .command])),
-            pane("view.studyTools", "Study Tools", .init("i", [.shift, .command]), shown: studyShown, enabled: reader),
-        ]
-        if context.aiEnabled {
-            panes.append(pane("view.readerChat", "Reader Chat", .init("j", [.shift, .command]),
-                              shown: chatShown, enabled: reader, former: ["Reader Chat"]))
-        }
+        ] + studyColumn(context)
         panes.append(pane("view.writingDetails", "Writing Details",
                           shown: context.writing?.showsDetails == true, enabled: editing))
         if context.aiEnabled {
@@ -808,24 +897,10 @@ private extension LampMenuBar {
         return [
             panes,
             [
-                item("view.layout", "Layout", kind: .submenu, enabled: reader, items: LampMenuContext.Layout.allCases.map {
-                    item("view.layout.\($0.rawValue)", $0.title, kind: .choice, on: $0 == context.layout)
-                }),
-                item("view.crossReferenceMarkers", "Cross-Reference Markers", kind: .toggle,
-                     enabled: reader, on: context.showsCrossReferenceMarkers),
+                layout(in: context),
+                crossReferenceMarkers(in: context),
             ],
-            [
-                item("view.larger", "Larger", .init("+"), enabled: hasText),
-                item("view.smaller", "Smaller", .init("-"), enabled: hasText),
-                item("view.lineSpacing", "Line Spacing", kind: .submenu, enabled: hasText, items: [
-                    item("view.looser", "Looser"), item("view.tighter", "Tighter"),
-                ]),
-                item("view.typeface", "Typeface", kind: .submenu, enabled: hasText, items: [
-                    item("view.typeface.serif", "Serif", kind: .choice, on: context.typeface == .serif),
-                    item("view.typeface.sansSerif", "Sans Serif", kind: .choice, on: context.typeface == .sansSerif),
-                ]),
-                item("view.resetText", "Reset Text Appearance", enabled: hasText),
-            ],
+            textRows(context.text),
             [system("view.fullScreen", "Enter Full Screen")],
         ]
     }
@@ -862,32 +937,7 @@ private extension LampMenuBar {
     }
 
     static func passage(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let reader = context.isReaderInFront
-        let speaks = reader && context.canReadAloud
-        let translations = context.translations.enumerated().flatMap { index, language in
-            [item("passage.language\(index)", language.title, kind: .heading)]
-                + language.rows.map {
-                    item("passage.translation.\($0.id)", $0.title, kind: .choice, on: $0.isOn, former: $0.formerNames)
-                }
-        }
-        return [
-            [
-                item("passage.translation", "Translation", kind: .list, enabled: reader, items: sections([
-                    translations, [item("passage.allTranslations", "All Translations…")],
-                ], in: "passage.translation")),
-                item("passage.addCompanion", "Add a Companion Translation", enabled: reader && context.canAddCompanion),
-                item("passage.swapTranslations", "Swap Translations", enabled: reader && context.canSwapCompanion),
-            ],
-            [
-                item("passage.readAloud", context.isReadingAloud ? "Stop Read Aloud" : "Read Aloud",
-                     .init("r", [.control, .command]), enabled: speaks),
-                item("passage.readFromBeginning",
-                     context.step == .planReading ? "Read Reading from Beginning" : "Read Chapter from Beginning",
-                     enabled: speaks),
-                item("passage.readFromVerse", "Read from Selected Verse",
-                     enabled: speaks && context.selectedVerse != .none),
-            ],
-        ]
+        [[translation(in: context)] + companionRows(context), readAloudRows(context)]
     }
 
     static func study(_ context: LampMenuContext) -> [[LampMenuItem]] {
@@ -1018,6 +1068,15 @@ private extension LampMenuBar {
             formerNames: former, isEnabled: enabled, state: on ? .on : .off, isBuilt: built,
             items: items
         )
+    }
+
+    /// A pane's row, found by the title it isn't showing too.
+    static func pane(
+        _ id: String, _ name: String, _ shortcut: LampMenuShortcut? = nil, shown: Bool, enabled: Bool,
+        former: [String] = [], built: Bool = false
+    ) -> LampMenuItem {
+        item(id, "\(shown ? "Hide" : "Show") \(name)", shortcut, enabled: enabled,
+             former: ["\(shown ? "Show" : "Hide") \(name)"] + former, built: built)
     }
 
     static func system(

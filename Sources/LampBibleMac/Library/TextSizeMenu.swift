@@ -76,21 +76,62 @@ struct StudyPanelText: DynamicProperty {
     }
 }
 
-/// The prose-appearance items themselves, so a panel that already owns a menu can
-/// fold them in beside its other controls rather than growing a second `aA` button.
-struct TextSizeMenuItems: View {
+/// Where a place that shows prose stores its text, which its own menu sets
+/// and, while it is in front, the View menu.
+struct ProseTextSettings {
     let fontSize: Binding<Double>
     let lineSpacing: Binding<Double>
     var typeface: Binding<ProseTypeface>?
     var defaultTypeface: ProseTypeface?
-    var previewContextAmount: Binding<ScripturePreviewContextAmount>?
     var fontScale: LampTextScale = .readerText
     var lineSpacingScale: LampTextScale = .readerLineSpacing
-    /// Only one text-size menu per window can own ⌘+ / ⌘−; the reader takes them.
-    var usesKeyboardShortcuts = false
+
+    var appearance: LampTextAppearance {
+        LampTextAppearance(
+            size: fontSize.wrappedValue, lineSpacing: lineSpacing.wrappedValue, typeface: typeface?.wrappedValue,
+            defaultTypeface: defaultTypeface, sizes: fontScale, lineSpacings: lineSpacingScale
+        )
+    }
+
+    /// Stores what the change comes to, from the text as it is stored now.
+    func make(_ change: LampTextAppearance.Change) {
+        let now = appearance, next = now.applying(change)
+        if next.size != now.size { fontSize.wrappedValue = next.size }
+        if next.lineSpacing != now.lineSpacing { lineSpacing.wrappedValue = next.lineSpacing }
+        if let chosen = next.typeface, chosen != now.typeface { typeface?.wrappedValue = chosen }
+    }
+}
+
+/// Has View's rows set the text this view shows, for as long as the view is
+/// there and has `settings`.
+struct OffersText: ViewModifier {
+    let settings: ProseTextSettings?
+    @Environment(\.commandHost) private var host
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        let text = settings?.appearance
+        content
+            .onAppear { host?.publishText(text, by: id) }
+            .onChange(of: text) { _, text in host?.publishText(text, by: id) }
+            .onDisappear { host?.publishText(nil, by: id) }
+            .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
+                guard let host, let window = note.object as? NSWindow, window === host.window, host.hasText(of: id),
+                      case .text(let change) = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
+                settings?.make(change)
+            }
+    }
+}
+
+/// The prose-appearance items themselves, so a panel that already owns a menu can
+/// fold them in beside its other controls rather than growing a second `aA` button.
+struct TextSizeMenuItems: View {
+    let text: ProseTextSettings
+    var previewContextAmount: Binding<ScripturePreviewContextAmount>?
 
     var body: some View {
-        if let typeface {
+        let appearance = text.appearance
+        if let typeface = text.typeface {
             Section("Typeface") {
                 Picker("Typeface", selection: typeface) {
                     ForEach(ProseTypeface.allCases) { option in
@@ -115,61 +156,25 @@ struct TextSizeMenuItems: View {
         }
 
         Section("Text Size") {
-            Text("\(measurement(fontSize.wrappedValue)) pt")
-            Button("Larger", systemImage: "textformat.size.larger") {
-                stepFontSize(1)
-            }
-            .disabled(!fontScale.canIncrease(fontSize.wrappedValue))
-            .modifier(TextSizeShortcut(key: "+", enabled: usesKeyboardShortcuts))
-
-            Button("Smaller", systemImage: "textformat.size.smaller") {
-                stepFontSize(-1)
-            }
-            .disabled(!fontScale.canDecrease(fontSize.wrappedValue))
-            .modifier(TextSizeShortcut(key: "-", enabled: usesKeyboardShortcuts))
+            Text("\(measurement(appearance.size)) pt")
+            button("Larger", "textformat.size.larger", .larger, appearance)
+            button("Smaller", "textformat.size.smaller", .smaller, appearance)
         }
 
         Section("Line Spacing") {
-            Text("\(measurement(lineSpacing.wrappedValue)) pt")
-            Button("Looser", systemImage: "arrow.up.and.down.text.horizontal") {
-                stepLineSpacing(1)
-            }
-            .disabled(!lineSpacingScale.canIncrease(lineSpacing.wrappedValue))
-
-            Button("Tighter", systemImage: "arrow.down.and.line.horizontal.and.arrow.up") {
-                stepLineSpacing(-1)
-            }
-            .disabled(!lineSpacingScale.canDecrease(lineSpacing.wrappedValue))
+            Text("\(measurement(appearance.lineSpacing)) pt")
+            button("Looser", "arrow.up.and.down.text.horizontal", .looser, appearance)
+            button("Tighter", "arrow.down.and.line.horizontal.and.arrow.up", .tighter, appearance)
         }
 
-        Button("Reset Text Appearance", systemImage: "arrow.uturn.backward") {
-            fontSize.wrappedValue = fontScale.defaultValue
-            lineSpacing.wrappedValue = lineSpacingScale.defaultValue
-            if let typeface, let defaultTypeface {
-                typeface.wrappedValue = defaultTypeface
-            }
-        }
-        .disabled(isAtDefaults)
+        button("Reset Text Appearance", "arrow.uturn.backward", .reset, appearance)
     }
 
-    private var isAtDefaults: Bool {
-        let typefaceIsAtDefault: Bool
-        if let typeface, let defaultTypeface {
-            typefaceIsAtDefault = typeface.wrappedValue == defaultTypeface
-        } else {
-            typefaceIsAtDefault = true
-        }
-        return fontSize.wrappedValue == fontScale.defaultValue
-            && lineSpacing.wrappedValue == lineSpacingScale.defaultValue
-            && typefaceIsAtDefault
-    }
-
-    private func stepFontSize(_ steps: Int) {
-        fontSize.wrappedValue = fontScale.stepped(fontSize.wrappedValue, by: steps)
-    }
-
-    private func stepLineSpacing(_ steps: Int) {
-        lineSpacing.wrappedValue = lineSpacingScale.stepped(lineSpacing.wrappedValue, by: steps)
+    private func button(
+        _ title: String, _ image: String, _ change: LampTextAppearance.Change, _ appearance: LampTextAppearance
+    ) -> some View {
+        Button(title, systemImage: image) { text.make(change) }
+            .disabled(!appearance.allows(change))
     }
 
     private func measurement(_ value: Double) -> String {
@@ -191,36 +196,21 @@ struct TextSizeMenu: View {
     var fontScale: LampTextScale = .readerText
     var lineSpacingScale: LampTextScale = .readerLineSpacing
     var help: String = "Choose the typeface, text size, and line spacing"
-    var usesKeyboardShortcuts = false
+    /// Whether the text is what its window is for, and so the View menu's too.
+    var isInViewMenu = false
+
+    private var text: ProseTextSettings {
+        ProseTextSettings(
+            fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface, defaultTypeface: defaultTypeface,
+            fontScale: fontScale, lineSpacingScale: lineSpacingScale
+        )
+    }
 
     var body: some View {
         Menu("Text Appearance", systemImage: "textformat.size") {
-            TextSizeMenuItems(
-                fontSize: fontSize,
-                lineSpacing: lineSpacing,
-                typeface: typeface,
-                defaultTypeface: defaultTypeface,
-                previewContextAmount: previewContextAmount,
-                fontScale: fontScale,
-                lineSpacingScale: lineSpacingScale,
-                usesKeyboardShortcuts: usesKeyboardShortcuts
-            )
+            TextSizeMenuItems(text: text, previewContextAmount: previewContextAmount)
         }
         .help(help)
-    }
-}
-
-/// `keyboardShortcut` has no "no shortcut" argument, and a second menu claiming
-/// ⌘+ would leave both bindings ambiguous.
-private struct TextSizeShortcut: ViewModifier {
-    let key: KeyEquivalent
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.keyboardShortcut(key, modifiers: .command)
-        } else {
-            content
-        }
+        .modifier(OffersText(settings: isInViewMenu ? text : nil))
     }
 }

@@ -4041,7 +4041,9 @@ struct DevotionalEditorView: View, Equatable {
     /// to it rather than drawn here. Worked out in `body`, where the toolbar's
     /// reads were made before, so it draws nothing more often.
     private var toolbarState: WritingEditorToolbarState {
-        WritingEditorToolbarState(
+        let writing = hasLoaded && heldRevision != nil && !isGoneElsewhere
+            ? LampPinnedItem.writing(moduleID: moduleID, id: identifier, title: title) : nil
+        return WritingEditorToolbarState(
             historyEnabled: activeRevisionDocumentPath != nil,
             workspace: workspaceMenuState,
             surface: activeEditorMode,
@@ -4055,8 +4057,8 @@ struct DevotionalEditorView: View, Equatable {
             isEditingVisually: isEditingVisually,
             isEditingPrimaryDocument: isEditingPrimaryDocument,
             canMarkSelectionAsReviewed: canMarkSelectionAsReviewed,
-            pin: hasLoaded && heldRevision != nil && !isGoneElsewhere && isEditingPrimaryDocument
-                ? LampPinnedItem.writing(moduleID: moduleID, id: identifier, title: title) : nil,
+            pin: isEditingPrimaryDocument ? writing : nil,
+            writing: writing?.id,
             location: WritingEditorLocation(request: request, loadedID: hasLoaded && heldRevision != nil ? identifier : nil)
         )
     }
@@ -7576,6 +7578,8 @@ fileprivate struct WritingEditorToolbarState: Equatable {
     var isEditingPrimaryDocument = true
     var canMarkSelectionAsReviewed = false
     var pin: LampPinnedItem?
+    /// The writing itself, whichever of its documents is in front.
+    var writing: LampPinnedItem.ID?
     var location: WritingEditorLocation?
 
     // What each control reads of it, compared apart, so a change draws only
@@ -7667,6 +7671,7 @@ final class WritingEditorChrome {
     /// so a Details toggle draws the side-pane toggles and nothing else.
     @ObservationIgnored private var state = WritingEditorToolbarState()
     fileprivate private(set) var pin: LampPinnedItem?
+    fileprivate private(set) var writing: LampPinnedItem.ID?
     fileprivate private(set) var historyEnabled = false
     fileprivate private(set) var workspace = WritingWorkspaceMenuState()
     fileprivate private(set) var surface = WritingEditorToolbarState.Surface()
@@ -7689,7 +7694,7 @@ final class WritingEditorChrome {
         var covered = false
 
         func body(content: Content) -> some View {
-            content.modifier(OffersPin(item: covered ? nil : chrome.pin))
+            content.modifier(OffersPin(item: covered ? nil : chrome.pin, shown: covered ? nil : chrome.writing))
         }
     }
 
@@ -7738,6 +7743,7 @@ final class WritingEditorChrome {
         update(\.reviewState, state.reviewState)
         update(\.showsReview, state.showsReview)
         update(\.pin, state.pin)
+        update(\.writing, state.writing)
         update(\.location, state.location)
     }
 
@@ -7759,6 +7765,8 @@ final class WritingEditorChrome {
         state.location = nil
         pin = nil
         state.pin = nil
+        writing = nil
+        state.writing = nil
     }
 
     /// The host's Done, run once the editor in front has let its page go.

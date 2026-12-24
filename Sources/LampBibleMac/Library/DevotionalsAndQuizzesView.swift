@@ -1676,7 +1676,8 @@ struct DevotionalsView: View {
                 defaultTypeface: ProseTypeface.readerDefault,
                 fontScale: .writingReadingText,
                 lineSpacingScale: .writingReadingLineSpacing,
-                help: "Adjust the reading typeface, text size, and line spacing"
+                help: "Adjust the reading typeface, text size, and line spacing",
+                isInViewMenu: true
             )
 
             Menu("More", systemImage: "ellipsis.circle") {
@@ -1702,7 +1703,7 @@ struct DevotionalsView: View {
         .foregroundStyle(.primary.opacity(0.78))
         .padding(.horizontal, 14)
         .frame(height: 42)
-        .modifier(OffersPin(item: shownFileName == nil ? devotional.writingPin : nil))
+        .modifier(OffersPin(item: shownFileName == nil ? devotional.writingPin : nil, shown: devotional.writingPin.id))
     }
 
     /// The writings either side of this one, in the list's order.
@@ -2930,13 +2931,11 @@ struct QuizOptionsMenu: View {
             Divider()
 
             TextSizeMenuItems(
-                fontSize: $fontSize,
-                lineSpacing: $lineSpacing,
-                typeface: $typeface,
-                defaultTypeface: .quizDefault,
-                previewContextAmount: $previewContextAmount,
-                fontScale: .quizText,
-                lineSpacingScale: .quizLineSpacing
+                text: ProseTextSettings(
+                    fontSize: $fontSize, lineSpacing: $lineSpacing, typeface: $typeface, defaultTypeface: .quizDefault,
+                    fontScale: .quizText, lineSpacingScale: .quizLineSpacing
+                ),
+                previewContextAmount: $previewContextAmount
             )
         }
         // A capsule like the two beside it, not a borderless label: all three

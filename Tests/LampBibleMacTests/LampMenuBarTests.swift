@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LampCore
+import LampModuleKit
 import Testing
 @testable import LampBibleMac
 import LampBibleMacSupport
@@ -40,6 +41,7 @@ struct LampMenuBarTests {
         context.study = context.study.applying(.pin(judea)).pane.applying(.pin(bethany)).pane
             .applying(.showTool(.commentary)).pane
         context.isStudyColumnOpen = true
+        context.text = text(20)
         context.recentPins = [.init(id: "judea", title: "Villages of Judea — Book")]
         context.tabs = .init(kind: .reader, count: 3)
         context.lastWriting = .init(id: "waited", title: "Why Jesus Waited")
@@ -48,9 +50,15 @@ struct LampMenuBarTests {
         return context
     }
 
+    private static func text(_ size: Double, _ typeface: LampProseTypeface = .serif) -> LampTextAppearance {
+        LampTextAppearance(size: size, lineSpacing: LampTextScale.readerLineSpacing.minimum, typeface: typeface,
+                           defaultTypeface: .serif, sizes: .readerText, lineSpacings: .readerLineSpacing)
+    }
+
     private static func place(_ place: LampLibraryPlace, step: LampMenuContext.Step = .none) -> LampMenuContext {
         reader {
             $0.place = place
+            if place != .books { $0.text = nil }
             $0.step = step
             $0.tabs = nil
         }
@@ -58,17 +66,21 @@ struct LampMenuBarTests {
 
     private static let article = reader {
         $0.place = .dictionaries
+        $0.text = nil
         $0.step = .entry
         $0.tabs = nil
         $0.pinnable = bethany
+        $0.itemInFront = bethany.id
     }
 
     private static func writing(_ change: (inout LampMenuContext) -> Void = { _ in }) -> LampMenuContext {
         reader {
             $0.window = .writing
             $0.place = nil
+            $0.text = nil
             $0.step = .writing
             $0.pinnable = waited
+            $0.itemInFront = waited.id
             $0.formatTarget = .visual
             $0.tabs = .init(kind: .document, count: 2)
             var writing = LampMenuContext.Writing(id: "waited")
@@ -91,6 +103,7 @@ struct LampMenuBarTests {
         reader {
             $0.window = window
             $0.place = nil
+            if window != .bookReader { $0.text = nil }
             $0.step = step
             $0.tabs = nil
         }
@@ -324,6 +337,7 @@ struct LampMenuBarTests {
         #expect(LampMenuBar.bibleBookPair(both).map(\.tooltip) == ["Previous Bible Book (⌥⇧⌘←)", "Next Bible Book (⌥⇧⌘→)"])
         #expect(LampMenuBar.historyPair(both).map(\.tooltip) == ["Back (⌘[)", "Forward (⌘])"])
         #expect(try Self.row("go.exitPlanMode", in: Self.planMode).tooltip == "Exit Plan Mode")
+        #expect(LampMenuBar.studyColumn(Self.reader()).map(\.tooltip) == ["Hide Study Tools (⇧⌘I)", "Show Reader Chat (⇧⌘J)"])
     }
 
     // MARK: - Titles
@@ -460,7 +474,7 @@ struct LampMenuBarTests {
         #expect(try Self.row("study.pin", in: Self.writing()).title == "Pin Why Jesus Waited Beside Reader")
         #expect(try Self.row("study.pin", in: Self.writing()).isEnabled)
 
-        // Its own place, unless that is where it already is.
+        // Its own place, unless it is what is shown there.
         #expect(try Self.row("study.openPin", in: reader).title == "Open in Dictionaries")
         #expect(try Self.row("study.openPin", in: reader).isEnabled)
         #expect(try !Self.row("study.openPin", in: Self.article).isEnabled)
@@ -472,6 +486,18 @@ struct LampMenuBarTests {
         #expect(try Self.row("study.openPin", in: ownWindow).title == "Open in Writing")
         #expect(try !Self.row("study.openPin", in: ownWindow).isEnabled)
         #expect(try Self.row("study.openPin", in: Self.writing()).isEnabled)
+        for shown in [Self.judea.id, nil] {
+            #expect(try Self.row("study.openPin", in: Self.place(.dictionaries, step: .entry)).isEnabled)
+            var article = Self.article
+            article.itemInFront = shown
+            #expect(try Self.row("study.openPin", in: article).isEnabled)
+        }
+        // On its Outline.md, which can't be pinned, in either window.
+        for window in [LampMenuContext.Window.writing, .library] {
+            var outline = ownWindow
+            (outline.window, outline.place, outline.pinnable) = (window, window == .library ? .writing : nil, nil)
+            #expect(try !Self.row("study.openPin", in: outline).isEnabled)
+        }
         // Choose Pin… goes to Dictionaries.
         #expect(try !Self.row("study.choosePin", in: Self.article).isEnabled)
         for context in [reader, Self.writing(), Self.place(.books)] {
@@ -497,15 +523,16 @@ struct LampMenuBarTests {
     @Test func aRowIsEnabledWhereItsCommandHasSomethingToActOn() throws {
         func enabled(_ id: String, _ context: LampMenuContext) throws -> Bool { try Self.row(id, in: context).isEnabled }
         let writingPlace = Self.writing { $0.window = .library; $0.place = .writing }
-        let textSize = ["view.larger", "view.smaller", "view.lineSpacing", "view.typeface", "view.resetText"]
-        for (context, hasText) in [
-            (Self.reader(), true), (Self.place(.books), true), (Self.window(.bookReader), true),
-            (Self.writing(), true), (writingPlace, true),
-            (Self.article, false), (Self.place(.search), false), (Self.place(.today), false),
-            (Self.window(.slideStudio), false), (Self.window(.skill), false),
+        // The Reader's column and layout are changed only where they are seen.
+        let layouts = LampMenuContext.Layout.allCases.map { "view.layout.\($0.rawValue)" }
+        for (context, isReader) in [
+            (Self.reader(), true), (Self.planMode, true), (Self.place(.books), false), (Self.article, false),
+            (Self.writing(), false), (Self.window(.bookReader), false), (LampMenuContext(), false),
         ] {
-            for id in textSize {
-                #expect(try enabled(id, context) == hasText, "\(id) in \(context.window), \(String(describing: context.place))")
+            for row in Self.rows(context).filter({
+                (["view.studyTools", "view.readerChat", "view.crossReferenceMarkers"] + layouts).contains($0.id)
+            }) {
+                #expect(row.isEnabled == isReader && row.isBuilt, "\(row.id) in \(context.window), \(String(describing: context.place))")
             }
         }
 
@@ -533,6 +560,33 @@ struct LampMenuBarTests {
         }
     }
 
+    /// By the text itself, wherever it is: a writing being edited has none.
+    @Test func theTextRowsStopWhereTheTextDoes() throws {
+        func enabled(_ context: LampMenuContext) -> [String] {
+            Self.rows(context).filter { LampMenuBar.textChanges[$0.id] != nil && $0.isEnabled }.map(\.title)
+        }
+        let typefaces = ["Serif", "Sans Serif"], reset = "Reset Text Appearance"
+        // Its line spacing is at the least.
+        for (size, titles) in [
+            (LampTextScale.readerText.minimum, ["Larger", "Looser"]), (20, ["Larger", "Smaller", "Looser"]),
+            (LampTextScale.readerText.maximum, ["Smaller", "Looser"]),
+        ] {
+            #expect(enabled(Self.reader { $0.text = Self.text(size) }) == titles + typefaces + [reset])
+            #expect(enabled(Self.writing { $0.text = Self.text(size) }) == titles + typefaces + [reset])
+        }
+        for context in [Self.writing(), Self.article, Self.place(.today), Self.window(.slideStudio), LampMenuContext()] {
+            #expect(enabled(context) == [])
+            #expect(try !Self.row("view.lineSpacing", in: context).isEnabled && !Self.row("view.typeface", in: context).isEnabled)
+        }
+        func marked(_ context: LampMenuContext) -> [String] {
+            Self.rows(context).filter { typefaces.contains($0.title) && $0.state == .on }.map(\.title)
+        }
+        #expect(marked(Self.reader { $0.text = Self.text(20, .sansSerif) }) == ["Sans Serif"])
+        #expect(marked(Self.reader()) == ["Serif"] && marked(Self.writing()) == [])
+        // Each row does something of its own.
+        #expect(Self.rows(Self.reader()).filter { LampMenuBar.textChanges[$0.id] != nil }.count == LampMenuBar.textChanges.count)
+    }
+
     @Test func reviewStandsApartAfterFiles() throws {
         let writing = try #require(LampMenuBar.menus(Self.writing()).first { $0.title == "Writing" }).items
         #expect(writing.suffix(5).map(\.title) == ["Write in", "Revision History…", "Files", "", "Review"])
@@ -551,13 +605,11 @@ struct LampMenuBarTests {
     }
 
     @Test func aToggleKeepsItsMarkWhereItIsDisabled() throws {
-        let settings = ["view.layout.sideBySide", "view.crossReferenceMarkers", "view.typeface.sansSerif",
-                        "study.linkScrolling"]
+        let settings = ["view.layout.sideBySide", "view.crossReferenceMarkers", "study.linkScrolling"]
         for isOn in [true, false] {
             func set(_ context: inout LampMenuContext) {
                 context.layout = isOn ? .sideBySide : .versePerLine
                 context.showsCrossReferenceMarkers = isOn
-                context.typeface = isOn ? .sansSerif : .serif
                 context.linksStudyScrolling = isOn
             }
             for id in settings {
@@ -661,6 +713,41 @@ struct LampMenuBarTests {
             == ["bsb", "kjv", "web", "asv", "sblgnt", "wlc"])
     }
 
+    /// As every other list of translations has it.
+    @Test func languagesAreNamedWhereThereIsMoreThanOne() {
+        let library = [("bsb", "English"), ("web", "English"), ("wlc", "Hebrew")]
+            .map { LampMenuBar.Translation(id: $0.0, name: $0.0.uppercased(), language: $0.1) }
+        func rows(_ library: [LampMenuBar.Translation], in place: LampLibraryPlace = .reader) -> [LampMenuItem] {
+            LampMenuBar.translation(in: Self.reader {
+                $0.place = place
+                $0.translations = LampMenuBar.translations(library, current: "web", recent: [])
+            }).items.filter { $0.kind != .separator }
+        }
+        #expect(rows(library).map(\.title) == ["English", "BSB", "WEB", "Hebrew", "WLC", "All Translations…"])
+        #expect(rows(library).filter { $0.kind == .heading }.map(\.title) == ["English", "Hebrew"])
+        #expect(rows(Array(library.prefix(2))).map(\.title) == ["BSB", "WEB", "All Translations…"])
+        #expect(rows([]).map(\.title) == ["All Translations…"])
+        #expect(rows(library, in: .books).allSatisfy { $0.kind == .heading || !$0.isEnabled })
+        #expect(rows(library, in: .books).filter { $0.state == .on }.map(\.title) == ["WEB"])
+    }
+
+    /// One reading can always be stopped, though its passage has gone.
+    @Test func readAloudStartsWhereItCanAndAlwaysStops() {
+        func enabled(_ change: (inout LampMenuContext) -> Void) -> [String] {
+            LampMenuBar.readAloudRows(Self.reader(change)).filter(\.isEnabled).map(\.title)
+        }
+        let beginning = "Read Chapter from Beginning", verse = "Read from Selected Verse"
+        #expect(enabled { _ in } == ["Read Aloud", beginning, verse])
+        #expect(enabled { $0.selectedVerse = .none } == ["Read Aloud", beginning])
+        #expect(enabled { $0.isReadingAloud = true } == ["Stop Read Aloud", beginning, verse])
+        #expect(enabled { $0.canReadAloud = false } == [])
+        #expect(enabled { ($0.canReadAloud, $0.isReadingAloud) = (false, true) } == ["Stop Read Aloud"])
+        #expect(enabled { ($0.place, $0.isReadingAloud) = (.books, true) } == [])
+        // Help finds it by either name.
+        #expect(LampMenuBar.readAloudRows(Self.reader())[0].formerNames == ["Stop Read Aloud"])
+        #expect(LampMenuBar.readAloudRows(Self.reader { $0.isReadingAloud = true })[0].formerNames == ["Read Aloud"])
+    }
+
     @Test func openRecentHoldsTenNewestSinceItWasCleared() {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let writings = (0..<12).map {
@@ -692,8 +779,6 @@ struct LampMenuBarTests {
             "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
             #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
-            #"LibraryRootView.swift .keyboardShortcut("i", modifiers: [.command, .shift])"#,
-            #"LibraryRootView.swift .keyboardShortcut("j", modifiers: [.command, .shift])"#,
             "LibraryTabStrip.swift .keyboardShortcut(.tab, modifiers: .control)",
             #"LibraryTabStrip.swift .keyboardShortcut(KeyEquivalent("\u{19}"), modifiers: [.control, .shift])"#,
             "MarkdownTextEditor.swift func performKeyEquivalent(with event: NSEvent)",
@@ -710,9 +795,6 @@ struct LampMenuBarTests {
             #"SlideStudioView.swift .keyboardShortcut("s", modifiers: .command)"#,
             "SlideStudioView.swift .keyboardShortcut(.delete, modifiers: [])",
             #"StudyInspectorView.swift .keyboardShortcut("s", modifiers: .command)"#,
-            "TextSizeMenu.swift .keyboardShortcut(key, modifiers: .command)",
-            #"TextSizeMenu.swift TextSizeShortcut(key: "+", enabled: usesKeyboardShortcuts)"#,
-            #"TextSizeMenu.swift TextSizeShortcut(key: "-", enabled: usesKeyboardShortcuts)"#,
             "UnifiedSearchView.swift .onKeyPress(.downArrow)",
             "UnifiedSearchView.swift .onKeyPress(.upArrow)",
             "WritingFindBar.swift .onExitCommand",
@@ -729,7 +811,7 @@ struct LampMenuBarTests {
             modifiers: .control
         )
         let f = KeyboardShortcut("f", modifiers: .command)
-        g.modifier(TextSizeShortcut(key: "g", enabled: true)).onKeyPress(.return) { act() }.onKeyPress { act($0) }
+        g.onKeyPress(.return) { act() }.onKeyPress { act($0) }
         override func performKeyEquivalent(with event: NSEvent) -> Bool { super.performKeyEquivalent(with: event) }
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { $0 }
         NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { $0 }
@@ -743,7 +825,7 @@ struct LampMenuBarTests {
         """) == [
             #".keyboardShortcut("a")"#, #".keyboardShortcut("b", modifiers: [.command, .shift])"#,
             #".keyboardShortcut(KeyEquivalent("e"), modifiers: .control)"#,
-            #"KeyboardShortcut("f", modifiers: .command)"#, #"TextSizeShortcut(key: "g", enabled: true)"#,
+            #"KeyboardShortcut("f", modifiers: .command)"#,
             ".onKeyPress(.return)", ".onKeyPress, any key", "func performKeyEquivalent(with event: NSEvent)",
             "addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown])",
             ".onExitCommand", ".onMoveCommand(perform: move)", ".onDeleteCommand(perform: canDelete ? delete : nil)",
@@ -761,7 +843,7 @@ struct LampMenuBarTests {
     private static func keysTaken(in source: String) -> [String] {
         let code = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("//") }.joined(separator: " ")
-        let calls = #/\.keyboardShortcut\(|\bKeyboardShortcut\(|\bTextSizeShortcut\(key:|\.on(?:KeyPress|ExitCommand|MoveCommand|DeleteCommand)\s*[({]|\bKeyboardShortcut(?:\.init\(|\??\s*=\s*\.init\()|func (?:performKeyEquivalent|keyDown)\(|func \w+\([^()]*doCommandBy[^()]*\)|add(?:Local|Global)MonitorForEvents\(/#
+        let calls = #/\.keyboardShortcut\(|\bKeyboardShortcut\(|\.on(?:KeyPress|ExitCommand|MoveCommand|DeleteCommand)\s*[({]|\bKeyboardShortcut(?:\.init\(|\??\s*=\s*\.init\()|func (?:performKeyEquivalent|keyDown)\(|func \w+\([^()]*doCommandBy[^()]*\)|add(?:Local|Global)MonitorForEvents\(/#
         return code.matches(of: calls).compactMap { call in
             if call.output.contains("doCommandBy") { return String(call.output) }
             if call.output.hasSuffix("{") {

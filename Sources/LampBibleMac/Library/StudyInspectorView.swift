@@ -118,15 +118,19 @@ final class StudyPaneRecents {
     }
 }
 
-/// What the Study menu asks of a library window.
+/// What the Study and View menus ask of a library window.
 enum StudyRequest: Equatable {
     case tool(LampStudyPane.Tool)
+    /// Something else to pin beside the Reader.
+    case pin(LampPinnedItem)
     /// The pinned item, or the one pinned before it.
     case pinned, previousPin
     /// The place that holds the pinned item.
     case openPin
     /// The chosen verse's note, ready to write.
     case note
+    /// The study tools or the chat, shown or hidden: View's.
+    case toggleTools, toggleChat
 }
 
 @MainActor @Observable
@@ -224,6 +228,8 @@ final class StudyPaneState {
         }
     }
 
+    func toggleTools() { column = column == .study ? nil : .study }
+
     func toggleChat(aiEnabled: Bool) {
         if column == .chat {
             closeChat()
@@ -260,17 +266,24 @@ final class StudyPaneState {
         recentPins.record(toRecord)
     }
 
-    /// Shows what the Study menu asks for, in an open column. A pin that has
-    /// gone since its row was drawn leaves the pane as it is.
-    func follow(_ request: StudyRequest) {
+    /// Shows what the Study menu asks for, in an open column, and says
+    /// whether it did: a pin that has gone since its row was drawn, or a step
+    /// back that has, leaves the pane as it is.
+    @discardableResult
+    func follow(_ request: StudyRequest) -> Bool {
         switch request {
         case .tool(let tool): apply(.showTool(tool))
-        case .pinned: apply(.showPinned)
-        // Core goes back only from a pin on show.
-        case .previousPin: apply(.showPinned, .back)
-        case .openPin, .note: return
+        case .pinned:
+            guard study.pinned != nil else { return false }
+            apply(.showPinned)
+        case .previousPin:
+            guard study.pinned != nil, !study.backSteps.isEmpty else { return false }
+            // Core goes back only from a pin on show.
+            apply(.showPinned, .back)
+        case .pin, .openPin, .note, .toggleTools, .toggleChat: return false
         }
         column = .study
+        return true
     }
 
     /// Lets go of the pin, and leaves Chat open where it covers it: core

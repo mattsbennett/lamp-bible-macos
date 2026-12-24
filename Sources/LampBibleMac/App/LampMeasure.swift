@@ -1713,7 +1713,31 @@ extension LampMeasure {
                 }
             }
             context.pinnable = CommandPaletteWindows.registry.front?.pinnable
+            context.itemInFront = CommandPaletteWindows.registry.front?.itemInFront
+            if let reader = model.activeReader {
+                let current = reader.selectedTranslationID
+                context.translations = LampMenuBar.translations(model.menuTranslations(with: current), current: current, recent: [])
+                let companions = model.readerCompanions.offer(beside: current, layout: ReaderLayoutChoice().mode, in: model)
+                context.canAddCompanion = companions.canAdd
+                context.canSwapCompanion = companions.canSwap
+                let voice = SpeechVoices.language(of: model.translations.first { $0.id == reader.chapter?.translationID })
+                context.canReadAloud = context.window == .library && SpeechVoices.hasVoice(for: voice)
+                    && (context.step == .planReading ? !reader.planReadingChapters.isEmpty : reader.chapter != nil)
+            }
             context.linksStudyScrolling = ReaderScrollLink.isLinked()
+            context.layout = .init(rawValue: ReaderLayoutChoice().mode.rawValue) ?? context.layout
+            context.showsCrossReferenceMarkers = UserDefaults.standard.object(forKey: ReaderCrossReferenceMarkers.key) as? Bool
+                ?? ReaderCrossReferenceMarkers.defaultValue
+            context.text = CommandPaletteWindows.registry.text
+            // The Reader's is what is stored for it. Dictionaries has none, nor a writing being edited.
+            let showsReader = context.window == .library && context.place == .reader
+            if showsReader || context.place == .dictionaries || context.writing != nil {
+                let size = showsReader ? UserDefaults.standard.object(forKey: "reader.fontSize") as? Double
+                    ?? LampTextScale.readerText.defaultValue : nil
+                guard context.text?.size == size else {
+                    throw MeasureError("\(name): text of \(context.text.map { "\($0.size)" } ?? "no size"), not \(size ?? 0)")
+                }
+            }
             guard let bar = NSApp.mainMenu else { throw MeasureError("the app has no menu bar") }
             openMenus()
             let live = MenuRow.rows(of: bar)
@@ -1863,11 +1887,12 @@ extension LampMeasure {
         // It has a study pane of its own too. Books offers its section to pin
         // once that is read in.
         let steps = "Go’s steps", tabs = "Window’s tabs", close = "Close", history = ["Go’s Back and Forward", "Reading History"]
-        let tools = "Study’s tools", pin = "Study’s pin", note = "Add or Edit Note"
-        let once = ["Go’s places", "Duplicate Tab", tabs, close, tools, note, "Link Study Tool Scrolling"]
-        guard place.filter({ ![steps, pin].contains($0.key) }) == Dictionary(uniqueKeysWithValues: once.map { ($0, 1) }),
-              place[steps] != nil, place[pin] != nil, tab[tabs] == 1, tab[close] == 1,
-              tab.allSatisfy({ ([steps, tabs, close, tools, pin, note] + history).contains($0.key) }), stored.isEmpty else {
+        let tools = "Study’s tools", pin = "Study’s pin", text = "View’s text", aloud = "Read Aloud", note = "Add or Edit Note"
+        let column = "View’s study column"
+        let once = ["Go’s places", "Duplicate Tab", tabs, close, tools, note, "Link Study Tool Scrolling", column, "Layout and markers", "Translation", "Companions"]
+        guard place.filter({ ![steps, pin, text, aloud].contains($0.key) }) == Dictionary(uniqueKeysWithValues: once.map { ($0, 1) }),
+              place[steps] != nil, place[pin] != nil, place[text] != nil, tab[tabs] == 1, tab[close] == 1,
+              tab.allSatisfy({ ([steps, tabs, close, tools, pin, note, column, aloud] + history).contains($0.key) }), stored.isEmpty else {
             throw MeasureError("the menu bar drew \(place) for a place, \(tab) for a tab and \(stored) for a setting")
         }
     }
@@ -1878,14 +1903,14 @@ extension LampMeasure {
     private static func openMenus() {
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
             MenuRow.open(menu)
-            guard ["Go", "Study"].contains(menu.title) else { continue }
+            guard ["View", "Go", "Passage", "Study"].contains(menu.title) else { continue }
             for list in menu.items.compactMap(\.submenu) { MenuRow.open(list) }
         }
     }
 
     /// A key typed with Command. With Shift it types one character and is
     /// known by another, which only an event of the system's own has right.
-    private static func commandKey(_ keyCode: UInt16, _ others: CGEventFlags = []) -> NSEvent? {
+    static func commandKey(_ keyCode: UInt16, _ others: CGEventFlags = []) -> NSEvent? {
         let typed = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
         typed?.flags = others.union(.maskCommand)
         return typed.flatMap(NSEvent.init(cgEvent:))
@@ -1923,20 +1948,21 @@ extension LampMeasure {
         recorder?.note(["chosen from File": ["\(chord): \(outcome)"]])
     }
 
-    /// Presses a key of Study's in the window in front, as AppKit gives it
+    /// Presses a key of a menu's in the window in front, as AppKit gives it
     /// out: the window has it first, and the menu bar what the window leaves.
     /// A web page keeps it until it has looked, and AppKit is then given it again.
     private static func pressStudy(
-        _ title: String, _ keyCode: UInt16, with others: CGEventFlags = [], _ outcome: String, _ isDone: () -> Bool
+        _ title: String, of menu: String = "Study", _ keyCode: UInt16, with others: CGEventFlags = [], _ outcome: String,
+        _ isDone: () -> Bool
     ) async throws {
         guard let bar = NSApp.mainMenu, let window = CommandPaletteWindows.registry.front?.window,
               let event = commandKey(keyCode, others) else { throw MeasureError("no window in front, no menu bar, or no key to press") }
         let taken = withKeys(in: window) { window.performKeyEquivalent(with: event) || bar.performKeyEquivalent(with: event) }
-        guard taken else { throw MeasureError("Study › \(title): neither the window nor the bar took its key") }
-        try await waitFor("Study › \(title): \(outcome)", isDone)
+        guard taken else { throw MeasureError("\(menu) › \(title): neither the window nor the bar took its key") }
+        try await waitFor("\(menu) › \(title): \(outcome)", isDone)
         try await pause(.milliseconds(500))
-        guard isDone() else { throw MeasureError("Study › \(title): \(outcome), and then not") }
-        recorder?.note(["chosen from Study": ["\(title), by its key: \(outcome)"]])
+        guard isDone() else { throw MeasureError("\(menu) › \(title): \(outcome), and then not") }
+        recorder?.note(["chosen from \(menu)": ["\(title), by its key: \(outcome)"]])
     }
 
     private static func chooseStudy(_ title: String, _ outcome: String, _ isDone: () -> Bool) async throws {
@@ -1981,6 +2007,16 @@ extension LampMeasure {
         context.bibleBooks = context.steps
         context.tabs = .init(kind: .reader, count: 2)
         try await audit("reader, a note open", context)
+        try await pressStudy("Hide Study Tools", of: "View", 34, with: .maskShift, "from inside a note, the column shut") {
+            pane.column == nil
+        }
+        try await audit("reader, its column shut", context)
+        guard let size = CommandPaletteWindows.registry.text?.size else { throw MeasureError("the reader has no text size") }
+        try await pressStudy("Larger", of: "View", 24, with: .maskShift, "the reader’s text a size up") {
+            CommandPaletteWindows.registry.text?.size == size + 1
+        }
+        try await pressStudy("Smaller", of: "View", 27, "its size again") { CommandPaletteWindows.registry.text?.size == size }
+        try await pressStudy("Show Study Tools", of: "View", 34, with: .maskShift, "the note’s tool again") { shows(.tool(.notes)) }
         try await pressStudy("Commentary", 18, "from inside a note, Commentary in its place") { shows(.tool(.commentary)) }
         select(.today)
         try await waitFor("Today in front") { place == .today }

@@ -1176,15 +1176,15 @@ struct LampMeasureTests {
             default: break
             }
         }
-        try submenu("View", of: bar).addItem(withTitle: "Cross-Reference Markers", action: nil, keyEquivalent: "")
+        try submenu("File", of: bar).addItem(withTitle: "Open Recent", action: nil, keyEquivalent: "")
         #expect(audit(bar).differences == [
             "File › New Tab: disabled",
             "File › New Deck: ⌥⇧⌘D, not ⌥⇧⌘N",
             "File › Import or Create Content…: not in the bar",
             "File › Add…: not in the model",
+            "File › Open Recent: in the bar, and not marked built",
             "Edit › Find › Find Next: mixed, not off",
             "Edit › Find › Find Previous: enabled",
-            "View › Cross-Reference Markers: in the bar, and not marked built",
         ])
         // With no key window, a row fed by focus reads disabled or isn't one.
         let unfocused = audit(bar, unfocused: LampMeasure.focusedMenuRows)
@@ -1388,8 +1388,8 @@ struct LampMeasureTests {
             return row
         }
         let bar = menuBar(libraryContext())
-        bar.insertItem(title("Passage"), at: bar.indexOfItem(withTitle: "Study"))
-        #expect(audit(bar).differences == ["Passage: in the bar, and none of its rows marked built"])
+        bar.insertItem(title("Writing"), at: bar.indexOfItem(withTitle: "Study") + 1)
+        #expect(audit(bar).differences == ["Writing: in the bar, and none of its rows marked built"])
 
         let more = menuBar(libraryContext())
         more.addItem(title("Help"))
@@ -1400,7 +1400,7 @@ struct LampMeasureTests {
         let view = try #require(swapped.item(withTitle: "View"))
         swapped.removeItem(view)
         swapped.addItem(view)
-        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Go, Study, Window, Help, View"])
+        #expect(audit(swapped).differences == ["The menus: in the order Lamp Bible, File, Edit, Go, Passage, Study, Window, Help, View"])
     }
 
     @Test func aHiddenRowThatTakesAKeyIsReported() throws {

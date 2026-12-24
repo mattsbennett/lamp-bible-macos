@@ -116,11 +116,8 @@ struct StudyContentPinTests {
         defer { temporary.remove() }
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
         pane.pinBesideReader(villages)
-        var commands = PendingLibraryCommands()
         for (item, previous) in [(Self.writing.writingPin, villages), (villages, Self.writing.writingPin)] {
-            let button = PinBesideReaderButton(item: item, pane: pane) { requested in
-                commands.requestPin(requested, ready: true, pin: pane.pinBesideReader)
-            }
+            let button = PinBesideReaderButton(item: item, pane: pane, pin: pane.pinBesideReader)
             #expect(button.replacementLine == "Replaces \(previous.title), which stays in Recent Pins.")
             var toolbar = button
             toolbar.inToolbar = true

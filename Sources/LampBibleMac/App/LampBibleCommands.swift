@@ -182,6 +182,21 @@ struct LampBibleCommands: Commands {
             FindMenu()
         }
 
+        CommandGroup(after: .sidebar) {
+            StudyColumnRows()
+
+            Divider()
+
+            ReaderLayoutRows()
+
+            Divider()
+
+            TextRows()
+
+            // Before Enter Full Screen, which the system adds without one.
+            Divider()
+        }
+
         CommandMenu("Go") {
             GoHistoryPair()
             ReadingHistoryMenu()
@@ -205,6 +220,15 @@ struct LampBibleCommands: Commands {
             Divider()
 
             GoPlaces()
+        }
+
+        CommandMenu("Passage") {
+            TranslationMenu()
+            CompanionRows()
+
+            Divider()
+
+            ReadAloudRows()
         }
 
         CommandMenu("Study") {
@@ -263,6 +287,114 @@ func menuDrawn(_ name: String, reading windows: CommandPaletteWindows.Registry? 
     #if DEBUG || LAMP_MEASURE
     (windows ?? CommandPaletteWindows.registry).menuRedraws[name, default: 0] += 1
     #endif
+}
+
+// MARK: - View
+
+/// The study tools and the chat beside the Reader in front, shown or hidden.
+struct StudyColumnRows: View {
+    var windows = CommandPaletteWindows.registry
+    @AppStorage(AIFeatures.key) private var aiEnabled = AIFeatures.defaultValue
+
+    // Apart from the rows, as a stored setting has to be (`GoPlaces`).
+    var body: some View { Rows(windows: windows, aiEnabled: aiEnabled) }
+
+    private struct Rows: View {
+        let windows: CommandPaletteWindows.Registry
+        let aiEnabled: Bool
+
+        var body: some View {
+            let _ = menuDrawn("View’s study column", reading: windows)
+            let context = {
+                var context = windows.studyContext
+                context.aiEnabled = aiEnabled
+                return context
+            }()
+            ForEach(LampMenuBar.studyColumn(context)) { row in
+                CommandRow(row: row) {
+                    windows.sendFromFront(.route(.study(row.id == "view.readerChat" ? .toggleChat : .toggleTools)))
+                }
+            }
+        }
+    }
+}
+
+/// How the Reader sets its text, in every window of it: off elsewhere, where
+/// the checks still say how it is.
+struct ReaderLayoutRows: View {
+    let windows: CommandPaletteWindows.Registry
+    let store: UserDefaults
+    private var layout: ReaderLayoutChoice
+    @AppStorage private var showsMarkers: Bool
+
+    init(windows: CommandPaletteWindows.Registry = CommandPaletteWindows.registry, store: UserDefaults = .standard) {
+        self.windows = windows
+        self.store = store
+        layout = ReaderLayoutChoice(store: store)
+        _showsMarkers = AppStorage(
+            wrappedValue: ReaderCrossReferenceMarkers.defaultValue, ReaderCrossReferenceMarkers.key, store: store)
+    }
+
+    var body: some View { Rows(windows: windows, store: store, layout: layout.mode, showsMarkers: showsMarkers) }
+
+    /// Given no closure: one is never the same as the last, and the rows
+    /// would be drawn again for every setting the app writes.
+    private struct Rows: View {
+        let windows: CommandPaletteWindows.Registry
+        let store: UserDefaults
+        let layout: ReaderLayoutMode
+        let showsMarkers: Bool
+
+        var body: some View {
+            let _ = menuDrawn("Layout and markers", reading: windows)
+            let context = {
+                var context = windows.placeContext
+                context.layout = .init(rawValue: layout.rawValue) ?? context.layout
+                context.showsCrossReferenceMarkers = showsMarkers
+                return context
+            }()
+            let menu = LampMenuBar.layout(in: context)
+            Menu(menu.title) {
+                ForEach(Array(zip(menu.items, ReaderLayoutMode.allCases)), id: \.0.id) { row, mode in
+                    CommandToggle(row: row) {
+                        if !windows.isCovered { ReaderLayoutChoice(store: store).choose(mode) }
+                    }
+                }
+            }
+            CommandToggle(row: LampMenuBar.crossReferenceMarkers(in: context)) {
+                if !windows.isCovered { store.set(!showsMarkers, forKey: ReaderCrossReferenceMarkers.key) }
+            }
+        }
+    }
+}
+
+/// Sets the text of the place in front, wherever that keeps it: the Reader's,
+/// a book's, or a writing's as it is read.
+struct TextRows: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("View’s text", reading: windows)
+        ForEach(LampMenuBar.textRows(windows.text)) { row in
+            if row.items.isEmpty {
+                CommandRow(row: row) { change(row) }
+            } else {
+                Menu(row.title) {
+                    ForEach(row.items) { row in
+                        if row.kind == .choice {
+                            CommandToggle(row: row) { change(row) }
+                        } else {
+                            CommandRow(row: row) { change(row) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func change(_ row: LampMenuItem) {
+        if let change = LampMenuBar.textChanges[row.id] { windows.step(.text(change)) }
+    }
 }
 
 // MARK: - Go
@@ -330,6 +462,87 @@ struct ReadingHistoryMenu: View {
     }
 }
 
+// MARK: - Passage
+
+/// The translations the Reader in front can read in: the one it has, then
+/// those its window read last.
+struct TranslationMenu: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Translation", reading: windows)
+        let context = {
+            var context = windows.placeContext
+            context.translations = windows.library?.translations ?? []
+            return context
+        }()
+        let menu = LampMenuBar.translation(in: context)
+        let ids = Dictionary(uniqueKeysWithValues: context.translations.flatMap(\.rows).map { ("passage.translation.\($0.id)", $0.id) })
+        Menu(menu.title) {
+            ForEach(menu.items) { row in
+                if row.kind == .separator {
+                    Divider()
+                } else if row.kind == .heading {
+                    MenuHeading(title: row.title)
+                } else if let id = ids[row.id] {
+                    CommandToggle(row: row) { windows.sendFromFront(.route(.reader(.translation(id)))) }
+                } else {
+                    CommandRow(row: row) { windows.sendFromFront(.showPalette(.translations)) }
+                }
+            }
+        }
+    }
+}
+
+/// Reads another translation beside the Reader's, and swaps the two.
+struct CompanionRows: View {
+    var windows = CommandPaletteWindows.registry
+
+    private var context: LampMenuContext {
+        var context = windows.placeContext
+        context.canAddCompanion = windows.front?.companions.canAdd == true
+        context.canSwapCompanion = windows.front?.companions.canSwap == true
+        return context
+    }
+
+    var body: some View {
+        let _ = menuDrawn("Companions", reading: windows)
+        ForEach(LampMenuBar.companionRows(context)) { row in
+            CommandRow(row: row) {
+                windows.sendFromFront(.route(.reader(row.id == "passage.addCompanion" ? .addCompanion : .swapTranslations)))
+            }
+        }
+    }
+}
+
+/// Starts and stops the Reader in front reading aloud. The toolbar pauses it.
+struct ReadAloudRows: View {
+    var windows = CommandPaletteWindows.registry
+
+    private var context: LampMenuContext {
+        var context = windows.placeContext
+        if windows.front?.inPlan == true { context.step = .planReading }
+        context.selectedVerse = windows.front?.selectedVerse ?? .none
+        context.canReadAloud = windows.front?.readAloud.canStart == true
+        context.isReadingAloud = windows.front?.readAloud.isReading == true
+        return context
+    }
+
+    var body: some View {
+        let _ = menuDrawn("Read Aloud", reading: windows)
+        ForEach(LampMenuBar.readAloudRows(context)) { row in
+            CommandRow(row: row) {
+                let request: ReaderRequest = switch row.id {
+                case "passage.readFromBeginning": .readFromBeginning
+                case "passage.readFromVerse": .readFromVerse
+                default: .toggleReadAloud
+                }
+                windows.sendFromFront(.route(.reader(request)))
+            }
+        }
+    }
+}
+
 // MARK: - Study
 
 /// The study tools and the pinned item, each going to the Reader with the
@@ -376,20 +589,23 @@ struct StudyPin: View {
 
     private var context: LampMenuContext {
         var context = windows.studyContext
-        context.pinnable = windows.front?.pinnable
+        context.pinnable = windows.uncovered?.pinnable
+        context.itemInFront = windows.uncovered?.itemInFront
         context.recentPins = windows.recentPinRows
         return context
     }
 
     private func pinAgain(_ index: Int) {
         guard let pins = windows.library?.recentPins, pins.indices.contains(index) else { return }
-        windows.pin(pins[index].item) {}
+        windows.sendIfOpen(.route(.study(.pin(pins[index].item))))
     }
 
     private func choose(_ id: String) {
         switch id {
         case "study.pin":
-            if let item = windows.front?.pinnable { windows.pin(item) { openWindow(id: "reader") } }
+            if let item = windows.uncovered?.pinnable {
+                windows.send(.route(.study(.pin(item)))) { openWindow(id: "reader") }
+            }
         case "study.pinBack": windows.sendIfOpen(.route(.study(.previousPin)))
         case "study.choosePin": windows.send(.route(.section(.dictionaries))) { openWindow(id: "reader") }
         case "study.openPin": windows.sendIfOpen(.route(.study(.openPin)))
@@ -411,7 +627,7 @@ struct StudyNoteRow: View {
 
     var body: some View {
         let _ = menuDrawn("Add or Edit Note", reading: windows)
-        CommandRow(row: LampMenuBar.note(in: context)) { windows.sendIfOpen(.route(.study(.note))) }
+        CommandRow(row: LampMenuBar.note(in: context)) { windows.sendFromFront(.route(.study(.note))) }
     }
 }
 
@@ -447,7 +663,9 @@ struct LinkStudyScrollingRow: View {
                 context.linksStudyScrolling = isLinked
                 return context
             }()
-            CommandToggle(row: LampMenuBar.linkScrolling(in: context)) { set(!isLinked) }
+            CommandToggle(row: LampMenuBar.linkScrolling(in: context)) {
+                if !windows.isCovered { set(!isLinked) }
+            }
         }
     }
 }

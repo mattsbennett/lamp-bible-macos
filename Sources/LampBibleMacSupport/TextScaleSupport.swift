@@ -103,3 +103,61 @@ public extension LampTextScale {
         defaultValue: 15
     )
 }
+
+/// The text of a place that shows prose, as the place has it stored, and what
+/// each change to it comes to: the one rule for the place's own menu and for
+/// the View menu.
+public struct LampTextAppearance: Equatable, Sendable {
+    public enum Change: Equatable, Sendable {
+        case larger, smaller, looser, tighter, typeface(LampProseTypeface), reset
+    }
+
+    public private(set) var size: Double
+    public private(set) var lineSpacing: Double
+    /// Nil where the place has only the one.
+    public private(set) var typeface: LampProseTypeface?
+    public let defaultTypeface: LampProseTypeface?
+    public let sizes: LampTextScale
+    public let lineSpacings: LampTextScale
+
+    public init(
+        size: Double, lineSpacing: Double, typeface: LampProseTypeface?, defaultTypeface: LampProseTypeface?,
+        sizes: LampTextScale, lineSpacings: LampTextScale
+    ) {
+        self.size = size
+        self.lineSpacing = lineSpacing
+        self.typeface = typeface
+        self.defaultTypeface = defaultTypeface
+        self.sizes = sizes
+        self.lineSpacings = lineSpacings
+    }
+
+    /// Whether there is any further to go: not past an end of a scale, nor
+    /// back to the defaults from the defaults.
+    public func allows(_ change: Change) -> Bool {
+        switch change {
+        case .larger: sizes.canIncrease(size)
+        case .smaller: sizes.canDecrease(size)
+        case .looser: lineSpacings.canIncrease(lineSpacing)
+        case .tighter: lineSpacings.canDecrease(lineSpacing)
+        case .typeface: typeface != nil
+        case .reset: applying(.reset) != self
+        }
+    }
+
+    public func applying(_ change: Change) -> LampTextAppearance {
+        var text = self
+        switch change {
+        case .larger: text.size = sizes.stepped(size, by: 1)
+        case .smaller: text.size = sizes.stepped(size, by: -1)
+        case .looser: text.lineSpacing = lineSpacings.stepped(lineSpacing, by: 1)
+        case .tighter: text.lineSpacing = lineSpacings.stepped(lineSpacing, by: -1)
+        case .typeface(let chosen): if typeface != nil { text.typeface = chosen }
+        case .reset:
+            text.size = sizes.defaultValue
+            text.lineSpacing = lineSpacings.defaultValue
+            if let defaultTypeface, typeface != nil { text.typeface = defaultTypeface }
+        }
+        return text
+    }
+}

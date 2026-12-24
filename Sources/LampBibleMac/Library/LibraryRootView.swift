@@ -25,10 +25,9 @@ struct LibraryRootView: View {
     @AppStorage("reader.fontSize") private var fontSize = LampTextScale.readerText.defaultValue
     @AppStorage("reader.lineSpacing") private var lineSpacing = LampTextScale.readerLineSpacing.defaultValue
     @AppStorage("reader.typeface") private var typeface = ProseTypeface.readerDefault
-    @AppStorage("reader.layoutMode") private var readerLayoutMode = ReaderLayoutMode.continuousParagraphs
+    private var layoutChoice = ReaderLayoutChoice()
+    private var companionChoices = ReaderCompanions()
     @AppStorage(ReaderCrossReferenceMarkers.key) private var showsCrossReferenceMarkers = ReaderCrossReferenceMarkers.defaultValue
-    @AppStorage("reader.layoutModeBeforeSideBySide") private var layoutModeBeforeSideBySide =
-        ReaderLayoutMode.continuousParagraphs
     @AppStorage("reader.readAloud.rate") private var readAloudRate = 0.5
     /// The window's reader tabs kept laid out (`ReaderTabPool`). The window's
     /// reader is the current tab's.
@@ -125,13 +124,6 @@ struct LibraryRootView: View {
     /// or not, rather than sliding in as if just asked for.
     @State private var readerSidebarSwitchesInstantly = false
 
-    private var showingStudyInspector: Binding<Bool> {
-        Binding(
-            get: { readerSidebar == .study },
-            set: { if $0 { readerSidebar = .study } else if readerSidebar == .study { readerSidebar = nil } }
-        )
-    }
-
     /// A new writing asked for from the menu or the palette, for Writing to
     /// take up and edit in place.
     @State private var requestedNewWriting: DevotionalEditorRequest?
@@ -175,7 +167,7 @@ struct LibraryRootView: View {
         // here until the split view can present them.
         .modifier(LibraryCommandReceiver(
             interfaceMounted: interfaceMounted, showingRecoveryCopies: $showingRecoveryCopies,
-            pane: studyPane, readers: readerPool, scrollLink: scrollLink, tabsReady: hasRestoredReaderTabs, pin: pinBesideReader,
+            pane: studyPane, readers: readerPool, scrollLink: scrollLink,
             paletteScope: $paletteScope, place: place, go: go,
             closePassageField: {
                 guard workspace.isChoosingPassage else { return false }
@@ -1125,7 +1117,11 @@ struct LibraryRootView: View {
             ends: .init(previous: workspace.canGoBackInHistory, next: workspace.canGoForwardInHistory),
             passages: workspace.recentLocations, model: model
         ))
-        .modifier(SaysStudy(verse: workspace.selectedVerseReference, pane: studyPane, model: model))
+        .modifier(SaysStudy(verse: workspace.verseForNote, pane: studyPane, model: model))
+        .modifier(OffersText(settings: showsReader ? readerText : nil))
+        .modifier(SaysTranslations(
+            current: workspace.selectedTranslationID, readAloud: readAloudOffer, companions: companionOffer, model: model
+        ))
         // The separators inside the content run from here to the bottom of the
         // window and, with nothing across the top, stopped in mid-air under
         // the toolbar. This closes them off, in the same colour they are.
@@ -1288,6 +1284,17 @@ struct LibraryRootView: View {
         return SpeechVoices.language(of: model.translations.first { $0.id == id })
     }
 
+    /// Whether there is a passage to read, and a voice to read it.
+    private var canReadAloud: Bool { !readAloudVerses.isEmpty && readAloudHasVoice }
+
+    private var companionOffer: CommandPaletteWindows.Host.Companions {
+        companionChoices.offer(beside: workspace.selectedTranslationID, layout: layoutChoice.mode, in: model)
+    }
+
+    private var readAloudOffer: CommandPaletteWindows.Host.ReadAloud {
+        .init(canStart: canReadAloud, isReading: workspace.readAloud.state != .stopped)
+    }
+
     /// The verses on screen.
     private var readAloudVerses: [LampVerse] {
         readAloudChapters.flatMap(\.verses)
@@ -1345,16 +1352,10 @@ struct LibraryRootView: View {
         return workspace.chapter.map { [$0] } ?? []
     }
 
-    /// The reader's layout, remembering the one side by side is chosen from.
-    private var readerLayoutSelection: Binding<ReaderLayoutMode> {
-        Binding(
-            get: { readerLayoutMode },
-            set: { mode in
-                if mode == .sideBySide, readerLayoutMode != .sideBySide {
-                    layoutModeBeforeSideBySide = readerLayoutMode
-                }
-                readerLayoutMode = mode
-            }
+    private var readerText: ProseTextSettings {
+        ProseTextSettings(
+            fontSize: $fontSize, lineSpacing: $lineSpacing, typeface: $typeface, defaultTypeface: .readerDefault,
+            fontScale: .readerText, lineSpacingScale: .readerLineSpacing
         )
     }
 
@@ -1441,7 +1442,7 @@ struct LibraryRootView: View {
             // Layout below holds it with the companions last read; a toggle
             // as well was a fourth way to one thing, at the cost of room.
             Menu {
-                Picker("Layout", selection: readerLayoutSelection) {
+                Picker("Layout", selection: layoutChoice.selection) {
                     ForEach(ReaderLayoutMode.allCases) { mode in
                         Label(mode.title, systemImage: mode.systemImage)
                             .tag(mode)
@@ -1456,15 +1457,7 @@ struct LibraryRootView: View {
 
                 Divider()
 
-                TextSizeMenuItems(
-                    fontSize: $fontSize,
-                    lineSpacing: $lineSpacing,
-                    typeface: $typeface,
-                    defaultTypeface: .readerDefault,
-                    fontScale: .readerText,
-                    lineSpacingScale: .readerLineSpacing,
-                    usesKeyboardShortcuts: true
-                )
+                TextSizeMenuItems(text: readerText)
 
                 Divider()
                 Section("Verse marks") {
@@ -1489,7 +1482,7 @@ struct LibraryRootView: View {
                 ReadAloudStartRows(
                     beginning: planReadingMode == nil ? "Read Chapter from Beginning" : "Read Reading from Beginning",
                     selectedVerse: workspace.selectedVerseReference,
-                    canStart: !readAloudVerses.isEmpty && readAloudHasVoice,
+                    canStart: canReadAloud,
                     start: startReadAloud(at:)
                 )
                 if workspace.readAloud.state == .playing {
@@ -1518,9 +1511,10 @@ struct LibraryRootView: View {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            // With AI off there is no button and no ⇧⌘J: nothing about the
+            let column = LampMenuBar.studyColumn(menuContext)
+            // With AI off there is no row and no button: nothing about the
             // reader mentions a chat at all.
-            if aiFeaturesEnabled {
+            if column.count > 1 {
                 Button {
                     studyPane.toggleChat(aiEnabled: aiFeaturesEnabled)
                 } label: {
@@ -1528,19 +1522,17 @@ struct LibraryRootView: View {
                 }
                 .fittingToolbarLabel()
                 .accessibilityLabel("Reader Chat")
-                .help(readerSidebar == .chat ? studyPane.study.showing.chatBackLabel : "Show Reader Chat")
-                .keyboardShortcut("j", modifiers: [.command, .shift])
+                .help(readerSidebar == .chat ? studyPane.study.showing.chatBackLabel : column[1].tooltip)
             }
 
             Button {
-                showingStudyInspector.wrappedValue.toggle()
+                studyPane.toggleTools()
             } label: {
                 Label("Study", systemImage: "sidebar.trailing")
             }
             .fittingToolbarLabel()
             .accessibilityLabel("Study Tools")
-            .help(showingStudyInspector.wrappedValue ? "Hide Study Tools" : "Show Study Tools")
-            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .help(column[0].tooltip)
         }
     }
 
@@ -2125,6 +2117,8 @@ enum LibraryRoute: Equatable {
     case passageField
     /// The reader, and what the Study menu asks of the pane beside it.
     case study(StudyRequest)
+    /// What Passage asks of the reader.
+    case reader(ReaderRequest)
     case duplicateTab, newReadingPlan, installModule, importStudyData
     /// The reader, one passage back in its history or forward.
     case history(forward: Bool)
@@ -2135,6 +2129,15 @@ enum LibraryRoute: Equatable {
     case deck(String)
     case settings(ReaderSettingsSection?)
     case searchResult(LampModuleSearchResult, placement: CommandPalettePlacement)
+}
+
+/// What the Passage menu asks of the Reader in front.
+enum ReaderRequest: Equatable {
+    case translation(String)
+    case addCompanion, swapTranslations
+    /// Starts at the chosen verse, where there is one, as the toolbar does.
+    case toggleReadAloud
+    case readFromBeginning, readFromVerse
 }
 
 extension LibraryRootView {
@@ -2163,14 +2166,35 @@ extension LibraryRootView {
                 go(to: pin.writingRoute(in: model.devotionals) ?? .section(.devotionals))
             }
         case .note:
-            guard let verse = workspace.selectedVerseReference else { return }
+            guard let verse = workspace.verseForNote else { return }
             workspace.openChapter(holding: verse)
             studyPane.returnToReader(because: .verseChosen(verse), installedCommentaryIDs: model.commentaries.map(\.id))
             studyPane.composeNote(on: verse, in: workspace, model: model)
             select(.reader)
+        case .pin(let item): pinBesideReader(item)
         case .tool, .pinned, .previousPin:
-            studyPane.follow(request)
-            select(.reader)
+            if studyPane.follow(request) { select(.reader) }
+        case .toggleTools: studyPane.toggleTools()
+        case .toggleChat: studyPane.toggleChat(aiEnabled: aiFeaturesEnabled)
+        }
+    }
+
+    private func follow(_ request: ReaderRequest) {
+        switch request {
+        case .translation(let id): workspace.switchTranslation(to: id)
+        case .addCompanion: companionChoices.add(beside: workspace.selectedTranslationID, layout: layoutChoice, in: model)
+        case .swapTranslations:
+            guard companionOffer.canSwap else { return }
+            companionChoices.translations(beside: workspace.selectedTranslationID, in: model).first
+                .map { workspace.switchTranslation(to: $0.id) }
+        case .toggleReadAloud:
+            if workspace.readAloud.state == .stopped {
+                startReadAloud(at: workspace.selectedVerseReference)
+            } else {
+                workspace.readAloud.stop()
+            }
+        case .readFromBeginning: startReadAloud(at: nil)
+        case .readFromVerse: startReadAloud(at: workspace.selectedVerseReference)
         }
     }
 
@@ -2242,6 +2266,9 @@ extension LibraryRootView {
             openArticle(place)
         case .study(let request):
             // Its first tab would bring the study pane it was left with.
+            guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingRoute = route; return }
+            follow(request)
+        case .reader(let request):
             guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingRoute = route; return }
             follow(request)
         case .dictionary(let key, let word):
@@ -2609,21 +2636,21 @@ extension LibraryRootView {
         return items
     }
 
-    /// What the menus would read of this window, for the names of the
-    /// palette's commands.
-    private var paletteMenuContext: LampMenuContext {
+    /// What the menus would read of this window's place and study pane.
+    private var menuContext: LampMenuContext {
         var context = LampMenuContext()
         context.window = .library
         context.place = place
         context.aiEnabled = aiFeaturesEnabled
         context.study = studyPane.study
         context.isStudyColumnOpen = studyPane.isOpen
-        context.translations = LampMenuBar.translations(
-            model.translations.filter { !model.hiddenModuleIDs.contains($0.id) }.map {
-                .init(id: $0.id, name: $0.name, abbreviation: $0.abbreviation, language: $0.language ?? "")
-            },
-            current: nil, recent: [], limit: .max
-        )
+        return context
+    }
+
+    /// That and the translations, for the names of the palette's commands.
+    private var paletteMenuContext: LampMenuContext {
+        var context = menuContext
+        context.translations = LampMenuBar.translations(model.menuTranslations(), current: nil, recent: [], limit: .max)
         return context
     }
 
@@ -2768,7 +2795,6 @@ private extension String {
 @MainActor
 enum CommandPaletteWindows {
     static let registry = Registry()
-    static var pinForNextWindow: LampPinnedItem?
 
     static func frontmostLibrary() -> NSWindow? { registry.frontmostLibrary()?.window }
 
@@ -2807,6 +2833,22 @@ enum CommandPaletteWindows {
         /// before, the last first (`SaysStudy`).
         var selectedVerse = LampMenuContext.SelectedVerse.none
         var recentPins: [RecentPin] = []
+        /// What Passage lists for its Reader to read in (`SaysTranslations`),
+        /// and whether that is reading aloud or could.
+        var translations: [LampMenuContext.Group] = []
+        var readAloud = ReadAloud()
+        /// Whether that can have another column beside it, and swap its two.
+        var companions = Companions()
+
+        struct Companions: Equatable {
+            var canAdd = false
+            var canSwap = false
+        }
+
+        struct ReadAloud: Equatable {
+            var canStart = false
+            var isReading = false
+        }
 
         struct RecentPin: Equatable {
             let item: LampPinnedItem
@@ -2828,13 +2870,15 @@ enum CommandPaletteWindows {
             }
         }
 
-        /// What Go asks of the view that takes the steps, and Window of the
-        /// bar whose tabs are on screen.
+        /// What Go asks of the view that takes the steps, Window of the bar
+        /// whose tabs are on screen and View of the text there.
         enum Step: Equatable {
             case pair(forward: Bool)
             case bibleBook(forward: Bool)
             case exitPlan
             case tab(forward: Bool)
+            /// A change to the text on screen, asked by View.
+            case text(LampTextAppearance.Change)
         }
 
         /// Asks a window to close its tab in front, or its palette or passage
@@ -2885,14 +2929,32 @@ enum CommandPaletteWindows {
         /// The article, book section or writing on screen, where it can be
         /// pinned, as the view that shows it last said (`OffersPin`).
         private(set) var pinnable: LampPinnedItem?
+        /// What that view shows, though it can't be pinned as it is.
+        private(set) var itemInFront: LampPinnedItem.ID?
         /// That view, for the same reason as the one that takes the steps.
         @ObservationIgnored private var pinOffer: UUID?
 
-        func publishPin(_ item: LampPinnedItem?, by view: UUID) {
-            guard item != nil || pinOffer == view else { return }
-            pinOffer = item == nil ? nil : view
+        func publishPin(_ item: LampPinnedItem?, shown: LampPinnedItem.ID? = nil, by view: UUID) {
+            let shown = shown ?? item?.id
+            guard shown != nil || pinOffer == view else { return }
+            pinOffer = shown == nil ? nil : view
             if pinnable != item { pinnable = item }
+            if itemInFront != shown { itemInFront = shown }
         }
+
+        /// The text on screen, where it has a size of its own to set, as the
+        /// view that shows it last said (`OffersText`).
+        private(set) var text: LampTextAppearance?
+        /// That view, for the same reason again.
+        @ObservationIgnored private var textOffer: UUID?
+
+        func publishText(_ text: LampTextAppearance?, by view: UUID) {
+            guard text != nil || textOffer == view else { return }
+            textOffer = text == nil ? nil : view
+            if self.text != text { self.text = text }
+        }
+
+        func hasText(of view: UUID) -> Bool { textOffer == view }
 
         func publishTabs(_ tabs: LampMenuContext.Tabs?, by bar: UUID) {
             let index = tabBars.firstIndex { $0.bar == bar }
@@ -3027,20 +3089,22 @@ enum CommandPaletteWindows {
         ///
         /// Some window always takes it, so a menu row that sends one is never
         /// disabled. One for a window already open goes by `sendIfOpen`.
-        func send(_ command: PendingLibraryCommands.Command, openLibrary: () -> Void) {
-            if let library = libraryComingForward(for: command, openLibrary: openLibrary) { post(command, to: library) }
+        ///
+        /// A view in a library window names its own as the one to do it.
+        func send(_ command: PendingLibraryCommands.Command, in library: NSWindow? = nil, openLibrary: () -> Void) {
+            if let library = libraryComingForward(library, for: command, openLibrary: openLibrary) { post(command, to: library) }
         }
 
         /// Brings the frontmost library window forward as it is, or has
         /// `openLibrary` open one.
         func showLibrary(openLibrary: () -> Void) {
-            _ = libraryComingForward(for: nil, openLibrary: openLibrary)
+            _ = libraryComingForward(nil, for: nil, openLibrary: openLibrary)
         }
 
         private func libraryComingForward(
-            for command: PendingLibraryCommands.Command?, openLibrary: () -> Void
+            _ named: NSWindow?, for command: PendingLibraryCommands.Command?, openLibrary: () -> Void
         ) -> NSWindow? {
-            guard let library = frontmostLibrary()?.window else {
+            guard let library = named ?? frontmostLibrary()?.window else {
                 if !isWindowComing {
                     requested = (command.map { [$0] } ?? [], now())
                     openLibrary()
@@ -3074,6 +3138,12 @@ enum CommandPaletteWindows {
             send(command) {}
         }
 
+        /// Sends what a row asks of the place in front, unless something has
+        /// come over it since the row was drawn.
+        func sendFromFront(_ command: PendingLibraryCommands.Command) {
+            if !isCovered { sendIfOpen(command) }
+        }
+
         /// Forgets where the Reader has been in the frontmost library window,
         /// which stays where it is: there is nothing in it to see.
         func clearHistory() { sendInPlace(.clearHistory) }
@@ -3085,20 +3155,6 @@ enum CommandPaletteWindows {
         private func sendInPlace(_ command: PendingLibraryCommands.Command) {
             guard let library = frontmostLibrary()?.window else { return }
             post(command, to: library)
-        }
-
-        /// Pins `item` beside the Reader of `library`, or else of the
-        /// frontmost library window, which comes forward for it, or of one
-        /// that `openLibrary` opens.
-        func pin(_ item: LampPinnedItem, in library: NSWindow? = nil, openLibrary: () -> Void) {
-            guard let window = library ?? frontmostLibrary()?.window else {
-                CommandPaletteWindows.pinForNextWindow = item
-                openLibrary()
-                return
-            }
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
-            notifications.post(name: RequestStudyPinButton.request, object: window, userInfo: ["item": item])
         }
 
         private func post(_ command: PendingLibraryCommands.Command, to library: NSWindow) {
@@ -3133,11 +3189,18 @@ enum CommandPaletteWindows {
         /// stand when it is asked.
         var isBehindLibrarySheet: Bool { owner(of: keyWindow()).map { $0.bySheet && $0.host.kind == .library } ?? false }
 
+        /// The window in front, for the rows that act on what it shows: none
+        /// while a sheet or a window that doesn't register has the keys.
+        var uncovered: Host? { isCovered ? nil : front }
+
         /// What Go's steps do now.
-        var steps: Host.Steps? { isCovered ? nil : front?.steps }
+        var steps: Host.Steps? { uncovered?.steps }
 
         /// The tabs that Window's pair steps through now.
-        var tabs: LampMenuContext.Tabs? { isCovered ? nil : front?.tabs }
+        var tabs: LampMenuContext.Tabs? { uncovered?.tabs }
+
+        /// The text that View's rows set now.
+        var text: LampTextAppearance? { uncovered?.text }
 
         /// Steps the window in front, by the view that said it could.
         func step(_ step: Host.Step) {
@@ -3330,7 +3393,7 @@ struct TakesSteps: ViewModifier {
                 case .pair(let forward): step(forward)
                 case .bibleBook(let forward): stepBook(forward)
                 case .exitPlan: exitPlan()
-                case .tab: break
+                case .tab, .text: break
                 }
             }
     }
@@ -3404,13 +3467,16 @@ struct SaysReadingHistory: ViewModifier {
 struct OffersPin: ViewModifier {
     /// Nil where it can't be pinned.
     let item: LampPinnedItem?
+    /// What is shown all the same.
+    var shown: LampPinnedItem.ID?
     @Environment(\.commandHost) private var host
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onAppear { host?.publishPin(item, by: id) }
-            .onChange(of: item) { _, item in host?.publishPin(item, by: id) }
+            .onAppear { host?.publishPin(item, shown: shown, by: id) }
+            .onChange(of: item) { _, item in host?.publishPin(item, shown: shown, by: id) }
+            .onChange(of: shown) { _, shown in host?.publishPin(item, shown: shown, by: id) }
             .onDisappear { host?.publishPin(nil, by: id) }
     }
 }
@@ -3454,6 +3520,57 @@ struct SaysStudy: ViewModifier {
     }
 }
 
+/// Tells the menus which translations a library window's Reader can read in,
+/// what it can do with its columns, and whether it is reading aloud.
+struct SaysTranslations: ViewModifier {
+    let current: String?
+    let readAloud: CommandPaletteWindows.Host.ReadAloud
+    let companions: CommandPaletteWindows.Host.Companions
+    /// Watched, since a translation installed or hidden changes nothing else given here.
+    @ObservedObject var model: LibraryModel
+    @Environment(\.commandHost) private var host
+    /// Those read in this window, in any tab, the last first.
+    @State private var recent: [String] = []
+
+    private struct Named: Equatable {
+        let modules: [LampInstalledModule]
+        let hidden: Set<String>
+        let current: String?
+        let recent: [String]
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: current, initial: true) { _, current in
+                guard let current else { return }
+                recent = [current] + recent.filter { !LampExactID.same($0, current) }
+            }
+            .onChange(of: Named(modules: model.modules, hidden: model.hiddenModuleIDs, current: current, recent: recent), initial: true) {
+                let shown = LampMenuBar.translations(model.menuTranslations(with: current), current: current, recent: recent)
+                if host?.translations != shown { host?.translations = shown }
+            }
+            .onChange(of: readAloud, initial: true) { _, readAloud in host?.readAloud = readAloud }
+            .onChange(of: companions, initial: true) { _, companions in host?.companions = companions }
+    }
+}
+
+extension LibraryModel {
+    /// The translations as the menus name them, in the order and under the
+    /// languages every list of them has. One being read is there though it is
+    /// hidden from those.
+    func menuTranslations(with current: String? = nil) -> [LampMenuBar.Translation] {
+        var listed = translations
+        if let current, !listed.contains(where: { LampExactID.same($0.id, current) }) {
+            listed += modules.filter { $0.kind == .translation && LampExactID.same($0.id, current) }
+        }
+        return TranslationGroups.of(listed).flatMap { language in
+            language.parts.flatMap(\.items).map {
+                LampMenuBar.Translation(id: $0.id, name: $0.name, abbreviation: $0.abbreviation, language: language.title)
+            }
+        }
+    }
+}
+
 /// One window's requests, in order, until its interface is there. Repeated
 /// opens coalesce, two toggles cancel and the last of several routes is the
 /// one followed.
@@ -3481,13 +3598,6 @@ struct PendingLibraryCommands {
         var isRoute: Bool { if case .route = self { true } else { false } }
     }
     private var pending: [Command] = []
-    private(set) var pendingPin: LampPinnedItem?
-
-    mutating func requestPin(_ item: LampPinnedItem, ready: Bool, pin: (LampPinnedItem) -> Void) {
-        guard ready else { pendingPin = item; return }
-        pendingPin = nil
-        pin(item)
-    }
 
     mutating func request(_ command: Command, sheetAttached: Bool = false, beep: () -> Void = {}) {
         if sheetAttached { beep() }
@@ -3526,8 +3636,6 @@ struct LibraryCommandReceiver: ViewModifier {
     let pane: StudyPaneState
     let readers: ReaderTabPool?
     var scrollLink: ReaderScrollLink?
-    let tabsReady: Bool
-    let pin: (LampPinnedItem) -> Void
     @Binding var paletteScope: CommandPaletteScope?
     let place: LampLibraryPlace?
     let go: (LibraryRoute) -> Void
@@ -3562,19 +3670,10 @@ struct LibraryCommandReceiver: ViewModifier {
             .onChange(of: ObjectIdentifier(pane), initial: true) { _, _ in
                 host.pane = pane
                 host.readers = readers
-                host.scrollLink = scrollLink
+                // The window's one, for every tab: a set would draw its row again.
+                if host.scrollLink !== scrollLink { host.scrollLink = scrollLink }
             }
             .onChange(of: place, initial: true) { _, place in host.place = place }
-            .onReceive(NotificationCenter.default.publisher(for: RequestStudyPinButton.request)) { note in
-                guard let window = note.object as? NSWindow, window === host.window,
-                      let item = note.userInfo?["item"] as? LampPinnedItem else { return }
-                requestPin(item)
-            }
-            .onChange(of: tabsReady && interfaceMounted, initial: true) { _, ready in
-                guard ready, let item = pending.pendingPin ?? CommandPaletteWindows.pinForNextWindow else { return }
-                CommandPaletteWindows.pinForNextWindow = nil
-                requestPin(item)
-            }
             .onChange(of: openingSheet) { _, opening in
                 if !opening { presentReadyCommands() }
             }
@@ -3609,10 +3708,6 @@ struct LibraryCommandReceiver: ViewModifier {
                 // Let AppKit detach the old sheet before checking for another.
                 DispatchQueue.main.async { presentReadyCommands() }
             }
-    }
-
-    private func requestPin(_ item: LampPinnedItem) {
-        pending.requestPin(item, ready: tabsReady && interfaceMounted, pin: pin)
     }
 
     private func receive(_ command: PendingLibraryCommands.Command, from note: Notification) {

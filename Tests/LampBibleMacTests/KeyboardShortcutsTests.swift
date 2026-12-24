@@ -188,6 +188,7 @@ struct KeyboardShortcutsTests {
             ("⌥⌘→", "Next Chapter, Plan Reading, Section, Writing or Entry"),
             ("⇧⌘L", "Link Study Tool Scrolling"), ("⌘+", "Larger"), ("⌘−", "Smaller"), ("⇧⌘E", "Done Editing"),
             ("⌘3", "Notes"), ("⌘5", "Show Pinned Item"), ("⌃⌘P", "Pin Beside Reader"), ("⌃⌘N", "Add or Edit Note"),
+            ("⌃⌘R", "Start or Stop Read Aloud"),
             ("⌘W", "Close Tab or Window"), ("⇧⌘W", "Close Window"), ("⌘0", "Show Lamp Bible Window"),
         ] {
             #expect(on[keys] == title && off[keys] == title, "\(keys)")

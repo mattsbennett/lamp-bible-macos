@@ -47,13 +47,12 @@ struct RequestStudyPinButton: View {
     var inToolbar = false
     @Environment(\.studyPinHost) private var host
     @Environment(\.openWindow) private var openWindow
-    static let request = Notification.Name("lamp.requestStudyPin")
 
     @State private var standaloneTarget: CommandPaletteWindows.Host?
 
     var body: some View {
         PinBesideReaderButton(item: item, pane: (host ?? standaloneTarget)?.pane, inToolbar: inToolbar) { item in
-            CommandPaletteWindows.registry.pin(item, in: host?.window) { openWindow(id: "reader") }
+            CommandPaletteWindows.registry.send(.route(.study(.pin(item))), in: host?.window) { openWindow(id: "reader") }
         }
         .lineLimit(1)
         .truncationMode(.middle)

@@ -1549,7 +1549,8 @@ private struct BookSectionReaderView: View {
                 defaultTypeface: .readerDefault,
                 fontScale: .bookText,
                 lineSpacingScale: .bookLineSpacing,
-                help: "Choose the book typeface, text size, and line spacing"
+                help: "Choose the book typeface, text size, and line spacing",
+                isInViewMenu: true
             )
 
             Button("Book Information", systemImage: "info.circle", action: showBookInformation)

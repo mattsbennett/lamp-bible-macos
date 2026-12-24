@@ -187,7 +187,7 @@ struct NotesInspectorTests {
     func tabPool() -> ReaderTabPool { ReaderTabPool(pendingWrites: writes, pageReads: reads) }
 
     func withPane(
-        editorOnly: Bool = false, dark: Bool = false, tabs: Tabs? = nil, beforeShowing: (LampLibrary) -> Void = { _ in },
+        editorOnly: Bool = false, dark: Bool = false, tabs: Tabs? = nil, beforeShowing: (LampLibrary) async throws -> Void = { _ in },
         _ check: (Shown) async throws -> Void
     ) async throws {
         let temporary = TemporaryDefaults("lamp.notes-inspector.")
@@ -231,7 +231,7 @@ struct NotesInspectorTests {
             .environmentObject(link).environment(pane).environment(\.readerReferenceActions, actions)
             .background(Color(nsColor: .windowBackgroundColor)).defaultAppStorage(defaults))
         host.sizingOptions = []
-        beforeShowing(model.library)
+        try await beforeShowing(model.library)
         window.contentView = host
         window.showOffScreen()
         host.layoutSubtreeIfNeeded()

@@ -2246,6 +2246,17 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     })();
     """#
 
+    /// Leaves ⇧⌘I to View, which shows and hides the study tools with it. The
+    /// page's keymap has ⌘I make italic with Shift held too, and a key it
+    /// takes never reaches the menus.
+    static let studyToolsKeyScript = """
+    window.addEventListener('keydown', function (event) {
+      if (event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'i') {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    """
+
     /// Reports the first frame the page actually produces.
     ///
     /// Two nested animation frames is the reliable "we have painted" signal: the
@@ -2776,6 +2787,11 @@ final class TipTapEditorPool {
                 forMainFrameOnly: true
             ))
         }
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: TipTapEditorCoordinator.studyToolsKeyScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         configuration.userContentController.addUserScript(WKUserScript(
             source: TipTapEditorCoordinator.firstPaintScript,
             injectionTime: .atDocumentStart,

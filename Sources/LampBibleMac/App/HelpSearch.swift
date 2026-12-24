@@ -91,18 +91,23 @@ final class HelpSearch: NSObject, NSUserInterfaceItemSearching {
 }
 
 extension CommandPaletteWindows.Registry {
-    /// The window in front and its place, for the rows that only read those.
-    var placeContext: LampMenuContext {
-        var context = LampMenuContext()
-        context.window = front?.kind ?? .none
-        context.place = front?.place
-        return context
-    }
+    /// The window in front and its place, for the rows that only read those:
+    /// none while something covers it.
+    var placeContext: LampMenuContext { placeContext(of: uncovered) }
 
     /// Those, and the study pane of the library window that a command goes
     /// to, which can be behind another kind of window.
-    var studyContext: LampMenuContext {
-        var context = placeContext
+    var studyContext: LampMenuContext { studyContext(of: uncovered) }
+
+    private func placeContext(of host: CommandPaletteWindows.Host?) -> LampMenuContext {
+        var context = LampMenuContext()
+        context.window = host?.kind ?? .none
+        context.place = host?.place
+        return context
+    }
+
+    private func studyContext(of host: CommandPaletteWindows.Host?) -> LampMenuContext {
+        var context = placeContext(of: host)
         if let pane = library?.pane {
             context.study = pane.study
             context.isStudyColumnOpen = pane.isOpen
@@ -118,9 +123,10 @@ extension CommandPaletteWindows.Registry {
     /// What the bar's rows are named from: the window in front, even while
     /// something else has the keys.
     func menuContext(aiEnabled: Bool) -> LampMenuContext {
-        var context = studyContext
+        var context = studyContext(of: front)
         context.aiEnabled = aiEnabled
         context.pinnable = front?.pinnable
+        context.itemInFront = front?.itemInFront
         context.recentPins = recentPinRows
         context.selectedVerse = front?.selectedVerse ?? .none
         context.linksStudyScrolling = library?.scrollLink?.isLinked ?? ReaderScrollLink.isLinked()
@@ -128,6 +134,12 @@ extension CommandPaletteWindows.Registry {
         context.steps = front?.steps?.ends ?? .init()
         context.bibleBooks = front?.steps?.bibleBooks ?? .init()
         context.tabs = front?.tabs
+        context.text = front?.text
+        context.translations = library?.translations ?? []
+        context.canAddCompanion = front?.companions.canAdd == true
+        context.canSwapCompanion = front?.companions.canSwap == true
+        context.canReadAloud = front?.readAloud.canStart == true
+        context.isReadingAloud = front?.readAloud.isReading == true
         context.history = library?.history ?? .init()
         context.readingHistory = (library?.visits ?? []).enumerated().map { .init(id: "\($0)", title: $1.title) }
         return context

@@ -40,6 +40,34 @@ struct ReaderCompanions: DynamicProperty {
         if chosen.isEmpty { return Array(others.prefix(1)) }
         return Array(chosen.prefix(ReaderParallel.maximumCompanions))
     }
+
+    /// The companions with one more: the first translation not yet read here.
+    /// Nil where they are all read, or there is no room for another column.
+    func adding(beside mainID: String?, in model: LibraryModel) -> [String]? {
+        let ids = translations(beside: mainID, in: model).map(\.id)
+        guard ids.count < ReaderParallel.maximumCompanions, let next = model.translations.first(where: { translation in
+            !LampExactID.same(translation.id, mainID) && !ids.contains { LampExactID.same($0, translation.id) }
+        }) else { return nil }
+        return ids + [next.id]
+    }
+
+    /// What there is to do with the columns. A single one is read beside the
+    /// companions it last had, or the first there is.
+    func offer(beside mainID: String?, layout: ReaderLayoutMode, in model: LibraryModel) -> CommandPaletteWindows.Host.Companions {
+        guard mainID != nil else { return .init() }
+        let count = translations(beside: mainID, in: model).count
+        guard layout == .sideBySide else { return .init(canAdd: count > 0) }
+        return .init(canAdd: adding(beside: mainID, in: model) != nil, canSwap: count == 1)
+    }
+
+    func add(beside mainID: String?, layout: ReaderLayoutChoice, in model: LibraryModel) {
+        guard offer(beside: mainID, layout: layout.mode, in: model).canAdd else { return }
+        if layout.mode != .sideBySide {
+            layout.choose(.sideBySide)
+        } else if let ids = adding(beside: mainID, in: model) {
+            choose(ids)
+        }
+    }
 }
 
 /// Where one reader window is in scripture, and what it has read for that
@@ -141,6 +169,10 @@ final class ReaderWorkspace: ObservableObject {
     fileprivate var historyToRestore: ReaderNavigationHistory?
 
     var chapter: LampChapter? { contents.chapter }
+
+    /// The verse chosen on the page, whose note can be written. A place the
+    /// translation hasn't got has a verse and no page.
+    var verseForNote: Int? { chapter == nil ? nil : selectedVerseReference }
 
     /// The verses the reader shows: a plan reading's, where one in this
     /// translation is loaded (its range, which may leave out the start of a
