@@ -34,6 +34,110 @@ struct AgentChatControlRenderTests {
         return size
     }
 
+    /// A hand-off note's strip, above the composer, and its row under the
+    /// question it went with, drawn in an off-screen window that is never
+    /// shown, as they draw on screen: a scroll view is AppKit's, which
+    /// `ImageRenderer` would not draw. Each keeps to its width; a long note's
+    /// strip scrolls within a bound rather than pushing the composer away.
+    /// Left in `LAMP_HAND_OFF_CAPTURES`, or the temporary folder.
+    /// Where the hand-off pictures go: `LAMP_HAND_OFF_CAPTURES`, or the
+    /// temporary folder.
+    static var handOffFolder: URL {
+        ProcessInfo.processInfo.environment["LAMP_HAND_OFF_CAPTURES"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? folder
+    }
+
+    /// Draws `view` `width` points wide in an off-screen window that is
+    /// never shown, transparent and deaf to the mouse, as it draws on
+    /// screen (a scroll view or a borderless button is AppKit's, which
+    /// `ImageRenderer` would not draw), in both appearances; its size.
+    @discardableResult
+    static func drawInWindow(_ name: String, width: CGFloat, _ view: some View) throws -> CGSize {
+        try FileManager.default.createDirectory(at: handOffFolder, withIntermediateDirectories: true)
+        var size = CGSize.zero
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: view.frame(width: width)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: 600),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            window.displayIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try #require(rep.representation(using: .png, properties: [:]))
+                .write(to: handOffFolder.appendingPathComponent("\(name)-\(Int(width))-\(dark ? "dark" : "light").png"))
+            size = host.bounds.size
+        }
+        return size
+    }
+
+    /// A hand-off note's strip, above the composer, and its row under the
+    /// question it went with. Each keeps to its width; a long note's strip
+    /// scrolls within a bound rather than pushing the composer away.
+    @Test func theHandOffStripAndRowDraw() throws {
+        let short = "The writer is tightening the opening. Keep the quotation from Romans 8:28 as it stands, and look again at the third paragraph, which says what the second already said."
+        let long = (0..<16).map { "Paragraph \($0 + 1): the writer wants this one read against the passage again, and shortened where it repeats itself." }
+            .joined(separator: "\n")
+        let from = "the chat of \u{201C}Psalm 23 for Advent\u{201D}"
+        for width in [320.0, 420.0] {
+            let strip = try Self.drawInWindow("hand-off-strip", width: width,
+                                              HandOffNoteStrip(note: .init(text: short, fromWritingFolder: "f"), from: from) {})
+            #expect(abs(strip.width - width) < 1 && strip.height > 50, "\(strip)")
+            try Self.drawInWindow("hand-off-strip-reader", width: width,
+                                  HandOffNoteStrip(note: .init(text: short, fromWritingFolder: nil), from: "a reader chat") {})
+            let tall = try Self.drawInWindow("hand-off-strip-long", width: width,
+                                             HandOffNoteStrip(note: .init(text: long, fromWritingFolder: "f"), from: from) {})
+            #expect(tall.height < 230, "\(tall)")
+            let row = try Self.drawInWindow("hand-off-row", width: width, HandOffNoteRow(text: short, from: from))
+            #expect(abs(row.width - width) < 1 && row.height > 30, "\(row)")
+        }
+    }
+
+    /// The writing pane's header on the Terminal while a note waits: the
+    /// notice beside the row's summary, one line at 720 points and at most
+    /// two at 420, with Show Chat at its end.
+    @Test func theTerminalsHandOffNoticeDraws() throws {
+        let notice = HandOffTerminalNotice.notice
+        for width in [420.0, 720.0] {
+            let size = try Self.drawInWindow("hand-off-terminal-header", width: width,
+                HostedChatHeaderRow(notices: [notice], height: LampMetrics.paneHeaderHeight) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        Image(systemName: "terminal").foregroundStyle(.secondary)
+                        Text("Claude \u{00B7} Psalm 23 for Advent").font(.callout.weight(.medium)).lineLimit(1)
+                    }
+                } trailing: {
+                    Button("Show Chat") {}
+                        .buttonStyle(.lampSecondary)
+                        .controlSize(.small)
+                        .help(HandOffTerminalNotice.showChatHelp(from: "the chat of \u{201C}Psalm 23 for Advent\u{201D}"))
+                }
+                .padding(.horizontal, 12))
+            #expect(abs(size.width - width) < 1, "\(size)")
+            // One line at 720; at 420 it may take two, and no more.
+            #expect(size.height >= LampMetrics.paneHeaderHeight, "\(size)")
+            #expect(size.height < LampMetrics.paneHeaderHeight + (width < 720 ? 12 : 1), "\(size)")
+        }
+    }
+
+    /// The asking chat's line, with the note it left under it.
+    @Test func theOpenWritingLineShowsItsNote() throws {
+        for width in [320.0, 420.0] {
+            let size = try Self.drawInWindow("hand-off-open-line", width: width, OpenWritingRow(
+                writingID: "w", note: "Romans 8 came up: the writer wants the second paragraph to answer it.",
+                title: { _ in "Psalm 23 for Advent" }, lists: { _ in true }
+            ))
+            #expect(abs(size.width - width) < 1 && size.height > 40, "\(size)")
+        }
+    }
+
     @Test func theFullAccessStripAndTurnMarkDraw() throws {
         for width in [320.0, 420.0, 720.0] {
             let strip = try Self.render("full-access-strip", width: width, FullAccessStrip(providerName: "Claude") {})

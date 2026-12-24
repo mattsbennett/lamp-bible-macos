@@ -2336,6 +2336,10 @@ final class LibraryModel: ObservableObject {
 
     /// The title of the person's own writing whose workspace is `folder`,
     /// as a chat that asked for something names it; nil where none is.
+    func title(ofFolder folder: String) -> String? {
+        Self.title(ofFolder: folder, in: devotionals)
+    }
+
     static func title(ofFolder folder: String, in list: [LampDevotional]) -> String? {
         list.first { $0.isEditable && LampWritingWorkspace.directoryName(for: $0.id) == folder }?.title
     }

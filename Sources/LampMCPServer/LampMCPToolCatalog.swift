@@ -1,3 +1,6 @@
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
 import MCP
 
 public enum LampMCPToolCatalog {
@@ -822,7 +825,8 @@ public enum LampMCPToolCatalog {
             nothing opens: tell the person the writing's title, to open it \
             from Writing in Lamp. From an app outside Lamp, nothing opens \
             either: the reply gives \
-            a lampbible:// link to hand to the person. Needs "Allow \
+            a lampbible:// link to hand to the person. From a Lamp chat, it \
+            can also leave a note for that writing's chat. Needs "Allow \
             agents to query Lamp modules"; the reply says nothing about the \
             writing itself.
             """,
@@ -831,6 +835,16 @@ public enum LampMCPToolCatalog {
                 "properties": .object([
                     "writing_id": string(
                         "The writing's identifier, from list_writings or start_writing."
+                    ),
+                    "note": string(
+                        """
+                        Optional: a short note for that writing's chat, such as what the \
+                        user was working on here and what they want there, at most \
+                        \(LampWritingHandOffs.characterLimit) characters. Lamp shows it to \
+                        the user in that writing's chat, and it goes with their next \
+                        message there unless they choose not to send it. A Terminal \
+                        session in that writing isn't given it.
+                        """
                     ),
                 ]),
                 "additionalProperties": .bool(false),

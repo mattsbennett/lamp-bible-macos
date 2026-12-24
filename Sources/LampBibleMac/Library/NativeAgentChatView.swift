@@ -1887,9 +1887,19 @@ struct FullAccessTurnContent {}
 /// A writing the turn asked Lamp to open (`LampWritingOpens.eventKind`).
 struct OpenWritingContent {
     let writingID: String
+    /// The hand-off note left with it, or nil.
+    var note: String? = nil
 }
 
 /// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
+/// A hand-off note the turn's question was sent with
+/// (`LampWritingHandOffs.eventKind`).
+struct HandOffNoteContent {
+    let text: String
+    /// The folder of the writing whose chat left it; nil for a reader chat.
+    let fromWritingFolder: String?
+}
+
 struct LampRestoredContent {
     let text: String
 }
@@ -2922,6 +2932,9 @@ struct LampRestoredRow: View {
 /// Routed anyway, either opened an empty new writing.
 struct OpenWritingRow: View {
     let writingID: String
+    /// The hand-off note the agent left for that writing's chat, shown
+    /// under the line as it was left.
+    var note: String? = nil
     /// What the host says of a writing by its exact identifier: its title,
     /// or nil where its list holds no editable writing by it. Asked as the
     /// line is drawn.
@@ -2931,8 +2944,27 @@ struct OpenWritingRow: View {
     let lists: (String) async -> Bool
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            line
+            if let note {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hand-off note left for its chat:")
+                    Text(note)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.leading, 20)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+    }
+
+    private var line: some View {
         let shown = title(writingID)
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Label {
                 Text(shown.map { "Asked to open the writing \u{201C}\($0)\u{201D}" } ?? "Asked to open a writing")
                     .fixedSize(horizontal: false, vertical: true)
@@ -2948,9 +2980,6 @@ struct OpenWritingRow: View {
                     ? "This writing isn\u{2019}t in your library: it hasn\u{2019}t been made yet, or it was deleted."
                     : "Open this writing, or bring forward the window showing it")
         }
-        .font(.caption)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
     }
 
     /// Opens the writing, if the library still holds it as one of the
@@ -2960,6 +2989,107 @@ struct OpenWritingRow: View {
         guard await lists(writingID) else { return false }
         NotificationCenter.default.post(name: .lampShowAgentTurn, object: AgentTurnRoute.writing(writingID))
         return true
+    }
+}
+
+/// Where a hand-off note came from, as its strip and its row say it: the
+/// chat of a writing by its title, where the host can find one, or only the
+/// kind of chat.
+enum HandOffNoteSource {
+    static func words(fromWritingFolder folder: String?, title: (String) -> String?) -> String {
+        guard let folder else { return "a reader chat" }
+        guard let title = title(folder), !title.isEmpty else { return "another writing\u{2019}s chat" }
+        return "the chat of \u{201C}\(title)\u{201D}"
+    }
+}
+
+/// What a writing's pane says in its header while it shows the Terminal and
+/// a hand-off note waits in the writing's chat, which a Terminal is never
+/// given: that it waits, and Show Chat.
+enum HandOffTerminalNotice {
+    /// Whether it shows: on the Terminal, with a note waiting, and no reply
+    /// running in the chat, which then shows instead.
+    static func shows(note: LampWritingHandOffs.Note?, mode: AgentSessionDisplayMode, chatIsReplying: Bool) -> Bool {
+        mode == .terminal && note != nil && !chatIsReplying
+    }
+
+    /// Short, beside the pane's title; who left it, and that the Terminal
+    /// isn't given it, are in Show Chat's help.
+    static let notice = ChatHeaderNotice(
+        id: "handOff",
+        text: "Hand-off note waiting in this writing\u{2019}s chat.",
+        systemImage: "envelope"
+    )
+
+    static func showChatHelp(from: String) -> String {
+        "From \(from). It isn\u{2019}t sent to the Terminal. Show this writing\u{2019}s chat to read it before it\u{2019}s sent; other writings keep the Terminal."
+    }
+}
+
+/// What a writing chat shows above its composer while a hand-off note waits
+/// for it: the whole note, before anything is sent with it, and a way not
+/// to send it.
+struct HandOffNoteStrip: View {
+    let note: LampWritingHandOffs.Note
+    /// Where it came from, in words (`HandOffNoteSource`).
+    let from: String
+    let dontSend: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label {
+                    Text("Hand-off note from \(from), sent with your next message")
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "envelope")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.callout)
+                Spacer(minLength: 0)
+                Button("Don\u{2019}t Send", action: dontSend)
+                    .buttonStyle(.lampSecondary)
+                    .controlSize(.small)
+                    .help("Remove this note: your next message goes without it")
+            }
+            ScrollView {
+                Text(note.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxHeight: 140)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The line under a question that was sent with a hand-off note, and the
+/// note, as the agent was given it.
+struct HandOffNoteRow: View {
+    let text: String
+    let from: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Hand-off note from \(from), sent with this message", systemImage: "envelope.open")
+                .fixedSize(horizontal: false, vertical: true)
+            Text(text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 20)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 }
 
@@ -3644,7 +3774,19 @@ final class NativeAgentChatModel: ObservableObject {
     /// Support, set once by the app as it starts. Nil until then, so a chat
     /// a test makes reads nothing there unless it is given a folder.
     static var defaultWritingOpensSupportURL: URL?
-    var writingOpensSupportURL = NativeAgentChatModel.defaultWritingOpensSupportURL
+    var writingOpensSupportURL = NativeAgentChatModel.defaultWritingOpensSupportURL {
+        didSet { if didLoad { readHandOff() } }
+    }
+    /// The hand-off note waiting for this writing (`LampWritingHandOffs`),
+    /// as last read: shown above the composer, and sent with the next
+    /// message sent here from this Mac. Nil for a reader chat. Read again
+    /// whenever any chat leaves or removes one for this writing.
+    @Published private(set) var handOff: LampWritingHandOffs.Note?
+    /// The note the running turn carries, removed once the turn ends
+    /// replied; one that failed, went silent or was stopped leaves it for
+    /// the next message.
+    @Published private var carriedHandOff: UUID?
+    private var handOffWatch: AnyCancellable?
     /// How the last turn ended, as a notification would say it, or nil for
     /// one the reader stopped. Read by the phone's host once its turn's send
     /// returns, to tell a phone that has gone to sleep (`AgentTurnPush`).
@@ -3887,6 +4029,42 @@ final class NativeAgentChatModel: ObservableObject {
         self.mode = mode
         // Found now, while the person types, rather than after Send.
         AgentCLIProcessRunner.warmUp(executableNamed: provider.executable)
+        if let folder = handOffFolder {
+            // Told on the main actor, where every note is left or removed.
+            handOffWatch = NotificationCenter.default.publisher(for: LampWritingHandOffs.changed)
+                .filter { $0.object as? String == folder }
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.readHandOff() } }
+        }
+    }
+
+    /// The folder a hand-off note for this chat waits under: a writing's
+    /// chat's own, and none for a reader chat.
+    var handOffFolder: String? {
+        mode.isReadOnly ? nil : LampWritingHandOffs.workspaceFolder(of: workspace)
+    }
+
+    /// Reads the note waiting for this writing again.
+    private func readHandOff() {
+        let note = handOffFolder.flatMap { folder in
+            writingOpensSupportURL.flatMap {
+                LampWritingHandOffs.waiting(forWorkspaceFolder: folder, inApplicationSupport: $0)
+            }
+        }
+        if note != handOff { handOff = note }
+    }
+
+    /// The note the strip shows: the one waiting, unless the running turn
+    /// is sending it.
+    var handOffToShow: LampWritingHandOffs.Note? {
+        guard let handOff, handOff.id != carriedHandOff else { return nil }
+        return handOff
+    }
+
+    /// Don't Send: the note shown goes unsent, and nothing records it.
+    func dontSendHandOff(_ id: UUID) {
+        guard let folder = handOffFolder, let support = writingOpensSupportURL else { return }
+        LampWritingHandOffs.remove(id: id, forWorkspaceFolder: folder, inApplicationSupport: support)
+        readHandOff()
     }
 
     func load() {
@@ -3920,6 +4098,7 @@ final class NativeAgentChatModel: ObservableObject {
         // this, messages recovered at launch sat there until the next one.
         for observe in queueObservers.values { observe() }
         adopt(AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace))
+        readHandOff()
     }
 
     /// Picks up a transcript changed by something other than this chat. Cheap
@@ -4060,6 +4239,17 @@ final class NativeAgentChatModel: ObservableObject {
                 return false
             }
         }
+        // The hand-off note waiting for this writing, read as it is now, goes
+        // with a message sent from this Mac, where it was shown above the
+        // composer; a phone's turn leaves it waiting. A waiting message the
+        // pane sends by itself as a reply ends carries only a note that was
+        // there when it was written: one left since, perhaps while the pane
+        // showed the Terminal, waits for the next message.
+        readHandOff()
+        let messageWritten = messageID.flatMap { id in queued.first { $0.id == id }?.written }
+        let handOff = origin == .mac
+            ? self.handOff.flatMap { note in (messageWritten.map { note.leftAt <= $0 } ?? true) ? note : nil }
+            : nil
         errorMessage = nil
         needsProviderSetup = false
         stoppedNotice = nil
@@ -4151,6 +4341,15 @@ final class NativeAgentChatModel: ObservableObject {
         if access == .full {
             record(AgentChatTranscript.Event.fullAccess, at: userMessage.date.addingTimeInterval(0.001), turn: userMessage.id)
         }
+        // The note sent with the question, as a row under it, in the same
+        // first save, under the note's own id. Recorded once: a note a
+        // failed turn carried, sent again, keeps the row it has.
+        if let handOff, !events.contains(where: { $0.id == handOff.id }) {
+            record(
+                LampWritingHandOffs.eventKind, name: handOff.fromWritingFolder, text: handOff.text,
+                at: userMessage.date.addingTimeInterval(0.002), turn: userMessage.id, id: handOff.id
+            )
+        }
         let loadingID = shown.count == 2 ? shown[1].id : UUID()
         loadingMessageID = loadingID
         messages.append(NativeAgentChatMessage(
@@ -4202,12 +4401,16 @@ final class NativeAgentChatModel: ObservableObject {
         // A refused queued message keeps its ID. Only a send that will
         // run may open a turn and earn verification under that ID.
         currentTurn = userMessage.id
+        carriedHandOff = handOff?.id
         streamTask?.cancel()
         streamTask = showReplyAsItArrives()
 
+        // The note before the message, inside what a recap wraps, so the
+        // recap comes first.
+        let prompted = handOff.map { LampWritingHandOffs.prompt($0, before: contextualPrompt) } ?? contextualPrompt
         let firstPrompt = sessionID == nil
-            ? AgentChatContinuation.prompt(continuing: earlier, with: contextualPrompt)
-            : contextualPrompt
+            ? AgentChatContinuation.prompt(continuing: earlier, with: prompted)
+            : prompted
         // Lamp's own files in a writing as the turn begins, so its end can
         // tell what the turn changed (`restoreLampFiles`).
         let checksLampFiles = !mode.isReadOnly && AgentChatAccessRule.isWritingWorkspace(workspace)
@@ -4228,7 +4431,7 @@ final class NativeAgentChatModel: ObservableObject {
             sessionID = nil
             continuityNotice = "The earlier \(provider.shortName) session is no longer available, so this chat continues from a recap of the conversation."
             outcome = await run(
-                prompt: AgentChatContinuation.prompt(continuing: earlier, with: contextualPrompt),
+                prompt: AgentChatContinuation.prompt(continuing: earlier, with: prompted),
                 resuming: nil,
                 access: access,
                 helperTurn: helperTurn
@@ -5144,13 +5347,30 @@ final class NativeAgentChatModel: ObservableObject {
         // removed once that save is made (`LampWritingOpens`).
         var askedToOpen: LampWritingOpens.Open?
         var taken: [LampWritingOpens.Request] = []
+        // The hand-off note the request that opens left for its writing: kept
+        // as the line's text, and left for that writing's chat once the
+        // turn is saved. An earlier request's note goes with it.
+        var leaving: (note: LampWritingHandOffs.Note, folder: String)?
         // Only a helper started with the turn's token writes a request.
         // OpenCode's reads its settings from a file, so it has none, and
         // is told nothing opens.
         if let asker = writingOpenAsker, let support = writingOpensSupportURL, let helperTurn {
             (askedToOpen, taken) = LampWritingOpens.take(turn: helperTurn, by: asker, inApplicationSupport: support)
             if let askedToOpen {
-                record(LampWritingOpens.eventKind, name: askedToOpen.writingID, id: askedToOpen.requestID)
+                let text = taken.first { $0.id == askedToOpen.requestID }?.note
+                record(LampWritingOpens.eventKind, name: askedToOpen.writingID, text: text, id: askedToOpen.requestID)
+                let target = LampWritingWorkspace.directoryName(for: askedToOpen.writingID)
+                let from: String? = switch asker {
+                case .writing(let folder): folder
+                case .readerChat: nil
+                }
+                // Its own id, never the request's: a reader chat's
+                // conversation copied into that writing brings the line,
+                // under the request's id, into the transcript the note is
+                // sent in.
+                if let text, target != from {
+                    leaving = (LampWritingHandOffs.Note(text: text, fromWritingFolder: from), target)
+                }
             }
         }
         helperTurn = nil
@@ -5164,6 +5384,20 @@ final class NativeAgentChatModel: ObservableObject {
         // turn's token.
         if let support = writingOpensSupportURL {
             LampWritingOpens.remove(taken, inApplicationSupport: support)
+            // Left whether or not a window opens: the writing's chat shows
+            // it whenever it is next seen, here or later.
+            if let leaving {
+                try? LampWritingHandOffs.leave(leaving.note, forWorkspaceFolder: leaving.folder, inApplicationSupport: support)
+            }
+        }
+        // The note this turn carried is delivered once it replied, and only
+        // that note: one left while the turn ran waits for the next message.
+        if let carried = carriedHandOff {
+            carriedHandOff = nil
+            if case .replied = disposition, let folder = handOffFolder, let support = writingOpensSupportURL {
+                LampWritingHandOffs.remove(id: carried, forWorkspaceFolder: folder, inApplicationSupport: support)
+            }
+            readHandOff()
         }
         // A reservation outlives nothing. If the save that should have
         // completed the receipt failed earlier, the message is still held
@@ -5297,7 +5531,17 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
                         user: agentUser,
-                        messageKind: .custom(OpenWritingContent(writingID: writingID)),
+                        messageKind: .custom(OpenWritingContent(writingID: writingID, note: event.text)),
+                        isSender: false,
+                        date: event.date
+                    ))
+                    continue
+                }
+                if event.kind == LampWritingHandOffs.eventKind, let text = event.text {
+                    rows.append(NativeAgentChatMessage(
+                        id: event.id,
+                        user: agentUser,
+                        messageKind: .custom(HandOffNoteContent(text: text, fromWritingFolder: event.name)),
                         isSender: false,
                         date: event.date
                     ))
@@ -5942,6 +6186,9 @@ struct NativeAgentChatView: View {
     /// line's button; see `writingTitles(_:lists:)`.
     private var writingTitle: ((String) -> String?)?
     private var writingListed: ((String) async -> Bool)?
+    /// A writing's title by its workspace folder, for where a hand-off note
+    /// came from; see `writingTitles(_:lists:folders:)`.
+    private var writingFolderTitle: ((String) -> String?)?
     /// What the next message is sent with beside its words, shown over the
     /// field; see `attachment(_:dismiss:)`.
     private var attachment: ChatAttachment?
@@ -6341,6 +6588,11 @@ struct NativeAgentChatView: View {
                             FullAccessStrip(kind: strip, providerName: provider.shortName,
                                             stopsTheReply: model.turnOffStopsTheReply) { turnOffFullAccess() }
                         }
+                        if let note = model.handOffToShow {
+                            HandOffNoteStrip(note: note, from: handOffSource(note.fromWritingFolder)) {
+                                model.dontSendHandOff(note.id)
+                            }
+                        }
                         if isHeldByTerminal {
                             TerminalHoldNotice(
                                 end: { terminalHolds.end(in: workspaceFolder) },
@@ -6420,9 +6672,11 @@ struct NativeAgentChatView: View {
                         FullAccessTurnRow(providerName: provider.shortName)
                     } else if let content = payload as? LampRestoredContent {
                         LampRestoredRow(text: content.text)
+                    } else if let content = payload as? HandOffNoteContent {
+                        HandOffNoteRow(text: content.text, from: handOffSource(content.fromWritingFolder))
                     } else if let content = payload as? OpenWritingContent {
                         OpenWritingRow(
-                            writingID: content.writingID, title: { [writingTitle] in writingTitle?($0) },
+                            writingID: content.writingID, note: content.note, title: { [writingTitle] in writingTitle?($0) },
                             lists: { [writingListed] in await writingListed?($0) ?? false }
                         )
                     }
@@ -6680,13 +6934,22 @@ struct NativeAgentChatView: View {
     /// Names a writing a turn asked Lamp to open by its title, where the
     /// host can look one up, and says whether the library holds it, for
     /// the line's button.
+    /// And names the writing whose chat left a hand-off note by its title,
+    /// from its workspace folder, where the host gives `folders`.
     func writingTitles(
-        _ title: @escaping (String) -> String?, lists: @escaping (String) async -> Bool
+        _ title: @escaping (String) -> String?, lists: @escaping (String) async -> Bool,
+        folders: ((String) -> String?)? = nil
     ) -> NativeAgentChatView {
         var copy = self
         copy.writingTitle = title
         copy.writingListed = lists
+        copy.writingFolderTitle = folders
         return copy
+    }
+
+    /// Where a hand-off note came from, in words.
+    private func handOffSource(_ folder: String?) -> String {
+        HandOffNoteSource.words(fromWritingFolder: folder) { [writingFolderTitle] in writingFolderTitle?($0) }
     }
 
     func attachment(_ attachment: ChatAttachment?, dismiss: (() -> Void)?) -> NativeAgentChatView {

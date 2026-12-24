@@ -1082,6 +1082,25 @@ public actor LampMCPToolHandler {
         // As given, byte for byte, as the other writing tools take it: an
         // identifier is exact, and trimming one could name another.
         let writingID = try requiredString("writing_id", in: arguments)
+        // The note for that writing's chat, cleaned, or refused before
+        // anything is written.
+        var note: String?
+        if let given = arguments["note"] {
+            guard let raw = given.stringValue else {
+                throw LampMCPToolError.invalidArgument("note", "Give the note as text.")
+            }
+            switch LampWritingHandOffs.cleaned(raw) {
+            case .none: note = nil
+            case .note(let text): note = text
+            case .tooLong:
+                throw LampMCPToolError.invalidArgument(
+                    "note", "A note holds at most \(LampWritingHandOffs.characterLimit) characters "
+                        + "and \(LampWritingHandOffs.byteLimit) bytes. Nothing was opened."
+                )
+            }
+        }
+        // Said where a note given goes nowhere.
+        let notKept = note == nil ? "" : " The note wasn\u{2019}t kept."
         // Its place among this helper's requests, as it was asked: one asked
         // after it, checked sooner, still comes after it.
         let order = (sequence: opensAsked, askedAt: Date())
@@ -1099,7 +1118,7 @@ public actor LampMCPToolHandler {
             }
             return try result(WritingOpen(
                 writingID: writingID, queued: false, link: nil,
-                message: "That is this chat's own writing, already open here. Nothing else was opened."
+                message: "That is this chat's own writing, already open here. Nothing else was opened." + notKept
             ))
         }
         if policy.includesPersonalContent {
@@ -1124,7 +1143,7 @@ public actor LampMCPToolHandler {
                 message: """
                 Lamp opens no window for an app outside it. Give the person \
                 this link, which opens the writing in Lamp: \(link)
-                """
+                """ + notKept
             ))
         }
         // Written down only for the turn Lamp started this helper for,
@@ -1134,10 +1153,15 @@ public actor LampMCPToolHandler {
         // A link can't be clicked in Lamp's Terminal: the person is told
         // where to find the writing instead, in words that fit a chat too.
         guard let turn else {
-            return try result(WritingOpen(writingID: writingID, queued: false, link: nil, message: Self.opensNothingHere))
+            return try result(WritingOpen(writingID: writingID, queued: false, link: nil, message: Self.opensNothingHere + notKept))
         }
         guard let applicationSupportURL else { throw LampMCPToolError.nowhereToLeaveAPlan }
-        try writeOpen(writingID, asker: asker, turn: turn, order: order, in: applicationSupportURL)
+        try writeOpen(writingID, asker: asker, turn: turn, order: order, note: note, in: applicationSupportURL)
+        let kept = note == nil ? "" : """
+             Lamp leaves your note for that writing's chat, where the person \
+            sees it, and it goes with their next message there unless they \
+            choose not to send it; a Terminal session there isn't given it.
+            """
         let stays = readerChatID == nil ? "this chat stays with its writing" : "this reader chat stays where it is"
         return try result(WritingOpen(
             writingID: writingID, queued: true, link: nil,
@@ -1147,8 +1171,8 @@ public actor LampMCPToolHandler {
             writing again. If the person is typing in a writing when the reply \
             ends, or asked from their phone, Lamp opens nothing and the line \
             is there for them to use. Only the last writing asked for in a \
-            reply opens.
-            """
+            reply opens, and only its note is kept.
+            """ + kept
         ))
     }
 
@@ -1161,7 +1185,7 @@ public actor LampMCPToolHandler {
     /// `order`: its count and time, taken when it was asked.
     private func writeOpen(
         _ writingID: String?, asker: LampWritingOpens.Asker, turn: UUID, order: (sequence: Int, askedAt: Date),
-        in applicationSupportURL: URL
+        note: String? = nil, in applicationSupportURL: URL
     ) throws {
         // A call its client has cancelled asks for nothing: checked last,
         // after every wait, so nothing is written for it.
@@ -1169,12 +1193,16 @@ public actor LampMCPToolHandler {
         do {
             try LampWritingOpens.write(
                 .init(writingID: writingID, asker: asker, turn: turn,
-                      sequence: order.sequence, askedAt: order.askedAt),
+                      sequence: order.sequence, askedAt: order.askedAt, note: note),
                 inApplicationSupport: applicationSupportURL
             )
         } catch is LampWritingOpens.TooLarge {
+            // A note at its limits fits beside any writing's identifier, so
+            // it is the identifier that is too long, with the note or not.
             throw LampMCPToolError.invalidArgument(
-                "writing_id", "This identifier is too long to be a writing's. Nothing was opened."
+                "writing_id", note == nil
+                    ? "This identifier is too long to be a writing's. Nothing was opened."
+                    : "This identifier is too long to be a writing's, with the note given. Nothing was opened."
             )
         }
     }

@@ -1131,6 +1131,126 @@ extension LampMCPClientCompatibilityTests {
         #expect(requests(fixture).isEmpty)
     }
 
+    // MARK: open_writing's note
+
+    /// The note is optional, and the agent is told where it goes: shown in
+    /// that writing's chat, sent with the next message there unless the
+    /// person chooses not to, and never to a Terminal.
+    @Test func aNoteIsOptionalAndSaysWhereItGoes() throws {
+        let tool = try #require(LampMCPToolCatalog.tools(workspace: false).first { $0.name == "open_writing" })
+        let schema = try #require(tool.inputSchema.objectValue)
+        #expect(schema["required"]?.arrayValue?.compactMap(\.stringValue) == ["writing_id"])
+        let note = try #require(schema["properties"]?.objectValue?["note"]?.objectValue?["description"]?.stringValue)
+        #expect(note.hasSuffix("A Terminal session in that writing isn't given it."))
+        #expect(LampMCPServerFactory.instructions.contains(
+            "From a Lamp chat it can also leave a note for that writing's chat, which the user sees there before it goes with their next message."
+        ))
+        #expect(!LampMCPServerFactory.instructions.contains("sends a note") && !LampMCPServerFactory.instructions.contains("send a note"))
+    }
+
+    /// From a reader chat and from a writing's chat, the note goes in the
+    /// request, trimmed, and without control characters but for newlines
+    /// and tabs; the answer says it is left for that writing's chat.
+    @Test func aNoteReachesTheRequestFromEitherChat() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try await fixture.library.savePersonalDevotional(LampDevotional(
+            id: "second", moduleID: "personal-devotionals", moduleName: "My Writing", title: "Second", content: "Two."
+        ))
+        let reader = opener(fixture, readerChatID: UUID(), turn: UUID())
+        let response = try await reader.call(name: "open_writing", arguments: [
+            "writing_id": .string("living-hope"), "note": .string("  Keep\u{0007} it\tshort.\r\nThanks.\n "),
+        ])
+        #expect(response.structuredContent?.objectValue?["message"]?.stringValue?
+            .contains("Lamp leaves your note for that writing's chat") == true)
+        let writingsChat = opener(fixture, workspaceURL: workspace(fixture, "living-hope"), turn: UUID())
+        _ = try await writingsChat.call(name: "open_writing", arguments: [
+            "writing_id": .string("second"), "note": .string("From the first."),
+        ])
+        #expect(requests(fixture).map(\.note) == ["Keep it\tshort.\nThanks.", "From the first."])
+    }
+
+    /// A note of nothing but whitespace is none.
+    @Test func aNoteOfWhitespaceIsNone() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let reader = opener(fixture, readerChatID: UUID(), turn: UUID())
+        let response = try await reader.call(name: "open_writing", arguments: [
+            "writing_id": .string("living-hope"), "note": .string(" \n\t\u{0001} "),
+        ])
+        #expect(requests(fixture).map(\.note) == [nil])
+        #expect(response.structuredContent?.objectValue?["message"]?.stringValue?.contains("your note") == false)
+    }
+
+    /// A note past either limit, in characters or in bytes, is refused,
+    /// naming `note`, and nothing is written; one at both limits is kept.
+    @Test(arguments: ["characters", "bytes"])
+    func aNoteOverEitherLimitIsRefused(_ limit: String) async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let reader = opener(fixture, readerChatID: UUID(), turn: UUID())
+        let over = limit == "characters"
+            ? String(repeating: "a", count: LampWritingHandOffs.characterLimit + 1)
+            // Fewer characters than the limit, each of eight bytes.
+            : String(repeating: "\u{00E9}\u{20D0}\u{20D0}", count: LampWritingHandOffs.byteLimit / 8 + 1)
+        #expect(over.count <= LampWritingHandOffs.characterLimit || limit == "characters")
+        do {
+            _ = try await reader.call(name: "open_writing", arguments: ["writing_id": .string("living-hope"), "note": .string(over)])
+            Issue.record("a note over the \(limit) limit was taken")
+        } catch LampMCPToolError.invalidArgument(let name, _) {
+            #expect(name == "note")
+        }
+        #expect(requests(fixture).isEmpty)
+
+        // Four bytes each, at both limits at once.
+        let atBoth = String(repeating: "\u{1F600}", count: LampWritingHandOffs.characterLimit)
+        _ = try await reader.call(name: "open_writing", arguments: ["writing_id": .string("living-hope"), "note": .string(atBoth)])
+        #expect(requests(fixture).map(\.note) == [atBoth])
+    }
+
+    /// A note with nowhere to go (for the chat's own writing, from a helper
+    /// with no turn's token, or from an app outside Lamp) is said not to
+    /// be kept, and isn't.
+    @Test(arguments: ["own writing", "no token", "outside Lamp"])
+    func aNoteWithNowhereToGoIsSaidNotKept(_ asker: String) async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let handler = switch asker {
+        case "own writing": opener(fixture, workspaceURL: workspace(fixture, "living-hope"), turn: UUID())
+        case "no token": opener(fixture, readerChatID: UUID())
+        default: opener(fixture, providerID: nil)
+        }
+        let response = try await handler.call(name: "open_writing", arguments: [
+            "writing_id": .string("living-hope"), "note": .string("For you."),
+        ])
+        #expect(response.structuredContent?.objectValue?["message"]?.stringValue?.hasSuffix("The note wasn\u{2019}t kept.") == true)
+        #expect(requests(fixture).allSatisfy { $0.note == nil })
+        #expect(!FileManager.default.fileExists(
+            atPath: LampWritingHandOffs.directoryURL(inApplicationSupport: fixture.support).path
+        ))
+    }
+
+    /// An identifier too long for a request, given with a note, is refused
+    /// for the identifier, saying the note was counted with it.
+    @Test func anIdentifierTooLongWithANoteIsRefusedForTheIdentifier() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let handler = opener(
+            fixture, readerChatID: UUID(), turn: UUID(), policy: LampAgentAccessPolicy(includesPersonalContent: false)
+        )
+        let long = String(repeating: "x", count: LampWritingOpens.largestFile - 2_000)
+        do {
+            _ = try await handler.call(name: "open_writing", arguments: [
+                "writing_id": .string(long), "note": .string(String(repeating: "n", count: 2_000)),
+            ])
+            Issue.record("taken")
+        } catch LampMCPToolError.invalidArgument(let name, let message) {
+            #expect(name == "writing_id")
+            #expect(message.contains("with the note given"))
+        }
+        #expect(requests(fixture).isEmpty)
+    }
+
     /// The identifier is kept as given, byte for byte, as the other writing
     /// tools keep it: trimmed, it could name another writing.
     @Test func aWritingsIdentifierIsKeptAsGiven() async throws {
