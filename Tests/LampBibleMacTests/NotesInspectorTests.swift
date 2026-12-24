@@ -1304,6 +1304,10 @@ struct NotesInspectorTests {
             shown.pane.showVerseNotes(in: shown.model)
             let draft = try await open(six, shown), ended = draft.finishedWrites, press = press(draft, shown)
             try await wait(shown.host) { press.isOnScreen }
+            // One whose note couldn't be read is not offered.
+            let unread = PersonalNoteDraft(reference: six, target: draft.target)
+            unread.isLoading = false
+            #expect(!self.press(unread, shown).isOnScreen)
             press(reading: nil)
             #expect(!draft.isSaving)
             var wasSaving: Bool?
@@ -1388,13 +1392,59 @@ struct NotesInspectorTests {
         }
     }
 
-    enum Meanwhile: CaseIterable { case heardOfAnotherNote, readAnotherNote, askedByAClosing, left }
+    /// The page can answer while the note is still being deleted. A save then
+    /// would follow the deletion, and bring the note back.
+    @Test func aPageThatAnswersDuringADeletionSavesNothing() async throws {
+        try await withPane { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let draft = try await open(six, shown), press = press(draft, shown), ended = draft.finishedWrites
+            try await wait(shown.host) { press.isOnScreen }
+            var answer: (() -> Void)?
+            press { answer = $0 }
+            let answers = try #require(answer), release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            holdNow(shown.model.library, until: release)
+            let deleting = try #require(NoteDeletion(reference: six, target: draft.target, draft: draft).confirm(in: shown.model))
+            draft.current.content = "Typed"
+            try #require(draft.isSaving && press.isOnScreen && !draft.owesWords)
+            answers()
+            for _ in 0..<20 { await turn() }
+            #expect(draft.isSaving && draft.finishedWrites == ended)
+            release.signal()
+            await deleting.value
+            for _ in 0..<20 { await turn() }
+            try await wait(shown.host) { !draft.isSaving }
+            #expect(draft.finishedWrites == ended + 1)
+            #expect(try await shown.model.personalNote(for: six) == nil)
+            #expect(draft.current.content.isEmpty && !draft.hasUnsavedEdits)
+        }
+    }
+
+    enum NoteLeft: CaseIterable { case tab, pane, tool, verse, module, chat }
+
+    /// `module` is another that notes can be written in.
+    private func goAway(_ left: NoteLeft, _ shown: Shown, module: String, tab: () -> Void) {
+        switch left {
+        case .tab: tab()
+        case .pane: shown.pane.column = nil
+        case .tool: shown.pane.apply(.showTool(.commentary))
+        case .verse: shown.reader.focusVerse(seven)
+        case .module: #expect(shown.pane.chooseNoteModule(module, in: shown.model))
+        case .chat: shown.pane.column = .chat
+        }
+    }
+
+    enum Meanwhile: Equatable {
+        case heardOfAnotherNote, readAnotherNote, isReadAgain, askedByAClosing, left(NoteLeft)
+        static let all = [heardOfAnotherNote, readAnotherNote, isReadAgain, askedByAClosing] + NoteLeft.allCases.map(left)
+    }
 
     /// What the page brings is saved only in the note as it was when Save was
     /// chosen. Otherwise it stays in the draft, unsaved.
-    @Test(arguments: Meanwhile.allCases)
+    @Test(arguments: Meanwhile.all)
     func aNoteThatHasMovedOnIsNotSavedAsItsPageAnswers(_ meanwhile: Meanwhile) async throws {
         try await withPane { shown in
+            let other = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
             shown.pane.showVerseNotes(in: shown.model)
             let (draft, web) = try await openPage(on: six, shown), press = press(draft, shown)
             try await wait(shown.host) { press.isOnScreen }
@@ -1409,10 +1459,15 @@ struct NotesInspectorTests {
             switch meanwhile {
             case .heardOfAnotherNote: draft.hear(of: news, holdsRecovery: false)
             case .readAnotherNote: draft.take(news, readAfter: draft.finishedWrites)
+            case .isReadAgain: draft.isLoading = true
             case .askedByAClosing: draft.readPage()
-            case .left: shown.reader.focusVerse(seven)
+            case .left(let left):
+                // Only this tab's pane: showing another tab reads the page too.
+                goAway(left, shown, module: other.id) { shown.pane.isOnScreen = false }
+                try #require(!draft.owesWords)
             }
             answers()
+            draft.isLoading = false
             #expect(!draft.isSaving)
             #expect(draft.current.content == "Typed" && draft.hasUnsavedEdits)
             #expect(draft.changedElsewhere == (stored == "From elsewhere"))
@@ -1479,13 +1534,12 @@ struct NotesInspectorTests {
         }
     }
 
-    enum NoteLeft: CaseIterable { case tab, pane, tool, verse, module }
-
-    /// Hidden with its pane or its tab, or left for another tool, verse or
-    /// module, a note isn't ⌘S's from that moment, drawn or not, and its words
-    /// are saved as its window closes.
-    @Test(arguments: NoteLeft.allCases)
-    func aNoteOutOfSightIsLeftForItsWindowToSave(_ left: NoteLeft) async throws {
+    /// Hidden with its pane or its tab, behind the chat, or left for another
+    /// tool, verse or module, a note isn't ⌘S's from that moment, drawn or not,
+    /// and its words are saved as its window closes. With some of them told
+    /// of, a save that got through would begin at once.
+    @Test(arguments: NoteLeft.allCases, [true, false])
+    func aNoteOutOfSightIsLeftForItsWindowToSave(_ left: NoteLeft, hasToldOfSome: Bool) async throws {
         let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
             let other = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
@@ -1497,16 +1551,13 @@ struct NotesInspectorTests {
             say(focused: true, page)
             try await wait(shown.host) { tabs.host.canSave }
             let ended = draft.finishedWrites
-            switch left {
-            case .tab: tabs.pool.show(tabs.ids[1])
-            case .pane: shown.pane.column = nil
-            case .tool: shown.pane.apply(.showTool(.commentary))
-            case .verse: shown.reader.focusVerse(seven)
-            case .module: #expect(shown.pane.chooseNoteModule(other.id, in: shown.model))
-            }
+            if hasToldOfSome { draft.current.title = "Mine" }
+            goAway(left, shown, module: other.id) { tabs.pool.show(tabs.ids[1]) }
             registry.step(.save)
             #expect(!draft.isSaving)
-            try await wait(shown.host) { !tabs.host.canSave && draft.hasUnsavedEdits }
+            // The chat covers the page, which stays, and takes its caret.
+            if left == .chat { say(focused: false, page) }
+            try await wait(shown.host) { !tabs.host.canSave && draft.current.content == text }
             registry.step(.save)
             #expect(draft.finishedWrites == ended && !draft.isSaving)
             tabs.closeWindow()
