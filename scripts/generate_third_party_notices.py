@@ -143,18 +143,17 @@ ACCEPTED_GAPS: dict[str, str] = {
 # A rebuild of the iOS editor that adds, removes or upgrades no package then passes with no fresh
 # review, because rebuilt bytes cannot leave a package unlicensed. A package that does move stops
 # the run, which is exactly when EDITOR_NOTICE_FILES needs a file.
-MAC_EDITOR_SHA256 = "fb7a42f2667763f17882b7c21cc3617c518a4835021d5c12fb1ba19796aa3a55"
-MAC_EDITOR_FROM = "61aff21"
+MAC_EDITOR_SHA256 = "348ad795f292f05d2cec3625260af0c5cbace78c8d4f7ef4794bf1eecb9864bd"
+MAC_EDITOR_FROM = "e3dd49d"
 MAC_EDITOR_REVIEW = (
-    "2026-11-23: the Mac's copy is the iOS editor's build at 61aff21, script and page alike, "
-    "with the Mac's own stylesheet line kept in place of the phone's, as before. Between "
-    "ca60d74 and 61aff21 the script gained review marks drawn whole and quickly, a ✓ that takes "
-    "its block's marks off as it is pressed, code blocks saved between a fence longer than any "
-    "run of backticks in them, fenced code left alone by tidying and read by markdown-it, and a "
-    "lone CR read as a line end. The Mac draws the review buttons from its own injected "
-    "writing-page sheet. No package moved between ca60d74 and 61aff21: the lockfile lists the "
-    "same packages at the same versions; @tiptap/extension-code-block, which the starter kit "
-    "already brought in at 3.18.0, is now also named in package.json."
+    "2026-12-23: the Mac's copy is the iOS editor's build at e3dd49d, script and page alike, "
+    "with the Mac's own stylesheet line kept in place of the phone's, as before, and without the "
+    "phone's Content-Security-Policy line, which allows only pictures its app serves and would "
+    "hide the Mac's, read from files. The copy before it was the build at 618eb6c2. Since then the "
+    "script gained image titles, pictures replaced while a document is open, a deleted footnote "
+    "number that leaves its words, and a waiting edit reported before the page stops being edited. "
+    "No package moved between 61aff21, whose packages were last reviewed, and e3dd49d: the "
+    "lockfile lists the same packages at the same versions."
 )
 
 # Resolved but not linked into anything that ships.

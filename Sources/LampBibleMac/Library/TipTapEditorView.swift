@@ -116,6 +116,10 @@ struct TipTapEditorView: NSViewRepresentable {
     var pinScroll: ReaderScrollMemory.WritingPin?
     /// Only the writing's own first page has a prepared document.
     var opening: TipTapOpening?
+    /// How many newer copies of the document, from outside this editor, have
+    /// come in: text that came with one is given to the page as a document of
+    /// its own, and any other as an edit (`setContent`).
+    var arrivals = 0
     var onLoadFailure: (() -> Void)?
     var onCoordinatorReady: (TipTapEditorCoordinator) -> Void
 
@@ -157,6 +161,7 @@ struct TipTapEditorView: NSViewRepresentable {
             libraryRootURL: libraryRootURL
         ))
         coordinator.setContent(markdownContent)
+        coordinator.arrivals = arrivals
         coordinator.setFontSize(fontSize)
         coordinator.setTheme(isDark: context.environment.colorScheme == .dark)
         coordinator.setProseTypeface(proseTypeface)
@@ -194,8 +199,9 @@ struct TipTapEditorView: NSViewRepresentable {
         // different value here therefore came from loading a devotional or from
         // the Markdown editor and needs to be pushed into the visual editor.
         if markdownContent != coordinator.lastKnownMarkdown {
-            coordinator.setContent(markdownContent)
+            coordinator.setContent(markdownContent, asNewDocument: arrivals > coordinator.arrivals)
         }
+        coordinator.arrivals = arrivals
     }
 
     static func dismantleNSView(
@@ -451,6 +457,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     var usesLineBreaks = false
 
     private(set) var lastKnownMarkdown = ""
+    /// `TipTapEditorView.arrivals` as of the host's last update.
+    var arrivals = 0
     private var mediaScopeID: String
     private var richMediaIDs: Set<String>
     private var isReady = false
@@ -829,6 +837,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     private func contentDidLoad() {
         let isFirst = !hasLoadedContent
         hasLoadedContent = true
+        wentUnread = false
         if isFirst, documentKey != nil { reportReady() }
         #if DEBUG || LAMP_MEASURE
         // As the text goes in, not as the page is shown: the measures' windows
@@ -958,7 +967,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         evaluate("window.editorAPI.setReportsHeight(true)")
     }
 
-    func setContent(_ markdown: String) {
+    /// Gives the page the host's text: in place of its own, as an edit that
+    /// Undo takes back; or, `asNewDocument`, as a page's first text goes in,
+    /// so that no Undo goes back past it. That is for a copy newer than what
+    /// the page held: Undo brought the older words back, and they were saved
+    /// over it.
+    func setContent(_ markdown: String, asNewDocument: Bool = false) {
         lastKnownMarkdown = markdown
         lastExchanged = markdown
         markdownAsLoaded = nil
@@ -979,7 +993,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         let generation = loadGeneration
         // The first text an editor gives its page starts a fresh undo history
         // where the bundle can, so neither the page's last document nor an empty
-        // page is one undo away. Later text replaces in place, as an edit would.
+        // page is one undo away. Later text replaces in place, as an edit would,
+        // unless it is a document of its own.
+        let loads = needsFreshHistory || asNewDocument
         let content: String
         let byteCount: Int
         if let opening, LampExactID.same(opening.markdown, markdown) {
@@ -993,18 +1009,20 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         opening = nil
         #if DEBUG || LAMP_MEASURE
         WritingOpenTally.current?.loads.append(mediaScopeID)
-        WritingOpenTally.count(needsFreshHistory ? \.pageLoads : \.setContentCalls)
+        WritingOpenTally.count(loads ? \.pageLoads : \.setContentCalls)
         WritingOpenTally.count(\.bytesHanded, by: byteCount)
         WritingOpenTally.count(\.readBacks)
         #endif
         let replace: String
-        if needsFreshHistory {
+        if loads {
             Self.nextDocumentToken += 1
             documentToken = Self.nextDocumentToken
             // The page is given a new document: a selection kept from the
             // one it held is not this one's.
             lastSelection = nil
-            replace = "if (window.editorAPI.load) { window.editorAPI.load(\(content), \(Self.nextDocumentToken)); } else { window.editorAPI.setContent(\(content)); }"
+            replace = needsFreshHistory
+                ? "if (window.editorAPI.load) { window.editorAPI.load(\(content), \(Self.nextDocumentToken)); } else { window.editorAPI.setContent(\(content)); }"
+                : Self.newerCopyScript(content, token: documentToken)
         } else {
             replace = "window.editorAPI.setContent(\(content));"
         }
@@ -1034,6 +1052,25 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
+    /// Loads a newer copy over the one shown. The caret stays as far into the
+    /// text as it was, or at its end: at the start, where a load leaves it,
+    /// the next key of someone typing would land. TipTap keeps its editor on
+    /// the element it edits; without it, only the caret is not kept.
+    private static func newerCopyScript(_ content: String, token: Int?) -> String {
+        """
+        (() => {
+          const editor = document.querySelector('.ProseMirror')?.editor;
+          const caret = editor?.state.selection.head;
+          window.editorAPI.load(\(content), \(token.map(String.init) ?? "null"));
+          try {
+            const { doc, selection, tr } = editor.state;
+            const place = doc.resolve(Math.min(caret, doc.content.size));
+            editor.view.dispatch(tr.setSelection(selection.constructor.near(place, -1)));
+          } catch (error) {}
+        })();
+        """
+    }
+
     private var gaveUpLoading = false
 
     /// Invalidate outstanding reads before the host can switch surfaces or
@@ -1057,6 +1094,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// A failed read-back or terminated process gets one reload.
     private func recoverFromFailedLoad() {
         guard let webView, !gaveUpLoading else { return }
+        if hasLoadedContent, mayHoldTyping { wentUnread = true }
         loadAttempts += 1
         guard loadAttempts <= 1 else { return giveUpLoading() }
         invalidateLoad()
@@ -1107,6 +1145,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         if !hasEdits, editorMarkdown == markdownAsLoaded { return }
         let markdown = portableMarkdown(from: editorMarkdown)
         hasEdits = true
+        pageTextDelivered = editorMarkdown
         lastKnownMarkdown = markdown
         lastExchanged = markdown
         // Against what the document holds, not what the page was known to:
@@ -1154,14 +1193,23 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// that read is settled (`PageReleaseReads`), they never will be.
     private(set) var owesLastWords = false
 
+    /// Whether the page's process ended with typing it may not have reported,
+    /// until the page has its text again.
+    private var wentUnread = false
+
     /// Whether the page has a document to read.
     var canBeRead: Bool { webView != nil && isReady && hasLoadedContent }
 
     /// As above, and says whether the host now has the page's words: false
-    /// from a page that didn't answer, or whose answer wasn't delivered.
+    /// from a page that didn't answer, or whose answer wasn't delivered, and
+    /// while a page typed into is loading again after its process ended. Of
+    /// one that never came back it is said once: no later read can bring the
+    /// words, and a note's tab that waited for them would never close.
     func flush(answered: @escaping (Bool) -> Void) {
         guard canBeRead else {
-            answered(true)
+            let isKnown = !wentUnread
+            if gaveUpLoading { wentUnread = false }
+            answered(isKnown)
             return
         }
         // Once, whichever comes first: the answer, or a page that has stopped
@@ -1193,6 +1241,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     /// What the page held at its last read (`flush`), as the page spells it.
     private var pageTextAtLastRead: String?
+    /// The page's text last taken by the host, as the page spells it.
+    private var pageTextDelivered: String?
 
     /// Puts `markdown` in the page in place of its text, as the host's own
     /// text, but only if the page still holds what it held at its last read:
@@ -1209,7 +1259,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// host's to hold beside it. Only while this editor still holds the page
     /// it asked: one let go meanwhile is read as it goes (`detach`), and a
     /// late answer could put its old text over a document reopened since.
-    func replaceIfUnchanged(_ markdown: String, then: @escaping (Bool) -> Void) {
+    ///
+    /// `asNewDocument` as `setContent` has it.
+    func replaceIfUnchanged(
+        _ markdown: String, asNewDocument: Bool = false, then: @escaping (Bool) -> Void
+    ) {
         guard webView != nil, isReady, hasLoadedContent, !waitingForRelease, !awaitingReadBack else {
             then(true)
             return
@@ -1217,24 +1271,67 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // As a push does: the host's next update finds the page has this,
         // and reports are about the text before it until the answer.
         lastKnownMarkdown = markdown
+        // With no read to go by, a page nothing was typed into still holds
+        // its text as loaded; one with edits is taken to have changed.
+        replace(
+            with: markdown, asNewDocument: asNewDocument,
+            ifHolding: pageTextAtLastRead ?? (hasEdits ? nil : markdownAsLoaded), then: then
+        )
+    }
+
+    /// Puts a newer copy of the document in the page as a document of its
+    /// own, if the page holds nothing its host has not taken, for a host that
+    /// keeps its own text until then: `then(true)` is where it lets that go,
+    /// in the turn the page answers. A page not loaded holds nothing.
+    ///
+    /// `then(false)`, always from a page that keeps its text: it was typed in,
+    /// which has gone to the document; or it was given other text, or let go,
+    /// meanwhile; or `isWanted` says so before the page is given the copy. The
+    /// host asks again once it has read the page.
+    func takeNewerCopy(
+        _ markdown: String, if isWanted: @escaping () -> Bool = { true }, then: @escaping (Bool) -> Void
+    ) {
+        guard canBeRead, !waitingForRelease else {
+            return then(documentKey.map { !reads.isOwed($0) } ?? true)
+        }
+        // Behind text still on its way in: the page answers in order.
+        guard !awaitingReadBack else {
+            return evaluate("true") { [weak self] _ in
+                guard let self, isWanted() else { return then(false) }
+                takeNewerCopy(markdown, if: isWanted, then: then)
+            }
+        }
+        replace(
+            with: markdown, asNewDocument: true, ifHolding: hasEdits ? pageTextDelivered : markdownAsLoaded,
+            overtaken: { then(false) }, then: then
+        )
+    }
+
+    private func replace(
+        with markdown: String, asNewDocument: Bool, ifHolding baseline: String?,
+        overtaken: @escaping () -> Void = {}, then: @escaping (Bool) -> Void
+    ) {
         loadGeneration += 1
         let generation = loadGeneration
         let asked = page
         awaitingReadBack = true
-        // With no read to go by, a page nothing was typed into still holds
-        // its text as loaded; one with edits is taken to have changed.
-        let baseline = pageTextAtLastRead ?? (hasEdits ? nil : markdownAsLoaded)
         let expected = baseline.map(Self.javascriptString) ?? "null"
         let content = Self.javascriptString(editorMarkdown(from: markdown))
+        // Under the document's own token: the page may refuse, and keep it.
+        // The host reads a lone surrogate as a replacement character
+        // (`nativeText`), so the page compares its text read the same way.
+        let replace = asNewDocument
+            ? Self.newerCopyScript(content, token: documentToken)
+            : "window.editorAPI.setContent(\(content));"
         evaluate("""
             (() => {
               const held = window.editorAPI.getContent();
-              if (held !== \(expected)) { return { replaced: false, markdown: held }; }
-              window.editorAPI.setContent(\(content));
+              if ((held.toWellFormed?.() ?? held) !== \(expected)) { return { replaced: false, markdown: held }; }
+              \(replace)
               return { replaced: true, markdown: window.editorAPI.getContent() };
             })()
             """) { [weak self] result in
-            guard let self, self.loadGeneration == generation else { return }
+            guard let self, self.loadGeneration == generation else { return overtaken() }
             self.awaitingReadBack = false
             guard let answer = result as? [String: Any],
                   let replaced = answer["replaced"] as? Bool,
@@ -1245,10 +1342,13 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 return
             }
             if replaced {
+                self.lastKnownMarkdown = markdown
                 self.lastExchanged = markdown
                 self.markdownAsLoaded = Self.nativeText(editorMarkdown)
                 self.hasEdits = false
+                then(true)
                 self.applyReviewMarks()
+                return
             } else if self.page === asked {
                 // Changed since it was read, so typed into: an edit, which
                 // goes to the document though it holds text the page never
@@ -1256,7 +1356,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.hasEdits = true
                 self.deliver(pageMarkdown: editorMarkdown)
             }
-            then(replaced)
+            then(false)
         }
     }
 
@@ -2267,6 +2367,8 @@ final class TipTapWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        // The page refuses it (`TipTapEditorPage`).
+        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
         page?.owner?.addReviewItems(to: menu)
     }
 }
@@ -2363,6 +2465,13 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
         let url = action.request.url
+        // Reload, which WebKit offers in the page's menu, would leave the page
+        // empty under an editor whose text is on it, and the next read would
+        // say the writing is empty. The editor's own reload of a page that
+        // failed clears `isReady` first.
+        if action.navigationType == .reload, isReady, action.targetFrame?.isMainFrame != false {
+            return decisionHandler(.cancel)
+        }
         // A video in the page loads in a frame of its own.
         if action.navigationType != .linkActivated,
            action.targetFrame?.isMainFrame == false || url.map(isOwnPage) ?? true {

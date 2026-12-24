@@ -601,7 +601,7 @@ struct TipTapReviewMarksPageTests {
         }
     }
 
-    private func undoDepth(_ view: WKWebView) async -> Int? {
+    func undoDepth(_ view: WKWebView) async -> Int? {
         await evaluate(view, """
             document.querySelector('.ProseMirror').editor.state['history$'].done.eventCount
             """) as? Int
@@ -849,7 +849,7 @@ struct TipTapReviewMarksPageTests {
 
     /// ⌘Z in the page, as the keyboard sends it, or ⇧⌘Z; true where the
     /// page took it, as its history does.
-    private func press(_ webView: WKWebView, redo: Bool = false) async -> Bool {
+    func press(_ webView: WKWebView, redo: Bool = false) async -> Bool {
         await evaluate(webView, """
             (() => {
               const target = document.querySelector('.ProseMirror');
@@ -1090,7 +1090,7 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
-    private func press(_ turn: (name: String, old: String, new: String, checks: Int, left: Int)) async throws {
+    func press(_ turn: (name: String, old: String, new: String, checks: Int, left: Int)) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-check-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

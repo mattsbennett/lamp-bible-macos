@@ -894,6 +894,9 @@ struct WritingOpenTally {
         /// Awaited by a new writing's first save, before it is written.
         var beforeFirstSave: (() async throws -> Void)?
         var firstSaved: (() -> Void)?
+        /// Called as a newer stored copy is about to go in the page, which
+        /// was read before it.
+        var newerCopyGoesIn: (@MainActor () async -> Void)?
         var beforeBodySearch: (() async -> Void)?
         var bodySearches = 0
         var paneStages: [WritingPaneOpening.Stage] = []
@@ -2825,6 +2828,8 @@ extension LampMeasure {
         let create: @MainActor (String) -> String?
         /// What Recovery Copies saves a copy as a new document through.
         let recoverySource: @MainActor () -> WorkspaceRecoverySheet.Source
+        /// Answers a document's conflict with the file's version.
+        let useFile: @MainActor (String) -> Void
         /// Switches the surface to the Markdown view, as its picker does.
         let showMarkdown: @MainActor () -> Void
         let showsAssistant: @MainActor () -> Bool
@@ -2834,6 +2839,12 @@ extension LampMeasure {
         let folds: Binding<[String: Bool]>
         /// The writing's text as the editor holds it.
         let text: @MainActor () -> String
+        /// Its waits for the page to take a newer copy.
+        let pageAnswers: WritingPageAnswers
+        /// Why the edits could not be kept beside a newer copy, if they could not.
+        let keepingFailed: @MainActor () -> String?
+        /// Tries that keep again, as the status bar's button does.
+        let tryAgain: @MainActor () -> Void
     }
 
     /// Called by a writing editor as it appears.

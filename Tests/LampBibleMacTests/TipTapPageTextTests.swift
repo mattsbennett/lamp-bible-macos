@@ -72,7 +72,7 @@ extension TipTapReviewMarksPageTests {
 
     /// An edit made in the page itself, as typing makes one, which the page
     /// has not reported yet: it reports after a pause.
-    private func typeInPage(_ webView: WKWebView) async {
+    func typeInPage(_ webView: WKWebView) async {
         _ = await evaluate(webView, "window.editorAPI.insertHorizontalRule(); true")
     }
 
@@ -120,7 +120,7 @@ extension TipTapReviewMarksPageTests {
 
     static let lateMark = "Answered late."
 
-    private func flushed(_ coordinator: TipTapEditorCoordinator) async throws {
+    func flushed(_ coordinator: TipTapEditorCoordinator) async throws {
         var answered = false
         coordinator.flush { answered = true }
         try await waitUntil("the read is answered") { answered }
@@ -252,7 +252,7 @@ extension TipTapReviewMarksPageTests {
     /// set up as the writing editor's host sets one up: `abc` is a rich
     /// media ID, and the media map points it, and the legacy `old.png`, at
     /// a picture in the document's media folder. Ready, delivering to `held`.
-    private func mediaEditor(_ markdown: String) async throws
+    func mediaEditor(_ markdown: String) async throws
         -> (TipTapEditorCoordinator, WKWebView, Box) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
@@ -328,7 +328,7 @@ extension TipTapReviewMarksPageTests {
 
     /// A coordinator on `editor()`'s page that delivers to `held`, as the
     /// writing editor's does, keyed by `key`.
-    private func keyedEditor(_ key: String?, _ markdown: String? = nil) async throws
+    func keyedEditor(_ key: String?, _ markdown: String? = nil) async throws
         -> (TipTapEditorCoordinator, WKWebView, Box) {
         let (coordinator, webView) = try await editor(markdown)
         let box = Box(markdown ?? text)

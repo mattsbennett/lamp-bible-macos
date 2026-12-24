@@ -213,6 +213,8 @@ struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
     /// The listing covers the writing's companions only, so a hand-opened file
     /// is refreshed from its own URL and is not missing when absent from it.
     let isHandOpened: Bool
+    /// How many newer versions have come in over it (`TipTapEditorView.arrivals`).
+    var arrivals = 0
 
     init(
         url: URL,
@@ -1801,6 +1803,8 @@ struct DevotionalEditorView: View, Equatable {
     /// When that copy was last written by this editor: later passes write
     /// over it only if it is still that copy, not one edited elsewhere.
     @State private var keptCopyRevision: Date?
+    /// The page's answers to a newer copy, which the way out waits on no longer.
+    @State private var pageAnswers = WritingPageAnswers()
     /// A newer copy is being weighed against the page, which is read first.
     @State private var isWeighingNewerCopy = false
     /// The writing, saved once, is no longer listed: deleted on another
@@ -2432,12 +2436,16 @@ struct DevotionalEditorView: View, Equatable {
                 quit: { leaveEditor() },
                 create: { createWorkspaceDocument(named: $0) },
                 recoverySource: { recoverySource },
+                useFile: { acceptExternalWorkspaceDocument($0) },
                 showMarkdown: { switchEditorMode(to: .markdown) },
                 showsAssistant: { showingAgentWorkspace },
                 showsDetails: { showsDetails && !showingAgentWorkspace },
                 showsMarkdown: { editorMode == .markdown },
                 folds: $foldedOpen,
-                text: { prose.currentText }
+                text: { prose.currentText },
+                pageAnswers: pageAnswers,
+                keepingFailed: { keepingFailed },
+                tryAgain: { if let newerCopy { keepEdits(over: newerCopy) } }
             )
             model.writings.summaries.testRecording?.editorAppeared?(controls)
             LampMeasure.writingEditorAppeared(controls)
@@ -3420,6 +3428,9 @@ struct DevotionalEditorView: View, Equatable {
                     // Each document has a page of its own, read as it is let go.
                     documentKey: pageKey(pageDocumentID),
                     opening: pageDocumentID == nil ? visualPage.opening : nil,
+                    arrivals: pageDocumentID.map { id in
+                        workspace.all.first { $0.id == id }?.arrivals ?? 0
+                    } ?? prose.arrivals,
                     onLoadFailure: {
                         guard pageDocumentID == selectedWorkspaceDocumentID else { return }
                         // No baseline exists to flush. Retire the page and
@@ -5998,9 +6009,13 @@ struct DevotionalEditorView: View, Equatable {
     /// it does hold some, the typing goes to the document, and the file's
     /// text is held beside it as a conflict, as the look holds it for any
     /// document with unsaved work.
-    private func giveTakenTextToThePage(_ text: String, inDocument id: String) {
+    ///
+    /// `arrived`, a version from another device, goes in as a document of its
+    /// own, which Undo stops at; an edit made here, the assistant's say, can
+    /// be undone.
+    private func giveTakenTextToThePage(_ text: String, arrived: Bool, inDocument id: String) {
         guard let coordinator = tipTapCoordinator else { return }
-        coordinator.replaceIfUnchanged(text) { replaced in
+        coordinator.replaceIfUnchanged(text, asNewDocument: arrived) { replaced in
             // Refused: the page held typing the file never saw. It reaches the
             // document now, or by the page's release read if a tab switch let
             // the page go meanwhile, so the document may not look dirty yet.
@@ -6051,7 +6066,7 @@ struct DevotionalEditorView: View, Equatable {
             }
             workspace.set(documents)
             for file in look.adopted where holdsPage(for: file.id) {
-                giveTakenTextToThePage(file.text, inDocument: file.id)
+                giveTakenTextToThePage(file.text, arrived: file.arrived, inDocument: file.id)
             }
             if !workspaceDocumentsInitialized { workspaceDocumentsInitialized = true }
             if look.needsPage { lookAgainAfterPageText() }
@@ -6205,7 +6220,7 @@ struct DevotionalEditorView: View, Equatable {
         seriesOrder = devotional.seriesOrder ?? 0
         summary = devotional.summary ?? ""
         documentLineage += 1
-        content = markdown
+        prose.takeArrival(markdown)
         originalContentJSON = devotional.contentJSON
         originalPlainContent = devotional.content
         originalProjectedMarkdown = markdown
@@ -6261,17 +6276,23 @@ struct DevotionalEditorView: View, Equatable {
         isWeighingNewerCopy = true
         Task {
             defer { isWeighingNewerCopy = false }
-            // What the visual page holds now: it reports typing only after a
-            // pause, and an editor that looks clean may not be.
-            await readPage()
-            guard !writes.storing, status.saveState != .saving, newerCopy == nil,
-                  let stored = newerStoredCopy(in: model.devotionals)
-            else { return }
-            if editedFields == status.savedFields || editedFields == fields(of: stored) {
+            // Again where the page would not take it: typed in since it was
+            // read, that typing is the writer's to keep.
+            while newerStoredCopy(in: model.devotionals) != nil {
+                // What the visual page holds now: it reports typing only after
+                // a pause, and an editor that looks clean may not be.
+                await readPage()
+                guard !writes.storing, status.saveState != .saving, newerCopy == nil,
+                      let stored = newerStoredCopy(in: model.devotionals)
+                else { return }
+                let held = editedFields
+                guard held == status.savedFields || held == fields(of: stored) else { return keepEdits(over: stored) }
                 // Nothing typed, or typed exactly what arrived.
-                takeIn(stored)
-            } else {
-                keepEdits(over: stored)
+                let answer = await takeIn(stored) {
+                    !writes.storing && status.saveState != .saving && newerCopy == nil && editedFields == held
+                }
+                // Asked again once it answers, or at the next look.
+                guard answer != .unanswered else { return }
             }
         }
     }
@@ -6309,7 +6330,75 @@ struct DevotionalEditorView: View, Equatable {
         return stored
     }
 
-    /// Shows a newer stored copy in place of what the editor held.
+    /// Shows a newer stored copy, once the page has taken it. Until then the
+    /// editor holds its own text and fields, so typing the page had not
+    /// reported joins the text it was typed in, and is kept with that text's
+    /// title, footnotes and pictures.
+    ///
+    /// Refused, with nothing shown, if the page held such typing, which is in
+    /// `content` now, or if `isSettled`, asked in the turn it is shown, says
+    /// the editor has moved on. `settle` runs just before it is shown.
+    ///
+    /// Unanswered, with nothing shown, by a page that has not answered in
+    /// time: it may hold typing, so its text stays. The caller stops there,
+    /// and a late answer is acted on as it comes. Behind the Markdown view the
+    /// page is not the one typed in, and is not waited for further.
+    ///
+    /// On the way out the page's text has been taken already, and a stalled
+    /// page is not waited for: an ask under way is given up on, as refused.
+    private func takeIn(
+        _ stored: LampDevotional, if isSettled: @escaping () -> Bool, settle: @escaping () -> Void = {}
+    ) async -> WritingPageAnswers.Answer {
+        #if DEBUG
+        await model.writings.summaries.testRecording?.newerCopyGoesIn?()
+        #endif
+        if !isLeaving, holdsPage(for: nil), let coordinator = tipTapCoordinator {
+            let answer = await pageAnswers.wait { isWanted, answered in
+                coordinator.takeNewerCopy(stored.displayMarkdown, if: isWanted) { taken in
+                    // Let go of since, it says nothing of the page now shown.
+                    let isCurrent = tipTapCoordinator === coordinator
+                    // Answered late, the editor may hold a recovered copy now,
+                    // which is another writing.
+                    let isShown = taken && isCurrent && isWanted() && isThisWriting(stored) && isSettled()
+                    if isShown {
+                        settle()
+                        takeIn(stored)
+                    } else if taken, isCurrent {
+                        // The page has it and the editor does not: back to
+                        // the text the editor holds, with the copy not one
+                        // Undo away.
+                        coordinator.setContent(content, asNewDocument: true)
+                    }
+                    let isLate = !answered(isShown ? .shown : .refused)
+                    if isLate { lookAgainAfterLateAnswer() }
+                }
+            }
+            guard answer == .unanswered, editorMode == .markdown else { return answer }
+            pageAnswers.giveUp()
+        }
+        guard isSettled() else { return .refused }
+        settle()
+        takeIn(stored)
+        // Asked before the way out began, a page may answer yet: that answer
+        // is about the text before this.
+        if holdsPage(for: nil), let coordinator = tipTapCoordinator, coordinator.awaitingReadBack {
+            coordinator.setContent(stored.displayMarkdown, asNewDocument: true)
+        }
+        return .shown
+    }
+
+    /// A page that was given up on answers again: a keep it held up is tried
+    /// again, or the writing looked at, since the copy it was asked to take is
+    /// not shown, or may no longer be the newest.
+    private func lookAgainAfterLateAnswer() {
+        guard !isLeaving, !editorIsGone else { return }
+        if let newer = newerCopy {
+            if keepingFailed != nil { keepEdits(over: newer) }
+        } else {
+            lookForNewerCopy(in: model.devotionals)
+        }
+    }
+
     private func takeIn(_ stored: LampDevotional) {
         // Held before the text changes, as a draft taken in is: the marks a
         // turn on the other device made are anchored in this text, and this
@@ -6329,6 +6418,9 @@ struct DevotionalEditorView: View, Equatable {
     /// saved over the newer version, and nothing typed is lost, the title,
     /// details and pictures included. Quitting waits for it.
     private func keepEdits(over stored: LampDevotional) {
+        // An answer still to come to a keep that failed is not this one's, and
+        // could come before this one has begun.
+        pageAnswers.giveUp()
         newerCopy = stored
         keepingFailed = nil
         wordsInFlight.begin()
@@ -6383,7 +6475,7 @@ struct DevotionalEditorView: View, Equatable {
             // save, so the copy holds everything the writer typed before the
             // newer version is shown. Each pass saves one snapshot taken
             // before it waits, and the editor is compared with that snapshot.
-            var snapshot: EditsSnapshot
+            var snapshot = editsSnapshot()
             var kept: LampDevotional?
             // The restores the last pass's carry was given, and of those the
             // passages its text could not answer for.
@@ -6392,7 +6484,15 @@ struct DevotionalEditorView: View, Equatable {
             // The clears made by the time the last pass was given its
             // restores (`WritingReviewObligations.clearing`).
             var clears = 0
-            repeat {
+            while true {
+                // Nothing newer waits any more, so the edits are not over
+                // anything. The copy made of them is done with.
+                guard newerCopy != nil else {
+                    keptCopyID = nil
+                    keptCopyText = nil
+                    keptCopyRevision = nil
+                    break
+                }
                 // A clear still being made goes first: its write to the
                 // writing's record, which the pass reads, and what it read of
                 // the owed restores' own marks.
@@ -6432,38 +6532,62 @@ struct DevotionalEditorView: View, Equatable {
                     keptCopyText = nil
                     keptCopyRevision = nil
                 }
-            } while kept == nil || editedFields != snapshot.fields
-                // A restore filed since the last pass's snapshot, whose words
-                // may already be in the page, or one the last pass was given
-                // that has changed since (cleared, or some of it written
-                // down): no pass has answered for it as it now stands.
-                || Self.owedChanged(from: taken, to: proseRestoresOwedHere)
-                // A clear asked for that no pass has been given: its write to
-                // the writing's record, or what it read of the restores' own
-                // marks. With no restore owed, a clear landing after the last
-                // pass read the writing's record would otherwise never reach
-                // the copy.
-                || model.reviewObligations.clears(for: identifier).asked != clears
-            // From that check to the newer version being shown there is no
-            // suspension, so nothing is filed in between: what the last pass
-            // was given leaves this writing now, and what its text could not
-            // answer for is owed to the copy.
-            if let kept {
-                model.reviewObligations.keptAsCopy(
-                    Set(taken.map(\.id)), of: identifier, as: kept.id, waiting: waiting
-                )
+                func isKept() -> Bool {
+                    kept != nil && editedFields == snapshot.fields
+                        // A restore filed since the last pass's snapshot,
+                        // whose words may already be in the page, or one the
+                        // last pass was given that has changed since (cleared,
+                        // or some of it written down): no pass has answered
+                        // for it as it now stands.
+                        && !Self.owedChanged(from: taken, to: proseRestoresOwedHere)
+                        // A clear asked for that no pass has been given: its
+                        // write to the writing's record, or what it read of
+                        // the restores' own marks. With no restore owed, a
+                        // clear landing after the last pass read the writing's
+                        // record would otherwise never reach the copy.
+                        && model.reviewObligations.clears(for: identifier).asked == clears
+                }
+                guard isKept() else { continue }
+                // The newest stored copy now, which may be later than the one
+                // that set this off.
+                func newest() -> LampDevotional? { model.devotionals.first(where: { isThisWriting($0) }) ?? newerCopy }
+                guard let latest = newest() else { break }
+                // Asked again as the page answers. From then to the newer
+                // version being shown there is no suspension, so nothing is
+                // filed in between: what the last pass was given leaves this
+                // writing now, and what its text could not answer for is owed
+                // to the copy. Refused, the page held typing: another pass.
+                // Answered late, the copy may have been deleted since the keep
+                // failed, and the edits are then only here: another keep. A
+                // save lists its copy before it returns.
+                let answer = await takeIn(latest, if: {
+                    isKept() && newerCopy != nil && newest()?.lastModified == latest.lastModified
+                        && (keepingFailed == nil || model.devotionals.contains {
+                            $0.isEditable && LampExactID.same($0.id, kept?.id ?? "")
+                        })
+                }, settle: {
+                    if let kept {
+                        model.reviewObligations.keptAsCopy(
+                            Set(taken.map(\.id)), of: identifier, as: kept.id, waiting: waiting
+                        )
+                    }
+                    // None of them was made in the text about to be shown.
+                    restoresMadeHere = []
+                    keptEdits = kept
+                    keptCopyID = nil
+                    keptCopyText = nil
+                    keptCopyRevision = nil
+                    newerCopy = nil
+                })
+                if answer == .shown { break }
+                // What the page may hold is not kept, so this is a keep that
+                // failed: tried again when the page answers, by Try Again, or
+                // on the way out, and into the same copy.
+                if answer == .unanswered {
+                    keepingFailed = "The editor isn’t responding."
+                    break
+                }
             }
-            // None of them was made in the text about to be shown.
-            restoresMadeHere = []
-            keptEdits = kept
-            keptCopyID = nil
-            keptCopyText = nil
-            keptCopyRevision = nil
-            // The newest stored copy now, which may be later than the one
-            // that set this off.
-            let latest = model.devotionals.first(where: { isThisWriting($0) }) ?? newerCopy
-            newerCopy = nil
-            if let latest { takeIn(latest) }
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.writing.id
             && LampExactID.same(id, moduleID) {
             // The module went while keeping edits over a newer copy. Recover
@@ -6691,6 +6815,7 @@ struct DevotionalEditorView: View, Equatable {
 
     private func leaveEditor(finished: @escaping () async -> Void = {}) {
         isLeaving = true
+        pageAnswers.giveUp()
         workspace.exit.leave(
             queue: model.writingRecoveries, documents: workspace, files: recoveryFiles,
             turn: agentChatTurn, keepsOnlyLocally: { isDeletedHere }, save: { saveWorkspaceDocument($0) },
@@ -6905,11 +7030,19 @@ struct DevotionalEditorView: View, Equatable {
                         // Not on the way out, whose page text is taken already
                         // (`isLeaving`): a stalled page would hold the copy
                         // past quitting's five seconds.
-                        if !isLeaving { await readPage() }
-                        if editedFields == status.savedFields || editedFields == fields(of: stored) {
+                        var answer = WritingPageAnswers.Answer.refused
+                        repeat {
+                            if !isLeaving { await readPage() }
+                            let held = editedFields
+                            guard held == status.savedFields || held == fields(of: stored) else { break }
                             // Nothing typed since, or typed what arrived.
-                            takeIn(stored)
-                        } else {
+                            answer = await takeIn(stored) { newerCopy == nil && editedFields == held }
+                        } while answer == .refused
+                        // A title or a note typed during the wait has had its
+                        // autosave turned away by this save.
+                        if answer == .unanswered, editedFields != status.savedFields,
+                           editedFields != fields(of: stored) { answer = .refused }
+                        if answer == .refused {
                             newerCopy = stored
                             // The save of a keep that lost its module starts no
                             // other keep, which would lose it again. Try Again does.
@@ -6922,8 +7055,15 @@ struct DevotionalEditorView: View, Equatable {
                             await keepEditsNow()
                             return false
                         }
+                        // Not asked again at once: the page has stopped.
+                        if answer == .unanswered {
+                            status.saveState = .idle
+                            return false
+                        }
                     }
                     status.saveState = .idle
+                    // One later still may have landed while that one went in.
+                    lookForNewerCopy(in: model.devotionals)
                     return false
                 }
                 draftEditors?.drafts.remove(LampExactID(identifier))
@@ -8070,6 +8210,52 @@ final class WritingWordsInFlight {
     }
 }
 
+/// Waits for a page's answer to a newer copy: for a while, or until the way
+/// out gives up on it.
+@MainActor
+final class WritingPageAnswers {
+    enum Answer { case shown, refused, unanswered }
+
+    /// Long past a slow page's answer, so only one that has stopped is given
+    /// up on.
+    var patience: TimeInterval = 10
+    /// As `PageReleaseReads.schedule`: a test replaces it to end a wait when
+    /// it chooses.
+    var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+    }
+    private var waiting: [UUID: CheckedContinuation<Answer, Never>] = [:]
+    /// The last ask, until it is given up on.
+    private var wanted: UUID?
+
+    /// Asks in the caller's own turn. An answer that comes after the wait has
+    /// ended unanswered is still wanted, until something else is asked: only
+    /// `answered` says it was too late for the caller, by returning false.
+    func wait(
+        for ask: (_ isWanted: @escaping () -> Bool, _ answered: @escaping (Answer) -> Bool) -> Void
+    ) async -> Answer {
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            waiting[id] = continuation
+            wanted = id
+            schedule(patience) { [weak self] in _ = self?.end(id, .unanswered) }
+            ask({ self.wanted == id }, { self.end(id, $0) })
+        }
+    }
+
+    /// Ends every wait as refused, and wants no answer still to come.
+    func giveUp() {
+        wanted = nil
+        for id in Array(waiting.keys) { _ = end(id, .refused) }
+    }
+
+    private func end(_ id: UUID, _ answer: Answer) -> Bool {
+        guard let waiter = waiting.removeValue(forKey: id) else { return false }
+        waiter.resume(returning: answer)
+        return true
+    }
+}
+
 /// What the editor's status bar shows of the writing, and what was last
 /// saved of it, held apart from the editor's own state.
 ///
@@ -8141,6 +8327,9 @@ final class WritingProse {
     private(set) var hasContent = false
     /// Raised by every write that is not the shown surface's.
     private(set) var hostRevision = 0
+    /// How many stored copies have been taken in. Raised with `hostRevision`,
+    /// which the editor watches.
+    @ObservationIgnored private(set) var arrivals = 0
     /// The Markdown view's caret and selection.
     private(set) var selection = NSRange(location: 0, length: 0)
     /// `text`, for the bindings, which must not watch it.
@@ -8158,6 +8347,13 @@ final class WritingProse {
     func set(_ newText: String) {
         hostRevision += 1
         store(newText)
+    }
+
+    /// Text of a stored copy newer than the one held: the page is given it as
+    /// a document of its own (`TipTapEditorView.arrivals`).
+    func takeArrival(_ newText: String) {
+        arrivals += 1
+        set(newText)
     }
 
     /// Text the surface shown reported, which it holds already.
@@ -8500,6 +8696,9 @@ final class WritingWorkspaceDocuments {
             next[index].persistedText = text
             next[index].externalText = nil
             next[index].errorMessage = nil
+            // The text let go of is not one Undo away, to be saved over the
+            // file it was let go for.
+            next[index].arrivals += 1
             let caret = min(next[index].selection.location, (text as NSString).length)
             next[index].selection = NSRange(location: caret, length: 0)
         } else {

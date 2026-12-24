@@ -256,6 +256,9 @@ final class WorkspaceObservation {
     private var positions: [Data: Position] = [:]
     private var routes: [URL: Data] = [:]
     private var unreadable: [Data: URL] = [:]
+    /// The files another device, or an import, put a version of in place since
+    /// a look last asked (`takeArrival`).
+    private var arrived: Set<Data> = []
     // A failed spill read leaves the subscription intact. Keep just the
     // attribution and the writer's intent until its publication is replayed.
     private struct Deferred {
@@ -359,6 +362,12 @@ final class WorkspaceObservation {
         self.workspace = workspace
         history = WorkspaceHistoryWriter.writer(in: workspace)
         publications = WorkspaceDocumentsTakenIn(in: workspace)
+    }
+
+    /// Whether a version came in at `url`, not only an edit made here, since
+    /// this was last asked.
+    func takeArrival(at url: URL) -> Bool {
+        arrived.remove(routes[url] ?? LampDocumentPublication.route(url)) != nil
     }
 
     func position(at url: URL) -> Position? {
@@ -616,6 +625,13 @@ final class WorkspaceObservation {
                 }
                 switch change.source {
                 case .download, .remoteRemoval, .keptCopy, .imported:
+                    // A file removed has no version to take in: one written
+                    // here in its place is an edit.
+                    if change.source == .remoteRemoval {
+                        arrived.remove(route)
+                    } else if !opening {
+                        arrived.insert(route)
+                    }
                     // A shared event always starts at its own preimage.
                     // Save an observer's last readable words separately
                     // when the bytes replaced could not be decoded.
@@ -802,7 +818,9 @@ extension WritingWorkspaceDocuments {
 extension WritingWorkspaceDocuments {
     struct Look {
         var documents: [DevotionalWorkspaceEditorDocument]
-        let adopted: [(id: String, text: String)]
+        /// The documents that took their file's text. `arrived` where a newer
+        /// version came in, not only an edit made here.
+        let adopted: [(id: String, text: String, arrived: Bool)]
         let needsPage: Bool
     }
 
@@ -819,7 +837,7 @@ extension WritingWorkspaceDocuments {
         )
         var documents = listing.documents
         var needsPage = false
-        var adopted: [(id: String, text: String)] = []
+        var adopted: [(id: String, text: String, arrived: Bool)] = []
         for (index, snapshot) in listing.files {
             let document = documents[index]
             let id = document.id
@@ -829,13 +847,18 @@ extension WritingWorkspaceDocuments {
             }
             if index < all.count {
                 let mayHoldTyping = pageMayHoldTyping(id)
-                switch WorkspaceDiskChange.of(
+                let change = WorkspaceDiskChange.of(
                     disk: snapshot.contents,
                     persisted: document.persistedText,
                     text: document.text,
                     pageMayHoldTyping: mayHoldTyping
-                ) {
+                )
+                // Asked only where the version is taken in or settled: one
+                // held as a conflict, or waiting on the page, may be taken yet.
+                let takeArrival = { self.observe(in: workspace).takeArrival(at: document.url) }
+                switch change {
                 case .none:
+                    _ = takeArrival()
                     // Canonical equality authorizes saving. Keep the actual
                     // spelling for review offsets and the next background hint.
                     documents[index].persistedText = snapshot.contents
@@ -859,6 +882,7 @@ extension WritingWorkspaceDocuments {
                         needsPage = true
                         continue
                     }
+                    _ = takeArrival()
                     documents[index].persistedText = snapshot.contents
                     documents[index].externalText = nil
                     documents[index].wasRemovedExternally = false
@@ -868,7 +892,9 @@ extension WritingWorkspaceDocuments {
                     documents[index].wasRemovedExternally = false
                     documents[index].errorMessage = nil
                 case .adopt:
-                    adopted.append((id, snapshot.contents))
+                    let arrived = takeArrival()
+                    adopted.append((id, snapshot.contents, arrived))
+                    if arrived { documents[index].arrivals += 1 }
                     documents[index].text = snapshot.contents
                     documents[index].persistedText = snapshot.contents
                     documents[index].externalText = nil
