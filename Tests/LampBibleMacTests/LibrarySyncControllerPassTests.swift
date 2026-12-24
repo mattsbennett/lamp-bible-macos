@@ -754,7 +754,7 @@ struct LibrarySyncControllerPassTests {
         #expect(parts.contains(
             "“Lent” is waiting to sync. It links to another writing’s picture, “sun.png”. "
                 + "Take the link out, and add the picture to this writing if you want it here. "
-                + "It’s only on this device."
+                + "The writing is only on this device."
         ))
         #expect(!parts.contains { $0.contains("not sent") })
     }
