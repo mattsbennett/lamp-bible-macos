@@ -634,6 +634,73 @@ struct WritingDocumentSaveTests {
         #expect(try documents.documents(writingID: id).map(\.text) == ["Edited"])
     }
 
+    /// A sync rescued the writing while its editor was open, and the editor
+    /// then goes on with a copy under another ID. A document saved beside the
+    /// old one, that the library was too busy to hear of, goes to that copy:
+    /// with its other files, or by the next pass if it was written since.
+    @Test(arguments: [false, true])
+    func aSaveStillToBeRecordedFollowsTheRescuedWriting(writtenSince: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let id = UUID().uuidString, editor = WritingEditorClaim()
+        let talk = { LampDevotional(id: id, moduleID: "talks", moduleName: "Talks", title: "Dawn", content: $0) }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let original = try await LampLibrary.$fixedMilliseconds.withValue(20_500) {
+            _ = try await h.library.createEditableModule(kind: .devotional, name: "Talks", id: "talks", renamedAt: 1_000)
+            return try await h.library.savePersonalDevotional(talk("Before"))
+        }
+        await model.refreshNow()
+        try #require(editor.claim(id))
+        defer { editor.release(id) }
+        _ = try await h.attach("Letter.txt", "A source", to: id)
+        let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
+        h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
+        try #require(await h.controller.sync(library: h.library))
+        try #require(try await h.library.heldWriting(id: id) == nil)
+
+        let documents = LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: h.root))
+        let saves = UnrecordedDocumentSaves.shared
+        defer { saves.forget([id]) }
+        var configuration = Configuration()
+        configuration.allowsUnsafeTransactions = true
+        let other = try DatabaseQueue(
+            path: LampLibrary.userDatabaseURL(inLibraryAt: h.root).path, configuration: configuration)
+        var putBacks = 0
+        func save() throws -> Task<Void, Never>? {
+            try other.inDatabase { try $0.execute(sql: "BEGIN IMMEDIATE") }
+            defer { try? other.inDatabase { try $0.execute(sql: "ROLLBACK") } }
+            let outcome = try #require(try documents.write(
+                Data("Edited".utf8), writingID: id, name: "outline.md", replacing: nil,
+                savedBy: .person(besideWriting: id, in: h.library)))
+            guard case .notRecorded = outcome else { Issue.record("busy"); return nil }
+            return saves.take(outcome, for: id, writes: LampPendingWrites()) { putBacks += 1 }
+        }
+
+        let early = writtenSince ? nil : try save()
+        var recovery: LampWritingRecovery?
+        _ = try await model.saveHeldWriting(
+            talk("After"), heldAt: original.lastModified, editor: editor,
+            onRecovery: { recovery = $0 }, mayPutBack: { true })
+        let new = try #require(recovery?.writing.id)
+        defer { editor.release(new) }
+        try #require(new != id)
+        let late = writtenSince ? try save() : nil
+        editor.release(id)
+        await early?.value
+        await late?.value
+        await saves.retrySoon(id)?.value
+        #expect(!saves.writingIDs.contains(id))
+        // Before the recovery, a retry may have been in time to ask for it.
+        if writtenSince { #expect(putBacks == 1) }
+        #expect(try documents.documents(writingID: id).map(\.text) == (writtenSince ? ["Edited"] : []))
+        for _ in 0..<2 { try #require(await h.controller.sync(library: h.library)) }
+        #expect(try documents.documents(writingID: id).isEmpty)
+        #expect(try documents.documents(writingID: new).map(\.text) == ["Edited"])
+        #expect(try await h.library.personalDevotionals().map(\.id) == [new])
+        #expect(try LampLibrary.deckSweepRows(at: h.root, using: .default).awaiting.isEmpty)
+        #expect(try String(contentsOf: h.contextFile("Letter.txt", in: new), encoding: .utf8) == "A source")
+    }
+
     private func deck(of editor: Editor, id: String? = nil) throws -> URL {
         var deck = LampPresentationDeck(title: "Altar", slides: [
             .init(layout: .scripture, blocks: [.init(kind: .title, text: "Altar")]),

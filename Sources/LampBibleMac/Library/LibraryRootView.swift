@@ -3600,9 +3600,6 @@ struct RescueNoticeBanner: View {
             let one = titles.count == 1
             message += titles.formatted(.list(type: .and)) + " hadn’t synced, so "
                 + (one ? "it was kept in My Writing." : "they were kept in My Writing.")
-            if notice.workspaceStayedUnderOldID {
-                message += (one ? " Its" : " Their") + " sources and chats stay with the deleted module."
-            }
         }
         if notice.droppedPictures { message += " Some pictures could not be kept." }
         return message

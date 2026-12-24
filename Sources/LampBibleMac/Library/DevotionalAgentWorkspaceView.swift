@@ -571,7 +571,7 @@ enum DevotionalAgentWorkspaceStore {
     static let draftFilename = "draft.md"
     static let contextFilename = "DEVOTIONAL_CONTEXT.md"
     static let devotionalIdentifierFilename = "DEVOTIONAL_ID"
-    static let presentationFilename = "presentation.lampdeck"
+    static let presentationFilename = LampAgentDeckFiles.deck
     private static var builtInSkillNames: Set<String> { WorkspaceSkillStore.bundledSkillNames }
 
     static func workspaceURL(libraryRootURL: URL, devotionalID: String) -> URL {
@@ -1422,9 +1422,7 @@ enum DevotionalAgentWorkspaceStore {
     }
 
     private static func presentationImportMarkerURL(in workspace: URL) -> URL {
-        workspace
-            .appendingPathComponent(".lamp", isDirectory: true)
-            .appendingPathComponent("presentation-imported.lampdeck")
+        workspace.appendingPathComponent(LampAgentDeckFiles.imported)
     }
 
     @WritingWorkspaceFiles

@@ -2624,6 +2624,7 @@ final class LibraryModel: ObservableObject {
             // Claim the new ID before publishing it to the writing list.
             _ = claim.reserve(saved.id)
         }
+        await library.copyRecoveredWorkspace(of: draft.id)
         handOffToEditor = editor != nil
         // The old row may have gone or another writing may now hold its ID.
         await absorbDevotional(id: draft.id, orElse: nil)

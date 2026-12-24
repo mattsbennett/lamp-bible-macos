@@ -20,12 +20,8 @@ public enum LampPresentationStudioEdits {
     /// comparing against the artifact would report every clean import as an
     /// edit. Comparing against what Lamp *wrote* reports only what someone
     /// else has done since.
-    static let filename = "presentation-in-library.lampdeck"
-
     public static func markerURL(in workspace: URL) -> URL {
-        workspace
-            .appendingPathComponent(".lamp", isDirectory: true)
-            .appendingPathComponent(filename)
+        workspace.appendingPathComponent(LampAgentDeckFiles.inLibrary)
     }
 
     /// Records the deck Lamp has just written into the library, without

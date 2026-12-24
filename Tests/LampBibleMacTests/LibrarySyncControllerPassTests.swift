@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 import LampBibleMacSupport
 @testable import LampCore
@@ -236,6 +237,79 @@ struct LibrarySyncControllerPassTests {
         #expect(model.writingsPutBack[LampExactID(saved.id)]?.message == model.startedWritingMessage)
     }
 
+    /// Neither the editor nor a reply still running in the old folder holds
+    /// up the copy, and the original stays for them.
+    /// With the rescued copy open in another window, the edit is saved
+    /// beside it under an ID of its own.
+    @Test(arguments: [false, true])
+    func aRecoveredWritingHasItsChatAtOnceAndItsSourcesAfterASync(openElsewhere: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let id = UUID().uuidString, editor = WritingEditorClaim()
+        defer { editor.release(id) }
+        let talk = { LampDevotional(id: id, moduleID: "talks", moduleName: "Talks", title: "Dawn", content: $0) }
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let original = try await LampLibrary.$fixedMilliseconds.withValue(20_500) {
+            _ = try await h.library.createEditableModule(kind: .devotional, name: "Talks", id: "talks", renamedAt: 1_000)
+            return try await h.library.savePersonalDevotional(talk("Before"))
+        }
+        await model.refreshNow()
+        try #require(editor.claim(id))
+        _ = try await h.attach("Letter.txt", "A source", to: id)
+        let turn = UUID(), date = Date(timeIntervalSince1970: 10)
+        let events: [AgentChatTranscript.Event] = [
+            .init(turn: turn, date: date, kind: "said", role: .user, text: "A question"),
+            .init(turn: turn, date: date.addingTimeInterval(1), kind: "said", role: .assistant, text: "An answer"),
+        ]
+        try AgentChatTranscriptStore.save(
+            AgentChatTranscript(
+                conversationID: UUID(), startedAt: date,
+                messages: AgentChatTranscript.messages(from: events), events: events
+            ),
+            providerID: AIProviderCLI.claude.rawValue, in: h.workspace(id)
+        )
+        WritingActivity.identify(h.workspace(id), as: id)
+        KeptAgentChats.beginTurn(in: h.workspace(id))
+        defer { KeptAgentChats.endTurn(in: h.workspace(id)) }
+        let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
+        h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
+        try #require(await h.controller.sync(library: h.library))
+        await model.refreshNow()
+        let rescued = try #require(h.controller.rescueNotice?.writingIDs.first)
+        let otherEditor = WritingEditorClaim()
+        defer { otherEditor.release(rescued) }
+        if openElsewhere { try #require(otherEditor.claim(rescued)) }
+
+        var recovery: LampWritingRecovery?
+        // While the files are copied, no other window can open the writing.
+        let open = OSAllocatedUnfairLock(initialState: [Set<String>]())
+        _ = try await LampWorkspaceCopies.$afterPlacing.withValue({ _ in
+            let ids = DispatchQueue.main.sync { MainActor.assumeIsolated { OpenWritingEditors.writingIDs } }
+            open.withLock { $0.append(ids) }
+        }) {
+            try await model.saveHeldWriting(
+                talk("After"), heldAt: original.lastModified, editor: editor,
+                onRecovery: { recovery = $0 }, mayPutBack: { true })
+        }
+        let new = try #require(recovery?.writing.id)
+        #expect((new == rescued) == !openElsewhere)
+        defer {
+            editor.cancelReservation()
+            editor.release(new)
+        }
+        let claims = open.withLock { $0 }
+        #expect(!claims.isEmpty && claims.allSatisfy { $0.contains(new) })
+        let chat = NativeAgentChatModel(provider: .claude, workspace: h.workspace(new), mode: .writing)
+        chat.load()
+        #expect(chat.messages.map(\.text) == ["A question", "An answer"])
+        try #require(await h.controller.sync(library: h.library))
+        chat.reloadIfChangedOnDisk()
+        #expect(chat.messages.map(\.text) == ["A question", "An answer"])
+        for folder in [id, new] {
+            #expect(try String(contentsOf: h.contextFile("Letter.txt", in: folder), encoding: .utf8) == "A source")
+        }
+    }
+
     @Test func rescueNoticesSurviveLaunchUntilDismissedOneAtATime() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
@@ -277,7 +351,12 @@ struct LibrarySyncControllerPassTests {
             } else {
                 #expect(notice.writingIDs.count == 1)
                 #expect(message.contains("“Talks”") && message.contains("“Dawn”") && message.contains("My Writing"))
-                #expect(message.contains("Its sources and chats stay with the deleted module"))
+                // One kept from a Lamp that left them says nothing of it.
+                let earlier = LampRescueNotice(
+                    id: notice.id, moduleName: notice.moduleName, kind: notice.kind, noteCount: notice.noteCount,
+                    writingTitles: notice.writingTitles, appended: notice.appended, droppedPictures: notice.droppedPictures,
+                    destinations: .init(noteReferences: [], writingIDs: notice.writingIDs, workspaceStayedUnderOldID: true))
+                #expect(RescueNoticeBanner.message(earlier) == message)
                 #expect(message.contains("pictures could not be kept"))
             }
             #if DEBUG

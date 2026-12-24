@@ -48,7 +48,7 @@ public struct LampPresentationImportStatus: Codable, Equatable, Sendable {
         }
     }
 
-    public static let filename = "presentation-import.json"
+    public static let filename = LampAgentDeckFiles.status
 
     public var formatVersion = 1
     public var outcome: Outcome
