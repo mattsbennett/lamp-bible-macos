@@ -660,7 +660,35 @@ final class MeasuredTextView: LampTextView {
 
     /// Whether the formatting keys are this view's at all: a writing's
     /// text, not a skill's.
-    var takesFormattingKeys = true
+    var takesFormattingKeys = true { didSet { if takesFormattingKeys != oldValue { tellCaret() } } }
+
+    override var isEditable: Bool { didSet { if isEditable != oldValue { tellCaret() } } }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        // The window makes it its first responder once this returns.
+        DispatchQueue.main.async { [weak self] in self?.tellCaret() }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        caret.left(self)
+        return true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { caret.left(self) }
+    }
+
+    /// Where Format's rows learn which editor has the caret.
+    var caret = EditorWithCaret.shared
+
+    private func tellCaret() {
+        guard hasKeyboard(self) else { return }
+        if formatTarget == .none { caret.left(self) } else { caret.moved(to: self) }
+    }
 
     /// Whether this view has the keyboard. A test, with no window, says so.
     var hasKeyboard: (NSTextView) -> Bool = { $0.window?.firstResponder === $0 }
@@ -668,6 +696,11 @@ final class MeasuredTextView: LampTextView {
     /// The edit a formatting key asks for, made; false for any other key.
     func applyMarkdownKey(_ event: NSEvent) -> Bool {
         guard takesFormattingKeys, isEditable, let command = MarkdownCommand(keyEquivalent: event) else { return false }
+        apply(command)
+        return true
+    }
+
+    fileprivate func apply(_ command: MarkdownCommand) {
         let result = command.apply(to: string, selection: selectedRange())
         let old = string as NSString
         let new = result.text as NSString
@@ -685,7 +718,6 @@ final class MeasuredTextView: LampTextView {
             didChangeText()
             setSelectedRange(result.selection)
         }
-        return true
     }
 
     private static let minimumInset: CGFloat = 12
@@ -704,5 +736,21 @@ final class MeasuredTextView: LampTextView {
         }
         guard textContainerInset.width != side else { return }
         textContainerInset = NSSize(width: side, height: textContainerInset.height)
+    }
+}
+
+extension MeasuredTextView: FormattedEditor {
+    var formatTarget: LampMenuContext.FormatTarget { takesFormattingKeys && isEditable ? .markdown : .none }
+
+    /// As its key does. The rows for whole paragraphs are the visual editor's.
+    func format(_ row: String) {
+        let command: MarkdownCommand? = switch row {
+        case "format.bold": .bold
+        case "format.italic": .italic
+        case "format.underline": .underline
+        case "format.strikethrough": .strikethrough
+        default: nil
+        }
+        if let command, formatTarget == .markdown, hasKeyboard(self) { apply(command) }
     }
 }

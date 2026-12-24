@@ -54,9 +54,6 @@ struct KeyboardShortcutsView: View {
         let rows: [Row]
     }
 
-    /// Commands whose keys work from a button before their row is in the menu bar.
-    static let keysBeforeRows: Set<String> = ["writing.done"]
-
     /// A row's name whatever is in front: where its title in the menu says how
     /// things stand, the page says all it does.
     private static func title(of item: LampMenuItem) -> String {
@@ -91,7 +88,7 @@ struct KeyboardShortcutsView: View {
 
         var groups = LampMenuBar.menus(context).compactMap { menu -> Group? in
             let rows = menu.items.flatMap(\.flattened).compactMap { item -> Row? in
-                guard item.isBuilt || keysBeforeRows.contains(item.id), let key = item.shortcut else { return nil }
+                guard let key = item.shortcut else { return nil }
                 return Row(title: title(of: item), keys: [key] + item.alternates)
             }
             return rows.isEmpty ? nil : Group(title: menu.title, rows: rows)

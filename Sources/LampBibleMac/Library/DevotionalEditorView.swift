@@ -719,7 +719,7 @@ private final class PendingSelectionRead {
     var id = 0
 }
 
-private enum DevotionalEditorMode: String, CaseIterable, Identifiable {
+enum DevotionalEditorMode: String, CaseIterable, Identifiable {
     case visual
     case markdown
 
@@ -1054,7 +1054,7 @@ struct WritingEditorWindow: View {
                 .environment(\.writingEditorDone, done)
         }
         .sharesWritingPaneRows()
-        .modifier(WritingEditorChrome.OffersWriting(chrome: chrome))
+        .modifier(WritingEditorChrome.OffersWriting(chrome: chrome, done: done.action))
         // Said as it is drawn, so not for a writing stepped past before then.
         .onChange(of: shown, initial: true) { _, shown in chrome.mounted = shown }
         // Attached to the value, not left to the toggle's `withAnimation`:
@@ -2453,10 +2453,10 @@ struct DevotionalEditorView: View, Equatable {
         }
         #endif
         .focusedSceneValue(\.writingFind, find)
-        // ⌘S lives in the File menu now, not on a toolbar button: see
-        // `WritingSaveKey`. What it saves is whatever is open here — the
-        // writing, or the workspace file in front of it.
-        .modifier(OffersMenuAction(key: \.writingSave, ofScene: true, perform: saveActiveDocument))
+        // What ⌘S saves is whatever is open here: the writing, or the
+        // workspace file in front of it. Offered with nothing to save too
+        // (`SaveRow`).
+        .modifier(TakesSave(canSave: true, save: saveActiveDocument))
         // What is selected when the agent pane opens, or another document is
         // shown, has had no change of selection to report it.
         .onChange(of: showingAgentWorkspace) { _, _ in
@@ -4121,6 +4121,7 @@ struct DevotionalEditorView: View, Equatable {
                 documents: workspaceDocuments.map(\.id),
                 titles: workspaceDocumentTitles,
                 shown: shownTabs,
+                active: selectedWorkspaceDocumentID,
                 changedWhileClosed: changedWhileClosed
             ),
             trashable: trashable.map { .init(id: $0, title: tabTitle($0)) },
@@ -7558,7 +7559,7 @@ struct WritingEditorLocation: Equatable {
 
 /// What the writing editor's toolbar shows, as the editor in front last
 /// worked it out.
-fileprivate struct WritingEditorToolbarState: Equatable {
+struct WritingEditorToolbarState: Equatable {
     struct Deck: Equatable, Identifiable {
         let id: String
         let title: String
@@ -7616,7 +7617,7 @@ fileprivate struct WritingEditorToolbarState: Equatable {
 
 /// The Workspace menu's rows, and what it may do: shared by the toolbar's
 /// menu and the tab bar's, so the two cannot drift apart.
-fileprivate struct WritingWorkspaceMenuState: Equatable {
+struct WritingWorkspaceMenuState: Equatable {
     struct Trashable: Equatable {
         let id: String
         let title: String
@@ -7629,7 +7630,7 @@ fileprivate struct WritingWorkspaceMenuState: Equatable {
 
 /// What the toolbar's controls do in the editor in front. Empty while no
 /// editor holds the toolbar.
-fileprivate struct WritingEditorToolbarActions {
+struct WritingEditorToolbarActions {
     var showHistory: () -> Void = {}
     var showRecoveryCopies: () -> Void = {}
     var selectTab: (String?) -> Void = { _ in }
@@ -7687,15 +7688,111 @@ final class WritingEditorChrome {
     /// once it is first saved. Nil between editors.
     private var location: WritingEditorLocation?
 
-    /// Offers the menus the writing in front to pin. Read here and nowhere
+    /// Offers the menus the writing in front: to pin, and all that the
+    /// Writing menu does with it and with its editor. Read here and nowhere
     /// else in the host's view, which its title would draw as it is typed.
     struct OffersWriting: ViewModifier {
         let chrome: WritingEditorChrome
         var covered = false
+        /// What Done does, in a window that has one.
+        var done: (() -> Void)?
+        @EnvironmentObject private var model: LibraryModel
+        @Environment(\.openWindow) private var openWindow
+        @Environment(\.commandHost) private var host
 
         func body(content: Content) -> some View {
-            content.modifier(OffersPin(item: covered ? nil : chrome.pin, shown: covered ? nil : chrome.writing))
+            content
+                .modifier(OffersPin(item: covered ? nil : chrome.pin, shown: covered ? nil : chrome.writing))
+                .modifier(TakesWritingRows(editor: covered ? nil : chrome) { row in
+                    if row == "writing.done" {
+                        if let done { chrome.done(done) }
+                    } else if !chrome.choose(row), let open = chrome.writing,
+                              let writing = model.devotionals.first(where: {
+                                  LampExactID($0.moduleID) == open.moduleID && LampExactID($0.id) == open.key
+                              }) {
+                        WritingOutput(model: model, openWindow: openWindow) { [weak host] in host?.window }.choose(row, for: writing)
+                    }
+                })
         }
+    }
+
+    /// What `menuWriting` reads, so that a row drawn from some of it is drawn
+    /// again only as that changes.
+    struct MenuParts: OptionSet {
+        let rawValue: Int
+        static let surface = MenuParts(rawValue: 1), history = MenuParts(rawValue: 2), deck = MenuParts(rawValue: 4)
+        static let files = MenuParts(rawValue: 8), review = MenuParts(rawValue: 16), panes = MenuParts(rawValue: 32)
+        static let all: MenuParts = [.surface, .history, .deck, .files, .review, .panes]
+    }
+
+    /// The writing being edited as the menus have it, by what the toolbar's
+    /// own controls read. Nil while no editor holds the toolbar, which has
+    /// those disabled.
+    func menuWriting(_ parts: MenuParts) -> LampMenuContext.Writing? {
+        guard isHeld else { return nil }
+        var shown = LampMenuContext.Writing(
+            id: writing.map { LampMenuBar.writingKey(module: $0.moduleID.string, id: $0.key.string) } ?? ""
+        )
+        shown.isSaved = writing != nil
+        shown.canExport = writing.map { WritingOutput.canExport(module: $0.moduleID.string) } ?? false
+        if parts.contains(.surface) {
+            shown.isVisual = surface.surface == .visual
+            shown.canWriteVisually = surface.visualUnavailableReason == nil
+        }
+        if parts.contains(.history) { shown.hasHistory = historyEnabled }
+        if parts.contains(.panes) {
+            shown.showsDetails = sidePanes.showsDetails
+            shown.showsAssistant = sidePanes.showingAssistant
+        }
+        if parts.contains(.deck) {
+            shown.canBuildDeck = decks.canBuildDeck
+            shown.decks = decks.decks.map { .init(id: $0.id, title: $0.title) }
+        }
+        if parts.contains(.files) {
+            shown.files = workspace.rows.map { .init(id: $0.id, title: $0.label, tab: $0.state) }
+            shown.trashableFile = workspace.trashable?.title
+            shown.isWorkspaceAvailable = workspace.isAvailable
+        }
+        if parts.contains(.review), showsReview, let review {
+            shown.review = .init(
+                canMarkSelection: reviewState.canMarkSelectionAsReviewed,
+                canRestoreWording: review.canRestoreWording,
+                canStep: review.canStep(visually: reviewState.isEditingVisually)
+            )
+        }
+        return shown
+    }
+
+    /// Does what the toolbar's control for the row does. False for a row
+    /// that isn't the editor's.
+    func choose(_ row: String) -> Bool {
+        switch row {
+        case "view.writingDetails": actions.setDetails(!sidePanes.showsDetails)
+        case "view.writingAssistant": actions.setAssistant(!sidePanes.showingAssistant)
+        case "writing.surface.visual": actions.setSurface(.visual)
+        case "writing.surface.markdown": actions.setSurface(.markdown)
+        case "writing.history": actions.showHistory()
+        case "writing.deck": actions.openDeck(nil)
+        case "writing.newFile": actions.newFile()
+        case "writing.trashFile": if let trashable = workspace.trashable { actions.trash(trashable.id) }
+        case "writing.openOtherFile": actions.openOtherFile()
+        case "writing.revealWorkspace": actions.revealWorkspace()
+        case "writing.nextChange": actions.stepToChange(true)
+        case "writing.previousChange": actions.stepToChange(false)
+        case "writing.markSelection": actions.markSelectionAsReviewed()
+        case "writing.markAll": actions.markAllAsReviewed()
+        case "writing.restoreWording": actions.restoreOriginalWording()
+        default:
+            if row.hasPrefix("writing.deck.") {
+                actions.openDeck(String(row.dropFirst("writing.deck.".count)))
+            } else if row.hasPrefix("writing.file.") {
+                let tab = String(row.dropFirst("writing.file.".count))
+                actions.selectTab(tab.isEmpty ? nil : tab)
+            } else {
+                return false
+            }
+        }
+        return true
     }
 
     func writingID(for request: DevotionalEditorRequest) -> String? {
@@ -7721,7 +7818,7 @@ final class WritingEditorChrome {
 
     init() {}
 
-    fileprivate func claim(
+    func claim(
         _ token: UUID, state: WritingEditorToolbarState,
         actions: WritingEditorToolbarActions, review: WritingReviewSession
     ) {
@@ -7732,7 +7829,7 @@ final class WritingEditorChrome {
         publish(state, from: token)
     }
 
-    fileprivate func publish(_ state: WritingEditorToolbarState, from token: UUID) {
+    func publish(_ state: WritingEditorToolbarState, from token: UUID) {
         guard holder == token, state != self.state else { return }
         self.state = state
         update(\.historyEnabled, state.historyEnabled)
@@ -7755,7 +7852,7 @@ final class WritingEditorChrome {
 
     /// The items stay, disabled, until the next editor claims them, so the
     /// toolbar keeps the same items throughout.
-    fileprivate func release(_ token: UUID) {
+    func release(_ token: UUID) {
         guard holder == token else { return }
         holder = nil
         actions = WritingEditorToolbarActions()
@@ -7772,6 +7869,40 @@ final class WritingEditorChrome {
     /// The host's Done, run once the editor in front has let its page go.
     func done(_ action: @escaping () -> Void) {
         if holder == nil { action() } else { actions.done(action) }
+    }
+}
+
+/// Has the Writing menu's rows act here, for as long as this view shows the
+/// writing: one being edited, by its toolbar, or one being read.
+struct TakesWritingRows: ViewModifier {
+    var editor: WritingEditorChrome?
+    var read: LampMenuContext.Writing?
+    var aiEnabled: () -> Bool = { AIFeatures.isEnabledNow }
+    let choose: (_ row: String) -> Void
+    @Environment(\.commandHost) private var host
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: editor.map(ObjectIdentifier.init), initial: true) { host?.publishWriting(editedIn: editor, read: read, by: id) }
+            .onChange(of: read) { host?.publishWriting(editedIn: editor, read: read, by: id) }
+            .onDisappear { host?.publishWriting(by: id) }
+            .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
+                guard let host, let window = note.object as? NSWindow, window === host.window, host.hasWriting(of: id),
+                      case .writing(let row) = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step,
+                      isOn(row, in: host) else { return }
+                choose(row)
+            }
+    }
+
+    /// Asked again as a row is chosen: the menu can be a moment behind, and
+    /// the toolbar's controls are disabled by then.
+    private func isOn(_ row: String, in host: CommandPaletteWindows.Host) -> Bool {
+        var context = LampMenuContext()
+        context.window = host.kind
+        context.aiEnabled = aiEnabled()
+        context.writing = host.writing()
+        return LampMenuBar.rows(context)[row]?.isEnabled == true
     }
 }
 
@@ -7811,8 +7942,7 @@ fileprivate struct WritingEditorChromeFeed: ViewModifier {
 /// 1.5 seconds after a change, a workspace file 900 ms after one, and
 /// everything on the way out; the status bar under the writing says which
 /// of those states it is in, and the conflict buttons live there too. ⌘S is
-/// kept as a File menu command (`writingSave`), because the shortcut is a
-/// reflex and one that beeps reads as work not saved.
+/// File's (`SaveRow`).
 ///
 /// Declared by the view that hosts the editor, never inside the editor
 /// (`WritingEditorChrome`). Each item's content is a view of its own that
@@ -7841,8 +7971,7 @@ struct WritingEditorToolbar: ToolbarContent {
                 .disabled(covered)
         }
         ToolbarItem { WritingDeckToolbarControl(chrome: chrome).disabled(covered) }
-        // The way out where the way in was, at the right; its shortcut is
-        // Edit's (⇧⌘E: ⌘↩ is the editor's, ⌘E is Use Selection for Find).
+        // The way out where the way in was, at the right.
         if let done {
             WritingDoneToolbarItem(done: WritingEditorDone(help: done.help) { chrome.done(done.action) })
         }
@@ -7895,11 +8024,10 @@ fileprivate struct WritingWorkspaceFilesMenuItems: View {
     var body: some View {
         Section("This Writing’s Files") {
             ForEach(state.rows) { row in
-                // A checkmark on the tabs shown; choosing any row brings it
-                // to the front, opening its tab if it was closed.
-                Toggle(isOn: Binding(get: { row.isShown }, set: { _ in actions().selectTab(row.tab) })) {
-                    Text(row.changedWhileClosed ? "\(row.title) — changed" : row.title)
-                }
+                // A check on the tab in front and a dash on the others open;
+                // choosing any row brings it to the front, opening its tab
+                // if it was closed.
+                MarkedToggle(title: row.label, state: row.state.mark) { actions().selectTab(row.tab) }
             }
         }
         Divider()
@@ -7970,6 +8098,17 @@ fileprivate struct WritingSidePaneToggles: View {
     }
 }
 
+extension WritingReviewSession {
+    var canRestoreWording: Bool { !restorable.isEmpty }
+
+    /// Whether Next and Previous Change can go anywhere. Both step by the
+    /// page's own marks while it is showing, so neither can when it has
+    /// refused them all; with some drawn, they step through those.
+    func canStep(visually: Bool) -> Bool {
+        !ranges.isEmpty && !(visually && isUnshown && !isPartlyShown)
+    }
+}
+
 /// How much is still to read, and the clears that do not need a paragraph:
 /// the selection, or everything. A view of its own, which is all a change of
 /// the marks drawn draws again (`WritingReviewSession`).
@@ -7993,8 +8132,6 @@ fileprivate struct WritingReviewToolbarControl: View {
         // answer the hidden page gave about its own copy says nothing about
         // what the writer is looking at.
         let unshown = session.isUnshown && state.isEditingVisually
-        // Unshown, and none of them drawn either.
-        let noneShown = unshown && !session.isPartlyShown
         return Menu {
             Button("Mark Selection as Reviewed") { actions().markSelectionAsReviewed() }
                 .disabled(!state.canMarkSelectionAsReviewed)
@@ -8004,15 +8141,12 @@ fileprivate struct WritingReviewToolbarControl: View {
             // can come back; which passages, and whether this selection
             // holds one that cannot, is the record's to answer when pressed.
             Button("Restore Original Wording…") { actions().restoreOriginalWording() }
-                .disabled(session.restorable.isEmpty)
+                .disabled(!session.canRestoreWording)
             Divider()
-            // Both step by the page's own marks while it is showing, so
-            // neither can go anywhere when it has refused them all; with
-            // some drawn, they step through those.
             Button("Next Change") { actions().stepToChange(true) }
-                .disabled(session.ranges.isEmpty || noneShown)
+                .disabled(!session.canStep(visually: state.isEditingVisually))
             Button("Previous Change") { actions().stepToChange(false) }
-                .disabled(session.ranges.isEmpty || noneShown)
+                .disabled(!session.canStep(visually: state.isEditingVisually))
         } label: {
             // Named for what it counts, and marked when none of it can
             // be drawn where it belongs: a document that looks unchanged
@@ -8088,7 +8222,8 @@ fileprivate struct WritingDeckToolbarControl: View {
     }
 }
 
-/// Done, last in the toolbar and in a group of its own.
+/// Done, last in the toolbar and in a group of its own. Its key is that of
+/// Done Editing, in the Writing menu.
 struct WritingDoneToolbarItem: ToolbarContent {
     let done: WritingEditorDone
 
@@ -8096,8 +8231,7 @@ struct WritingDoneToolbarItem: ToolbarContent {
         Button("Done", action: done.action)
         .buttonStyle(.lampSecondary)
         .controlSize(.small)
-            .keyboardShortcut("e", modifiers: [.command, .shift])
-            .help("\(done.help) (⇧⌘E)")
+            .help("\(done.help) (\(LampMenuBar.doneEditing(.init()).shortcut?.description ?? ""))")
     }
 
     var body: some ToolbarContent {

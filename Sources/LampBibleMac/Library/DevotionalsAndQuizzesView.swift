@@ -428,6 +428,118 @@ enum LinkedPresentationDeckLookup {
     }
 }
 
+/// What is done with a writing the library has, from wherever it is shown:
+/// Writing's strip and menus, a writing's own window, and the menu bar.
+@MainActor
+struct WritingOutput {
+    let model: LibraryModel
+    let openWindow: OpenWindowAction
+    /// The window that shows it, asked for once the writing is stored.
+    let window: () -> NSWindow?
+
+    /// Only My Writing's are exported by themselves. Another module is
+    /// exported whole, in Modules.
+    static func canExport(module: String) -> Bool { module == LampPersonalModule.writing.id }
+
+    /// Does what the Writing menu's row of that id says.
+    func choose(_ row: String, for devotional: LampDevotional, decks: [LampPresentationDeck] = []) {
+        switch row {
+        case "writing.showEditor": OpenWritingEditors.bringForward(devotional.id)
+        case "writing.present": present(devotional)
+        case "writing.share": share(devotional)
+        case "writing.export": export(devotional)
+        case "writing.deck": openDeck(nil, for: devotional)
+        default:
+            if let deck = decks.first(where: { "writing.deck.\($0.id)" == row }) { openDeck(deck.id, for: devotional) }
+        }
+    }
+
+    /// Opens a deck by its id, or with none builds one.
+    func openDeck(_ deck: String?, for devotional: LampDevotional) {
+        openWindow(
+            id: "slide-studio",
+            value: deck.map { SlideStudioRequest(deckID: $0) } ?? SlideStudioRequest(devotionalID: devotional.id)
+        )
+    }
+
+    /// Offers the stored writing to the share services, from the top of its
+    /// window, where the toolbar's menu is. An installed one is stored as it is.
+    func share(_ devotional: LampDevotional) {
+        Task {
+            var shared = devotional
+            if devotional.isEditable {
+                guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "shared") else { return }
+                shared = stored
+            }
+            guard let view = window()?.contentView else { return }
+            let top = view.isFlipped ? view.bounds.minY : view.bounds.maxY - 1
+            let picker = NSSharingServicePicker(items: [shared.content as NSString])
+            // The title as the subject, where a service has one, as the
+            // ShareLink gave it.
+            let subject = WritingShareSubject(shared.title)
+            picker.delegate = subject
+            WritingShareSubject.current = subject
+            picker.show(
+                relativeTo: NSRect(x: view.bounds.maxX - 60, y: top, width: 1, height: 1),
+                of: view,
+                preferredEdge: .minY
+            )
+        }
+    }
+
+    /// The writer's own once what its editors have is stored, as Share's:
+    /// the presenter shows the stored writing.
+    func present(_ devotional: LampDevotional) {
+        guard devotional.isEditable else {
+            return openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: devotional.id))
+        }
+        Task {
+            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "presented")
+            else { return }
+            openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: stored.id))
+        }
+    }
+
+    /// Exported as stored, once any editor that has the writing has saved
+    /// what it has (`LibraryModel.storedWriting`).
+    func export(_ devotional: LampDevotional) {
+        Task {
+            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "exported"),
+                  stored.moduleID == LampPersonalModule.writing.id,
+                  let window = window() else { return }
+            do {
+                let document = try await model.library.personalDevotionalDocument(id: stored.id)
+                // Read again after, whole: the same writing then means the
+                // module is of the copy the editors said was in. Its date
+                // alone is kept to the second.
+                let now = try await model.library.devotional(moduleID: stored.moduleID, id: stored.id)
+                guard now == stored else {
+                    model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
+                        + "so it was not exported. Try again."
+                    return
+                }
+                let panel = NSSavePanel()
+                panel.title = "Export Writing"
+                panel.nameFieldStringValue = document.suggestedModuleFilename
+                panel.allowedContentTypes = [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
+                panel.canCreateDirectories = true
+                // On the writing's own window: the key window, after the
+                // wait, may be another.
+                guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try LampModuleCompiler().compile(
+                        data: document.jsonData,
+                        sourceFilename: document.suggestedJSONFilename,
+                        destinationURL: destinationURL
+                    )
+                }.value
+            } catch {
+                model.errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
 /// Gives a shared writing's title to a service that takes a subject,
 /// such as Mail. Held until the next share: a picker keeps its delegate
 /// weakly.
@@ -1550,7 +1662,7 @@ struct DevotionalsView: View {
                 choose(devotional.id)
             }
             .contextMenu {
-                Button("Present", systemImage: "play.rectangle") { present(devotional) }
+                Button("Present", systemImage: "play.rectangle") { output.present(devotional) }
                 presentationActions(for: devotional)
                 Divider()
                 shareControl(devotional)
@@ -1571,16 +1683,16 @@ struct DevotionalsView: View {
         if decks.count > 1 {
             Menu("Open Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
                 ForEach(decks) { deck in
-                    Button(deck.title) { openPresentationDeck(deck, for: devotional) }
+                    Button(deck.title) { output.openDeck(deck.id, for: devotional) }
                 }
             }
         } else if let deck = decks.first {
             Button("Open Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
-                openPresentationDeck(deck, for: devotional)
+                output.openDeck(deck.id, for: devotional)
             }
         } else {
             Button("Build Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
-                openPresentationDeck(nil, for: devotional)
+                output.openDeck(nil, for: devotional)
             }
         }
     }
@@ -1618,6 +1730,19 @@ struct DevotionalsView: View {
         // the new text is searched as it is rendered, because the preview
         // hands the finder its runs every time it draws.
         .onAppear { previewFind.attach(previewFinder) }
+        .modifier(TakesWritingRows(read: menuWriting(read: devotional)) { output.choose($0, for: devotional, decks: presentationDecks(for: devotional)) })
+    }
+
+    /// The writing read here as the Writing menu has it, by what the strip
+    /// over it offers.
+    private func menuWriting(read devotional: LampDevotional) -> LampMenuContext.Writing {
+        var shown = LampMenuContext.Writing(id: LampMenuBar.writingKey(module: devotional.moduleID, id: devotional.id))
+        shown.isEditing = false
+        shown.isEditedElsewhere = devotional.isEditable
+        shown.canExport = WritingOutput.canExport(module: devotional.moduleID)
+        shown.canBuildDeck = true
+        shown.decks = presentationDecks(for: devotional).map { .init(id: $0.id, title: $0.title) }
+        return shown
     }
 
     @ViewBuilder
@@ -1661,7 +1786,7 @@ struct DevotionalsView: View {
             // apart from the other things one does with it. Named: its
             // figure-at-a-screen symbol, alone, read as a person rather than
             // as presenting.
-            Button("Present", systemImage: "play.rectangle") { present(devotional) }
+            Button("Present", systemImage: "play.rectangle") { output.present(devotional) }
             .labelStyle(.titleAndIcon)
             .help("Present this writing")
 
@@ -2285,7 +2410,7 @@ struct DevotionalsView: View {
     ) -> some View {
         let neighbours = previewNeighbours(of: selection ?? paneWritingID, in: sections)
         return Menu("More", systemImage: "ellipsis.circle") {
-            Button("Present", systemImage: "play.rectangle") { present(devotional) }
+            Button("Present", systemImage: "play.rectangle") { output.present(devotional) }
                 .disabled(covered)
             Divider()
             Button("Previous Writing", systemImage: "chevron.left") { step(forward: false, in: sections) }
@@ -2315,7 +2440,7 @@ struct DevotionalsView: View {
     @ViewBuilder
     private func shareControl(_ devotional: LampDevotional) -> some View {
         if devotional.isEditable {
-            Button("Share as Markdown…", systemImage: "square.and.arrow.up") { share(devotional) }
+            Button("Share as Markdown…", systemImage: "square.and.arrow.up") { output.share(devotional) }
         } else {
             ShareLink(
                 item: devotional.content,
@@ -2327,38 +2452,8 @@ struct DevotionalsView: View {
         }
     }
 
-    /// Offers the stored writing to the share services, from the top of
-    /// Writing's window, where the toolbar's menu was.
-    private func share(_ devotional: LampDevotional) {
-        Task {
-            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "shared"),
-                  let view = paneVisibility.shownWindow?.contentView else { return }
-            let top = view.isFlipped ? view.bounds.minY : view.bounds.maxY - 1
-            let picker = NSSharingServicePicker(items: [stored.content as NSString])
-            // The title as the subject, where a service has one, as the
-            // ShareLink gave it.
-            let subject = WritingShareSubject(stored.title)
-            picker.delegate = subject
-            WritingShareSubject.current = subject
-            picker.show(
-                relativeTo: NSRect(x: view.bounds.maxX - 60, y: top, width: 1, height: 1),
-                of: view,
-                preferredEdge: .minY
-            )
-        }
-    }
-
-    /// The writer's own once what its editors have is stored, as Share's:
-    /// the presenter shows the stored writing.
-    private func present(_ devotional: LampDevotional) {
-        guard devotional.isEditable else {
-            return openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: devotional.id))
-        }
-        Task {
-            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "presented")
-            else { return }
-            openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: stored.id))
-        }
+    private var output: WritingOutput {
+        WritingOutput(model: model, openWindow: openWindow) { [paneVisibility] in paneVisibility.shownWindow }
     }
 
     private func beginEditing(in moduleID: String?) {
@@ -2367,17 +2462,6 @@ struct DevotionalsView: View {
 
     private func presentationDecks(for devotional: LampDevotional) -> [LampPresentationDeck] {
         presentationDecksByDevotionalID[devotional.id] ?? []
-    }
-
-    private func openPresentationDeck(
-        _ deck: LampPresentationDeck?,
-        for devotional: LampDevotional
-    ) {
-        openWindow(
-            id: "slide-studio",
-            value: deck.map { SlideStudioRequest(deckID: $0.id) }
-                ?? SlideStudioRequest(devotionalID: devotional.id)
-        )
     }
 
     @MainActor
@@ -2422,51 +2506,12 @@ struct DevotionalsView: View {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// Exported as stored, once any editor that has the writing has saved
-    /// what it has (`LibraryModel.storedWriting`).
     @ViewBuilder private func exportAction(_ devotional: LampDevotional) -> some View {
-        if devotional.moduleID == LampPersonalModule.writing.id {
-            Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
+        if WritingOutput.canExport(module: devotional.moduleID) {
+            Button("Export…", systemImage: "square.and.arrow.up") { output.export(devotional) }
         } else {
             Button("Export unavailable — export the whole module in Modules", systemImage: "square.and.arrow.up") {}
                 .disabled(true)
-        }
-    }
-
-    private func export(_ devotional: LampDevotional) {
-        Task {
-            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "exported"),
-                  stored.moduleID == LampPersonalModule.writing.id,
-                  let window = paneVisibility.shownWindow else { return }
-            do {
-                let document = try await model.library.personalDevotionalDocument(id: stored.id)
-                // Read again after, whole: the same writing then means the
-                // module is of the copy the editors said was in. Its date
-                // alone is kept to the second.
-                let now = try await model.library.devotional(moduleID: stored.moduleID, id: stored.id)
-                guard now == stored else {
-                    model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
-                        + "so it was not exported. Try again."
-                    return
-                }
-                let panel = NSSavePanel()
-                panel.title = "Export Writing"
-                panel.nameFieldStringValue = document.suggestedModuleFilename
-                panel.allowedContentTypes = [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
-                panel.canCreateDirectories = true
-                // On Writing's window: the key window, after the wait, may
-                // be another.
-                guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try LampModuleCompiler().compile(
-                        data: document.jsonData,
-                        sourceFilename: document.suggestedJSONFilename,
-                        destinationURL: destinationURL
-                    )
-                }.value
-            } catch {
-                model.errorMessage = error.localizedDescription
-            }
         }
     }
 

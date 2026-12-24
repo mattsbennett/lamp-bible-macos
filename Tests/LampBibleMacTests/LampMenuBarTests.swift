@@ -85,6 +85,10 @@ struct LampMenuBarTests {
             $0.tabs = .init(kind: .document, count: 2)
             var writing = LampMenuContext.Writing(id: "waited")
             writing.canBuildDeck = true
+            writing.canExport = true
+            writing.hasHistory = true
+            writing.isWorkspaceAvailable = true
+            writing.review = .init(canMarkSelection: true, canRestoreWording: true, canStep: true)
             writing.files = [
                 .init(id: "prose", title: "Main Prose", tab: .open),
                 .init(id: "outline", title: "Outline.md", tab: .active),
@@ -93,6 +97,7 @@ struct LampMenuBarTests {
             ]
             writing.trashableFile = "Outline.md"
             $0.writing = writing
+            $0.canSave = true
             change(&$0)
         }
     }
@@ -115,7 +120,7 @@ struct LampMenuBarTests {
             LampMenuContext(), reader(), reader { $0.tabs = .init(kind: .reader, count: 1) }, planMode, article,
             place(.search), place(.books, step: .section), place(.today),
             reader { $0.place = .search; $0.step = .none; $0.tabs = .init(kind: .search, count: 2) },
-            reader { $0.isEditingNote = true; $0.formatTarget = .visual },
+            reader { $0.canSave = true; $0.formatTarget = .visual },
             writing(), writing { $0.formatTarget = .markdown }, writing { $0.formatTarget = .none },
             writing { $0.tabs = .init(kind: .document, count: 1) },
             writing { $0.window = .library; $0.place = .writing },
@@ -532,7 +537,7 @@ struct LampMenuBarTests {
             for row in Self.rows(context).filter({
                 (["view.studyTools", "view.readerChat", "view.crossReferenceMarkers"] + layouts).contains($0.id)
             }) {
-                #expect(row.isEnabled == isReader && row.isBuilt, "\(row.id) in \(context.window), \(String(describing: context.place))")
+                #expect(row.isEnabled == isReader, "\(row.id) in \(context.window), \(String(describing: context.place))")
             }
         }
 
@@ -630,6 +635,47 @@ struct LampMenuBarTests {
         #expect(try !Self.row("writing.trashFile", in: Self.writing { $0.writing?.trashableFile = nil }).isEnabled)
     }
 
+    /// What the editor in front says decides its own rows and no others.
+    @Test func eachThingAWritingSaysIsItsRowsOwn() {
+        typealias Change = (name: String, rows: [String], change: (inout LampMenuContext) -> Void)
+        let review = ["review", "nextChange", "previousChange", "markSelection", "markAll", "restoreWording"].map { "writing.\($0)" }
+        let workspace = ["writing.openOtherFile", "writing.revealWorkspace"]
+        let output = ["writing.present", "writing.share", "writing.export"]
+        let surfaces = ["writing.surface", "writing.surface.visual", "writing.surface.markdown"]
+        let files = ["prose", "outline", "sources", "references"].map { "writing.file.\($0)" }
+        let panes = ["view.writingDetails", "view.writingAssistant"]
+        let editors = review + workspace + surfaces + files + panes
+            + ["writing.history", "writing.files", "writing.newFile", "writing.trashFile"]
+        let changes: [Change] = [
+            ("not My Writing's", ["writing.export"], { $0.writing?.canExport = false }),
+            ("not saved yet", output, { $0.writing?.isSaved = false }),
+            ("only Markdown will do", ["writing.surface.visual"], { $0.writing?.canWriteVisually = false }),
+            ("no history", ["writing.history"], { $0.writing?.hasHistory = false }),
+            ("nothing to build", ["writing.deck"], { $0.writing?.canBuildDeck = false }),
+            ("no workspace", workspace, { $0.writing?.isWorkspaceAvailable = false }),
+            ("nothing to trash", ["writing.trashFile"], { $0.writing?.trashableFile = nil }),
+            ("no selection to mark", ["writing.markSelection"], { $0.writing?.review?.canMarkSelection = false }),
+            ("nothing to restore", ["writing.restoreWording"], { $0.writing?.review?.canRestoreWording = false }),
+            ("no change to step to", ["writing.nextChange", "writing.previousChange"], { $0.writing?.review?.canStep = false }),
+            ("no marks", review, { $0.writing?.review = nil }),
+            ("edited elsewhere", ["writing.showEditor"], { $0.writing?.isEditedElsewhere = true }),
+            ("nothing to save", ["file.save"], { $0.canSave = false }),
+            ("read", editors, { $0.writing?.isEditing = false }),
+            ("no editor", editors + output + ["writing.deck", "writing.resume"], { $0.writing = nil }),
+        ]
+        func enabled(_ context: LampMenuContext) -> [String: Bool] {
+            Dictionary(uniqueKeysWithValues: Self.rows(context).filter {
+                $0.kind != .separator && $0.kind != .heading
+                    && ["writing.", "view.writing", "file.save"].contains(where: $0.id.hasPrefix)
+            }.map { ($0.id, $0.isEnabled) })
+        }
+        let before = enabled(Self.writing())
+        for (name, rows, change) in changes {
+            let after = enabled(Self.writing(change))
+            #expect(Set(before.keys).union(after.keys).filter { before[$0] != after[$0] } == Set(rows), "\(name)")
+        }
+    }
+
     @Test func formatFollowsTheEditorWithTheCaret() throws {
         let inline = ["bold", "italic", "underline", "strikethrough"]
         let blocks = ["heading1", "heading2", "heading3", "quote", "bulletedList", "numberedList"]
@@ -673,10 +719,12 @@ struct LampMenuBarTests {
         let one = LampMenuContext.Row(id: "one", title: "Waiting")
         let two = LampMenuContext.Row(id: "two", title: "Four Days")
         func deck(_ decks: [LampMenuContext.Row]) throws -> LampMenuItem {
-            try Self.row("writing.deck", in: Self.writing { $0.writing?.decks = decks })
+            try #require(Self.rows(Self.writing { $0.writing?.decks = decks }).first { $0.id.hasPrefix("writing.deck") })
         }
         #expect(try deck([]).title == "Build Deck")
         #expect(try deck([one]).title == "Open Deck")
+        // By the deck, so that one unlinked meanwhile isn't built again.
+        #expect(try deck([one]).id == "writing.deck.one")
         #expect(try deck([one, two]).title == "Decks")
         #expect(try deck([one, two]).items.map(\.title) == ["Waiting", "Four Days"])
         #expect(try !Self.row("writing.deck", in: Self.reader()).isEnabled)
@@ -779,7 +827,6 @@ struct LampMenuBarTests {
             "CommandPaletteView.swift func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)",
             "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
-            #"DevotionalEditorView.swift .keyboardShortcut("e", modifiers: [.command, .shift])"#,
             "LibraryTabStrip.swift .keyboardShortcut(.tab, modifiers: .control)",
             #"LibraryTabStrip.swift .keyboardShortcut(KeyEquivalent("\u{19}"), modifiers: [.control, .shift])"#,
             "MarkdownTextEditor.swift func performKeyEquivalent(with event: NSEvent)",
@@ -789,13 +836,10 @@ struct LampMenuBarTests {
             "PassagePicker.swift .onKeyPress(keys: [.tab, Self.backTab])",
             "PassagePicker.swift .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow])",
             "ReaderTextViews.swift addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown])",
-            #"SkillEditorWindow.swift .keyboardShortcut("s", modifiers: .command)"#,
             "SlidePresentationView.swift addLocalMonitorForEvents(matching: .keyDown)",
             "SlideStudioView.swift .onDeleteCommand",
             "SlideStudioView.swift .onMoveCommand",
-            #"SlideStudioView.swift .keyboardShortcut("s", modifiers: .command)"#,
             "SlideStudioView.swift .keyboardShortcut(.delete, modifiers: [])",
-            #"StudyInspectorView.swift .keyboardShortcut("s", modifiers: .command)"#,
             "UnifiedSearchView.swift .onKeyPress(.downArrow)",
             "UnifiedSearchView.swift .onKeyPress(.upArrow)",
             "WritingFindBar.swift .onExitCommand",

@@ -2783,6 +2783,8 @@ final class PersonalNoteDraft {
         isSaving = true
         return OpenNoteEditors.Hold(reference).run { [self] in
             await withCheckedContinuation { read in page { read.resume() } }
+            // Asked by ⌘S with only the caret there, and nothing typed.
+            guard hasUnsavedEdits else { return isSaving = false }
             await submit(studyPane: studyPane, model: model).value
         }
     }
@@ -3150,6 +3152,7 @@ private struct NoteDraftEditor: View {
         // Recovery replaces this editor. Do not accept another edit between
         // submitting its snapshot and loading the merged note.
         .disabled(draft.isSaving)
+        .modifier(TakesSave(canSave: takesSave, save: save))
         .lampCard(padding: 16)
         .task(id: NoteEditorLoad(reference: reference, token: reloadToken)) {
             await load()
@@ -3200,8 +3203,14 @@ private struct NoteDraftEditor: View {
         }
         .buttonStyle(.lampProminent)
         .controlSize(.small)
-        .keyboardShortcut("s", modifiers: .command)
         .disabled(!hasUnsavedEdits || draft.isSaving || draft.isLoading)
+    }
+
+    /// Whether File's Save is this note's: it is on screen, and has words to
+    /// save or the caret, since its page tells of typing only after a pause.
+    private var takesSave: Bool {
+        draft.hasLoaded && !draft.isLoading && !draft.isSaving && studyPane.isSelectedTab && studyPane.isStudyOnScreen
+            && (hasUnsavedEdits || editorIsFocused || focusedField != nil)
     }
 
     private func load() async {

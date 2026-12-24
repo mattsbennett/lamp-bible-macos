@@ -1165,6 +1165,112 @@ struct NotesInspectorTests {
         }
     }
 
+    /// File's Save is the note's while it has words to save or the caret, and
+    /// Format's rows are its page's while that has the caret.
+    @Test func savingAndFormattingFromTheMenusReachTheNoteOnScreen() async throws {
+        let tabs = Tabs(self), caret = EditorWithCaret()
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let (draft, web) = try await openPage(on: six, shown)
+            let page = try #require(page(in: shown.host)), window = try #require(shown.host.window)
+            page.caret = caret
+            let registry = CommandPaletteWindows.Registry(
+                keyWindow: { shown.host.window }, windows: { [shown.host.window].compactMap { $0 } }, beep: {}, caret: caret
+            )
+            registry.register(tabs.host, in: window)
+            #expect(!tabs.host.canSave && registry.formatTarget == .none)
+            registry.step(.save)
+            #expect(!draft.isSaving)
+
+            @MainActor func say(focused: Bool) {
+                page.userContentController(WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": focused]))
+            }
+            say(focused: true)
+            try await wait(shown.host) { tabs.host.canSave }
+            #expect(registry.formatTarget == .visual)
+            // Nothing typed: nothing is written, whatever date it would give the note.
+            let before = try await shown.model.library.verseNotes(reference: six).map(\.lastModified)
+            registry.step(.save)
+            try await wait(shown.host) { !draft.isSaving }
+            #expect(try await shown.model.library.verseNotes(reference: six).map(\.lastModified) == before)
+
+            // Bold from the menu, on the page's words, and off again.
+            _ = await pages.evaluate(web, """
+                (() => {
+                    const root = document.querySelector('.ProseMirror');
+                    root.focus();
+                    document.getSelection().selectAllChildren(root.querySelector('p'));
+                    return true;
+                })()
+                """)
+            await turn()
+            registry.format("format.bold")
+            #expect(await pages.evaluate(web, "window.editorAPI.getContent()") as? String == "**Body 6**")
+
+            // Typed and not yet told of, it is saved whole.
+            registry.step(.save)
+            #expect(draft.isSaving)
+            try await wait(shown.host) { !draft.isSaving }
+            #expect(draft.saved.content == "**Body 6**")
+            #expect(try await shown.model.library.verseNotes(reference: six).map(\.content) == ["**Body 6**"])
+
+            say(focused: false)
+            try await wait(shown.host) { !tabs.host.canSave }
+            #expect(registry.formatTarget == .none)
+            // Words to save, with the caret elsewhere, as its button had it.
+            draft.current.content = "Typed"
+            try await wait(shown.host) { tabs.host.canSave }
+            // Behind the chat it isn't on screen.
+            shown.pane.column = .chat
+            try await wait(shown.host) { !tabs.host.canSave }
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    /// The page takes ⌘B before the menus are asked, so Bold is done once.
+    @Test func boldsKeyInAFocusedNoteTogglesOnce() async throws {
+        let tabs = Tabs(self), caret = EditorWithCaret()
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let (_, web) = try await openPage(on: six, shown)
+            let page = try #require(page(in: shown.host)), window = try #require(shown.host.window)
+            page.caret = caret
+            page.userContentController(WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
+            try #require(window.makeFirstResponder(web))
+            _ = await pages.evaluate(web, """
+                (() => {
+                    const root = document.querySelector('.ProseMirror');
+                    root.focus();
+                    document.getSelection().selectAllChildren(root.querySelector('p'));
+                    window.boldKeys = 0;
+                    window.addEventListener('keydown', e => { if (e.key === 'b' && e.metaKey) window.boldKeys += 1; }, true);
+                    return true;
+                })()
+                """)
+            var chosen = 0
+            for (presses, text) in [(1, "**Body 6**"), (2, "Body 6")] {
+                let press = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: "b", charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11))
+                // The page is asked, and then the main menu. Asked of itself:
+                // SwiftUI passes no key on in a window that hasn't the keys.
+                try #require(window.firstResponder === web)
+                if !web.performKeyEquivalent(with: press) {
+                    chosen += 1
+                    caret.editor?.format("format.bold")
+                }
+                var pressed: Int?
+                for _ in 0..<2_000 where pressed != presses {
+                    pressed = await pages.evaluate(web, "window.boldKeys") as? Int
+                }
+                #expect(pressed == presses)
+                #expect(chosen == 0)
+                #expect(await pages.evaluate(web, "window.editorAPI.getContent()") as? String == text)
+            }
+            await pages.runHeldTimers(web)
+        }
+    }
+
     /// ⌘W in a note whose page has yet to report what was typed, or has nothing to report. What it had is saved.
     @Test(arguments: [true, false])
     func closingByKeysReadsThePageFirst(isTyped: Bool) async throws {

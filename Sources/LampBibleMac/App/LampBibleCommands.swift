@@ -3,6 +3,7 @@ import LampBibleMacSupport
 #endif
 import Combine
 import LampCore
+import LampModuleKit
 import SwiftUI
 
 /// What a menu row does in the window with the focus, kept by the view that
@@ -35,23 +36,6 @@ struct OffersMenuAction: ViewModifier {
 
 private struct WritingFindKey: FocusedValueKey {
     typealias Value = WritingFindController
-}
-
-/// ⌘S in the writing editor, always safe to press.
-///
-/// The writing saves itself — 1.5 seconds after a change, 900ms for a
-/// workspace file, and everything on the way out — so this is not how a
-/// writing is kept. It is here because ⌘S is a reflex, and a shortcut that
-/// beeps reads as a writing that was not saved. The editor's status bar is
-/// what actually answers the question.
-///
-/// Where something is waiting to be written it is written now; where nothing
-/// is — which is most of the time — pressing it does nothing, and doing
-/// nothing is the point. An item disabled for having nothing to save leaves
-/// ⌘S unclaimed, and AppKit answers an unclaimed shortcut with the system
-/// error sound.
-struct WritingSaveKey: FocusedValueKey {
-    typealias Value = MenuAction
 }
 
 struct NewTabActionKey: FocusedValueKey {
@@ -111,11 +95,6 @@ extension FocusedValues {
         get { self[WritingFindKey.self] }
         set { self[WritingFindKey.self] = newValue }
     }
-
-    var writingSave: MenuAction? {
-        get { self[WritingSaveKey.self] }
-        set { self[WritingSaveKey.self] = newValue }
-    }
 }
 
 /// The menu bar. It reads nothing that changes: built again, it costs the
@@ -168,22 +147,29 @@ struct LampBibleCommands: Commands {
             }
             .keyboardShortcut("m", modifiers: [.command, .shift])
 
+            Divider()
+
+            SaveRow()
+
             Button("Recovery Copies…") {
                 CommandPaletteWindows.send(.recovery) { openWindow(id: "reader") }
             }
             .help("Recover unsaved text or copies of writings no longer in the library")
-
-            Divider()
-
-            SaveRow()
         }
 
         CommandGroup(after: .textEditing) {
             FindMenu()
         }
 
+        // Here the system puts Format between Edit and View. A menu of its
+        // own would come after View.
+        CommandGroup(replacing: .textFormatting) {
+            FormatRows()
+        }
+
         CommandGroup(after: .sidebar) {
             StudyColumnRows()
+            WritingPanesInView()
 
             Divider()
 
@@ -219,6 +205,10 @@ struct LampBibleCommands: Commands {
 
             Divider()
 
+            TodaysReadingsMenu()
+
+            Divider()
+
             GoPlaces()
         }
 
@@ -242,6 +232,10 @@ struct LampBibleCommands: Commands {
 
             StudyNoteRow()
             LinkStudyScrollingRow()
+        }
+
+        CommandMenu("Writing") {
+            WritingMenuRows()
         }
 
         // In place of the system's Lamp Bible Help: Lamp has no help book.
@@ -287,6 +281,59 @@ func menuDrawn(_ name: String, reading windows: CommandPaletteWindows.Registry? 
     #if DEBUG || LAMP_MEASURE
     (windows ?? CommandPaletteWindows.registry).menuRedraws[name, default: 0] += 1
     #endif
+}
+
+// MARK: - Format
+
+/// The editor of a writing or a note that Format's rows act on.
+@MainActor
+protocol FormattedEditor: AnyObject {
+    var formatTarget: LampMenuContext.FormatTarget { get }
+    var window: NSWindow? { get }
+    /// Does what the row of that id says.
+    func format(_ row: String)
+}
+
+/// The editor that has the caret, in whatever window, as each says when it
+/// gets it and when it loses it.
+@MainActor @Observable
+final class EditorWithCaret {
+    static let shared = EditorWithCaret()
+
+    private(set) var target = LampMenuContext.FormatTarget.none
+    /// Watched too: the next window's editor can take the same rows as the last.
+    private(set) weak var editor: (any FormattedEditor)?
+
+    func moved(to editor: any FormattedEditor) {
+        if self.editor !== editor { self.editor = editor }
+        if target != editor.formatTarget { target = editor.formatTarget }
+    }
+
+    /// Nothing where the caret is in another by now: a page says that it has
+    /// lost the caret some time after the next editor has it.
+    func left(_ editor: any FormattedEditor) {
+        guard self.editor == nil || self.editor === editor else { return }
+        if self.editor != nil { self.editor = nil }
+        if target != .none { target = .none }
+    }
+}
+
+/// The editor with the caret takes these keys itself, before the menus are
+/// asked, so choosing a row is all that comes here.
+struct FormatRows: View {
+    var windows = CommandPaletteWindows.registry
+
+    var body: some View {
+        let _ = menuDrawn("Format", reading: windows)
+        let target = windows.formatTarget
+        ForEach(LampMenuBar.marks(for: target), content: row)
+        Divider()
+        ForEach(LampMenuBar.blocks(for: target), content: row)
+    }
+
+    private func row(_ row: LampMenuItem) -> some View {
+        CommandRow(row: row) { windows.format(row.id) }
+    }
 }
 
 // MARK: - View
@@ -394,6 +441,197 @@ struct TextRows: View {
 
     private func change(_ row: LampMenuItem) {
         if let change = LampMenuBar.textChanges[row.id] { windows.step(.text(change)) }
+    }
+}
+
+// MARK: - What the library has
+
+/// The writings changed last and today's readings, for the menus. Kept apart
+/// from the library's model, which publishes far more than these, so that a
+/// menu is drawn again only when what it lists has changed.
+@MainActor @Observable
+final class MenuShelf {
+    /// The writer's own, the last changed first.
+    private(set) var writings: [LampMenuBar.RecentWriting] = []
+    private(set) var clearedAt: Date?
+    /// Each chosen plan that has readings today, on its first.
+    private(set) var readings: [PlanReadingMode] = []
+
+    @ObservationIgnored private var places: [String: (module: String, id: String)] = [:]
+    @ObservationIgnored private let store: UserDefaults
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private var watches: Set<AnyCancellable> = []
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    static let clearedKey = "menu.openRecent.clearedAt"
+
+    init(store: UserDefaults = .standard, now: @escaping @MainActor () -> Date = { Date() }) {
+        self.store = store
+        self.now = now
+        clearedAt = store.object(forKey: Self.clearedKey) as? Date
+    }
+
+    func follow(_ model: LibraryModel, notifications: NotificationCenter = .default) {
+        watches = []
+        model.writings.changes.sink { [weak self] list in
+            MainActor.assumeIsolated { self?.take(list) }
+        }.store(in: &watches)
+        // Each says what it will be, before the model has it.
+        model.$plans.combineLatest(model.$selectedPlanIDs).sink { [weak self, weak model] plans, chosen in
+            MainActor.assumeIsolated {
+                guard let model else { return }
+                self?.load(plans.filter { chosen.contains($0.id) }, from: model.library)
+            }
+        }.store(in: &watches)
+        notifications.publisher(for: .NSCalendarDayChanged)
+            .merge(with: notifications.publisher(for: .NSSystemClockDidChange))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak model] _ in
+                MainActor.assumeIsolated {
+                    guard let model else { return }
+                    self?.load(model.plans.filter { model.selectedPlanIDs.contains($0.id) }, from: model.library)
+                }
+            }.store(in: &watches)
+    }
+
+    /// In the palette's order for the writings changed last.
+    func take(_ list: [LampDevotional]) {
+        let own = list.filter(\.isEditable).sorted { ($0.lastModified ?? .distantPast) > ($1.lastModified ?? .distantPast) }
+        places = Dictionary(own.map {
+            (LampMenuBar.writingKey(module: $0.moduleID, id: $0.id), ($0.moduleID, $0.id))
+        }, uniquingKeysWith: { first, _ in first })
+        let recent = own.map {
+            LampMenuBar.RecentWriting(
+                id: LampMenuBar.writingKey(module: $0.moduleID, id: $0.id),
+                title: $0.title.isEmpty ? "Untitled" : $0.title, changed: $0.lastModified ?? .distantPast
+            )
+        }
+        if writings != recent { writings = recent }
+    }
+
+    /// The day's, for each plan, as the menu bar's extra reads them.
+    private func load(_ plans: [LampReadingPlan], from library: LampLibrary) {
+        loading?.cancel()
+        let day = LampPlanCalendar.dayNumber(for: now()), year = LampPlanCalendar.year(for: now())
+        loading = Task { [weak self] in
+            var loaded: [PlanReadingMode] = []
+            for plan in plans {
+                guard let found = try? await library.readingPlanDay(moduleID: plan.id, day: day),
+                      let first = found.readings.first else { continue }
+                loaded.append(PlanReadingMode(
+                    planID: plan.id, planName: plan.name, day: day, year: year, readings: found.readings, activeReadingID: first.id
+                ))
+            }
+            guard !Task.isCancelled, let self else { return }
+            if readings != loaded { readings = loaded }
+        }
+    }
+
+    var openRecent: [LampMenuContext.Row] { LampMenuBar.openRecent(writings, clearedAt: clearedAt) }
+
+    /// The writing last changed, though Open Recent has been cleared of it.
+    var lastWriting: LampMenuContext.Row? {
+        writings.first.map { LampMenuContext.Row(id: $0.id, title: $0.title) }
+    }
+
+    func place(of writing: String) -> (module: String, id: String)? { places[writing] }
+
+    /// Empties Open Recent until something is written again. A writing from
+    /// another Mac can bear a time this one hasn't come to, and goes too.
+    func clearRecent() {
+        let cleared = ([now()] + writings.prefix(1).map(\.changed)).max()
+        clearedAt = cleared
+        store.set(cleared, forKey: Self.clearedKey)
+    }
+
+    /// Each plan's readings, with a check on the one that is on screen.
+    func todaysReadings(reading: CommandPaletteWindows.Host.PlanReading?) -> [LampMenuContext.Group] {
+        readings.enumerated().map { index, plan in
+            LampMenuContext.Group(title: plan.planName, rows: plan.readings.map { each in
+                var mode = plan
+                mode.activeReadingID = each.id
+                return .init(id: "\(index).\(each.id)", title: each.displayDescription, isOn: reading == .init(mode))
+            })
+        }
+    }
+
+    /// The plan on the reading that a row of `todaysReadings` names.
+    func reading(_ row: String) -> PlanReadingMode? {
+        for (index, plan) in readings.enumerated() {
+            for each in plan.readings where row == "go.todaysReadings.\(index).\(each.id)" {
+                var mode = plan
+                mode.activeReadingID = each.id
+                return mode
+            }
+        }
+        return nil
+    }
+}
+
+extension CommandPaletteWindows.Registry {
+    /// Opens a writing the menus list, by its key: in the window that is
+    /// editing it, or in the library's Writing, as the palette does.
+    func openWriting(_ key: String, openLibrary: () -> Void) {
+        guard let place = shelf.place(of: key), !OpenWritingEditors.bringForward(place.id) else { return }
+        send(.route(.writing(place.id, module: LampExactID(place.module))), openLibrary: openLibrary)
+    }
+}
+
+/// The writings changed last, whatever window is in front.
+struct OpenRecentMenu: View {
+    var windows = CommandPaletteWindows.registry
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = menuDrawn("Open Recent", reading: windows)
+        let writings = windows.shelf.openRecent
+        let menu = LampMenuBar.openRecent(writings)
+        let ids = Dictionary(uniqueKeysWithValues: writings.map { ("file.openRecent.\($0.id)", $0.id) })
+        Menu(menu.title) {
+            ForEach(menu.items) { row in
+                if row.kind == .separator {
+                    Divider()
+                } else {
+                    CommandRow(row: row) {
+                        if let id = ids[row.id] {
+                            windows.openWriting(id) { openWindow(id: "reader") }
+                        } else {
+                            windows.shelf.clearRecent()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Today's readings in the chosen plans. Choosing one opens the Reader on it,
+/// in its plan.
+struct TodaysReadingsMenu: View {
+    var windows = CommandPaletteWindows.registry
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = menuDrawn("Today’s Readings", reading: windows)
+        // Checked only while the Reader in front has it.
+        let menu = LampMenuBar.todaysReadings(windows.shelf.todaysReadings(reading: windows.reader?.planReading))
+        if menu.items.isEmpty {
+            // SwiftUI opens a disabled menu all the same.
+            CommandRow(row: menu) {}
+        } else {
+            Menu(menu.title) {
+                ForEach(menu.items) { row in
+                    if row.kind == .heading {
+                        MenuHeading(title: row.title)
+                    } else {
+                        CommandToggle(row: row) {
+                            if let mode = windows.shelf.reading(row.id) {
+                                windows.send(.route(.planReading(mode))) { openWindow(id: "reader") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -674,6 +912,107 @@ struct LinkStudyScrollingRow: View {
     }
 }
 
+// MARK: - Writing
+
+/// The Writing menu. Each part is a view of its own, which reads only what
+/// it shows, and all but Resume are done by the view that has the writing
+/// (`WritingEditorChrome.OffersWriting`), as its own controls do them.
+struct WritingMenuRows: View {
+    var windows = CommandPaletteWindows.registry
+    @AppStorage(AIFeatures.key) private var aiEnabled = AIFeatures.defaultValue
+
+    var body: some View {
+        WritingRows(windows: windows, part: .resume)
+        Divider()
+        WritingRows(windows: windows, part: .window)
+        Divider()
+        WritingRows(windows: windows, part: .output)
+        Divider()
+        WritingRows(windows: windows, part: .editor)
+        WritingRows(windows: windows, part: .files)
+        if aiEnabled {
+            Divider()
+            WritingRows(windows: windows, part: .review)
+        }
+    }
+}
+
+/// View's rows for the panes beside the writing in front.
+struct WritingPanesInView: View {
+    var windows = CommandPaletteWindows.registry
+    @AppStorage(AIFeatures.key) private var aiEnabled = AIFeatures.defaultValue
+
+    var body: some View { WritingRows(windows: windows, part: .panes, aiEnabled: aiEnabled) }
+}
+
+private struct WritingRows: View {
+    enum Part: String {
+        case resume = "Resume", window = "Done Editing and Show Editor Window", output = "Present, deck, Share and Export"
+        case editor = "Write in and Revision History", files = "Files", review = "Review", panes = "View’s writing panes"
+    }
+
+    let windows: CommandPaletteWindows.Registry
+    let part: Part
+    var aiEnabled = true
+    @Environment(\.openWindow) private var openWindow
+
+    private var rows: [LampMenuItem] {
+        // Not the place, which changes far more often than what these show.
+        var context = LampMenuContext()
+        context.window = windows.uncovered?.kind ?? .none
+        context.aiEnabled = aiEnabled
+        func reading(_ parts: WritingEditorChrome.MenuParts) -> LampMenuContext {
+            context.writing = windows.uncovered?.writing(parts)
+            return context
+        }
+        switch part {
+        case .resume:
+            context.lastWriting = windows.shelf.lastWriting
+            return [LampMenuBar.resume(reading([]))]
+        case .window:
+            let context = reading([])
+            return [LampMenuBar.doneEditing(context), LampMenuBar.showEditor(context)]
+        case .output:
+            let context = reading(.deck)
+            return [LampMenuBar.present(context), LampMenuBar.deck(context), LampMenuBar.share(context), LampMenuBar.export(context)]
+        case .editor:
+            let context = reading([.surface, .history])
+            return [LampMenuBar.writeIn(context), LampMenuBar.history(context)]
+        case .files: return [LampMenuBar.files(reading(.files))]
+        case .review: return [LampMenuBar.review(reading(.review))]
+        case .panes: return LampMenuBar.writingPanes(reading(.panes))
+        }
+    }
+
+    var body: some View {
+        let _ = menuDrawn(part.rawValue, reading: windows)
+        ForEach(rows) { row in
+            if row.items.isEmpty {
+                CommandRow(row: row) { choose(row) }
+            } else {
+                Menu(row.title) {
+                    ForEach(row.items) { row in
+                        switch row.kind {
+                        case .separator: Divider()
+                        case .heading: MenuHeading(title: row.title)
+                        case .choice: MarkedToggle(title: row.title, state: row.state) { choose(row) }.disabled(!row.isEnabled)
+                        default: CommandRow(row: row) { choose(row) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func choose(_ row: LampMenuItem) {
+        if part == .resume {
+            if let last = windows.shelf.lastWriting { windows.openWriting(last.id) { openWindow(id: "reader") } }
+        } else {
+            windows.step(.writing(row.id))
+        }
+    }
+}
+
 // MARK: - Window
 
 /// The previous and next tab of the window in front: the Reader's, Search's,
@@ -711,6 +1050,21 @@ private struct CommandToggle: View {
         Toggle(row.title, isOn: Binding(get: { row.state == .on }, set: { _ in perform() }))
             .keyboardShortcut(row.shortcut.map(KeyboardShortcut.init))
             .disabled(!row.isEnabled)
+    }
+}
+
+/// A menu's row with a check, a dash or neither. A dash is how SwiftUI shows
+/// a toggle whose sources differ.
+struct MarkedToggle: View {
+    let title: String
+    let state: LampMenuItem.State
+    let perform: () -> Void
+
+    var body: some View {
+        // Chosen, it sets each source, and only the first does anything.
+        Toggle(title, sources: [
+            Binding(get: { state != .off }, set: { _ in perform() }), Binding(get: { state == .on }, set: { _ in }),
+        ], isOn: \.self)
     }
 }
 
@@ -803,6 +1157,7 @@ struct LibraryFileRows: View {
         row(LampMenuBar.newReadingPlan, .route(.newReadingPlan))
         Divider()
         row(LampMenuBar.openWritingRow, .showPalette(.writings))
+        OpenRecentMenu(windows: windows)
         Divider()
         row(LampMenuBar.installModule, .route(.installModule))
         row(LampMenuBar.importStudyData, .route(.importStudyData))
@@ -847,22 +1202,21 @@ struct NewWritingRow: View {
     }
 }
 
-/// Writing saves itself — 1.5 seconds after a change, 900ms for a workspace
-/// file, and everything on the way out — so this is not how a writing is
-/// kept; the editor's status bar is what says so. It is here because ⌘S is a
-/// reflex, and a shortcut that beeps reads as work not saved.
+/// ⌘S, for whatever is being written in the window in front: a writing, a
+/// note, a deck or a skill, each of which says when it can be saved
+/// (`TakesSave`). Never for one behind a sheet or another window.
 ///
-/// Enabled whenever a writing editor is in front, whether or not anything is
-/// waiting to be written, so that the shortcut is always claimed and never
-/// beeps; greyed out elsewhere in Lamp, where there is nothing for ⌘S to mean.
+/// A writing saves itself, 1.5 seconds after a change, a workspace file 900 ms
+/// after one, and everything on the way out, so this is not how one is kept,
+/// and its editor's status bar is what says so. The row is on all the same
+/// while a writing is being edited: ⌘S is a reflex, and a beep in answer to it
+/// reads as work not saved.
 struct SaveRow: View {
-    @FocusedValue(\.writingSave) private var writingSave
+    var windows = CommandPaletteWindows.registry
 
     var body: some View {
-        let _ = menuDrawn("Save")
-        Button("Save") { writingSave?() }
-            .keyboardShortcut("s", modifiers: .command)
-            .disabled(writingSave == nil)
+        let _ = menuDrawn("Save", reading: windows)
+        CommandRow(row: LampMenuBar.save(windows.uncovered?.canSave == true)) { windows.step(.save) }
     }
 }
 

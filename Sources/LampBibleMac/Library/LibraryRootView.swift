@@ -1119,6 +1119,7 @@ struct LibraryRootView: View {
         ))
         .modifier(SaysStudy(verse: workspace.verseForNote, pane: studyPane, model: model))
         .modifier(OffersText(settings: showsReader ? readerText : nil))
+        .modifier(SaysPlanReading(mode: planReadingMode))
         .modifier(SaysTranslations(
             current: workspace.selectedTranslationID, canReadAloud: canReadAloud, companions: companionOffer, model: model
         ))
@@ -2121,6 +2122,8 @@ enum LibraryRoute: Equatable {
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
     case writing(String, module: LampExactID?)
     case plan(String)
+    /// The Reader, on one of a day's readings.
+    case planReading(PlanReadingMode)
     case quiz(String)
     case deck(String)
     case settings(ReaderSettingsSection?)
@@ -2323,6 +2326,10 @@ extension LibraryRootView {
         case .plan(let id):
             requestedPlanID = id
             select(.plans)
+        case .planReading(let mode):
+            // The first tab would open over it.
+            guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingRoute = route; return }
+            openPlanReading(mode)
         case .quiz(let moduleID):
             requestedQuizModuleID = moduleID
             select(.quizzes)
@@ -2869,6 +2876,11 @@ enum CommandPaletteWindows {
             case tab(forward: Bool)
             /// A change to the text on screen, asked by View.
             case text(LampTextAppearance.Change)
+            /// Asked of the view that has what is being written (`TakesSave`).
+            case save
+            /// A row of the Writing menu, or one of View's for a writing's
+            /// panes, by its id (`WritingEditorChrome.OffersWriting`).
+            case writing(String)
         }
 
         /// Asks a window to close its tab in front, or its palette or passage
@@ -2958,6 +2970,57 @@ enum CommandPaletteWindows {
         }
 
         func hasTabs(of bar: UUID) -> Bool { tabBars.last?.bar == bar }
+
+        /// Whether what is being written here can be saved, as `TakesSave` says.
+        private(set) var canSave = false
+        /// The views with something to save, the last to come last.
+        @ObservationIgnored private var savers: [UUID] = []
+
+        func publishSave(_ canSave: Bool, by view: UUID) {
+            if !canSave {
+                savers.removeAll { $0 == view }
+            } else if !savers.contains(view) {
+                savers.append(view)
+            }
+            if self.canSave == savers.isEmpty { self.canSave = !savers.isEmpty }
+        }
+
+        func isSaved(by view: UUID) -> Bool { savers.last == view }
+
+        /// The toolbar of the writing being edited here, whose state the
+        /// menus read, and otherwise the writing being read.
+        private(set) weak var editor: WritingEditorChrome?
+        private(set) var writingRead: LampMenuContext.Writing?
+        /// The view that shows it, for the same reason as the others.
+        @ObservationIgnored private var writingOffer: UUID?
+
+        func publishWriting(editedIn editor: WritingEditorChrome? = nil, read: LampMenuContext.Writing? = nil, by view: UUID) {
+            guard editor != nil || read != nil || writingOffer == view else { return }
+            writingOffer = editor == nil && read == nil ? nil : view
+            if self.editor !== editor { self.editor = editor }
+            if writingRead != read { writingRead = read }
+        }
+
+        func hasWriting(of view: UUID) -> Bool { writingOffer == view }
+
+        /// The writing in front, with those `parts` of what its editor says.
+        func writing(_ parts: WritingEditorChrome.MenuParts = .all) -> LampMenuContext.Writing? {
+            writingRead ?? editor?.menuWriting(parts)
+        }
+
+        /// The plan its Reader is in, whether or not the Reader shows (`SaysPlanReading`).
+        var planReading: PlanReading?
+
+        struct PlanReading: Equatable {
+            let planID: String
+            let day: Int
+            let year: Int
+            let readingID: Int
+
+            init(_ mode: PlanReadingMode) {
+                (planID, day, year, readingID) = (mode.planID, mode.day, mode.year, mode.activeReadingID)
+            }
+        }
     }
 
     @MainActor @Observable final class Registry {
@@ -2973,6 +3036,10 @@ enum CommandPaletteWindows {
         private(set) var isCovered = false
         /// The Readers reading aloud, in any window.
         @ObservationIgnored let readingAloud: ReadingAloud
+        /// The editor with the caret, in any window.
+        @ObservationIgnored let caret: EditorWithCaret
+        /// What the menus list of the library, with any window in front or none.
+        @ObservationIgnored let shelf: MenuShelf
         @ObservationIgnored private let hosts = NSMapTable<NSWindow, Host>.weakToWeakObjects()
         @ObservationIgnored private let keyWindow: @MainActor () -> NSWindow?
         /// Front to back, any minimised last.
@@ -3009,9 +3076,13 @@ enum CommandPaletteWindows {
             closeKeyWindow: @escaping @MainActor () -> Bool = { CommandPaletteWindows.closeKeyWindow() },
             event: @escaping @MainActor () -> NSEvent? = { NSApp?.currentEvent },
             beep: @escaping @MainActor () -> Void = { NSSound.beep() },
-            readingAloud: ReadingAloud? = nil
+            readingAloud: ReadingAloud? = nil,
+            caret: EditorWithCaret? = nil,
+            shelf: MenuShelf? = nil
         ) {
             self.readingAloud = readingAloud ?? .shared
+            self.caret = caret ?? .shared
+            self.shelf = shelf ?? MenuShelf()
             self.closeKeyWindow = closeKeyWindow
             self.event = event
             self.beep = beep
@@ -3200,6 +3271,21 @@ enum CommandPaletteWindows {
 
         /// The text that View's rows set now.
         var text: LampTextAppearance? { uncovered?.text }
+
+        /// What Format's rows act on now: the editor with the caret, where
+        /// that is in the window in front.
+        var formatTarget: LampMenuContext.FormatTarget { formatTarget(in: uncovered) }
+
+        func formatTarget(in host: Host?) -> LampMenuContext.FormatTarget {
+            let target = caret.target
+            guard let host, target != .none, self.host(of: caret.editor?.window) === host else { return .none }
+            return target
+        }
+
+        func format(_ row: String) {
+            guard formatTarget != .none else { return }
+            caret.editor?.format(row)
+        }
 
         /// Steps the window in front, by the view that said it could.
         func step(_ step: Host.Step) {
@@ -3392,7 +3478,7 @@ struct TakesSteps: ViewModifier {
                 case .pair(let forward): step(forward)
                 case .bibleBook(let forward): stepBook(forward)
                 case .exitPlan: exitPlan()
-                case .tab, .text: break
+                case .tab, .text, .save, .writing: break
                 }
             }
     }
@@ -3429,6 +3515,41 @@ struct StepsTabs: ViewModifier {
                       let asked = note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab else { return }
                 asked.isDone = close()
             }
+    }
+}
+
+/// Has File's Save, the only ⌘S there is, save what is written in this view,
+/// for as long as there is something to save and the view can be used. Out of
+/// sight behind another place, or while its editor is covered, it is disabled.
+struct TakesSave: ViewModifier {
+    let canSave: Bool
+    let save: () -> Void
+    @Environment(\.commandHost) private var host
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        let offered = canSave && isEnabled
+        content
+            .onChange(of: offered, initial: true) { _, offered in host?.publishSave(offered, by: id) }
+            .onDisappear { host?.publishSave(false, by: id) }
+            .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
+                guard let host, let window = note.object as? NSWindow, window === host.window, host.isSaved(by: id),
+                      case .save = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
+                save()
+            }
+    }
+}
+
+/// Tells the menus which of a plan's readings a library window's Reader is on.
+struct SaysPlanReading: ViewModifier {
+    let mode: PlanReadingMode?
+    @Environment(\.commandHost) private var host
+
+    func body(content: Content) -> some View {
+        content.onChange(of: mode.map(CommandPaletteWindows.Host.PlanReading.init), initial: true) { _, reading in
+            host?.planReading = reading
+        }
     }
 }
 

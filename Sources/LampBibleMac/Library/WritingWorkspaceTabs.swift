@@ -76,13 +76,15 @@ enum WritingWorkspaceTabs {
     struct MenuRow: Equatable, Identifiable {
         let tab: String?
         let title: String
-        /// Shown as a tab now.
-        let isShown: Bool
+        /// The tab in front, one open behind it, or closed.
+        let state: LampMenuContext.Writing.File.Tab
         /// Changed on disk since its tab was closed, by an assistant or a
         /// sync pass, in this editor's time.
         let changedWhileClosed: Bool
 
         var id: String { tab ?? "" }
+        /// As every menu that lists it says it.
+        var label: String { changedWhileClosed ? "\(title) — changed" : title }
     }
 
     /// Main Prose, then every document, closed ones included, by the names
@@ -91,13 +93,14 @@ enum WritingWorkspaceTabs {
         documents: [String],
         titles: [String: String],
         shown: [String?],
+        active: String?,
         changedWhileClosed: Set<String?>
     ) -> [MenuRow] {
         ([nil] + documents.map(Optional.some)).map { tab in
             MenuRow(
                 tab: tab,
                 title: tab.map { titles[$0] ?? WorkspaceDocumentTitle.formatted($0) } ?? "Main Prose",
-                isShown: shown.contains(tab),
+                state: tab == active ? .active : shown.contains(tab) ? .open : .closed,
                 changedWhileClosed: !shown.contains(tab) && changedWhileClosed.contains(tab)
             )
         }

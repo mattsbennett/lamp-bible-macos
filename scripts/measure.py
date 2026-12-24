@@ -542,7 +542,7 @@ def menu_report(line):
             return [f"{chosen}:"] + [f"  {outcome}" for outcome in line[chosen]]
     report = [f"{line['menus']}: {len(line['differences'])} differences"]
     report += [f"  {difference}" for difference in line["differences"]]
-    for name in ("extras", "layout owed", "enabled unchecked, no key window", "enabled by another rule"):
+    for name in ("separators known", "enabled unchecked, no key window"):
         if line[name]:
             report.append(f"  {name}: " + "; ".join(line[name]))
     return report

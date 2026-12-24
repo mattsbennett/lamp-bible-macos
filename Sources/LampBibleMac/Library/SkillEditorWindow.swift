@@ -75,6 +75,7 @@ struct SkillEditorWindow: View {
         .frame(minWidth: 640, minHeight: 480)
         .task(id: request) { await load() }
         .navigationTitle(isNew ? "New Skill" : name)
+        .modifier(TakesSave(canSave: !isReadOnly && canSave && !isSaving) { Task { await save() } })
         .alert("Name the reference", isPresented: $isNamingReference) {
             TextField("word-list", text: $newReferenceName)
             Button("Add") { addReference() }
@@ -204,7 +205,6 @@ struct SkillEditorWindow: View {
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(.lampSecondary)
                 Button("Save") { Task { await save() } }
-                    .keyboardShortcut("s", modifiers: .command)
                     .buttonStyle(.lampProminent)
                     .disabled(!canSave || isSaving)
             }

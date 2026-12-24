@@ -742,6 +742,8 @@ struct SlideStudioView: View {
         deck != savedDeck
     }
 
+    private var canSave: Bool { deck != nil && !hasErrors && hasUnsavedChanges }
+
     var body: some View {
         Group {
             if isLoading {
@@ -767,6 +769,7 @@ struct SlideStudioView: View {
         }
         .navigationTitle(deck?.title ?? "Slide Studio")
         .toolbar { studioToolbar }
+        .modifier(TakesSave(canSave: canSave) { _ = saveNow() })
         .toolbarLabelsFit(from: ToolbarLabelFit.slideStudio)
         .task(id: request) { loadInitialDeck() }
         .task(id: deck) { await validateDeck() }
@@ -955,11 +958,10 @@ struct SlideStudioView: View {
         ToolbarItem {
             Menu {
                 // Saving is automatic — the status bar says when it is done —
-                // so Save is kept here, with its ⌘S, rather than as a lone
-                // checkmark in the toolbar that read as a status light.
+                // so Save is kept here, rather than as a lone checkmark in the
+                // toolbar that read as a status light. ⌘S is File's.
                 Button("Save", systemImage: "checkmark.circle") { saveNow() }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .disabled(deck == nil || hasErrors || !hasUnsavedChanges)
+                    .disabled(!canSave)
                 Divider()
                 // Draws every design it can again in the deck's look now, as
                 // one step of undo (core record 0138).

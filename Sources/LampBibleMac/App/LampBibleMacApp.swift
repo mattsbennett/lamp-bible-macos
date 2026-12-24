@@ -367,6 +367,7 @@ struct LampBibleMacApp: App {
         WindowGroup("Skill", id: SkillEditorWindow.sceneID, for: SkillEditorRequest.self) { $request in
             if let request {
                 SkillEditorWindow(request: request)
+                    .modifier(RegistersWindow(.skill))
                     .environmentObject(libraryModel)
             }
         }
@@ -477,6 +478,7 @@ final class LampAppObjects: ObservableObject {
 
     init() {
         libraryModel.installController = syncController
+        CommandPaletteWindows.registry.shelf.follow(libraryModel)
         // Where a chat finds the writing its reply asked Lamp to open.
         let support = LampAgentDescriptorStore.defaultApplicationSupportURL()
         NativeAgentChatModel.defaultWritingOpensSupportURL = support

@@ -181,6 +181,7 @@ struct TipTapEditorView: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coordinator = context.coordinator
+        coordinator.isInUse = context.environment.isEnabled
         coordinator.hostWantsVisible = isVisible
         // A pooled page comes back in whatever mode its last host left it.
         coordinator.setViewMode(viewMode)
@@ -820,7 +821,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // update, where state a host sets is dropped.
         // This editor is kept until then, for its host to ask what came of the read.
         let report = onDetached
-        DispatchQueue.main.async { withExtendedLifetime(self) { report?() } }
+        DispatchQueue.main.async {
+            self.tellCaret()
+            report?()
+        }
     }
 
     /// Reads a page being let go: nil, not a thrown error, if it can't.
@@ -974,6 +978,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             } else if hasCaret {
                 Self.withCaret = nil
             }
+            tellCaret()
             onFocusChanged?(hasCaret)
 
         case "footnoteTapped":
@@ -1261,6 +1266,26 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// The page last given the caret, until it says it has lost it.
     private static weak var withCaret: TipTapEditorCoordinator?
     private var hasCaret: Bool { Self.withCaret === self }
+
+    /// Where Format's rows learn which editor has the caret.
+    var caret = EditorWithCaret.shared
+    /// Whether what is around the editor lets it be used. The page keeps its
+    /// caret all the same when it is covered or saving.
+    var isInUse = true {
+        didSet {
+            // Set as SwiftUI updates the view.
+            if isInUse != oldValue { tellCaretLater() }
+        }
+    }
+
+    private func tellCaretLater() {
+        DispatchQueue.main.async { [weak self] in self?.tellCaret() }
+    }
+
+    private func tellCaret() {
+        if hasCaret, isInUse, viewMode == .edit, page != nil { caret.moved(to: self) } else { caret.left(self) }
+    }
+
     /// Whether the page has had the caret, or been given a picture, since it
     /// was last read. One that hasn't holds nothing it has yet to report.
     private(set) var mayHoldTyping = false
@@ -2366,6 +2391,7 @@ extension TipTapEditorCoordinator {
     func setViewMode(_ mode: TipTapViewMode) {
         guard viewMode != mode else { return }
         viewMode = mode
+        tellCaretLater()
         guard isReady else { return }
         applyViewMode()
     }
@@ -2466,6 +2492,28 @@ final class TipTapWebView: WKWebView {
         // The page refuses it (`TipTapEditorPage`).
         menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
         page?.owner?.addReviewItems(to: menu)
+    }
+}
+
+extension TipTapEditorCoordinator: FormattedEditor {
+    var formatTarget: LampMenuContext.FormatTarget { .visual }
+    var window: NSWindow? { webView?.window }
+
+    func format(_ row: String) {
+        let style: TipTapTextStyle? = switch row {
+        case "format.bold": .bold
+        case "format.italic": .italic
+        case "format.underline": .underline
+        case "format.strikethrough": .strikethrough
+        case "format.heading1": .heading1
+        case "format.heading2": .heading2
+        case "format.heading3": .heading3
+        case "format.quote": .quote
+        case "format.bulletedList": .bullet
+        case "format.numberedList": .numberedList
+        default: nil
+        }
+        style.map(applyStyle)
     }
 }
 

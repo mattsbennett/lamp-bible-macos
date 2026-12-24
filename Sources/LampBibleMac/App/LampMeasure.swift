@@ -1252,8 +1252,8 @@ extension LampMeasure {
     /// The menu bar as it stands on screen, held against `LampMenuBar`. It
     /// times nothing: it writes the whole bar in each state, how wide its
     /// titles are and the room beside the notch, and fails where the bar isn't
-    /// the model's built rows and what is owed (`menusOwed`). Then it opens a
-    /// window from each row of File that stands in for one of the system's.
+    /// the model's. Then it opens a window from each row of File that stands
+    /// in for one of the system's.
     static let menusMeasure = "menus"
 
     /// A row of the bar as AppKit holds it.
@@ -1349,41 +1349,9 @@ extension LampMeasure {
         "file.newTab", "edit.find.find", "edit.find.replace", "edit.find.next", "edit.find.previous",
     ]
 
-    /// How the bar on screen is still laid out other than as the model has
-    /// it, each with what settles it: an item of the menus' build order, or
-    /// its planner. An entry the bar doesn't bear out fails the audit.
-    struct MenusOwed {
-        struct Extra {
-            let settledBy: String
-            let shortcut: LampMenuShortcut?
-            /// As the bar has it with no key window.
-            let isEnabled: Bool
-
-            init(_ settledBy: String, _ shortcut: LampMenuShortcut? = nil, isEnabled: Bool = true) {
-                self.settledBy = settledBy
-                self.shortcut = shortcut
-                self.isEnabled = isEnabled
-            }
-        }
-
-        /// Rows the model hasn't got, by place, with whatever is under them.
-        var extras: [String: Extra] = [:]
-        /// Rows a focused value enables by another rule than the model's, by
-        /// id. With no key window they read disabled.
-        var enabling: [String: String] = [:]
-        /// Rows out of the model's order, by id.
-        var moves: [String: String] = [:]
-        /// Rows without the separator that the model has before them, by id.
-        var separators: [String: String] = [:]
-        /// Rows with two separators after them, by place.
-        var doubled: [String: String] = [:]
-    }
-
-    static let menusOwed = MenusOwed(
-        enabling: ["file.save": "item 20"],
-        moves: ["file.recoveryCopies": "item 20"],
-        doubled: ["File › Save": "SwiftUI’s own, above Close in any app"]
-    )
+    /// Rows with two separators after them, by place, each with whose doing
+    /// it is. One the bar doesn't bear out fails the audit.
+    static let doubledSeparators = ["File › Recovery Copies…": "SwiftUI’s own, above Close in any app"]
 
     /// The rows AppKit shows in another's place while Option is held, by
     /// place, each with its key. Quit's keeps the windows or closes them, by
@@ -1403,22 +1371,17 @@ extension LampMeasure {
     /// What holding the bar against the model found, each row by its place.
     struct MenuAudit {
         var differences: [String] = []
-        /// Rows found of `MenusOwed`'s extras.
-        var extras: [String] = []
-        /// Rows it leaves out of the order, lets go without a separator or
-        /// has two after.
+        /// Rows known to have two separators after them.
         var layout: [String] = []
         /// Rows whose enabled state the copy can't show, having no key window.
         var unfocused: [String] = []
-        /// Rows found of `MenusOwed`'s `enabling`.
-        var otherRule: [String] = []
     }
 
-    /// Holds the bar against the model's built rows: each is there once, with
-    /// its chord, state and place in the order, and nothing else is there
-    /// but what is `owed`. The bar's app has no key window.
+    /// Holds the bar against the model's rows: each is there once, with its
+    /// chord, state and place in the order, and nothing else is there. The
+    /// bar's app has no key window.
     static func compareMenus(
-        _ live: [MenuRow], with menus: [LampMenu], owed: MenusOwed = MenusOwed(), unfocused: Set<String> = []
+        _ live: [MenuRow], with menus: [LampMenu], doubled known: [String: String] = [:], unfocused: Set<String> = []
     ) -> MenuAudit {
         var audit = MenuAudit()
         var owners: [LampMenuShortcut: String] = [:]
@@ -1436,17 +1399,13 @@ extension LampMeasure {
         }
         claimChords(live, under: "")
 
-        var extras = owed.extras
-        var enabling = owed.enabling
-        var moves = owed.moves
-        var separators = owed.separators
-        var doubled = owed.doubled
+        var doubled = known
         var alternates: [String] = []
-        let shifted = menus.flatMap(\.items).filter(\.isBuilt).compactMap { shiftAlternates[$0.id] }.map { Set([$0]) }
+        let shifted = menus.flatMap(\.items).compactMap { shiftAlternates[$0.id] }.map { Set([$0]) }
         func compare(_ all: [MenuRow], with items: [LampMenuItem], under path: String, isEnabled: Bool = true) {
             let rows = all.filter { !$0.isHidden && !$0.isAlternate && !$0.isWindow }
             var matched: [Int: LampMenuItem] = [:]
-            for item in items where item.isBuilt && item.kind != .heading {
+            for item in items where item.kind != .heading && item.kind != .separator {
                 let place = path + item.title
                 let found = rows.indices.filter { matched[$0] == nil && rows[$0].isCommand && rows[$0].title == item.title }
                 guard let index = found.first(where: { rows[$0].shortcut == item.shortcut }) ?? found.first else {
@@ -1463,10 +1422,7 @@ extension LampMeasure {
                 if row.state != item.state { audit.differences.append("\(place): \(row.state), not \(item.state)") }
                 let expected = item.isEnabled && isEnabled
                 if !isSystem, item.items.isEmpty {
-                    if let settledBy = enabling.removeValue(forKey: item.id) {
-                        audit.otherRule.append("\(place) (\(settledBy))")
-                        if row.isEnabled { audit.differences.append("\(place): enabled, with nothing in focus") }
-                    } else if unfocused.contains(item.id) {
+                    if unfocused.contains(item.id) {
                         audit.unfocused.append(place)
                         if row.isEnabled { audit.differences.append("\(place): enabled, with nothing in focus") }
                     } else if row.isEnabled != expected {
@@ -1484,19 +1440,8 @@ extension LampMeasure {
                     if !items.contains(where: { $0.kind == .heading && $0.title == row.title }) {
                         audit.differences.append("\(place): a heading not in the model")
                     }
-                } else if let extra = extras.removeValue(forKey: place) {
-                    audit.extras.append("\(place) (\(extra.settledBy))")
-                    if row.shortcut != extra.shortcut {
-                        audit.differences.append("\(place): \(row.shortcut?.description ?? "no key"), "
-                            + "not \(extra.shortcut?.description ?? "no key")")
-                    }
-                    if row.isEnabled != extra.isEnabled {
-                        audit.differences.append("\(place): \(row.isEnabled ? "enabled" : "disabled")")
-                    }
                 } else if matched.values.contains(where: { $0.title == row.title }) {
                     audit.differences.append("\(place): in the bar twice")
-                } else if items.contains(where: { $0.title == row.title && $0.shortcut == row.shortcut }) {
-                    audit.differences.append("\(place): in the bar, and not marked built")
                 } else {
                     audit.differences.append("\(place): not in the model")
                 }
@@ -1537,43 +1482,22 @@ extension LampMeasure {
             // The order, and what stands between each two rows.
             let placed = rows.indices.compactMap { matched[$0]?.id }
             let modelled = items.map(\.id).filter(placed.contains)
-            func inOrder(_ ids: Set<String>) -> Bool { placed.filter(ids.contains) == modelled.filter(ids.contains) }
-            let held = Set(modelled).subtracting(owed.moves.keys)
             let titles = Dictionary(uniqueKeysWithValues: matched.values.map { ($0.id, $0.title) })
-            for id in placed {
-                moves[id] = nil
-                separators[id] = nil
-            }
-            for id in placed where owed.moves[id] != nil {
-                let owed = "\(path)\(titles[id]!): out of the model's order (\(owed.moves[id]!))"
-                if inOrder(held.union([id])) {
-                    audit.differences.append(owed + ", and it isn't")
-                } else {
-                    audit.layout.append(owed)
-                }
-            }
-            guard inOrder(held) else {
+            guard placed == modelled else {
                 audit.differences.append("\(path.dropLast(3)): in the order "
-                    + placed.filter(held.contains).compactMap { titles[$0] }.joined(separator: ", "))
+                    + placed.compactMap { titles[$0] }.joined(separator: ", "))
                 return
             }
             let standing = breaks(rows.enumerated().map { index, row in
                 Standing(id: matched[index]?.id, isSeparator: row.isSeparator, heading: row.isHeading ? row.title : nil)
-            }, between: held)
+            })
             let expected = breaks(items.map {
                 Standing(id: $0.id, isSeparator: $0.kind == .separator, heading: $0.kind == .heading ? $0.title : nil)
-            }, between: held)
-            for id in placed where held.contains(id) {
+            })
+            for id in placed {
                 guard let live = standing[id], let model = expected[id] else { continue }
                 let place = path + (titles[id] ?? "")
-                if let item = owed.separators[id] {
-                    let owed = "\(place): without the model's separator (\(item))"
-                    if live == model {
-                        audit.differences.append(owed + ", and it isn't")
-                    } else {
-                        audit.layout.append(owed)
-                    }
-                } else if live != model {
+                if live != model {
                     audit.differences.append("\(place): after \(live), not \(model)")
                 }
             }
@@ -1584,9 +1508,6 @@ extension LampMeasure {
         let order = rest.map(\.title).filter(titles.contains)
         for menu in menus {
             let row = rest.firstIndex { $0.title == menu.title }.map { rest.remove(at: $0) }
-            if row != nil, !menu.items.contains(where: \.isBuilt) {
-                audit.differences.append("\(menu.title): in the bar, and none of its rows marked built")
-            }
             compare(row?.items ?? [], with: menu.items, under: menu.title + " › ")
         }
         for spellings in systemAlternates + shifted
@@ -1601,8 +1522,6 @@ extension LampMeasure {
         if Set(order).count == order.count, order != titles.filter(order.contains) {
             audit.differences.append("The menus: in the order " + order.joined(separator: ", "))
         }
-        let unused = [extras.mapValues(\.settledBy), enabling, moves, separators].flatMap { $0 }
-        audit.differences += unused.sorted { $0.key < $1.key }.map { "\($0.key): not in the bar, and still owed to \($0.value)" }
         audit.differences += doubled.sorted { $0.key < $1.key }
             .map { "\($0.key): two separators after it (\($0.value)), and there aren't" }
         return audit
@@ -1615,11 +1534,10 @@ extension LampMeasure {
         let heading: String?
     }
 
-    /// What stands between each of the rows `ids` and whatever row is before
+    /// What stands between each row of the model's and whatever row is before
     /// it: a separator, and the heading it comes under. The first has only
-    /// its heading. A row of the model's that isn't of `ids` is out of its
-    /// place, and is passed over.
-    private static func breaks(_ rows: [Standing], between ids: Set<String>) -> [String: String] {
+    /// its heading.
+    private static func breaks(_ rows: [Standing]) -> [String: String] {
         var found: [String: String] = [:]
         var isFirst = true
         var separated = false
@@ -1631,7 +1549,6 @@ extension LampMeasure {
             } else if let title = row.heading {
                 heading = title
             } else if let id = row.id {
-                guard ids.contains(id) else { continue }
                 let parts = [separated && !isFirst ? "a separator" : nil, heading.map { "“\($0)”" }].compactMap { $0 }
                 found[id] = parts.isEmpty ? (isFirst ? "no heading" : "no separator") : parts.joined(separator: " and ")
                 isFirst = false
@@ -1738,15 +1655,31 @@ extension LampMeasure {
                     throw MeasureError("\(name): text of \(context.text.map { "\($0.size)" } ?? "no size"), not \(size ?? 0)")
                 }
             }
+            // A writing window has an editor ready, and ⌘S with it. Elsewhere
+            // the library's Writing can, and nothing else is being written.
+            let writing = CommandPaletteWindows.registry.front?.writing()
+            guard context.window != .writing || writing?.isEditing == true else {
+                throw MeasureError("\(name): no editor in the writing window")
+            }
+            context.writing = writing
+            context.canSave = writing?.isEditing == true
+            let recent = model.devotionals.filter(\.isEditable).map {
+                LampMenuBar.RecentWriting(
+                    id: LampMenuBar.writingKey(module: $0.moduleID, id: $0.id),
+                    title: $0.title.isEmpty ? "Untitled" : $0.title, changed: $0.lastModified ?? .distantPast
+                )
+            }
+            context.openRecent = LampMenuBar.openRecent(recent, clearedAt: nil)
+            context.lastWriting = context.openRecent.first
+            context.todaysReadings = try await todaysReadings(in: model, open: showsReader ? plan.wrappedValue : nil)
             guard let bar = NSApp.mainMenu else { throw MeasureError("the app has no menu bar") }
             openMenus()
             let live = MenuRow.rows(of: bar)
             let menus = LampMenuBar.menus(context)
-            let result = compareMenus(live, with: menus, owed: menusOwed, unfocused: focusedMenuRows)
+            let result = compareMenus(live, with: menus, doubled: doubledSeparators, unfocused: focusedMenuRows)
             recorder.note([
-                "menus": name, "bar": live.map(\.fields), "differences": result.differences, "extras": result.extras,
-                "layout owed": result.layout,
-                "enabled unchecked, no key window": result.unfocused, "enabled by another rule": result.otherRule,
+                "menus": name, "bar": live.map(\.fields), "differences": result.differences,
+                "separators known": result.layout, "enabled unchecked, no key window": result.unfocused,
             ])
             differing += result.differences.count
         }
@@ -1831,6 +1764,20 @@ extension LampMeasure {
         try await closeByKeys(model: model, openWindow: openWindow)
     }
 
+    private static func todaysReadings(in model: LibraryModel, open: PlanReadingMode?) async throws -> [LampMenuContext.Group] {
+        let day = LampPlanCalendar.dayNumber(for: Date()), year = LampPlanCalendar.year(for: Date())
+        var plans: [LampMenuContext.Group] = []
+        for plan in model.plans where model.selectedPlanIDs.contains(plan.id) {
+            let readings = try await model.library.readingPlanDay(moduleID: plan.id, day: day)?.readings ?? []
+            guard !readings.isEmpty else { continue }
+            let isOpen = open.map { $0.planID == plan.id && $0.day == day && $0.year == year } ?? false
+            plans.append(.init(title: plan.name, rows: readings.map {
+                .init(id: "\(plans.count).\($0.id)", title: $0.displayDescription, isOn: isOpen && open?.activeReadingID == $0.id)
+            }))
+        }
+        return plans
+    }
+
     private static let john11 = 43_011_001
 
     /// Opens the passage at `reference` in the reader in front, and waits for
@@ -1889,7 +1836,7 @@ extension LampMeasure {
         let steps = "Go’s steps", tabs = "Window’s tabs", close = "Close", history = ["Go’s Back and Forward", "Reading History"]
         let tools = "Study’s tools", pin = "Study’s pin", text = "View’s text", aloud = "Read Aloud", note = "Add or Edit Note"
         let column = "View’s study column"
-        let once = ["Go’s places", "Duplicate Tab", tabs, close, tools, note, "Link Study Tool Scrolling", column, "Layout and markers", "Translation", "Companions"]
+        let once = ["Go’s places", "Duplicate Tab", tabs, close, tools, note, "Link Study Tool Scrolling", column, "Layout and markers", "Translation", "Companions", "Today’s Readings"]
         guard place.filter({ ![steps, pin, text, aloud].contains($0.key) }) == Dictionary(uniqueKeysWithValues: once.map { ($0, 1) }),
               place[steps] != nil, place[pin] != nil, place[text] != nil, tab[tabs] == 1, tab[close] == 1,
               tab.allSatisfy({ ([steps, tabs, close, tools, pin, note, column, aloud] + history).contains($0.key) }), stored.isEmpty else {
@@ -1903,7 +1850,7 @@ extension LampMeasure {
     private static func openMenus() {
         for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
             MenuRow.open(menu)
-            guard ["View", "Go", "Passage", "Study"].contains(menu.title) else { continue }
+            guard ["File", "View", "Go", "Passage", "Study", "Writing"].contains(menu.title) else { continue }
             for list in menu.items.compactMap(\.submenu) { MenuRow.open(list) }
         }
     }

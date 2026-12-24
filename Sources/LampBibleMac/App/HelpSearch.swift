@@ -138,6 +138,13 @@ extension CommandPaletteWindows.Registry {
         context.translations = library?.translations ?? []
         context.canAddCompanion = front?.companions.canAdd == true
         context.canSwapCompanion = front?.companions.canSwap == true
+        context.canSave = front?.canSave == true
+        context.writing = front?.writing()
+        context.formatTarget = formatTarget(in: front)
+        context.lastWriting = shelf.lastWriting
+        context.openRecent = shelf.openRecent
+        context.todaysReadings = shelf.todaysReadings(
+            reading: front?.kind == .library && front?.place == .reader ? front?.planReading : nil)
         context.canReadAloud = front?.canReadAloud == true
         context.isReadingAloud = readingAloud.isOn
         context.history = library?.history ?? .init()

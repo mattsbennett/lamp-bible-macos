@@ -155,7 +155,7 @@ struct StudyMenuTests {
                 "WritingEditorChrome.OffersWriting(chrome: editorChrome, covered: covered || !toolbar)",
             ]),
             ("DevotionalEditorView.swift", [
-                "OffersPin(item: covered ? nil : chrome.pin, shown: covered ? nil : chrome.writing)", "WritingEditorChrome.OffersWriting(chrome: chrome)",
+                "OffersPin(item: covered ? nil : chrome.pin, shown: covered ? nil : chrome.writing)", "WritingEditorChrome.OffersWriting(chrome: chrome, done: done.action)",
             ]),
         ] {
             let source = try String(contentsOf: library.appendingPathComponent(file), encoding: .utf8)

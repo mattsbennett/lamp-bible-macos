@@ -165,17 +165,6 @@ struct KeyboardShortcutsTests {
         #expect(!read.contains("None"))
     }
 
-    /// An item of the menus that builds one of these rows takes it out of the set.
-    @Test func eachKeyThatWorksBeforeItsRowIsOfARowStillToBuild() throws {
-        var context = LampMenuContext()
-        context.aiEnabled = true
-        let rows = LampMenuBar.rows(context)
-        for id in KeyboardShortcutsView.keysBeforeRows {
-            let row = try #require(rows[id], "\(id)")
-            #expect(!row.isBuilt && row.shortcut != nil, "\(id)")
-        }
-    }
-
     @Test func pageNamesWhatARowDoesWhateverIsInFront() {
         let titles = { (aiEnabled: Bool) in
             Dictionary(uniqueKeysWithValues: KeyboardShortcutsView.groups(aiEnabled: aiEnabled).flatMap(\.rows)
@@ -206,8 +195,7 @@ struct KeyboardShortcutsTests {
             context.aiEnabled = aiEnabled
             context.formatTarget = .visual
             context.tabs = .init(kind: .document, count: count)
-            for item in LampMenuBar.rows(context).values 
-            where item.isBuilt || KeyboardShortcutsView.keysBeforeRows.contains(item.id) {
+            for item in LampMenuBar.rows(context).values {
                 if let key = item.shortcut { built.insert(key) }
                 built.formUnion(item.alternates)
             }

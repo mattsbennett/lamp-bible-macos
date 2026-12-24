@@ -66,10 +66,12 @@ struct WritingWorkspaceTabsTests {
             documents: ["outline.md", "notes.md"],
             titles: ["outline.md": "Outline", "notes.md": "Notes"],
             shown: [nil, "notes.md"],
+            active: "notes.md",
             changedWhileClosed: ["outline.md", "notes.md"]
         )
         #expect(rows.map(\.title) == ["Main Prose", "Outline", "Notes"])
-        #expect(rows.map(\.isShown) == [true, false, true])
+        #expect(rows.map(\.state) == [.open, .closed, .active])
+        #expect(rows.map(\.label) == ["Main Prose", "Outline — changed", "Notes"])
         #expect(rows.map(\.changedWhileClosed) == [false, true, false])
     }
 

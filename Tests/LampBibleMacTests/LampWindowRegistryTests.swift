@@ -67,8 +67,11 @@ struct LampWindowRegistryTests {
                 return canClose
             },
             event: { [unowned self] in event },
-            beep: { [unowned self] in beeps += 1 }, readingAloud: readingAloud
+            beep: { [unowned self] in beeps += 1 }, readingAloud: readingAloud, caret: caret, shelf: shelf
         )
+        let caret = EditorWithCaret()
+        /// Set before the registry is first asked for, by a test that lists anything.
+        var shelf: MenuShelf?
         /// The Readers reading aloud, in any of these windows.
         let readingAloud = ReadingAloud()
         /// How often the window that has the keys was to close, and whether it could.
@@ -740,7 +743,8 @@ struct LampWindowRegistryTests {
         for _ in 0..<3 { menu.update(); await turns(NSView()) }
         #expect(try !#require(rows(menu).first { $0.title == "Duplicate Tab" }).isEnabled)
         host.publish(.init(.chapter, .init()), by: stepper)
-        let ids = ["file.duplicateTab", "file.newReadingPlan", "file.openWriting", "file.installModule", "file.importStudyData"]
+        let ids = ["file.duplicateTab", "file.newReadingPlan", "file.openWriting", "file.openRecent",
+                   "file.installModule", "file.importStudyData"]
         for place: LampLibraryPlace? in [.reader, .search, nil] {
             let before = desk.registry.menuRedraws
             host.place = place
@@ -758,14 +762,14 @@ struct LampWindowRegistryTests {
             context.place = place
             let model = LampMenuBar.rows(context)
             let expected = ids.compactMap { model[$0] }
-            #expect(expected.count == ids.count && expected.allSatisfy(\.isBuilt))
+            #expect(expected.count == ids.count)
             let live = rows(menu).filter { !$0.isSeparatorItem }.map(LampMeasure.MenuRow.init)
             #expect(live.map(\.title) == expected.map(\.title))
             #expect(live.map(\.shortcut) == expected.map(\.shortcut))
             #expect(live.map(\.isEnabled) == expected.map(\.isEnabled))
             desk.posted = []
             library.asked = []
-            for (index, row) in menu.items.enumerated() where row.isEnabled && !row.isSeparatorItem {
+            for (index, row) in menu.items.enumerated() where row.isEnabled && !row.isSeparatorItem && row.submenu == nil {
                 menu.performActionForItem(at: index)
             }
             var commands: [PendingLibraryCommands.Command] = [
@@ -4204,12 +4208,11 @@ struct LampWindowRegistryTests {
             return Text("\(words)")
                 .modifier(offer(\.newTabAction, "tab", isOffered: typing.hasTabs))
                 .modifier(offer(\.newWritingAction, "writing"))
-                .modifier(offer(\.writingSave, "save"))
         }
     }
 
     private static let focusedRows = [
-        "New Tab", "New Writing", "Save", "Find",
+        "New Tab", "New Writing", "Find",
     ]
 
     /// The rows are put in the window whose focused values they read: a menu
@@ -4225,7 +4228,6 @@ struct LampWindowRegistryTests {
             Offering(typing: typing).focusedSceneValue(\.writingFind, find)
             NewTabRow()
             NewWritingRow()
-            SaveRow()
             FindMenu()
         })
         func settle() async {
@@ -4289,13 +4291,13 @@ struct LampWindowRegistryTests {
     /// Chosen, the row does what the view would now, not when it first offered.
     @Test func anOfferedActionIsTheViewsAsItStands() async throws {
         let typing = Typing()
-        final class Seen { var save: MenuAction? }
+        final class Seen { var tab: MenuAction? }
         struct Reads: View {
             let seen: Seen
-            @FocusedValue(\.writingSave) private var save
+            @FocusedValue(\.newTabAction) private var tab
             var body: some View {
-                let _ = seen.save = save
-                Text("Save")
+                let _ = seen.tab = tab
+                Text("New Tab")
             }
         }
         let seen = Seen()
@@ -4310,10 +4312,514 @@ struct LampWindowRegistryTests {
                 window.contentView?.layoutSubtreeIfNeeded()
                 await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
             }
-            let save = try #require(seen.save)
-            save()
+            let tab = try #require(seen.tab)
+            tab()
         }
-        #expect(typing.done == ["save 1", "save 2"])
+        #expect(typing.done == ["tab 1", "tab 2"])
+    }
+
+    // MARK: - Save, Format and Writing
+
+    /// Something being written, as a note, a deck, a skill or a writing says
+    /// that it can be saved.
+    @Observable fileprivate final class Written {
+        var canSave: Bool
+        var isThere = true
+        var isCovered = false
+        var saves = 0
+
+        init(_ canSave: Bool) { self.canSave = canSave }
+    }
+
+    private struct Writes: View {
+        let written: [Written]
+
+        var body: some View {
+            VStack {
+                ForEach(written.indices, id: \.self) { index in
+                    let each = written[index]
+                    if each.isThere {
+                        Text("Words").modifier(TakesSave(canSave: each.canSave) { each.saves += 1 }).disabled(each.isCovered)
+                    }
+                }
+            }
+        }
+    }
+
+    /// What isn't in front is never saved by ⌘S: behind a sheet, in another
+    /// window, or covered in its own.
+    @Test func saveIsForWhatIsWrittenInTheWindowInFront() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk(notifications: .default)
+        let note = Written(true), deck = Written(false), skill = Written(true)
+        func open(_ kind: LampMenuContext.Window, _ written: [Written]) async -> (FakeWindow, NSView) {
+            let (window, host) = desk.open(kind)
+            let view = NSHostingView(rootView: Writes(written: written).environment(\.commandHost, host))
+            window.contentView = view
+            await turns(view)
+            return (window, view)
+        }
+        let (library, view) = await open(.library, [note, deck])
+        let (skills, skillView) = await open(.skill, [skill])
+        let books = await open(.bookReader, []).0
+        defer { for window in [library, skills, books] { window.contentView = nil } }
+        let menu = NSHostingMenu(rootView: SaveRow(windows: desk.registry))
+        func press(_ window: NSWindow, key: NSWindow? = nil) async -> [Int] {
+            desk.bringForward(window)
+            if let key {
+                desk.key = key
+                desk.notifications.post(name: NSWindow.didBecomeKeyNotification, object: key)
+            }
+            await refresh(menu)
+            let before = [note, deck, skill].map(\.saves)
+            if menu.items[0].isEnabled { menu.performActionForItem(at: 0) }
+            // Whatever the menu had when it was drawn, nothing else is saved.
+            let after = [note, deck, skill].map(\.saves)
+            if !menu.items[0].isEnabled { desk.registry.step(.save) }
+            #expect([note, deck, skill].map(\.saves) == after)
+            #expect(menu.items[0].isEnabled == (after != before))
+            return zip(after, before).map(-)
+        }
+        #expect(await press(library) == [1, 0, 0])
+        #expect(await press(skills) == [0, 0, 1])
+        #expect(await press(books) == [0, 0, 0])
+        let sheet = FakeWindow()
+        sheet.sheetOf = library
+        #expect(await press(library, key: sheet) == [0, 0, 0])
+        // Settings, which has nothing to save.
+        #expect(await press(library, key: FakeWindow()) == [0, 0, 0])
+
+        note.isCovered = true
+        await turns(view)
+        #expect(await press(library) == [0, 0, 0])
+        deck.canSave = true
+        await turns(view)
+        #expect(await press(library) == [0, 1, 0])
+        deck.isThere = false
+        await turns(view)
+        #expect(await press(library) == [0, 0, 0])
+        note.isCovered = false
+        await turns(view)
+        #expect(await press(library) == [1, 0, 0])
+        skill.canSave = false
+        await turns(skillView)
+        #expect(await press(skills) == [0, 0, 0])
+        menu.items.forEach { #expect(LampMeasure.MenuRow($0).shortcut == .init("s")) }
+    }
+
+    /// The writing, the note, the deck and the skill each save by that one
+    /// row, and have no ⌘S of their own.
+    @Test(arguments: [
+        ("Library/DevotionalEditorView.swift", "TakesSave(canSave: true, save: saveActiveDocument)"),
+        ("Library/StudyInspectorView.swift", "TakesSave(canSave: takesSave, save: save)"),
+        ("Library/SkillEditorWindow.swift", "TakesSave(canSave: !isReadOnly && canSave && !isSaving) { Task { await save() } }"),
+        ("Presentation/SlideStudioView.swift", "TakesSave(canSave: canSave) { _ = saveNow() }"),
+    ])
+    func eachEditorSavesByTheOneRow(_ file: String, _ save: String) throws {
+        let text = try source(file)
+        #expect(text.contains(save))
+        #expect(!text.contains(#".keyboardShortcut("s", modifiers: .command)"#))
+    }
+
+    private func devotional(_ title: String, changed: Double, id: String? = nil, mine: Bool = true) -> LampDevotional {
+        LampDevotional(id: id ?? title, moduleID: mine ? "writing" : "installed", moduleName: "Writing", title: title, content: "",
+                       lastModified: Date(timeIntervalSinceReferenceDate: changed), isEditable: mine)
+    }
+
+    @Test func clearMenuEmptiesOpenRecentUntilSomethingIsWritten() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.recent.")
+        defer { temporary.remove() }
+        let desk = Desk(), store = temporary.defaults
+        let shelf = MenuShelf(store: store, now: { Date(timeIntervalSinceReferenceDate: 100) })
+        desk.shelf = shelf
+        let (library, _) = desk.open(.library)
+        desk.bringForward(library)
+        let menu = NSHostingMenu(rootView: Group {
+            OpenRecentMenu(windows: desk.registry)
+            WritingMenuRows(windows: desk.registry)
+        })
+        func recent() async throws -> [String] {
+            await refresh(menu)
+            return try #require(rows(menu).first { $0.title == "Open Recent" }?.submenu).items.filter { !$0.isSeparatorItem }.map(\.title)
+        }
+        #expect(try await recent() == ["Clear Menu"])
+        shelf.take((1...12).map { devotional("Writing \($0)", changed: Double($0)) } + [devotional("Theirs", changed: 90, mine: false)])
+        #expect(try await recent() == (3...12).reversed().map { "Writing \($0)" } + ["Clear Menu"])
+        let list = try #require(menu.items[0].submenu)
+        try choose("Writing 11", of: list)
+        #expect(desk.posted.map(\.command) == [.route(.writing("Writing 11", module: LampExactID("writing")))])
+
+        try choose("Clear Menu", of: list)
+        #expect(try await recent() == ["Clear Menu"])
+        #expect(try #require(menu.items[0].submenu).items.last?.isEnabled == false)
+        // Resume still has the writing last changed, and a new launch is as clear.
+        #expect(rows(menu).contains { $0.title == "Resume Writing 12" && $0.isEnabled })
+        let again = MenuShelf(store: store)
+        again.take(shelf.writings.map { devotional($0.title, changed: $0.changed.timeIntervalSinceReferenceDate) })
+        #expect(again.openRecent.isEmpty && again.lastWriting?.title == "Writing 12")
+        // Written in since.
+        shelf.take([devotional("Writing 2", changed: 101), devotional("Writing 12", changed: 12)])
+        #expect(try await recent() == ["Writing 2", "Clear Menu"])
+        // From a Mac whose clock is ahead.
+        shelf.take([devotional("Ahead", changed: 500)])
+        shelf.clearRecent()
+        #expect(shelf.openRecent.isEmpty)
+    }
+
+    @Test func todaysReadingsAreTheChosenPlansAndTheOneOnScreenIsChecked() async throws {
+        guard #available(macOS 15, *) else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let temporary = TemporaryDefaults("lamp.menu.readings.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        var now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 12)))
+        let day = LampPlanCalendar.dayNumber(for: now)
+        for id in ["daily", "other"] {
+            let file = root.appendingPathComponent("\(id).lamp")
+            let json = """
+            {"meta": {"schemaVersion": "1.0", "id": "\(id)", "type": "plan", "name": "Plan \(id)", "duration": 2, "readingsPerDay": 2},
+             "days": [{"day": \(day), "readings": [{"sv": 1001001, "ev": 1001999}, {"sv": 43003016, "ev": 43003016}]}]}
+            """
+            _ = try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "\(id).json", destinationURL: file)
+            _ = try await library.install(from: file)
+        }
+        try await library.setPlanSelected(moduleID: "daily", selected: true)
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        let desk = Desk(), days = NotificationCenter()
+        let shelf = MenuShelf(store: temporary.defaults, now: { now })
+        desk.shelf = shelf
+        let (window, host) = desk.open(.library)
+        desk.bringForward(window)
+        host.place = .reader
+        let menu = NSHostingMenu(rootView: TodaysReadingsMenu(windows: desk.registry))
+        await refresh(menu)
+        #expect(!menu.items[0].isEnabled)
+        shelf.follow(model, notifications: days)
+        try await wait(NSView()) { !shelf.readings.isEmpty }
+        func shown() async throws -> [NSMenuItem] {
+            await refresh(menu)
+            return try #require(menu.items[0].submenu).items
+        }
+        let titles = [1_001_001...1_001_999, 43_003_016...43_003_016].map {
+            LampPlanReading(id: 0, startReference: $0.lowerBound, endReference: $0.upperBound).displayDescription
+        }
+        #expect(try await shown().map(\.title) == ["Plan daily"] + titles)
+        #expect(menu.items[0].isEnabled)
+        #expect(try await shown().allSatisfy { $0.state == .off })
+        try choose(titles[1], of: try #require(menu.items[0].submenu))
+        var second = try #require(shelf.readings.first)
+        second.activeReadingID = second.readings[1].id
+        #expect(desk.posted.map(\.command) == [.route(.planReading(second))])
+
+        // In the plan, on it; at another place; and on another day of it.
+        host.planReading = .init(second)
+        #expect(try await shown().map(\.state) == [.off, .off, .on])
+        host.place = .writing
+        #expect(try await shown().allSatisfy { $0.state == .off })
+        host.place = .reader
+        host.planReading = .init(PlanReadingMode(planID: second.planID, planName: second.planName, day: day - 1, year: second.year,
+                                                 readings: second.readings, activeReadingID: second.activeReadingID))
+        #expect(try await shown().allSatisfy { $0.state == .off })
+
+        // The next day has none.
+        now += 86_400
+        days.post(name: .NSCalendarDayChanged, object: nil)
+        try await wait(NSView()) { shelf.readings.isEmpty }
+        await refresh(menu)
+        #expect(!menu.items[0].isEnabled)
+    }
+
+    /// An editor that notes what its toolbar has it do.
+    @MainActor private final class Edited {
+        var asked: [String] = []
+        let chrome = WritingEditorChrome()
+        let token = UUID()
+        let review = WritingReviewSession(obligations: { WritingReviewObligations(fileURL: nil) })
+        var state = WritingEditorToolbarState()
+
+        init() {
+            state.historyEnabled = true
+            state.workspace.rows = WritingWorkspaceTabs.menuRows(
+                documents: ["outline.md", "notes.md"], titles: ["outline.md": "Outline", "notes.md": "Notes"],
+                shown: [nil, "notes.md"], active: nil, changedWhileClosed: ["outline.md"]
+            )
+            state.workspace.trashable = .init(id: "notes.md", title: "Notes")
+            state.workspace.isAvailable = true
+            state.canBuildDeck = true
+            state.showsReview = true
+            state.canMarkSelectionAsReviewed = true
+            state.writing = LampPinnedItem.writing(moduleID: LampPersonalModule.writing.id, id: "waited", title: "Why Jesus Waited").id
+        }
+
+        func claim() {
+            var actions = WritingEditorToolbarActions()
+            func note(_ name: String) -> () -> Void { { [unowned self] in asked.append(name) } }
+            actions.showHistory = note("history")
+            actions.selectTab = { [unowned self] in asked.append("tab \($0 ?? "prose")") }
+            actions.newFile = note("new")
+            actions.trash = { [unowned self] in asked.append("trash \($0)") }
+            actions.openOtherFile = note("other")
+            actions.revealWorkspace = note("reveal")
+            actions.setSurface = { [unowned self] in asked.append("\($0)") }
+            actions.setDetails = { [unowned self] in asked.append("details \($0)") }
+            actions.setAssistant = { [unowned self] in asked.append("assistant \($0)") }
+            actions.openDeck = { [unowned self] in asked.append("deck \($0 ?? "new")") }
+            actions.markSelectionAsReviewed = note("mark selection")
+            actions.markAllAsReviewed = note("mark all")
+            actions.restoreOriginalWording = note("restore")
+            actions.stepToChange = { [unowned self] in asked.append($0 ? "next" : "previous") }
+            chrome.claim(token, state: state, actions: actions, review: review)
+        }
+
+        func publish() { chrome.publish(state, from: token) }
+    }
+
+    private struct Edits: View {
+        let edited: Edited
+        let shown: Shown
+
+        var body: some View {
+            Text("Words").modifier(TakesWritingRows(editor: shown.place == .writing ? edited.chrome : nil, aiEnabled: { true }) { row in
+                if !edited.chrome.choose(row) { edited.asked.append(row) }
+            })
+        }
+    }
+
+    private func commands(of menu: NSMenu) -> [(menu: NSMenu, row: NSMenuItem)] {
+        menu.items.flatMap { row in row.submenu.map(commands) ?? (row.isSeparatorItem || row.action == nil ? [] : [(menu, row)]) }
+    }
+
+    @available(macOS 15, *)
+    private func writingMenu(on desk: Desk, _ defaults: UserDefaults) -> NSHostingMenu<some View> {
+        NSHostingMenu(rootView: Group {
+            WritingPanesInView(windows: desk.registry)
+            WritingMenuRows(windows: desk.registry)
+        }.defaultAppStorage(defaults))
+    }
+
+    /// Each row has the toolbar's own action done, and is on only while an
+    /// editor has the toolbar and shows.
+    @Test func theWritingMenuDoesWhatItsEditorsToolbarDoes() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.writing.")
+        defer { temporary.remove() }
+        temporary.defaults.set(true, forKey: AIFeatures.key)
+        let desk = Desk(notifications: .default), edited = Edited(), shown = Shown()
+        let (window, host) = desk.open(.writing)
+        shown.place = .writing
+        let view = NSHostingView(rootView: Edits(edited: edited, shown: shown).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        await turns(view)
+        desk.bringForward(window)
+        let menu = writingMenu(on: desk, temporary.defaults)
+        func enabled() async -> [String] {
+            await refresh(menu)
+            return commands(of: menu).filter(\.row.isEnabled).map(\.row.title)
+        }
+        #expect(await enabled() == ["Done Editing"])
+        edited.claim()
+        await turns(view)
+        let titles = [
+            "Show Writing Details", "Show Writing Assistant", "Done Editing", "Present", "Build Deck", "Share as Markdown…", "Export…",
+            "Visual", "Markdown", "Revision History…", "Main Prose", "Outline — changed", "Notes", "New Markdown File…",
+            "Move “Notes” to Trash…", "Open Other File…", "Reveal Workspace in Finder", "Mark Selection as Reviewed", "Mark All as Reviewed",
+        ]
+        let found = await enabled()
+        #expect(Set(found) == Set(titles), "\(found)")
+        for (menu, row) in commands(of: menu) where row.isEnabled { menu.performActionForItem(at: menu.index(of: row)) }
+        #expect(Set(edited.asked) == [
+            "details true", "assistant true", "writing.done", "writing.present", "deck new", "writing.share", "writing.export",
+            "visual", "markdown", "history", "tab prose", "tab outline.md", "tab notes.md", "new", "trash notes.md", "other", "reveal",
+            "mark selection", "mark all",
+        ], "\(edited.asked)")
+        #expect(edited.asked.count == titles.count)
+
+        // A check on the tab in front, a dash on the other open, nothing on one closed.
+        let files = commands(of: menu).map(\.row).filter { ["Main Prose", "Outline — changed", "Notes"].contains($0.title) }
+        #expect(files.map(\.state) == [.on, .off, .mixed])
+
+        // Asked for by a menu a moment behind.
+        edited.asked = []
+        edited.state.historyEnabled = false
+        edited.publish()
+        desk.registry.step(.writing("writing.history"))
+        desk.registry.step(.writing("writing.newFile"))
+        #expect(edited.asked == ["new"])
+        // Covered, and then with its editor gone.
+        shown.place = .books
+        await turns(view)
+        #expect(await enabled() == ["Done Editing"])
+        desk.registry.step(.writing("writing.newFile"))
+        shown.place = .writing
+        await turns(view)
+        #expect(await enabled().count == titles.count - 1)
+        edited.chrome.release(edited.token)
+        #expect(await enabled() == ["Done Editing"])
+        desk.registry.step(.writing("writing.newFile"))
+        #expect(edited.asked == ["new"])
+
+        temporary.defaults.set(false, forKey: AIFeatures.key)
+        await refresh(menu)
+        #expect(!rows(menu).contains { $0.title == "Review" || $0.title.contains("Assistant") })
+    }
+
+    @Test func writingDrawsOnlyTheRowsThatChange() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.writingDraws.")
+        defer { temporary.remove() }
+        temporary.defaults.set(true, forKey: AIFeatures.key)
+        let desk = Desk(notifications: .default), edited = Edited(), shown = Shown()
+        let shelf = MenuShelf(store: temporary.defaults)
+        desk.shelf = shelf
+        let (window, host) = desk.open(.library)
+        shown.place = .writing
+        let view = NSHostingView(rootView: Edits(edited: edited, shown: shown).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        edited.claim()
+        await turns(view)
+        desk.bringForward(window)
+        func change(_ change: @escaping (inout WritingEditorToolbarState) -> Void) -> () -> Void {
+            { change(&edited.state); edited.publish() }
+        }
+        let output = "Present, deck, Share and Export", editor = "Write in and Revision History", panes = "View’s writing panes"
+        await expect([
+            ([], change { $0.pin = nil }),
+            ([], { host.place = .books }),
+            ([], { host.selectedVerse = .withNote }),
+            ([panes], change { $0.showsDetails = true }),
+            ([editor], change { $0.surface = .markdown }),
+            ([editor], change { $0.historyEnabled = false }),
+            ([output], change { $0.canBuildDeck = false }),
+            (["Files"], change { $0.workspace.trashable = nil }),
+            (["Review"], change { $0.canMarkSelectionAsReviewed = false }),
+            (["Resume", "Open Recent"], { shelf.take([devotional("One", changed: 1)]) }),
+            ([], { shelf.take([devotional("One", changed: 1)]) }),
+            (["Open Recent"], { shelf.clearRecent() }),
+        ], of: NSHostingMenu(rootView: Group {
+            OpenRecentMenu(windows: desk.registry)
+            SaveRow(windows: desk.registry)
+            WritingPanesInView(windows: desk.registry)
+            WritingMenuRows(windows: desk.registry)
+        }.defaultAppStorage(temporary.defaults)), on: desk)
+    }
+
+    @MainActor private final class FakeEditor: FormattedEditor {
+        var formatTarget: LampMenuContext.FormatTarget
+        weak var window: NSWindow?
+        var asked: [String] = []
+
+        init(_ target: LampMenuContext.FormatTarget, in window: NSWindow) {
+            (formatTarget, self.window) = (target, window)
+        }
+
+        func format(_ row: String) { asked.append(row) }
+    }
+
+    @Test func formatActsOnTheEditorWithTheCaretInTheWindowInFront() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let (library, _) = desk.open(.library), (writing, _) = desk.open(.writing)
+        let note = FakeEditor(.visual, in: library), page = FakeEditor(.visual, in: writing), prose = FakeEditor(.markdown, in: writing)
+        let menu = NSHostingMenu(rootView: FormatRows(windows: desk.registry))
+        func enabled() async -> [String] {
+            await refresh(menu)
+            return rows(menu).filter { $0.isEnabled && !$0.isSeparatorItem }.map(\.title)
+        }
+        let marks = LampMenuBar.marks(for: .visual).map(\.title), blocks = LampMenuBar.blocks(for: .visual).map(\.title)
+        desk.bringForward(library)
+        #expect(await enabled() == [])
+        desk.caret.moved(to: note)
+        #expect(await enabled() == marks + blocks)
+        try choose("Bold", of: menu)
+        desk.bringForward(writing)
+        #expect(await enabled() == [])
+        desk.registry.format("format.bold")
+        // Drawn again for an editor that takes the same rows.
+        desk.caret.moved(to: page)
+        #expect(await enabled() == marks + blocks)
+        try choose("Quote", of: menu)
+        desk.caret.moved(to: prose)
+        #expect(await enabled() == marks)
+        // Said late, by a page the caret has gone from.
+        desk.caret.left(page)
+        #expect(await enabled() == marks)
+        try choose("Italic", of: menu)
+        let sheet = FakeWindow()
+        sheet.sheetOf = writing
+        desk.key = sheet
+        desk.notifications.post(name: NSWindow.didBecomeKeyNotification, object: sheet)
+        #expect(await enabled() == [])
+        desk.bringForward(writing)
+        #expect(await enabled() == marks)
+        desk.caret.left(prose)
+        #expect(await enabled() == [])
+        #expect([note.asked, page.asked, prose.asked] == [["format.bold"], ["format.quote"], ["format.italic"]])
+    }
+
+    /// The text itself, on screen as far as AppKit can tell.
+    @Test func aWritingsMarkdownTellsFormatOfItsCaret() async throws {
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 300, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let view = MeasuredTextView(usingTextLayoutManager: false), other = NSTextField(string: "Title"), caret = EditorWithCaret()
+        view.caret = caret
+        view.allowsUndo = true
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        content.addSubview(view)
+        content.addSubview(other)
+        window.contentView = content
+        view.string = "One two"
+        view.setSelectedRange(NSRange(location: 4, length: 3))
+        #expect(caret.target == .none)
+        try #require(window.makeFirstResponder(view))
+        await turns(view)
+        #expect(caret.target == .markdown && caret.editor === view)
+        // The key is the text's before it is the menu's, so Bold is done once.
+        let bold = NSMenu()
+        var chosen = 0
+        let target = Chosen { chosen += 1; caret.editor?.format("format.bold") }
+        let row = bold.addItem(withTitle: "Bold", action: #selector(Chosen.choose), keyEquivalent: "b")
+        row.target = target
+        let press = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "b", charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11))
+        if !window.performKeyEquivalent(with: press) { _ = bold.performKeyEquivalent(with: press) }
+        #expect(view.string == "One **two**" && chosen == 0)
+        caret.editor?.format("format.italic")
+        #expect(view.string == "One _**two**_")
+        caret.editor?.format("format.heading1")
+        #expect(view.string == "One _**two**_")
+
+        view.isEditable = false
+        #expect(caret.target == .none)
+        view.isEditable = true
+        #expect(caret.target == .markdown)
+        // A skill's.
+        view.takesFormattingKeys = false
+        #expect(caret.target == .none)
+        view.takesFormattingKeys = true
+        try #require(window.makeFirstResponder(other))
+        #expect(caret.target == .none && caret.editor == nil)
+        try #require(window.makeFirstResponder(view))
+        await turns(view)
+        #expect(caret.target == .markdown)
+        view.removeFromSuperview()
+        #expect(caret.target == .none)
+    }
+
+    private final class Chosen: NSObject {
+        let perform: () -> Void
+        init(_ perform: @escaping () -> Void) { self.perform = perform }
+        @objc func choose() { perform() }
     }
 
     // MARK: - The source
@@ -4364,7 +4870,7 @@ struct LampWindowRegistryTests {
         let app = try source("App/LampBibleMacApp.swift")
         for (view, kind) in [
             ("StandaloneBookReaderView(request:", ".bookReader"), ("WritingEditorWindow(request:", ".writing"),
-            ("SlideStudioView(request:", ".slideStudio"),
+            ("SlideStudioView(request:", ".slideStudio"), ("SkillEditorWindow(request:", ".skill"),
         ] {
             let made = try #require(app.components(separatedBy: view).dropFirst().first)
             #expect(made.components(separatedBy: ".environmentObject")[0].contains(".modifier(RegistersWindow(\(kind)))"), "\(view)")

@@ -89,8 +89,6 @@ public struct LampMenuItem: Identifiable, Equatable, Sendable {
     /// A submenu always opens. Where it is off, every row in it is.
     public var isEnabled = true
     public var state = State.off
-    /// Whether the menu bar on screen has this row.
-    public var isBuilt = false
     public var items: [LampMenuItem] = []
 
     /// The tooltip of a button that does the same: "Next Chapter (⌥⌘→)".
@@ -191,7 +189,18 @@ public struct LampMenuContext: Equatable, Sendable {
     /// The writing in front, being read or edited.
     public struct Writing: Equatable, Sendable {
         public struct File: Identifiable, Equatable, Sendable {
-            public enum Tab: Sendable { case active, open, closed }
+            public enum Tab: Sendable {
+                case active, open, closed
+
+                /// How a menu marks it.
+                public var mark: LampMenuItem.State {
+                    switch self {
+                    case .active: .on
+                    case .open: .mixed
+                    case .closed: .off
+                    }
+                }
+            }
             public let id: String
             public let title: String
             public let tab: Tab
@@ -203,18 +212,44 @@ public struct LampMenuContext: Equatable, Sendable {
             }
         }
 
+        /// What the assistant changed in the document in front that the
+        /// writer hasn't read, and what can be done about it now.
+        public struct Review: Equatable, Sendable {
+            public var canMarkSelection: Bool
+            public var canRestoreWording: Bool
+            public var canStep: Bool
+
+            public init(canMarkSelection: Bool = false, canRestoreWording: Bool = false, canStep: Bool = false) {
+                self.canMarkSelection = canMarkSelection
+                self.canRestoreWording = canRestoreWording
+                self.canStep = canStep
+            }
+        }
+
+        /// `LampMenuBar.writingKey`, or empty for one not saved yet.
         public let id: String
+        /// Whether an editor in this window has it, ready to be used.
         public var isEditing = true
+        /// Whether the library has it, to present, share or export.
+        public var isSaved = true
+        /// Whether it can be exported by itself: only My Writing's can.
+        public var canExport = false
         /// Read here because another window is editing it.
         public var isEditedElsewhere = false
         public var isVisual = true
+        public var canWriteVisually = true
         public var showsDetails = false
         public var showsAssistant = false
         public var canBuildDeck = false
         public var decks: [Row] = []
+        /// Whether the document in front is one with a history.
+        public var hasHistory = false
         public var files: [File] = []
         /// The document in front, where it can go to the Trash.
         public var trashableFile: String?
+        public var isWorkspaceAvailable = false
+        /// Nil where nothing is marked.
+        public var review: Review?
 
         public init(id: String) { self.id = id }
     }
@@ -257,11 +292,12 @@ public struct LampMenuContext: Equatable, Sendable {
     /// What is on show there, where it is something that could be pinned: a
     /// writing whichever of its documents is in front.
     public var itemInFront: LampPinnedItem.ID?
-    public var isEditingNote = false
 
     public var tabs: Tabs?
+    /// Whether what is being written in the window in front can be saved.
+    public var canSave = false
     public var writing: Writing?
-    /// The writing last changed.
+    /// The writing last changed, by `LampMenuBar.writingKey`.
     public var lastWriting: Row?
     /// `LampMenuBar.openRecent`.
     public var openRecent: [Row] = []
@@ -291,8 +327,8 @@ public struct LampKeyboardChange: Identifiable, Equatable, Sendable {
 }
 
 /// Lamp's menu bar as data: what each menu holds, and how each row reads,
-/// for what is in front. `LampMeasure`'s `menus` audit holds the bar on
-/// screen against the rows marked `isBuilt`; the others aren't on screen.
+/// for what is in front. The bar on screen draws its rows from here, and
+/// `LampMeasure`'s `menus` audit holds it against all of them.
 public enum LampMenuBar {
     public static func menus(_ context: LampMenuContext) -> [LampMenu] {
         [
@@ -323,9 +359,9 @@ public enum LampMenuBar {
         let others = LampMenuContext.Step.allCases.filter { $0 != shown && $0 != .none }.map(\.rawValue)
         return [
             item("go.previousStep", "Previous \(shown.rawValue)", previousStep,
-                 enabled: step != .none && ends.previous, former: others.map { "Previous \($0)" }, built: true),
+                 enabled: step != .none && ends.previous, former: others.map { "Previous \($0)" }),
             item("go.nextStep", "Next \(shown.rawValue)", nextStep,
-                 enabled: step != .none && ends.next, former: others.map { "Next \($0)" }, built: true),
+                 enabled: step != .none && ends.next, former: others.map { "Next \($0)" }),
         ]
     }
 
@@ -334,9 +370,9 @@ public enum LampMenuBar {
     public static func bibleBookPair(_ ends: LampMenuContext.Ends) -> [LampMenuItem] {
         [
             item("go.previousBibleBook", "Previous Bible Book", previousBibleBook,
-                 enabled: ends.previous, former: ["Previous Book"], built: true),
+                 enabled: ends.previous, former: ["Previous Book"]),
             item("go.nextBibleBook", "Next Bible Book", nextBibleBook,
-                 enabled: ends.next, former: ["Next Book"], built: true),
+                 enabled: ends.next, former: ["Next Book"]),
         ]
     }
 
@@ -345,24 +381,34 @@ public enum LampMenuBar {
     public static func historyPair(_ ends: LampMenuContext.Ends) -> [LampMenuItem] {
         [
             item("go.back", "Back", back, enabled: ends.previous,
-                 former: ["Back in Reading History", "Go Back"], built: true),
+                 former: ["Back in Reading History", "Go Back"]),
             item("go.forward", "Forward", forward, enabled: ends.next,
-                 former: ["Forward in Reading History", "Go Forward"], built: true),
+                 former: ["Forward in Reading History", "Go Forward"]),
         ]
     }
 
     /// The passages Back goes through, the last first, and the way to forget them.
     public static func readingHistory(_ passages: [LampMenuContext.Row]) -> LampMenuItem {
-        let rows = passages.map { item("go.history.\($0.id)", $0.title, built: true) }
-        return item("go.history", "Reading History", kind: .list, former: ["History"], built: true, items: sections([
-            rows.isEmpty ? [item("go.history.none", "No Reading History", enabled: false, built: true)] : rows,
-            rows.isEmpty ? [] : [item("go.clearHistory", "Clear History", built: true)],
+        let rows = passages.map { item("go.history.\($0.id)", $0.title) }
+        return item("go.history", "Reading History", kind: .list, former: ["History"], items: sections([
+            rows.isEmpty ? [item("go.history.none", "No Reading History", enabled: false)] : rows,
+            rows.isEmpty ? [] : [item("go.clearHistory", "Clear History")],
         ], in: "go.history"))
+    }
+
+    /// Each plan's readings for today, under its name, with a check on the
+    /// one being read.
+    public static func todaysReadings(_ plans: [LampMenuContext.Group]) -> LampMenuItem {
+        let readings = plans.enumerated().flatMap { index, plan in
+            [item("go.todaysReadings.plan\(index)", plan.title, kind: .heading)]
+                + plan.rows.map { item("go.todaysReadings.\($0.id)", $0.title, kind: .toggle, on: $0.isOn) }
+        }
+        return item("go.todaysReadings", "Today’s Readings", kind: .list, enabled: !readings.isEmpty, items: readings)
     }
 
     /// Off where the Reader isn't in front with a plan open.
     public static func exitPlanMode(_ step: LampMenuContext.Step) -> LampMenuItem {
-        item("go.exitPlanMode", "Exit Plan Mode", enabled: step == .planReading, built: true)
+        item("go.exitPlanMode", "Exit Plan Mode", enabled: step == .planReading)
     }
 
     /// The tabs of the window in front, the first after the last. Their bar
@@ -370,38 +416,192 @@ public enum LampMenuBar {
     public static func tabPair(areSeveral: Bool) -> [LampMenuItem] {
         [
             item("window.previousTab", "Show Previous Tab", previousTab, enabled: areSeveral,
-                 alternates: [controlShiftTab], built: true),
-            item("window.nextTab", "Show Next Tab", nextTab, enabled: areSeveral, alternates: [controlTab], built: true),
+                 alternates: [controlShiftTab]),
+            item("window.nextTab", "Show Next Tab", nextTab, enabled: areSeveral, alternates: [controlTab]),
         ]
     }
 
     public static func duplicateTab(in context: LampMenuContext) -> LampMenuItem {
-        item("file.duplicateTab", "Duplicate Tab", enabled: context.isReaderInFront && context.step != .planReading, built: true)
+        item("file.duplicateTab", "Duplicate Tab", enabled: context.isReaderInFront && context.step != .planReading)
     }
 
-    public static let newReadingPlan = item("file.newReadingPlan", "New Reading Plan…", built: true)
+    public static let newReadingPlan = item("file.newReadingPlan", "New Reading Plan…")
 
-    public static let openWritingRow = item("file.openWriting", "Open Writing…", openWriting, built: true)
+    public static let openWritingRow = item("file.openWriting", "Open Writing…", openWriting)
 
-    public static let installModule = item("file.installModule", "Install Module…", built: true)
+    /// The writings changed last, and the way to empty the list.
+    public static func openRecent(_ writings: [LampMenuContext.Row]) -> LampMenuItem {
+        item("file.openRecent", "Open Recent", kind: .list, items: sections([
+            writings.map { item("file.openRecent.\($0.id)", $0.title) },
+            [item("file.clearMenu", "Clear Menu", enabled: !writings.isEmpty)],
+        ], in: "file.openRecent"))
+    }
 
-    public static let importStudyData = item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]), built: true)
+    /// The one ⌘S, for whatever is being written in the window in front.
+    public static func save(_ canSave: Bool) -> LampMenuItem {
+        item("file.save", "Save", .init("s"), enabled: canSave)
+    }
+
+    public static let installModule = item("file.installModule", "Install Module…")
+
+    public static let importStudyData = item("file.importStudyData", "Import Personal Study Data…", .init("o", [.option, .command]))
 
     /// What closes the tab in front, where there are several, and the window.
     /// With one tab, Close Window takes Close's place while Shift is held.
     public static func closing(areSeveral: Bool) -> [LampMenuItem] {
         areSeveral
             ? [
-                item("file.closeTab", "Close Tab", close, built: true),
-                item("file.closeWindow", "Close Window", closeWindow, built: true),
+                item("file.closeTab", "Close Tab", close),
+                item("file.closeWindow", "Close Window", closeWindow),
             ]
-            : [item("file.close", "Close", close, alternates: [closeWindow], built: true)]
+            : [item("file.close", "Close", close, alternates: [closeWindow])]
+    }
+
+    // MARK: - Writing
+
+    /// A writing by its module as well: two modules can each have one of an id.
+    public static func writingKey(module: String, id: String) -> String { "\(module)/\(id)" }
+
+    /// The writing last changed, from wherever the person is, but for its own editor.
+    public static func resume(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.resume", "Resume \(context.lastWriting?.title ?? "Last Writing")",
+             enabled: context.lastWriting != nil && context.lastWriting?.id != context.writing?.id)
+    }
+
+    /// A writing window's, which it closes. The library's Writing has nothing to be done with.
+    public static func doneEditing(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.done", "Done Editing", .init("e", [.shift, .command]),
+             enabled: context.window == .writing, former: ["Done"])
+    }
+
+    public static func showEditor(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.showEditor", "Show Editor Window", enabled: context.writing?.isEditedElsewhere == true)
+    }
+
+    public static func present(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.present", "Present", enabled: context.writing?.isSaved == true)
+    }
+
+    /// Builds the writing's deck, opens the one it has, or lists them.
+    public static func deck(_ context: LampMenuContext) -> LampMenuItem {
+        let decks = context.writing?.decks ?? []
+        if decks.count > 1 {
+            return item("writing.deck", "Decks", kind: .list, items: decks.map { item("writing.deck.\($0.id)", $0.title) })
+        }
+        // By its deck, so that one that goes meanwhile isn't built again.
+        return decks.first.map { item("writing.deck.\($0.id)", "Open Deck") }
+            ?? item("writing.deck", "Build Deck", enabled: context.writing?.canBuildDeck == true)
+    }
+
+    public static func share(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.share", "Share as Markdown…", enabled: context.writing?.isSaved == true)
+    }
+
+    public static func export(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.export", "Export…", enabled: context.writing?.isSaved == true && context.writing?.canExport == true)
+    }
+
+    public static func writeIn(_ context: LampMenuContext) -> LampMenuItem {
+        let writing = context.writing.flatMap { $0.isEditing ? $0 : nil }
+        return item("writing.surface", "Write in", kind: .submenu, enabled: writing != nil, items: [
+            item("writing.surface.visual", "Visual", kind: .choice,
+                 enabled: writing?.canWriteVisually == true, on: writing?.isVisual == true),
+            item("writing.surface.markdown", "Markdown", kind: .choice, enabled: writing != nil, on: writing?.isVisual == false),
+        ])
+    }
+
+    public static func history(_ context: LampMenuContext) -> LampMenuItem {
+        item("writing.history", "Revision History…",
+             enabled: context.writing?.isEditing == true && context.writing?.hasHistory == true)
+    }
+
+    /// The writing's own files, with a check on the one in front and a dash
+    /// on the others that are open.
+    public static func files(_ context: LampMenuContext) -> LampMenuItem {
+        let writing = context.writing.flatMap { $0.isEditing ? $0 : nil }
+        let files = (writing?.files ?? []).map { file in
+            var row = item("writing.file.\(file.id)", file.title, kind: .choice)
+            row.state = file.tab.mark
+            return row
+        }
+        let trashable = writing?.trashableFile
+        let canReachWorkspace = writing?.isWorkspaceAvailable == true
+        return item("writing.files", "Files", kind: .list, enabled: writing != nil, former: ["Workspace"], items: sections([
+            files.isEmpty ? [] : [item("writing.files.heading", "This Writing’s Files", kind: .heading)] + files,
+            [
+                item("writing.newFile", "New Markdown File…", enabled: writing != nil),
+                item("writing.trashFile", trashable.map { "Move “\($0)” to Trash…" } ?? "Move to Trash…", enabled: trashable != nil),
+            ],
+            [
+                item("writing.openOtherFile", "Open Other File…", enabled: canReachWorkspace),
+                item("writing.revealWorkspace", "Reveal Workspace in Finder", enabled: canReachWorkspace),
+            ],
+        ], in: "writing.files"))
+    }
+
+    /// The assistant's changes the writer hasn't read. Off, every row of it,
+    /// where there are none.
+    public static func review(_ context: LampMenuContext) -> LampMenuItem {
+        let review = context.writing.flatMap { $0.isEditing ? $0.review : nil }
+        return item("writing.review", "Review", kind: .submenu, enabled: review != nil, items: sections([
+            [
+                item("writing.nextChange", "Next Change", enabled: review?.canStep == true),
+                item("writing.previousChange", "Previous Change", enabled: review?.canStep == true),
+            ],
+            [
+                item("writing.markSelection", "Mark Selection as Reviewed", enabled: review?.canMarkSelection == true),
+                item("writing.markAll", "Mark All as Reviewed", enabled: review != nil),
+                item("writing.restoreWording", "Restore Original Wording…", enabled: review?.canRestoreWording == true),
+            ],
+        ], in: "writing.review"))
     }
 
     /// The library window, brought forward or opened.
-    public static let library = item("window.library", "Lamp Bible", .init("0"), built: true)
+    public static let library = item("window.library", "Lamp Bible", .init("0"))
+
+    // MARK: - Format
+
+    /// The marks either editor writes. The editor with the caret takes their
+    /// keys before the menus do.
+    public static func marks(for target: LampMenuContext.FormatTarget) -> [LampMenuItem] {
+        func row(_ id: String, _ title: String, _ shortcut: LampMenuShortcut) -> LampMenuItem {
+            item(id, title, shortcut, enabled: target != .none, origin: .editor)
+        }
+        return [
+            row("format.bold", "Bold", .init("b")),
+            row("format.italic", "Italic", .init("i")),
+            row("format.underline", "Underline", .init("u")),
+            row("format.strikethrough", "Strikethrough", .init("x", [.shift, .command])),
+        ]
+    }
+
+    /// The visual editor's alone, and so are their keys.
+    public static func blocks(for target: LampMenuContext.FormatTarget) -> [LampMenuItem] {
+        let visual = target == .visual
+        func row(_ id: String, _ title: String, _ shortcut: LampMenuShortcut) -> LampMenuItem {
+            item(id, title, visual ? shortcut : nil, enabled: visual, origin: .editor)
+        }
+        return [
+            row("format.heading1", "Heading 1", .init("1", [.option, .command])),
+            row("format.heading2", "Heading 2", .init("2", [.option, .command])),
+            row("format.heading3", "Heading 3", .init("3", [.option, .command])),
+            row("format.quote", "Quote", .init("b", [.shift, .command])),
+            row("format.bulletedList", "Bulleted List", .init("8", [.shift, .command])),
+            row("format.numberedList", "Numbered List", .init("7", [.shift, .command])),
+        ]
+    }
 
     // MARK: - View
+
+    /// The panes beside the writing in front, each shown or hidden.
+    public static func writingPanes(_ context: LampMenuContext) -> [LampMenuItem] {
+        let writing = context.writing.flatMap { $0.isEditing ? $0 : nil }
+        let details = pane("view.writingDetails", "Writing Details",
+                           shown: writing?.showsDetails == true, enabled: writing != nil)
+        guard context.aiEnabled else { return [details] }
+        return [details, pane("view.writingAssistant", "Writing Assistant",
+                              shown: writing?.showsAssistant == true, enabled: writing != nil)]
+    }
 
     /// The column beside the Reader in front: its study tools, and with AI on
     /// its chat, each shown or hidden.
@@ -409,23 +609,23 @@ public enum LampMenuBar {
         let reader = context.isReaderInFront
         let isOpen = reader && context.isStudyColumnOpen
         let tools = pane("view.studyTools", "Study Tools", .init("i", [.shift, .command]),
-                         shown: isOpen && !context.study.isChatOpen, enabled: reader, built: true)
+                         shown: isOpen && !context.study.isChatOpen, enabled: reader)
         guard context.aiEnabled else { return [tools] }
         return [tools, pane("view.readerChat", "Reader Chat", .init("j", [.shift, .command]),
-                            shown: isOpen && context.study.isChatOpen, enabled: reader, former: ["Reader Chat"], built: true)]
+                            shown: isOpen && context.study.isChatOpen, enabled: reader, former: ["Reader Chat"])]
     }
 
     /// The Reader's layouts, with a check on the one it has.
     public static func layout(in context: LampMenuContext) -> LampMenuItem {
         let reader = context.isReaderInFront
-        return item("view.layout", "Layout", kind: .submenu, enabled: reader, built: true, items: LampMenuContext.Layout.allCases.map {
-            item("view.layout.\($0.rawValue)", $0.title, kind: .choice, enabled: reader, on: $0 == context.layout, built: true)
+        return item("view.layout", "Layout", kind: .submenu, enabled: reader, items: LampMenuContext.Layout.allCases.map {
+            item("view.layout.\($0.rawValue)", $0.title, kind: .choice, enabled: reader, on: $0 == context.layout)
         })
     }
 
     public static func crossReferenceMarkers(in context: LampMenuContext) -> LampMenuItem {
         item("view.crossReferenceMarkers", "Cross-Reference Markers", kind: .toggle,
-             enabled: context.isReaderInFront, on: context.showsCrossReferenceMarkers, built: true)
+             enabled: context.isReaderInFront, on: context.showsCrossReferenceMarkers)
     }
 
     /// The rows that set the text of the place in front, each off where it
@@ -433,7 +633,7 @@ public enum LampMenuBar {
     /// text size.
     public static func textRows(_ text: LampTextAppearance?) -> [LampMenuItem] {
         func row(_ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil) -> LampMenuItem {
-            item(id, title, shortcut, enabled: textChanges[id].map { text?.allows($0) == true } ?? false, built: true)
+            item(id, title, shortcut, enabled: textChanges[id].map { text?.allows($0) == true } ?? false)
         }
         func typeface(_ id: String, _ title: String) -> LampMenuItem {
             var choice = row(id, title)
@@ -446,8 +646,8 @@ public enum LampMenuBar {
         return [
             row("view.larger", "Larger", .init("+")),
             row("view.smaller", "Smaller", .init("-")),
-            item("view.lineSpacing", "Line Spacing", kind: .submenu, enabled: text != nil, built: true, items: spacings),
-            item("view.typeface", "Typeface", kind: .submenu, enabled: text?.typeface != nil, built: true, items: typefaces),
+            item("view.lineSpacing", "Line Spacing", kind: .submenu, enabled: text != nil, items: spacings),
+            item("view.typeface", "Typeface", kind: .submenu, enabled: text?.typeface != nil, items: typefaces),
             row("view.resetText", "Reset Text Appearance"),
         ]
     }
@@ -467,14 +667,14 @@ public enum LampMenuBar {
         // As every list of translations has it: one language isn't named.
         let isNamed = context.translations.count > 1
         let translations = context.translations.enumerated().flatMap { index, language in
-            (isNamed ? [item("passage.language\(index)", language.title, kind: .heading, built: true)] : [])
+            (isNamed ? [item("passage.language\(index)", language.title, kind: .heading)] : [])
                 + language.rows.map {
                     item("passage.translation.\($0.id)", $0.title, kind: .choice, enabled: reader, on: $0.isOn,
-                         former: $0.formerNames, built: true)
+                         former: $0.formerNames)
                 }
         }
-        return item("passage.translation", "Translation", kind: .list, enabled: reader, built: true, items: sections([
-            translations, [item("passage.allTranslations", "All Translations…", enabled: reader, built: true)],
+        return item("passage.translation", "Translation", kind: .list, enabled: reader, items: sections([
+            translations, [item("passage.allTranslations", "All Translations…", enabled: reader)],
         ], in: "passage.translation"))
     }
 
@@ -483,9 +683,9 @@ public enum LampMenuBar {
         let reader = context.isReaderInFront
         return [
             item("passage.addCompanion", "Add a Companion Translation",
-                 enabled: reader && context.canAddCompanion, built: true),
+                 enabled: reader && context.canAddCompanion),
             item("passage.swapTranslations", "Swap Translations",
-                 enabled: reader && context.canSwapCompanion, built: true),
+                 enabled: reader && context.canSwapCompanion),
         ]
     }
 
@@ -496,12 +696,12 @@ public enum LampMenuBar {
         let titles = ["Read Aloud", "Stop Read Aloud"], isReading = context.isReadingAloud
         return [
             item("passage.readAloud", titles[isReading ? 1 : 0], .init("r", [.control, .command]),
-                 enabled: starts || isReading, former: [titles[isReading ? 0 : 1]], built: true),
+                 enabled: starts || isReading, former: [titles[isReading ? 0 : 1]]),
             item("passage.readFromBeginning",
                  context.step == .planReading ? "Read Reading from Beginning" : "Read Chapter from Beginning",
-                 enabled: starts, built: true),
+                 enabled: starts),
             item("passage.readFromVerse", "Read from Selected Verse",
-                 enabled: starts && context.selectedVerse != .none, built: true),
+                 enabled: starts && context.selectedVerse != .none),
         ]
     }
 
@@ -515,10 +715,10 @@ public enum LampMenuBar {
         let isPinShowing = if case .pinned = showing { true } else { false }
         return LampStudyPane.Tool.allCases.enumerated().map { index, tool in
             item(toolRow(tool), tool.title, .init(Character("\(index + 1)")), kind: .choice,
-                 on: showing == .tool(tool), former: ["Show \(tool.title)"], built: true)
+                 on: showing == .tool(tool), former: ["Show \(tool.title)"])
         } + [
             item("study.pinned", context.study.pinned?.title ?? "No Pinned Item", .init("5"), kind: .choice,
-                 enabled: context.study.pinned != nil, on: isPinShowing, built: true),
+                 enabled: context.study.pinned != nil, on: isPinShowing),
         ]
     }
 
@@ -536,11 +736,11 @@ public enum LampMenuBar {
         let isPinInFront = [.library, .writing].contains(context.window) && context.itemInFront == pinned?.id
         return [
             item("study.pin", context.pinnable.map { "Pin \($0.title) Beside Reader" } ?? "Pin Beside Reader",
-                 .init("p", [.control, .command]), enabled: context.pinnable != nil, built: true),
-            item("study.pinBack", "Back to \(previous?.title ?? "Previous Pin")", enabled: previous != nil, built: true),
+                 .init("p", [.control, .command]), enabled: context.pinnable != nil),
+            item("study.pinBack", "Back to \(previous?.title ?? "Previous Pin")", enabled: previous != nil),
             recentPins(context.recentPins),
             item("study.choosePin", "Choose Pin…",
-                 enabled: !(context.window == .library && context.place == .dictionaries), built: true),
+                 enabled: !(context.window == .library && context.place == .dictionaries)),
             openPin(home, isInFront: isPinInFront),
             unpin(pinned),
         ]
@@ -548,9 +748,9 @@ public enum LampMenuBar {
 
     /// What was pinned before, the last first.
     public static func recentPins(_ pins: [LampMenuContext.Row]) -> LampMenuItem {
-        item("study.recentPins", "Recent Pins", kind: .list, enabled: !pins.isEmpty, built: true, items: pins.isEmpty
-            ? [item("study.recentPins.none", "No Recent Pins", enabled: false, built: true)]
-            : pins.map { item("study.recentPins.\($0.id)", $0.title, built: true) })
+        item("study.recentPins", "Recent Pins", kind: .list, enabled: !pins.isEmpty, items: pins.isEmpty
+            ? [item("study.recentPins.none", "No Recent Pins", enabled: false)]
+            : pins.map { item("study.recentPins.\($0.id)", $0.title) })
     }
 
     /// Goes to the place that holds the pinned item. The pin's own menu has
@@ -560,22 +760,22 @@ public enum LampMenuBar {
     }
 
     private static func openPin(_ home: LampLibraryPlace?, isInFront: Bool) -> LampMenuItem {
-        item("study.openPin", "Open in \(home.map(shortName) ?? "Its Place")", enabled: home != nil && !isInFront, built: true)
+        item("study.openPin", "Open in \(home.map(shortName) ?? "Its Place")", enabled: home != nil && !isInFront)
     }
 
     public static func unpin(_ pinned: LampPinnedItem?) -> LampMenuItem {
-        item("study.unpin", pinned.map { "Unpin \($0.title)" } ?? "Unpin", enabled: pinned != nil, built: true)
+        item("study.unpin", pinned.map { "Unpin \($0.title)" } ?? "Unpin", enabled: pinned != nil)
     }
 
     /// The selected verse's own note, in the Reader in front.
     public static func note(in context: LampMenuContext) -> LampMenuItem {
         item("study.note", context.selectedVerse == .withNote ? "Edit Note" : "Add Note", .init("n", [.control, .command]),
-             enabled: context.isReaderInFront && context.selectedVerse != .none, built: true)
+             enabled: context.isReaderInFront && context.selectedVerse != .none)
     }
 
     public static func linkScrolling(in context: LampMenuContext) -> LampMenuItem {
         item("study.linkScrolling", "Link Study Tool Scrolling", .init("l", [.shift, .command]), kind: .toggle,
-             enabled: context.isReaderInFront, on: context.linksStudyScrolling, built: true)
+             enabled: context.isReaderInFront, on: context.linksStudyScrolling)
     }
 
     public static func place(of pin: LampPinnedItem) -> LampLibraryPlace? {
@@ -748,8 +948,7 @@ public extension LampMenuBar {
     /// them is here only for the whole of an old name, to say what it is now.
     /// A list runs nothing itself: its rows that are on answer for it.
     static func found(
-        _ words: String, in context: LampMenuContext, isOnScreen: (LampMenuItem) -> Bool = \.isBuilt,
-        matches: (String) -> Bool
+        _ words: String, in context: LampMenuContext, matches: (String) -> Bool
     ) -> [FoundRow] {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return [] }
@@ -758,7 +957,7 @@ public extension LampMenuBar {
                 || (!matches(row.title) && row.formerNames.contains(where: matches))
         }
         func search(_ rows: [LampMenuItem], under menus: [String], all: Bool = false) -> [FoundRow] {
-            rows.filter { isOnScreen($0) && $0.kind != .separator && $0.kind != .heading }.flatMap { row in
+            rows.filter { $0.kind != .separator && $0.kind != .heading }.flatMap { row in
                 guard row.items.isEmpty else {
                     return search(row.items, under: menus + [row.title], all: all || answers(row))
                 }
@@ -776,7 +975,7 @@ private extension LampMenuBar {
     static let application: [[LampMenuItem]] = [
         [
             system("app.about", "About Lamp Bible"),
-            item("app.checkForUpdates", "Check for Updates…", built: true),
+            item("app.checkForUpdates", "Check for Updates…"),
         ],
         [system("app.settings", "Settings…", .init(","))],
         [system("app.services", "Services", kind: .submenu)],
@@ -791,36 +990,31 @@ private extension LampMenuBar {
     static func file(_ context: LampMenuContext) -> [[LampMenuItem]] {
         let reader = context.isReaderInFront
         let search = context.window == .library && context.place == .search
-        let recent = context.openRecent.map { item("file.openRecent.\($0.id)", $0.title) }
-        let canSave = context.writing?.isEditing == true || context.isEditingNote
-            || context.window == .skill || context.window == .slideStudio
         return [
             [
-                item("file.newWindow", "New Window", .init("n"), former: ["New Reader Window"], built: true),
-                item("file.newTab", "New Tab", .init("t"), enabled: reader || search, former: ["New Reader Tab"], built: true),
+                item("file.newWindow", "New Window", .init("n"), former: ["New Reader Window"]),
+                item("file.newTab", "New Tab", .init("t"), enabled: reader || search, former: ["New Reader Tab"]),
                 duplicateTab(in: context),
-                item("file.newBookReaderWindow", "New Book Reader Window", built: true),
-                item("file.newWritingWindow", "New Writing Window", built: true),
+                item("file.newBookReaderWindow", "New Book Reader Window"),
+                item("file.newWritingWindow", "New Writing Window"),
             ],
             [
-                item("file.newWriting", "New Writing", .init("n", [.shift, .command]), built: true),
-                item("file.newDeck", "New Deck", .init("n", [.option, .shift, .command]), built: true),
+                item("file.newWriting", "New Writing", .init("n", [.shift, .command])),
+                item("file.newDeck", "New Deck", .init("n", [.option, .shift, .command])),
                 newReadingPlan,
             ],
             [
                 openWritingRow,
-                item("file.openRecent", "Open Recent", kind: .list, items: sections([
-                    recent, [item("file.clearMenu", "Clear Menu", enabled: !recent.isEmpty)],
-                ], in: "file.openRecent")),
+                openRecent(context.openRecent),
             ],
             [
                 installModule,
                 importStudyData,
-                item("file.importOrCreate", "Import or Create Content…", .init("m", [.shift, .command]), built: true),
+                item("file.importOrCreate", "Import or Create Content…", .init("m", [.shift, .command])),
             ],
             [
-                item("file.save", "Save", .init("s"), enabled: canSave, built: true),
-                item("file.recoveryCopies", "Recovery Copies…", built: true),
+                save(context.canSave),
+                item("file.recoveryCopies", "Recovery Copies…"),
             ],
             closing(areSeveral: context.hasSeveralTabs),
         ]
@@ -836,14 +1030,14 @@ private extension LampMenuBar {
                 system("edit.delete", "Delete"),
                 system("edit.selectAll", "Select All", .init("a")),
             ],
-            [item("edit.find", "Find", kind: .submenu, enabled: context.writing != nil, built: true, items: sections([
+            [item("edit.find", "Find", kind: .submenu, enabled: context.writing != nil, items: sections([
                 [
-                    item("edit.find.find", "Find…", .init("f"), built: true),
-                    item("edit.find.replace", "Find and Replace…", .init("f", [.option, .command]), built: true),
+                    item("edit.find.find", "Find…", .init("f")),
+                    item("edit.find.replace", "Find and Replace…", .init("f", [.option, .command])),
                 ],
                 [
-                    item("edit.find.next", "Find Next", .init("g"), built: true),
-                    item("edit.find.previous", "Find Previous", .init("g", [.shift, .command]), built: true),
+                    item("edit.find.next", "Find Next", .init("g")),
+                    item("edit.find.previous", "Find Previous", .init("g", [.shift, .command])),
                 ],
             ], in: "edit.find"))],
             [
@@ -854,46 +1048,15 @@ private extension LampMenuBar {
         ]
     }
 
-    /// The first four work in either editor. The rest are the visual
-    /// editor's, and the only ones whose chords depend on it.
     static func format(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let visual = context.formatTarget == .visual
-        func inline(_ id: String, _ title: String, _ shortcut: LampMenuShortcut) -> LampMenuItem {
-            item(id, title, shortcut, enabled: context.formatTarget != .none, origin: .editor)
-        }
-        func block(_ id: String, _ title: String, _ shortcut: LampMenuShortcut) -> LampMenuItem {
-            item(id, title, visual ? shortcut : nil, enabled: visual, origin: .editor)
-        }
-        return [
-            [
-                inline("format.bold", "Bold", .init("b")),
-                inline("format.italic", "Italic", .init("i")),
-                inline("format.underline", "Underline", .init("u")),
-                inline("format.strikethrough", "Strikethrough", .init("x", [.shift, .command])),
-            ],
-            [
-                block("format.heading1", "Heading 1", .init("1", [.option, .command])),
-                block("format.heading2", "Heading 2", .init("2", [.option, .command])),
-                block("format.heading3", "Heading 3", .init("3", [.option, .command])),
-                block("format.quote", "Quote", .init("b", [.shift, .command])),
-                block("format.bulletedList", "Bulleted List", .init("8", [.shift, .command])),
-                block("format.numberedList", "Numbered List", .init("7", [.shift, .command])),
-            ],
-        ]
+        [marks(for: context.formatTarget), blocks(for: context.formatTarget)]
     }
 
     static func view(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let editing = context.writing?.isEditing == true
-        var panes = [
+        let panes = [
             system("view.sidebar", context.window == .library && context.isSidebarShown ? "Hide Sidebar" : "Show Sidebar",
                    .init("s", [.control, .command])),
-        ] + studyColumn(context)
-        panes.append(pane("view.writingDetails", "Writing Details",
-                          shown: context.writing?.showsDetails == true, enabled: editing))
-        if context.aiEnabled {
-            panes.append(pane("view.writingAssistant", "Writing Assistant",
-                              shown: context.writing?.showsAssistant == true, enabled: editing))
-        }
+        ] + studyColumn(context) + writingPanes(context)
         return [
             panes,
             [
@@ -906,16 +1069,12 @@ private extension LampMenuBar {
     }
 
     static func go(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let readings = context.todaysReadings.enumerated().flatMap { index, plan in
-            [item("go.todaysReadings.plan\(index)", plan.title, kind: .heading)]
-                + plan.rows.map { item("go.todaysReadings.\($0.id)", $0.title, kind: .toggle, on: $0.isOn) }
-        }
         var places: [[LampMenuItem]] = []
         for group in LampLibraryPlaces.groups(available: Set(LampLibraryPlace.allCases), aiEnabled: context.aiEnabled) {
             let rows = group.places.map { place in
                 item("go.place.\(place.rawValue)", place.displayName,
                      place == .search ? .init("f", [.shift, .command]) : nil,
-                     kind: .choice, on: context.window == .library && context.place == place, built: true)
+                     kind: .choice, on: context.window == .library && context.place == place)
             }
             // A titled group follows the one before it under its heading.
             if let title = group.title, !places.isEmpty {
@@ -927,12 +1086,12 @@ private extension LampMenuBar {
         return [
             historyPair(context.history) + [readingHistory(context.readingHistory)],
             [
-                item("go.passage", "Go to Passage or Search…", .init("l"), built: true),
-                item("go.anything", "Go to Anything…", .init("k"), built: true),
+                item("go.passage", "Go to Passage or Search…", .init("l")),
+                item("go.anything", "Go to Anything…", .init("k")),
             ],
             stepPair(context.step, context.steps),
             bibleBookPair(context.isReaderInFront ? context.bibleBooks : .init()) + [exitPlanMode(context.step)],
-            [item("go.todaysReadings", "Today’s Readings", kind: .list, enabled: !readings.isEmpty, items: readings)],
+            [todaysReadings(context.todaysReadings)],
         ] + places
     }
 
@@ -949,68 +1108,12 @@ private extension LampMenuBar {
     }
 
     static func writing(_ context: LampMenuContext) -> [[LampMenuItem]] {
-        let writing = context.writing
-        let editing = writing?.isEditing == true
-        let decks = writing?.decks ?? []
-        let deck: LampMenuItem = if decks.count > 1 {
-            item("writing.deck", "Decks", kind: .list, items: decks.map { item("writing.deck.\($0.id)", $0.title) })
-        } else if decks.isEmpty {
-            item("writing.deck", "Build Deck", enabled: writing?.canBuildDeck == true)
-        } else {
-            item("writing.deck", "Open Deck")
-        }
-        let files = (writing?.files ?? []).map { file in
-            var row = item("writing.file.\(file.id)", file.title, kind: .choice)
-            row.state = switch file.tab {
-            case .active: .on
-            case .open: .mixed
-            case .closed: .off
-            }
-            return row
-        }
-        let editor = [
-            item("writing.surface", "Write in", kind: .submenu, enabled: editing, items: [
-                item("writing.surface.visual", "Visual", kind: .choice, on: editing && writing?.isVisual == true),
-                item("writing.surface.markdown", "Markdown", kind: .choice, on: editing && writing?.isVisual == false),
-            ]),
-            item("writing.history", "Revision History…", enabled: editing),
-            item("writing.files", "Files", kind: .list, enabled: editing, former: ["Workspace"], items: sections([
-                [item("writing.files.heading", "This Writing’s Files", kind: .heading)] + files,
-                [
-                    item("writing.newFile", "New Markdown File…"),
-                    item("writing.trashFile", writing?.trashableFile.map { "Move “\($0)” to Trash…" } ?? "Move to Trash…",
-                         enabled: writing?.trashableFile != nil),
-                ],
-                [
-                    item("writing.openOtherFile", "Open Other File…"),
-                    item("writing.revealWorkspace", "Reveal Workspace in Finder"),
-                ],
-            ], in: "writing.files")),
-        ]
-        let review = item("writing.review", "Review", kind: .submenu, enabled: editing, items: sections([
-            [item("writing.nextChange", "Next Change"), item("writing.previousChange", "Previous Change")],
-            [
-                item("writing.markSelection", "Mark Selection as Reviewed"),
-                item("writing.markAll", "Mark All as Reviewed"),
-                item("writing.restoreWording", "Restore Original Wording…"),
-            ],
-        ], in: "writing.review"))
-        return [
-            [item("writing.resume", "Resume \(context.lastWriting?.title ?? "Last Writing")",
-                  enabled: context.lastWriting != nil && context.lastWriting?.id != writing?.id)],
-            [
-                item("writing.done", "Done Editing", .init("e", [.shift, .command]),
-                     enabled: context.window == .writing, former: ["Done"]),
-                item("writing.showEditor", "Show Editor Window", enabled: writing?.isEditedElsewhere == true),
-            ],
-            [
-                item("writing.present", "Present", enabled: writing != nil),
-                deck,
-                item("writing.share", "Share as Markdown…", enabled: writing != nil),
-                item("writing.export", "Export…", enabled: writing != nil),
-            ],
-            editor,
-            context.aiEnabled ? [review] : [],
+        [
+            [resume(context)],
+            [doneEditing(context), showEditor(context)],
+            [present(context), deck(context), share(context), export(context)],
+            [writeIn(context), history(context), files(context)],
+            context.aiEnabled ? [review(context)] : [],
         ]
     }
 
@@ -1039,8 +1142,8 @@ private extension LampMenuBar {
 
     static let help: [[LampMenuItem]] = [
         [
-            item("help.keyboardShortcuts", "Keyboard Shortcuts", built: true),
-            item("help.notices", "Third-Party Notices", built: true),
+            item("help.keyboardShortcuts", "Keyboard Shortcuts"),
+            item("help.notices", "Third-Party Notices"),
         ],
     ]
 
@@ -1060,30 +1163,29 @@ private extension LampMenuBar {
     static func item(
         _ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil, kind: LampMenuItem.Kind = .command,
         enabled: Bool = true, on: Bool = false, origin: LampMenuItem.Origin = .lamp,
-        alternates: [LampMenuShortcut] = [], former: [String] = [], built: Bool = false,
+        alternates: [LampMenuShortcut] = [], former: [String] = [],
         items: [LampMenuItem] = []
     ) -> LampMenuItem {
         LampMenuItem(
             id: id, title: title, kind: kind, origin: origin, shortcut: shortcut, alternates: alternates,
-            formerNames: former, isEnabled: enabled, state: on ? .on : .off, isBuilt: built,
-            items: items
+            formerNames: former, isEnabled: enabled, state: on ? .on : .off, items: items
         )
     }
 
     /// A pane's row, found by the title it isn't showing too.
     static func pane(
         _ id: String, _ name: String, _ shortcut: LampMenuShortcut? = nil, shown: Bool, enabled: Bool,
-        former: [String] = [], built: Bool = false
+        former: [String] = []
     ) -> LampMenuItem {
         item(id, "\(shown ? "Hide" : "Show") \(name)", shortcut, enabled: enabled,
-             former: ["\(shown ? "Show" : "Hide") \(name)"] + former, built: built)
+             former: ["\(shown ? "Show" : "Hide") \(name)"] + former)
     }
 
     static func system(
         _ id: String, _ title: String, _ shortcut: LampMenuShortcut? = nil,
         kind: LampMenuItem.Kind = .command
     ) -> LampMenuItem {
-        item(id, title, shortcut, kind: kind, origin: .system, built: true)
+        item(id, title, shortcut, kind: kind, origin: .system)
     }
 }
 

@@ -330,7 +330,7 @@ extension WorkspacePollReadTests {
         )
         #expect(shown == [nil])
         #expect(WritingWorkspaceTabs.menuRows(
-            documents: workspace.all.map(\.id), titles: [:], shown: shown, changedWhileClosed: changed
+            documents: workspace.all.map(\.id), titles: [:], shown: shown, active: nil, changedWhileClosed: changed
         ).last?.changedWhileClosed == true)
         #expect(!WorkspaceHint.mightDiffer(again, from: try baseline(workspace, in: root)))
     }

@@ -197,7 +197,6 @@ struct HelpSearchTests {
         ])
     }
 
-    /// Those the bar hasn't drawn yet included, so a row is found as it is built.
     @Test func everyOtherNameFindsItsRow() {
         var context = LampMenuContext()
         context.window = .library
@@ -207,7 +206,7 @@ struct HelpSearchTests {
         context.writing = .init(id: "measured")
         for row in everyRow(context) {
             for name in row.formerNames {
-                let found = LampMenuBar.found(name, in: context, isOnScreen: { _ in true }, matches: matches(name))
+                let found = LampMenuBar.found(name, in: context, matches: matches(name))
                 let titles = row.items.isEmpty ? [row.title]
                     : row.items.flatMap(\.flattened).filter { $0.isEnabled && $0.items.isEmpty && $0.title != "" && $0.kind != .heading }
                         .map(\.title)
@@ -218,8 +217,8 @@ struct HelpSearchTests {
         #expect(LampMenuBar.found("New Read", in: context, matches: matches("New Read")).map(\.title) == ["New Window", "New Tab"])
         #expect(LampMenuBar.found("New", in: context, matches: matches("New")).isEmpty)
         #expect(LampMenuBar.found("Show Commentary", in: context, matches: matches("Show Commentary")).map(\.title) == ["Commentary"])
-        // Not in the bar yet.
-        #expect(LampMenuBar.found("Done", in: context, matches: matches("Done")).isEmpty)
+        // The editor's Done, by the name of its row.
+        #expect(LampMenuBar.found("Done", in: context, matches: { _ in false }).map(\.menus) == [["Writing"]])
     }
 
     @Test func withAIOffNoChatIsFound() async {
@@ -229,7 +228,7 @@ struct HelpSearchTests {
         for (isOn, titles) in [(true, ["Show Reader Chat"]), (false, [])] {
             context.aiEnabled = isOn
             for words in ["Reader Chat", "Hide Reader Chat", "chat"] {
-                let found = LampMenuBar.found(words, in: context, isOnScreen: { _ in true }, matches: matches(words))
+                let found = LampMenuBar.found(words, in: context, matches: matches(words))
                 #expect(found.map(\.title) == (words == "chat" ? [] : titles), "\(words)")
             }
         }
@@ -237,7 +236,8 @@ struct HelpSearchTests {
         for isOn in [true, false] {
             desk.aiEnabled = isOn
             #expect(desk.search.context.aiEnabled == isOn)
-            for words in ["Chat", "Assistant", "Hide Writing Assistant"] { #expect(await desk.find(words).isEmpty) }
+            for words in ["Chat", "Assistant"] { #expect(await desk.find(words).isEmpty) }
+            #expect(await desk.find("Hide Writing Assistant").map(\.titles) == (isOn ? [["View", "Show Writing Assistant"]] : []))
         }
     }
 
