@@ -2038,16 +2038,20 @@ struct DevotionalAgentWorkspaceView: View {
     /// its chat reads it by, for the header to say so while the Terminal
     /// shows.
     @State private var waitingHandOff: LampWritingHandOffs.Note?
+    /// Whether a turn in one of this writing's chats is sending that note
+    /// now, when the header doesn't offer it.
+    @State private var waitingHandOffIsCarried = false
 
     private func readWaitingHandOff() {
-        let note = workspaceURL.flatMap { workspace in
+        let folder = workspaceURL.map { workspace in LampWritingHandOffs.workspaceFolder(of: workspace) }
+        let note = folder.flatMap { folder in
             NativeAgentChatModel.defaultWritingOpensSupportURL.flatMap {
-                LampWritingHandOffs.waiting(
-                    forWorkspaceFolder: LampWritingHandOffs.workspaceFolder(of: workspace), inApplicationSupport: $0
-                )
+                LampWritingHandOffs.waiting(forWorkspaceFolder: folder, inApplicationSupport: $0)
             }
         }
         if note != waitingHandOff { waitingHandOff = note }
+        let carried = note.map { note in folder.map { NativeAgentChatModel.isCarried(note.id, inFolder: $0) } ?? false } ?? false
+        if carried != waitingHandOffIsCarried { waitingHandOffIsCarried = carried }
     }
 
     /// Show Chat, for this pane alone: the setting every writing shares
@@ -2057,7 +2061,9 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private var showsHandOffOnTerminal: Bool {
-        HandOffTerminalNotice.shows(note: waitingHandOff, mode: sessionMode, chatIsReplying: chatIsReplying)
+        HandOffTerminalNotice.shows(
+            note: waitingHandOff, mode: sessionMode, chatIsReplying: chatIsReplying, carried: waitingHandOffIsCarried
+        )
     }
     private static let chatAsked = NotificationCenter.default.publisher(for: .lampShowWritingChat)
 

@@ -302,17 +302,20 @@ public enum LampWritingHandOffs {
     }
 
     /// Trims the note and drops control characters other than newline and
-    /// tab, and every invisible formatting character but the joiners emoji
-    /// are made with, then holds it to both limits. What the agent gives is
+    /// tab, and the invisible formatting characters that change nothing a
+    /// reader needs, then holds it to both limits. What the agent gives is
     /// what the person sees in the strip: tag characters, which draw
     /// nothing and can spell text of their own, bidirectional overrides and
-    /// zero-width spaces would let a note say more than it shows.
+    /// zero-width spaces would let a note say more than it shows. Kept: the
+    /// joiners emoji and some scripts are written with, the direction marks
+    /// a Hebrew or Arabic quotation with its reference needs, and the marks
+    /// that draw before a number, such as the Arabic number sign.
     public static func cleaned(_ raw: String) -> Cleaned {
         var kept = String.UnicodeScalarView()
         kept.append(contentsOf: raw.unicodeScalars.filter { scalar in
             switch scalar.properties.generalCategory {
             case .control: scalar == "\n" || scalar == "\t"
-            case .format: scalar == "\u{200C}" || scalar == "\u{200D}"
+            case .format: keptFormatting.contains(scalar.value)
             default: true
             }
         })
@@ -321,6 +324,16 @@ public enum LampWritingHandOffs {
         if text.count > characterLimit || text.utf8.count > byteLimit { return .tooLong }
         return .note(text)
     }
+
+    /// The formatting characters a note keeps: the zero-width joiner and
+    /// non-joiner, the left-to-right, right-to-left and Arabic letter
+    /// marks, and every Prepended_Concatenation_Mark (the Syriac
+    /// abbreviation mark among them), which Swift doesn't name.
+    static let keptFormatting: Set<UInt32> = [
+        0x200C, 0x200D, 0x200E, 0x200F, 0x061C,
+        0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x06DD, 0x070F,
+        0x0890, 0x0891, 0x08E2, 0x110BD, 0x110CD,
+    ]
 
     /// The most notes waiting at once; leaving another drops the oldest.
     public static let mostWaiting = 64

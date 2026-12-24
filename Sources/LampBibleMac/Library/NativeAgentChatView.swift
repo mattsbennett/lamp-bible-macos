@@ -3007,10 +3007,13 @@ enum HandOffNoteSource {
 /// a hand-off note waits in the writing's chat, which a Terminal is never
 /// given: that it waits, and Show Chat.
 enum HandOffTerminalNotice {
-    /// Whether it shows: on the Terminal, with a note waiting, and no reply
-    /// running in the chat, which then shows instead.
-    static func shows(note: LampWritingHandOffs.Note?, mode: AgentSessionDisplayMode, chatIsReplying: Bool) -> Bool {
-        mode == .terminal && note != nil && !chatIsReplying
+    /// Whether it shows: on the Terminal, with a note waiting, no reply
+    /// running in the chat, which then shows instead, and no chat on the
+    /// writing sending the note now.
+    static func shows(
+        note: LampWritingHandOffs.Note?, mode: AgentSessionDisplayMode, chatIsReplying: Bool, carried: Bool
+    ) -> Bool {
+        mode == .terminal && note != nil && !chatIsReplying && !carried
     }
 
     /// Short, beside the pane's title; who left it, and that the Terminal
@@ -4061,6 +4064,12 @@ final class NativeAgentChatModel: ObservableObject {
         let carrier = handOffFolder.flatMap { Self.carriedNotes[$0] }
         let elsewhere = carrier?.by == ObjectIdentifier(self) ? nil : carrier?.note
         if elsewhere != carriedElsewhere { carriedElsewhere = elsewhere }
+    }
+
+    /// Whether a running turn in one of the writing's chats is carrying the
+    /// note: the Terminal's header doesn't offer one being sent.
+    static func isCarried(_ noteID: UUID, inFolder folder: String) -> Bool {
+        carriedNotes[folder]?.note == noteID
     }
 
     /// Marks `note` as carried by this chat's running turn, or nothing as
@@ -5404,10 +5413,21 @@ final class NativeAgentChatModel: ObservableObject {
             }
         }
         helperTurn = nil
-        // No agent was given the note a failed turn carried: its row goes,
-        // and the next message records it again under the same id.
-        if case .failed = disposition, let carried = carriedHandOff {
-            events.removeAll { $0.id == carried && $0.kind == LampWritingHandOffs.eventKind }
+        // A failed turn its provider never began on gave no agent the note:
+        // the row this turn recorded goes, and the next message records it
+        // again under the same id. A provider that began, with a step of
+        // its own (thinking, writing, a tool) recorded for the turn, was
+        // given it; a word from it would have made the turn a reply, and
+        // the failure's own words above are Lamp's. A row an earlier turn
+        // recorded for the same note is that turn's. Both stay.
+        if case .failed = disposition, let carried = carriedHandOff, let turn = currentTurn {
+            let began = result.launchError == nil && events.contains { event in
+                event.turn == turn && (event.kind == AgentChatTranscript.Event.tool
+                    || event.kind == AgentChatTranscript.Event.activity)
+            }
+            if !began {
+                events.removeAll { $0.id == carried && $0.turn == turn && $0.kind == LampWritingHandOffs.eventKind }
+            }
         }
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
