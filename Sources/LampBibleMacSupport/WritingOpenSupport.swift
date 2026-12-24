@@ -294,7 +294,7 @@ public enum LampWritingHandOffs {
 
     /// A note as the agent gave it, made ready to leave.
     public enum Cleaned: Equatable, Sendable {
-        /// Nothing, or only whitespace and control characters.
+        /// Nothing, or only whitespace and invisible characters.
         case none
         case note(String)
         /// Past `characterLimit` or `byteLimit` once cleaned.
@@ -302,11 +302,19 @@ public enum LampWritingHandOffs {
     }
 
     /// Trims the note and drops control characters other than newline and
-    /// tab, then holds it to both limits.
+    /// tab, and every invisible formatting character but the joiners emoji
+    /// are made with, then holds it to both limits. What the agent gives is
+    /// what the person sees in the strip: tag characters, which draw
+    /// nothing and can spell text of their own, bidirectional overrides and
+    /// zero-width spaces would let a note say more than it shows.
     public static func cleaned(_ raw: String) -> Cleaned {
         var kept = String.UnicodeScalarView()
-        kept.append(contentsOf: raw.unicodeScalars.filter {
-            $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control
+        kept.append(contentsOf: raw.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control: scalar == "\n" || scalar == "\t"
+            case .format: scalar == "\u{200C}" || scalar == "\u{200D}"
+            default: true
+            }
         })
         let text = String(kept).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return .none }
@@ -354,7 +362,7 @@ public enum LampWritingHandOffs {
     /// The file for the writing whose workspace folder is `folder`, or nil
     /// for a name that isn't one a folder could have.
     static func url(forWorkspaceFolder folder: String, inApplicationSupport root: URL) -> URL? {
-        guard !folder.isEmpty, !folder.hasPrefix("."), !folder.contains("/"), folder.utf8.count <= 200 else { return nil }
+        guard !folder.isEmpty, !folder.hasPrefix("."), !folder.contains("/"), folder.utf8.count <= 250 else { return nil }
         return directoryURL(inApplicationSupport: root).appendingPathComponent("\(folder).json")
     }
 
@@ -441,14 +449,16 @@ public enum LampWritingHandOffs {
     /// The message as the writing's agent is sent it with a note: the note
     /// first, framed as background from another assistant, then the
     /// message as it would have gone. Nothing names the writing or the chat
-    /// that left it. A closing tag inside the note is broken up, so the
-    /// note can't end its own frame.
+    /// that left it. Every `<` in the note as sent is a `‹`, so no tag in
+    /// it, closing or not, can end its frame; the strip shows it as left.
+    /// A sentence before the frame says what it is, after a recap's last
+    /// words too.
     public static func prompt(_ note: Note, before message: String) -> String {
-        let text = note.text.replacingOccurrences(
-            of: "</hand_off_note", with: "</ hand_off_note", options: .caseInsensitive
-        )
+        let text = note.text.replacingOccurrences(of: "<", with: "\u{2039}")
         let from = note.fromWritingFolder == nil ? "a reader chat" : "the chat of another writing"
         return """
+        Before the user's message, a hand-off note another assistant left for this chat:
+
         <hand_off_note>
         \(text)
         </hand_off_note>

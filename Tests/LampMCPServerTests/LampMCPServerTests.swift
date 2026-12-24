@@ -1182,6 +1182,18 @@ extension LampMCPClientCompatibilityTests {
         #expect(response.structuredContent?.objectValue?["message"]?.stringValue?.contains("your note") == false)
     }
 
+    /// A null note is no note, as for the other optional arguments.
+    @Test func aNullNoteIsNone() async throws {
+        let fixture = try await writingFixture(allowsWriting: false)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let reader = opener(fixture, readerChatID: UUID(), turn: UUID())
+        let response = try await reader.call(name: "open_writing", arguments: [
+            "writing_id": .string("living-hope"), "note": .null,
+        ])
+        #expect(response.isError == false)
+        #expect(requests(fixture).map(\.note) == [nil])
+    }
+
     /// A note past either limit, in characters or in bytes, is refused,
     /// naming `note`, and nothing is written; one at both limits is kept.
     @Test(arguments: ["characters", "bytes"])

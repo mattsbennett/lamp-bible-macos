@@ -1085,7 +1085,8 @@ public actor LampMCPToolHandler {
         // The note for that writing's chat, cleaned, or refused before
         // anything is written.
         var note: String?
-        if let given = arguments["note"] {
+        // Null is no note, as for the other optional arguments.
+        if let given = arguments["note"], given != .null {
             guard let raw = given.stringValue else {
                 throw LampMCPToolError.invalidArgument("note", "Give the note as text.")
             }

@@ -1891,7 +1891,6 @@ struct OpenWritingContent {
     var note: String? = nil
 }
 
-/// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
 /// A hand-off note the turn's question was sent with
 /// (`LampWritingHandOffs.eventKind`).
 struct HandOffNoteContent {
@@ -1900,6 +1899,7 @@ struct HandOffNoteContent {
     let fromWritingFolder: String?
 }
 
+/// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
 struct LampRestoredContent {
     let text: String
 }
@@ -3786,6 +3786,13 @@ final class NativeAgentChatModel: ObservableObject {
     /// replied; one that failed, went silent or was stopped leaves it for
     /// the next message.
     @Published private var carriedHandOff: UUID?
+    /// The note a turn in another chat on this writing is carrying, which
+    /// this one neither shows nor sends until that turn ends.
+    @Published private var carriedElsewhere: UUID?
+    /// The note each writing's running turn carries, by the folder it waits
+    /// under, and whose turn it is: a writing has a chat per provider, and
+    /// each reads the same waiting note.
+    private static var carriedNotes: [String: (note: UUID, by: ObjectIdentifier)] = [:]
     private var handOffWatch: AnyCancellable?
     /// How the last turn ended, as a notification would say it, or nil for
     /// one the reader stopped. Read by the phone's host once its turn's send
@@ -4051,12 +4058,30 @@ final class NativeAgentChatModel: ObservableObject {
             }
         }
         if note != handOff { handOff = note }
+        let carrier = handOffFolder.flatMap { Self.carriedNotes[$0] }
+        let elsewhere = carrier?.by == ObjectIdentifier(self) ? nil : carrier?.note
+        if elsewhere != carriedElsewhere { carriedElsewhere = elsewhere }
+    }
+
+    /// Marks `note` as carried by this chat's running turn, or nothing as
+    /// carried by it, and tells the other chats on the writing.
+    private func markCarried(_ note: UUID?) {
+        carriedHandOff = note
+        guard let folder = handOffFolder else { return }
+        if let note {
+            Self.carriedNotes[folder] = (note, ObjectIdentifier(self))
+        } else if Self.carriedNotes[folder]?.by == ObjectIdentifier(self) {
+            Self.carriedNotes[folder] = nil
+        } else {
+            return
+        }
+        NotificationCenter.default.post(name: LampWritingHandOffs.changed, object: folder)
     }
 
     /// The note the strip shows: the one waiting, unless the running turn
     /// is sending it.
     var handOffToShow: LampWritingHandOffs.Note? {
-        guard let handOff, handOff.id != carriedHandOff else { return nil }
+        guard let handOff, handOff.id != carriedHandOff, handOff.id != carriedElsewhere else { return nil }
         return handOff
     }
 
@@ -4244,12 +4269,16 @@ final class NativeAgentChatModel: ObservableObject {
         // composer; a phone's turn leaves it waiting. A waiting message the
         // pane sends by itself as a reply ends carries only a note that was
         // there when it was written: one left since, perhaps while the pane
-        // showed the Terminal, waits for the next message.
+        // showed the Terminal, waits for the next message, and a message
+        // named but no longer waiting carries none. A note another chat's
+        // turn on this writing is carrying is that turn's.
         readHandOff()
-        let messageWritten = messageID.flatMap { id in queued.first { $0.id == id }?.written }
-        let handOff = origin == .mac
-            ? self.handOff.flatMap { note in (messageWritten.map { note.leftAt <= $0 } ?? true) ? note : nil }
-            : nil
+        let handOff = self.handOff.flatMap { note -> LampWritingHandOffs.Note? in
+            guard origin == .mac, note.id != carriedElsewhere else { return nil }
+            guard let messageID else { return note }
+            guard let written = queued.first(where: { $0.id == messageID })?.written else { return nil }
+            return note.leftAt <= written ? note : nil
+        }
         errorMessage = nil
         needsProviderSetup = false
         stoppedNotice = nil
@@ -4343,7 +4372,8 @@ final class NativeAgentChatModel: ObservableObject {
         }
         // The note sent with the question, as a row under it, in the same
         // first save, under the note's own id. Recorded once: a note a
-        // failed turn carried, sent again, keeps the row it has.
+        // stopped or silent turn carried, sent again, keeps the row it has;
+        // a failed turn's row went at its end.
         if let handOff, !events.contains(where: { $0.id == handOff.id }) {
             record(
                 LampWritingHandOffs.eventKind, name: handOff.fromWritingFolder, text: handOff.text,
@@ -4401,7 +4431,7 @@ final class NativeAgentChatModel: ObservableObject {
         // A refused queued message keeps its ID. Only a send that will
         // run may open a turn and earn verification under that ID.
         currentTurn = userMessage.id
-        carriedHandOff = handOff?.id
+        markCarried(handOff?.id)
         streamTask?.cancel()
         streamTask = showReplyAsItArrives()
 
@@ -5374,6 +5404,11 @@ final class NativeAgentChatModel: ObservableObject {
             }
         }
         helperTurn = nil
+        // No agent was given the note a failed turn carried: its row goes,
+        // and the next message records it again under the same id.
+        if case .failed = disposition, let carried = carriedHandOff {
+            events.removeAll { $0.id == carried && $0.kind == LampWritingHandOffs.eventKind }
+        }
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
@@ -5393,7 +5428,7 @@ final class NativeAgentChatModel: ObservableObject {
         // The note this turn carried is delivered once it replied, and only
         // that note: one left while the turn ran waits for the next message.
         if let carried = carriedHandOff {
-            carriedHandOff = nil
+            markCarried(nil)
             if case .replied = disposition, let folder = handOffFolder, let support = writingOpensSupportURL {
                 LampWritingHandOffs.remove(id: carried, forWorkspaceFolder: folder, inApplicationSupport: support)
             }

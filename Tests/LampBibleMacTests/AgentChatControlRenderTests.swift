@@ -34,12 +34,6 @@ struct AgentChatControlRenderTests {
         return size
     }
 
-    /// A hand-off note's strip, above the composer, and its row under the
-    /// question it went with, drawn in an off-screen window that is never
-    /// shown, as they draw on screen: a scroll view is AppKit's, which
-    /// `ImageRenderer` would not draw. Each keeps to its width; a long note's
-    /// strip scrolls within a bound rather than pushing the composer away.
-    /// Left in `LAMP_HAND_OFF_CAPTURES`, or the temporary folder.
     /// Where the hand-off pictures go: `LAMP_HAND_OFF_CAPTURES`, or the
     /// temporary folder.
     static var handOffFolder: URL {
