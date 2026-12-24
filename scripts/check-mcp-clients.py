@@ -43,6 +43,7 @@ Each CLI's own lines, from its first up to that call, are written beside its tra
     scripts/check-mcp-clients.py --only agy,codex
     scripts/check-mcp-clients.py --no-prompt     # only those that open without a model call
     scripts/check-mcp-clients.py --call --keep   # each calls list_modules; keep the lines
+    scripts/check-mcp-clients.py --call --only opencode --opencode-model opencode/big-pickle
     scripts/check-mcp-clients.py --update        # record today's openings as the baseline
 
 The CLIs are started the way Lamp starts them, with only lamp-mcp configured, against an
@@ -86,6 +87,9 @@ CALL_PROMPT = (f"Call the {CALLED_TOOL} tool of the MCP server named lamp once, 
 SERVED_METHODS = {"initialize", "server/discover", "ping", "tools/list", "tools/call", "prompts/list",
                   "prompts/get"}
 CLIENTS = ["agy", "claude", "codex", "opencode"]
+# Set from --opencode-model: the model `opencode run` calls with, as Lamp passes the one
+# the reader chose (AgentChatSupport's `--model`).
+OPENCODE_MODEL: str | None = None
 NEEDS_PROMPT = {"claude", "codex"}
 TIMEOUT = 180
 # How long, after its client's check and the cleanup, each recorder has to write its end.
@@ -640,7 +644,10 @@ def call_opencode(work: Path, server: Path, arguments: list[str]) -> str:
         }
     (work / "opencode.json").write_text(json.dumps(config))
     # The prompt goes on standard input, as Lamp gives it (AgentChatLaunchArguments).
-    return run(["opencode", "run", "--format", "json", "--agent", "lamp-check"], work, input=CALL_PROMPT)
+    # A model of the reader's plan where one is named: without it OpenCode takes its free
+    # default, whose limit can be spent while the reader's own provider still answers.
+    model = ["--model", OPENCODE_MODEL] if OPENCODE_MODEL else []
+    return run(["opencode", "run", "--format", "json", "--agent", "lamp-check", *model], work, input=CALL_PROMPT)
 
 
 def said(error) -> str:
@@ -961,7 +968,14 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true", help="keep the transcripts and print where")
     prompts.add_argument("--call", action="store_true",
                         help=f"have each client call {CALLED_TOOL}; a client passes only if the call succeeds")
+    parser.add_argument("--opencode-model",
+                        help="model for OpenCode's --call run, e.g. opencode/big-pickle "
+                             "(default: OpenCode's own, which may be a free one with a limit)")
     options = parser.parse_args()
+    if options.opencode_model and not options.call:
+        parser.error("--opencode-model needs --call: only the call runs a model")
+    global OPENCODE_MODEL
+    OPENCODE_MODEL = options.opencode_model
 
     helper = options.lamp_mcp or (BUILT_HELPER if BUILT_HELPER.exists() else INSTALLED_HELPER)
     if not helper.exists():
