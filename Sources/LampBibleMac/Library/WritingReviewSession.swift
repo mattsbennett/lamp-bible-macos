@@ -365,6 +365,9 @@ final class WritingReviewSession {
     /// Whether anything is still to read: all the editor's toolbar asks,
     /// so marking one passage of several as read draws only the count.
     private(set) var hasMarks = false
+    /// The document followed, whose marks these are. The editor can have gone
+    /// on to another, or to a recovered copy, which is followed a moment later.
+    private(set) var shownKey: WritingReviewKey?
     /// Whether the surface showing the writing has refused the marks.
     ///
     /// The page draws marks by parsing a copy of the Markdown with
@@ -867,6 +870,7 @@ final class WritingReviewSession {
         }
         if self.count != count { self.count = count }
         if hasMarks != (count > 0) { hasMarks = count > 0 }
+        if shownKey != shown.place { shownKey = shown.place }
         if self.restorable != restorable { self.restorable = restorable }
         if agentNote != note { agentNote = note }
         if let delivery = shown.delivery {

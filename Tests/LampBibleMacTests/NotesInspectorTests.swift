@@ -1295,6 +1295,8 @@ struct NotesInspectorTests {
             await draft.save(reading: nil, studyPane: shown.pane, model: shown.model).value
             #expect(draft.finishedWrites == ended)
             #expect(!draft.isSaving)
+            await draft.save(reading: { $0() }, studyPane: shown.pane, model: shown.model).value
+            #expect(draft.finishedWrites == ended && !draft.isSaving)
             // Nor while the note is being deleted, which would bring it back.
             draft.current.content = "Typed"
             draft.isSaving = true
@@ -1302,6 +1304,52 @@ struct NotesInspectorTests {
             draft.isSaving = false
             #expect(!draft.isSavingAsAsked)
             #expect(try await shown.model.personalNote(for: six)?.content == "Body 6")
+        }
+    }
+
+    enum NewsLands: CaseIterable { case afterTheSave, asThePageIsRead, fromAnotherDraft }
+
+    /// A save that finds nothing typed is no write, so a note stored before
+    /// it, or as it reads the page, is still taken.
+    @Test(arguments: NewsLands.allCases)
+    func aSaveWithNothingToSaveTurnsNoNewsAway(_ lands: NewsLands) async throws {
+        try await withPane(editorOnly: true) { shown in
+            let draft = try #require(shown.pane.noteDraft(on: six, in: mine)), library = shown.model.library
+            try await wait(shown.host) { draft.hasLoaded }
+            var answer: (() -> Void)?
+            @MainActor func save() -> Task<Void, Never> {
+                draft.save(reading: { answer = $0 }, studyPane: shown.pane, model: shown.model)
+            }
+            try await library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
+            if lands == .fromAnotherDraft {
+                let saving = save()
+                try await wait(shown.host) { answer != nil }
+                draft.hear(of: try await shown.model.personalNote(for: six), holdsRecovery: false)
+                answer?()
+                await saving.value
+            } else {
+                let release = DispatchSemaphore(value: 0)
+                defer { release.signal() }
+                holdNow(library, until: release)
+                shown.reloads.token = UUID()
+                try await wait(shown.host) { draft.isLoading }
+                let saving = save()
+                try await wait(shown.host) { answer != nil }
+                if lands == .afterTheSave {
+                    answer?()
+                    await saving.value
+                    release.signal()
+                } else {
+                    release.signal()
+                    _ = try await shown.model.personalNote(for: six)
+                    for _ in 0..<20 { await turn() }
+                    #expect(draft.isSaving)
+                    answer?()
+                    await saving.value
+                }
+            }
+            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
+            #expect(!draft.hasUnsavedEdits && !draft.changedElsewhere)
         }
     }
 
@@ -1346,12 +1394,16 @@ struct NotesInspectorTests {
         }
     }
 
-    /// Hidden with its pane or its tab, a note isn't ⌘S's from that moment,
-    /// drawn or not, and its words are saved as its window closes.
-    @Test(arguments: [true, false])
-    func aNoteOutOfSightIsLeftForItsWindowToSave(isTabGone: Bool) async throws {
+    enum NoteLeft: CaseIterable { case tab, pane, tool, verse, module }
+
+    /// Hidden with its pane or its tab, or left for another tool, verse or
+    /// module, a note isn't ⌘S's from that moment, drawn or not, and its words
+    /// are saved as its window closes.
+    @Test(arguments: NoteLeft.allCases)
+    func aNoteOutOfSightIsLeftForItsWindowToSave(_ left: NoteLeft) async throws {
         let tabs = Tabs(self)
         try await withPane(tabs: tabs) { shown in
+            let other = try await shown.model.library.createEditableModule(kind: .notes, name: "Study")
             shown.pane.showVerseNotes(in: shown.model)
             let registry = try registry(of: tabs, shown)
             let (draft, web, text) = try await typeUnreported(on: six, shown)
@@ -1360,7 +1412,13 @@ struct NotesInspectorTests {
             say(focused: true, page)
             try await wait(shown.host) { tabs.host.canSave }
             let ended = draft.finishedWrites
-            if isTabGone { tabs.pool.show(tabs.ids[1]) } else { shown.pane.column = nil }
+            switch left {
+            case .tab: tabs.pool.show(tabs.ids[1])
+            case .pane: shown.pane.column = nil
+            case .tool: shown.pane.apply(.showTool(.commentary))
+            case .verse: shown.reader.focusVerse(seven)
+            case .module: #expect(shown.pane.chooseNoteModule(other.id, in: shown.model))
+            }
             registry.step(.save)
             #expect(!draft.isSaving)
             try await wait(shown.host) { !tabs.host.canSave && draft.hasUnsavedEdits }

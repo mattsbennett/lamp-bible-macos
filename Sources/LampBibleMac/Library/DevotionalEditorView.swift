@@ -1583,7 +1583,12 @@ struct DevotionalEditorView: View, Equatable {
     /// Whether AI features are shown (`AIFeatures`): off, the editor has no
     /// Agent button and no agent pane. The workspace on disk is kept.
     @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
-    @State private var linkedPresentationDecks: [LampPresentationDeck] = []
+    /// As last looked for, a moment ago: by then the editor can have gone
+    /// over to a recovered copy.
+    @State private var decksFound: [LampPresentationDeck] = []
+    private var linkedPresentationDecks: [LampPresentationDeck] {
+        decksFound.filter { LampExactID.same($0.writingID, identifier) }
+    }
     @State private var isOpeningPresentation = false
     /// The documents beside the writing, held where the typing in one draws
     /// only what reads its text (`WritingWorkspaceDocuments`).
@@ -3766,7 +3771,7 @@ struct DevotionalEditorView: View, Equatable {
                     finder: markdownFinder,
                     measure: 76,
                     reviewRanges: reviewKey != nil ? reviewSession.ranges : [],
-                    onMarkAsReviewed: reviewKey != nil ? { reviewSession.clear(range: $0) } : nil,
+                    onMarkAsReviewed: reviewKey != nil ? { if marksAreFollowed { reviewSession.clear(range: $0) } } : nil,
                     onRestoreWording: reviewKey != nil ? { offerRestore(of: $0) } : nil,
                     // Only in what they were worked out in. One surface draws
                     // whatever is open, so edits for a document handed to
@@ -4150,7 +4155,13 @@ struct DevotionalEditorView: View, Equatable {
 
     /// Whether there are marks here for the review commands to act on. None
     /// that are hidden is cleared.
-    private var hasShownMarks: Bool { showsReviewMarks && reviewSession.hasMarks }
+    private var hasShownMarks: Bool {
+        showsReviewMarks && reviewSession.hasMarks && marksAreFollowed
+    }
+
+    /// Whether a clear or a restore would be of what is on screen. The marks
+    /// follow a moment after another document, or a recovered copy, is.
+    private var marksAreFollowed: Bool { reviewKey != nil && reviewSession.shownKey == reviewKey }
 
     private var reviewFollowing: ReviewFollowing {
         let key = reviewKey
@@ -4332,6 +4343,7 @@ struct DevotionalEditorView: View, Equatable {
     /// surface they are working in where that is: the page knows its own
     /// selection, and this does not.
     private func offerRestoreForSelection() {
+        guard marksAreFollowed else { return }
         guard activeEditorMode == .visual, let tipTapCoordinator else {
             offerRestore(of: activeSelection)
             return
@@ -4425,6 +4437,7 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func offerRestore(of selection: NSRange) {
+        guard marksAreFollowed else { return }
         // The text the selection is in, which for a document beside the
         // writing is its own. Against the writing's prose a document's
         // range means nothing — it was refused every time, whatever the
@@ -4798,6 +4811,7 @@ struct DevotionalEditorView: View, Equatable {
             // one file's words into another.
             return
         }
+        guard marksAreFollowed else { return }
         // The document it was asked in, by every route: the plan is worked
         // out off the main actor, and the writer can open another meanwhile,
         // which may hold the same words.
@@ -5058,14 +5072,16 @@ struct DevotionalEditorView: View, Equatable {
     /// made on this page, and clearing by it would clear passages nobody
     /// selected.
     private func markSelectionAsReviewed() {
+        guard marksAreFollowed else { return }
         guard activeEditorMode == .visual else {
             reviewSession.clear(range: activeSelection)
             return
         }
         guard let tipTapCoordinator else { return }
+        let askedIn = reviewKey
         tipTapCoordinator.reviewMarkdownForSelection { clear in
-            guard let clear else { return }
-            reviewSession.clear(markedMarkdown: clear.marked, pageText: clear.pageText)
+            guard let clear, askedIn == reviewKey else { return }
+            reviewSession.clear(markedMarkdown: clear.marked, pageText: clear.pageText, askedIn: askedIn)
         }
     }
 
@@ -5075,7 +5091,8 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     /// Whether ⌘S has something to write in this document, or in the writing
-    /// for nil.
+    /// for nil. The writing's can wait for the save, or the picture being
+    /// stored, that is under way.
     private func documentCanSave(_ documentID: String?) -> Bool {
         if let documentID {
             guard let document = workspaceDocuments.first(where: { $0.id == documentID }) else {
@@ -5083,7 +5100,7 @@ struct DevotionalEditorView: View, Equatable {
             }
             return document.isDirty && !document.hasExternalConflict
         }
-        return hasSavableContent && isDirty && status.saveState != .saving && newerCopy == nil && !isDeletedHere
+        return hasSavableContent && isDirty && newerCopy == nil && !isDeletedHere
     }
 
     /// Tab labels for the open companions, read the way "Main Prose" reads
@@ -5413,7 +5430,7 @@ struct DevotionalEditorView: View, Equatable {
         }
         wordsInFlight.begin()
         defer {
-            if writes.finish() { save() }
+            if writes.finish() { saveWhatIsLeft() }
             lookForNewerCopy(in: model.devotionals)
             wordsInFlight.end()
         }
@@ -5526,7 +5543,7 @@ struct DevotionalEditorView: View, Equatable {
             if let documentID {
                 saveWorkspaceDocument(documentID)
             } else {
-                save()
+                saveAgain()
             }
         }
     }
@@ -6964,7 +6981,7 @@ struct DevotionalEditorView: View, Equatable {
         defer { withExtendedLifetime(saving) {} }
         var ownsSave = true
         defer {
-            if ownsSave, writes.finish() { save() }
+            if ownsSave, writes.finish() { saveWhatIsLeft() }
             wordsInFlight.end()
         }
         var committed = false
@@ -7218,6 +7235,13 @@ struct DevotionalEditorView: View, Equatable {
         if !writes.saveAfterThis() { save() }
     }
 
+    /// The save asked for during the one that has just ended, of the writing
+    /// as it is by now. That one can have held it all: the same words again
+    /// would only give the writing a later time.
+    private func saveWhatIsLeft() {
+        if isDirty { save() }
+    }
+
     /// Saves what the editor holds now and waits for the answer, after
     /// any save already running has finished. `keepingEdits` is whether a
     /// newer copy met on the way may have the edits kept beside it.
@@ -7392,8 +7416,8 @@ struct DevotionalEditorView: View, Equatable {
                     devotionalID: devotionalID
                 )
             }.value
-            if let decks, decks != linkedPresentationDecks {
-                linkedPresentationDecks = decks
+            if let decks, decks != decksFound {
+                decksFound = decks
             }
             try? await Task.sleep(for: .seconds(2))
         }

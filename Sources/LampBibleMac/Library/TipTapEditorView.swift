@@ -362,7 +362,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// page, so before this nothing is read from the page — content comes from
     /// Swift's own copy instead, and a change the page reports is not this
     /// editor's.
-    private(set) var hasLoadedContent = false
+    private(set) var hasLoadedContent = false { didSet { if hasLoadedContent != oldValue { tellCaretLater() } } }
     /// The first text after taking a page starts a fresh undo history, so
     /// nothing of the page's last document can be undone back into.
     private var needsFreshHistory = true
@@ -377,7 +377,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     var reads = PageReleaseReads.shared
     /// Ready, but holding back the document's text until its last page has
     /// been read: loading now would load the text from before that read.
-    private var waitingForRelease = false
+    private var waitingForRelease = false { didSet { if waitingForRelease != oldValue { tellCaretLater() } } }
     /// Given the last selection this document's page reported as soon as it
     /// is set, on the next turn. The page reports one as it loads a
     /// document, before its read-back, and an editor with a key reports
@@ -1238,7 +1238,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     /// Text has gone to the page and its read-back hasn't come: reports are
     /// about the text before it, and are not taken.
-    private(set) var awaitingReadBack = false
+    private(set) var awaitingReadBack = false { didSet { if awaitingReadBack != oldValue { tellCaretLater() } } }
 
     /// The last text this page and its document agreed on: delivered, or
     /// given to the page. Not changed by a restore the page made, which the
@@ -2501,9 +2501,11 @@ final class TipTapWebView: WKWebView {
 
 extension TipTapEditorCoordinator: FormattedEditor {
     /// None once it is covered, saving, only read, hidden or let go: it says
-    /// that it has lost the caret some time after.
+    /// that it has lost the caret some time after. Nor while other text goes
+    /// in, which a style chosen for the text before it would change.
     var formatTarget: LampMenuContext.FormatTarget {
-        hasCaret && isInUse && viewMode == .edit && page != nil && webView?.isHiddenOrHasHiddenAncestor == false ? .visual : .none
+        hasCaret && isInUse && viewMode == .edit && page != nil && webView?.isHiddenOrHasHiddenAncestor == false
+            && hasLoadedContent && !awaitingReadBack && !waitingForRelease ? .visual : .none
     }
     var window: NSWindow? { webView?.window }
 

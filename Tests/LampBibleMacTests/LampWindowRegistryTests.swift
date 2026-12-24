@@ -5059,11 +5059,6 @@ struct LampWindowRegistryTests {
 
     // MARK: - The skill's window
 
-    @WritingWorkspaceFiles private static func holdFiles(until release: DispatchSemaphore, isHeld: @Sendable () -> Void) {
-        isHeld()
-        release.wait()
-    }
-
     /// Asked twice over, one save follows the other, with what was typed between them.
     @Test func aSkillsWindowSavesOnceAtATime() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -5092,21 +5087,78 @@ struct LampWindowRegistryTests {
         func type(_ words: String) { text.insertText(words, replacementRange: NSRange(location: (text.string as NSString).length, length: 0)) }
         type(" Then go on.")
         try await wait(view) { host.canSave }
-        // The save begins, and waits for the files behind this.
-        let release = DispatchSemaphore(value: 0), (held, hold) = AsyncStream.makeStream(of: Void.self)
-        defer { release.signal() }
-        Task { await Self.holdFiles(until: release) { hold.finish() } }
-        for await _ in held {}
+        // Held by itself: the files' owner is every test's.
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        model.testHeldSkillSave = { for await _ in released {} }
         desk.registry.step(.save)
         try await wait(view) { instructions()?.isEditable == false }
         // As typed before the fields were drawn held still.
         text.string += " And end."
         text.didChangeText()
         for _ in 0..<3 { desk.registry.step(.save) }
-        release.signal()
+        release.finish()
         try await wait(view) { !host.canSave }
         #expect(try await stored().contains("Begin. Then go on. And end."))
         #expect(instructions()?.string == "Begin. Then go on. And end." && instructions()?.isEditable == true)
+    }
+
+    @MainActor @Observable final class SkillShown { var isShown = true }
+    /// Closes the window's view as its scene would close its window.
+    private struct SkillHost: View {
+        @Bindable var shown: SkillShown
+        var body: some View {
+            NavigationStack {
+                Color.clear.navigationDestination(isPresented: $shown.isShown) {
+                    SkillEditorWindow(request: SkillEditorRequest(name: nil))
+                }
+            }
+        }
+    }
+
+    /// A new skill's window goes to the skill's own once all in it is saved,
+    /// by the first save or by one that follows it.
+    @Test(arguments: [false, true]) func aNewSkillsWindowGivesWayOnceAllIsSaved(typesMore: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temporary = TemporaryDefaults("lamp.menu.skill.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let desk = Desk(notifications: .default), shown = SkillShown()
+        let (window, host) = desk.open(.skill)
+        let view = NSHostingView(rootView: SkillHost(shown: shown)
+            .environmentObject(model).environment(\.commandHost, host).defaultAppStorage(temporary.defaults))
+        window.contentView = view
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        func fields() -> [NSTextField] { all(view).compactMap { $0 as? NSTextField }.filter(\.isEditable) }
+        func instructions() -> MeasuredTextView? { all(view).lazy.compactMap { $0 as? MeasuredTextView }.first }
+        try await wait(view) { fields().count == 2 && instructions()?.isEditable == true }
+        for (field, words) in zip(fields(), ["outline", "Outlines"]) {
+            try #require(window.makeFirstResponder(field))
+            (field.currentEditor() as? NSTextView)?.insertText(words, replacementRange: NSRange(location: 0, length: 0))
+        }
+        let text = try #require(instructions())
+        text.insertText("Begin.", replacementRange: NSRange(location: 0, length: 0))
+        try await wait(view) { host.canSave }
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        model.testHeldSkillSave = { for await _ in released {} }
+        desk.registry.step(.save)
+        try await wait(view) { instructions()?.isEditable == false }
+        if typesMore {
+            text.string += " And end."
+            text.didChangeText()
+            desk.registry.step(.save)
+        }
+        #expect(shown.isShown)
+        release.finish()
+        try await wait(view) { !shown.isShown }
+        let stored = try await WorkspaceSkillStore.markdownFiles(ofSkill: "outline", in: root).first { $0.path == "SKILL.md" }?.text
+        #expect(stored?.contains(typesMore ? "Begin. And end." : "Begin.") == true)
     }
 
     // MARK: - The source

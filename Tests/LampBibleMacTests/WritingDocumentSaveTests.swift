@@ -755,6 +755,7 @@ struct WritingDocumentSaveTests {
         let temporary = TemporaryDefaults("lamp.docsave.")
         let id = UUID().uuidString
         let model: LibraryModel
+        let chrome = WritingEditorChrome()
         let notes: URL
         private(set) var controls: LampMeasure.EditorControls?
         private let window: NSWindow
@@ -794,7 +795,7 @@ struct WritingDocumentSaveTests {
             window.ignoresMouseEvents = true
             host = NSHostingController(rootView: AnyView(DevotionalEditorView(
                 request: DevotionalEditorRequest(devotionalID: id), model: model
-            ).environmentObject(model).defaultAppStorage(temporary.defaults)))
+            ).environmentObject(model).environment(chrome).defaultAppStorage(temporary.defaults)))
             window.contentViewController = host
             window.showOffScreen()
             try await waitUntil { self.isHeld && self.controls?.documentIDs().isEmpty == false }
@@ -1147,6 +1148,100 @@ struct WritingDocumentSaveTests {
         let moved = LampWritingWorkspace.url(libraryRootURL: editor.root, writingID: new.id).appendingPathComponent("Notes.txt")
         let files = [editor.notes, moved].compactMap { try? String(contentsOf: $0, encoding: .utf8) }
         #expect(files == ["Plain notes"])
+    }
+
+    /// Asked for during a save, one more follows it, unless that one held it
+    /// all. No autosave comes after a save that failed.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aSaveAskedForDuringAnotherFollowsIt(failing: Bool) async throws {
+        let editor = try await OpenEditor()
+        defer { editor.remove() }
+        let recording = try #require(editor.model.writings.summaries.testRecording)
+        var saves = 0, goesOn = false
+        editor.model.testHeldSave = {
+            saves += 1
+            while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+            if failing, saves == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+            return nil
+        }
+        try await editor.type(" And more.", after: "Its body.")
+        try await editor.waitUntil { saves == 1 && recording.autosavesOver == recording.autosavesBegun }
+        for _ in 0..<3 { editor.controls?.save() }
+        goesOn = true
+        var turns = 0
+        try await editor.waitUntil { turns += 1; return turns > 40 }
+        #expect(saves == (failing ? 2 : 1))
+        #expect(try await editor.library.personalDevotional(id: editor.id)?.content == "Its body. And more.")
+    }
+
+    /// The save that follows a recovery is of the new writing, with the words
+    /// it has by then.
+    @Test(.timeLimit(.minutes(1))) func aSaveAskedForDuringARecoveryIsOfTheNewWriting() async throws {
+        let editor = try await OpenEditor(module: "study")
+        defer { editor.remove() }
+        var saves = 0, goesOn = false, recovered = false
+        editor.model.testHeldSave = {
+            saves += 1
+            while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+            return nil
+        }
+        editor.model.writings.summaries.testRecording?.recovered = { recovered = true }
+        try await editor.type(" And more.", after: "Its body.")
+        try await editor.waitUntil { saves == 1 }
+        try await editor.type(" And last.", after: "Its body.")
+        editor.controls?.save()
+        try #require(try await editor.library.removeEditableModuleDeletedElsewhere(
+            id: "study", kind: .devotional, ifUnchangedSince: nil))
+        goesOn = true
+        try await editor.waitUntil { recovered && saves == 2 }
+        try await editor.waitUntil {
+            try await editor.library.personalDevotionals().contains { $0.content == "Its body. And more. And last." }
+        }
+        let stored = try await editor.library.personalDevotionals()
+        #expect(stored.count == 1 && stored.first?.id != editor.id)
+    }
+
+    /// As the editor goes over to a recovered copy, its marks and its decks
+    /// are still the old writing's: nothing is done to either from here.
+    @Test(.timeLimit(.minutes(1)), arguments: ["writing.markAll", "writing.markSelection"])
+    func theOldWritingsMarksAndDecksAreLeftAlone(_ row: String) async throws {
+        let editor = try await OpenEditor(module: "study")
+        defer { editor.remove() }
+        let (id, chrome) = (editor.id, editor.chrome)
+        editor.temporary.defaults.set(true, forKey: AIFeatures.key)
+        editor.temporary.defaults.set(true, forKey: WritingReviewMarks.key)
+        let store = LampWritingReviewStore(rootURL: editor.root)
+        try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: "", to: "Its body.", at: Date()))
+        try LampPresentationDeckStore(rootURL: editor.root).save(LampPresentationDeck(
+            title: "Old", source: .init(kind: .writing, id: id),
+            slides: [LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "Old")])]))
+        try await editor.waitUntil {
+            chrome.menuWriting(.review)?.review != nil && chrome.menuWriting(.deck)?.decks.count == 1
+        }
+        var goesOn = false, saving = false
+        editor.model.testHeldSave = {
+            saving = true
+            while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+            return nil
+        }
+        try await editor.type(" And more.", after: "Its body.")
+        try await editor.waitUntil { saving }
+        try #require(chrome.menuWriting(.review)?.review != nil)
+        editor.field("Its body.")?.setSelectedRange(NSRange(location: 0, length: 9))
+        try #require(try await editor.library.removeEditableModuleDeletedElsewhere(
+            id: "study", kind: .devotional, ifUnchangedSince: nil))
+        try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: "", to: "Its body.", at: Date()))
+        editor.model.writings.summaries.testRecording?.recovered = {
+            #expect(chrome.choose(row))
+        }
+        goesOn = true
+        try await editor.waitUntil {
+            guard let shown = chrome.menuWriting(.deck), !shown.id.isEmpty else { return false }
+            return !shown.id.contains(id)
+        }
+        #expect(chrome.menuWriting(.deck)?.decks.count == 0)
+        await WritingReviewWork.shared.drained()
+        #expect(try !store.review(writingID: id).isEmpty)
     }
 
     /// The window closes while the save that keeping the edits falls back to

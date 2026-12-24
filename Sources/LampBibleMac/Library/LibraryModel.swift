@@ -2547,6 +2547,8 @@ final class LibraryModel: ObservableObject {
     #if DEBUG
     /// A test's answer for an editor's save, where nil leaves it to the library.
     var testHeldSave: (() async throws -> HeldWritingSave?)?
+    /// Waited for by a skill's save before it writes.
+    var testHeldSkillSave: (() async -> Void)?
     #endif
 
     /// An editor's save of the writing it holds, from the copy saved at

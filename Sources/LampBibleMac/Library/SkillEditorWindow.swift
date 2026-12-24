@@ -284,6 +284,9 @@ struct SkillEditorWindow: View {
         let creating = Set(changedReferences.keys.filter { savedReferences[$0] == nil })
         isSaving = true
         defer { isSaving = false }
+        #if DEBUG
+        await model.testHeldSkillSave?()
+        #endif
         let result: WorkspaceSkillStore.SkillSave
         do {
             result = try await WorkspaceSkillStore.saveSkill(
@@ -312,8 +315,8 @@ struct SkillEditorWindow: View {
         // A new skill's window becomes the skill's own, so New Skill… opens
         // a fresh one and Edit… finds this one rather than a second. Not
         // while it has something to say, or words typed since it was asked
-        // to save: it stays, saved, to say it.
-        if wasNew, result.writingsNotUpdated == nil, !hasChanges {
+        // to save: it stays, saved, until a later save has neither.
+        if request.name == nil, result.writingsNotUpdated == nil, !hasChanges {
             openWindow(id: Self.sceneID, value: SkillEditorRequest(name: skillName))
             dismiss()
         }

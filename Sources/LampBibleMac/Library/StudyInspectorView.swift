@@ -2307,7 +2307,7 @@ final class PersonalNoteDraft {
     var isLoading = true
     var isSaving = false {
         didSet {
-            if oldValue, !isSaving { finishedWrites += 1 }
+            if oldValue, !isSaving, !isReadingPage { finishedWrites += 1 }
             if isSaving, countedWrites == nil {
                 countedWrites = pane?.pendingWrites
                 countedWrites?.begin()
@@ -2323,6 +2323,12 @@ final class PersonalNoteDraft {
     /// Whether the save on its way is one asked for with Save or ⌘S. The page
     /// goes on taking words meanwhile, so another can be asked for.
     private(set) var isSavingAsAsked = false
+    /// Whether that save is still reading the page. It can find nothing to
+    /// write there, and then hasn't been a write.
+    @ObservationIgnored private var isReadingPage = false
+    /// The note another draft saved meanwhile, for if nothing is written here.
+    @ObservationIgnored private var heardWhileReading: (() -> Void)?
+    @ObservationIgnored private var askedSave: Task<Void, Never>?
     /// Reads the page for the save asked for during that one.
     @ObservationIgnored private var askedAgain: PageRead?
     var isAttaching = false { didSet { changed() } }
@@ -2601,6 +2607,9 @@ final class PersonalNoteDraft {
             otherHoldsRecovery = true
             recoveriesHeard += 1
         }
+        if isSaving, isReadingPage {
+            heardWhileReading = { [weak self] in self?.hear(of: note, holdsRecovery: false) }
+        }
         guard !isSaving else { return }
         finishedWrites += 1
         let writes = finishedWrites
@@ -2797,23 +2806,36 @@ final class PersonalNoteDraft {
         guard !isSaving, page != nil || hasUnsavedEdits else { return Task {} }
         isSavingAsAsked = true
         isSaving = true
-        return OpenNoteEditors.Hold(reference).run { [self] in
+        let saving = OpenNoteEditors.Hold(reference).run { [self] in
             var next = page
             repeat {
                 askedAgain = nil
+                isReadingPage = true
                 isSaving = true
                 if let page = next { await withCheckedContinuation { read in page { read.resume() } } }
                 if hasUnsavedEdits {
+                    isReadingPage = false
+                    heardWhileReading = nil
                     await submit(studyPane: studyPane, model: model).value
                 } else {
                     isSaving = false
+                    isReadingPage = false
+                    heardWhileReading?()
+                    heardWhileReading = nil
                 }
                 next = askedAgain
             } while next != nil && !isSaving
             askedAgain = nil
             isSavingAsAsked = false
+            askedSave = nil
         }
+        askedSave = saving
+        return saving
     }
+
+    /// Waits for a save asked for, so that a note read meanwhile isn't turned
+    /// away by one that finds nothing to write.
+    func askedSaveSettled() async { await askedSave?.value }
 
     /// `unasked` is a save Lamp makes by itself. It writes nothing blank, and
     /// nothing over a note changed since these words were begun.
@@ -3237,11 +3259,14 @@ private struct NoteDraftEditor: View {
 
     /// Whether File's Save is this note's: it is on screen, and has words to
     /// save or may have, since its page tells of typing only after a pause.
-    /// Not while its pane closes. Hidden, a note keeps its words unsaved in
+    /// Not while its pane closes, nor once another tool, verse or module is
+    /// chosen, before that is drawn. Hidden, a note keeps its words unsaved in
     /// its tab, as it does while another verse is chosen, and they are saved
     /// as the tab or its window closes (`NotesClosing`).
     private var takesSave: Bool {
         draft.hasLoaded && !draft.isLoading && studyPane.isOpen && studyPane.isSelectedTab && studyPane.isStudyOnScreen
+            && studyPane.study.showing == .tool(.notes) && reader.selectedVerseReference == reference
+            && LampExactID.same(studyPane.target(in: model).id, moduleID)
             && (draft.isSaving ? draft.isSavingAsAsked
                 : hasUnsavedEdits || editorIsFocused || editorIsUnread || focusedField != nil)
     }
@@ -3257,6 +3282,7 @@ private struct NoteDraftEditor: View {
         let writes = draft.finishedWrites
         do {
             let note = try await model.personalNote(for: reference, moduleID: moduleID)
+            await draft.askedSaveSettled()
             // This draft belongs to the verse and module. Selection can leave
             // and return without SwiftUI starting another load for it.
             guard !Task.isCancelled else { return }

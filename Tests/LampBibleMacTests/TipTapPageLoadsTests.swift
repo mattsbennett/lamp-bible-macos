@@ -1067,6 +1067,38 @@ extension TipTapReviewMarksPageTests {
         #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "The host's next.")
     }
 
+    /// A style chosen while a newer copy goes in would be of that copy. It is
+    /// offered again once the copy is in.
+    @Test func nothingIsStyledWhileANewerCopyGoesIn() async throws {
+        let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)", "Alpha.")
+        defer { coordinator.detach() }
+        let caret = EditorWithCaret()
+        coordinator.caret = caret
+        _ = await evaluate(webView, """
+            (() => {
+              const page = document.querySelector('.ProseMirror');
+              page.focus();
+              document.getSelection().selectAllChildren(page.querySelector('p'));
+              document.dispatchEvent(new Event('selectionchange'));
+            })()
+            """)
+        coordinator.userContentController(
+            WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": true]))
+        try await waitUntil("the page has the caret") { caret.target == .visual }
+        var taken: Bool?, offered = LampMenuContext.FormatTarget.visual
+        coordinator.takeNewerCopy("Newer.") {
+            offered = caret.target
+            box.held = "Newer."
+            taken = $0
+        }
+        #expect(coordinator.formatTarget == .none)
+        coordinator.format("format.bold")
+        try await waitUntil("the copy is in") { taken != nil }
+        #expect(taken == true && offered == .none)
+        #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == "Newer.")
+        try await waitUntil("a style is offered again") { caret.target == .visual }
+    }
+
     private static let picture = "![A map](lamp-media://page-test/map.png)"
 
     /// The document has moved to a copy, whose media folder is another, as
