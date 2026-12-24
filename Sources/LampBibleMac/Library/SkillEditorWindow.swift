@@ -30,6 +30,8 @@ struct SkillEditorWindow: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
     @State private var isSaving = false
+    /// Save was asked for again while a save or a removal ran.
+    @State private var savesAgain = false
 
     @State private var name = ""
     @State private var description = ""
@@ -75,7 +77,7 @@ struct SkillEditorWindow: View {
         .frame(minWidth: 640, minHeight: 480)
         .task(id: request) { await load() }
         .navigationTitle(isNew ? "New Skill" : name)
-        .modifier(TakesSave(canSave: !isReadOnly && canSave && !isSaving) { Task { await save() } })
+        .modifier(TakesSave(canSave: canSave) { Task { await save() } })
         .alert("Name the reference", isPresented: $isNamingReference) {
             TextField("word-list", text: $newReferenceName)
             Button("Add") { addReference() }
@@ -212,7 +214,7 @@ struct SkillEditorWindow: View {
     }
 
     private var canSave: Bool {
-        WorkspaceSkillStore.isValidSkillName(name)
+        !isReadOnly && WorkspaceSkillStore.isValidSkillName(name)
             && !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (isNew || hasChanges)
@@ -256,11 +258,23 @@ struct SkillEditorWindow: View {
         return (description, body)
     }
 
+    /// Saves what there is to save. The fields are held still while it runs,
+    /// but only from when they are next drawn. So asked again meanwhile, or
+    /// during a removal, it saves once more after, whatever is there then.
+    private func save() async {
+        guard !isSaving else { return savesAgain = true }
+        repeat {
+            savesAgain = false
+            guard canSave else { return }
+            await saveNow()
+        } while savesAgain
+    }
+
     /// What is written is taken before the first wait, and only that is
     /// marked saved. The check, the writes and the writings' update are one
     /// call on the files' owner (`WorkspaceSkillStore.saveSkill(...references:)`),
     /// so nothing can land between the check and the write.
-    private func save() async {
+    private func saveNow() async {
         let root = model.library.rootURL
         let wasNew = isNew
         let skillName = name
@@ -297,8 +311,9 @@ struct SkillEditorWindow: View {
         isNew = false
         // A new skill's window becomes the skill's own, so New Skill… opens
         // a fresh one and Edit… finds this one rather than a second. Not
-        // while it has something to say: it stays, saved, to say it.
-        if wasNew, result.writingsNotUpdated == nil {
+        // while it has something to say, or words typed since it was asked
+        // to save: it stays, saved, to say it.
+        if wasNew, result.writingsNotUpdated == nil, !hasChanges {
             openWindow(id: Self.sceneID, value: SkillEditorRequest(name: skillName))
             dismiss()
         }
@@ -328,6 +343,12 @@ struct SkillEditorWindow: View {
     }
 
     private func removeReference(_ path: String) async {
+        guard !isSaving else { return }
+        await removeReferenceNow(path)
+        if savesAgain { await save() }
+    }
+
+    private func removeReferenceNow(_ path: String) async {
         // Held as a save is, so a Save pressed meanwhile can't write it back.
         isSaving = true
         defer { isSaving = false }

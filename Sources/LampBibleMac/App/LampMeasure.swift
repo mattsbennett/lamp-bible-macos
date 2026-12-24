@@ -1772,7 +1772,7 @@ extension LampMeasure {
             guard !readings.isEmpty else { continue }
             let isOpen = open.map { $0.planID == plan.id && $0.day == day && $0.year == year } ?? false
             plans.append(.init(title: plan.name, rows: readings.map {
-                .init(id: "\(plans.count).\($0.id)", title: $0.displayDescription, isOn: isOpen && open?.activeReadingID == $0.id)
+                .init(id: "\(plan.id).\($0.id)", title: $0.displayDescription, isOn: isOpen && open?.activeReadingID == $0.id)
             }))
         }
         return plans

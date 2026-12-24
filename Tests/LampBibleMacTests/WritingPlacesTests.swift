@@ -80,6 +80,7 @@ private final class WritingLibrary {
 private final class WritingWindow {
     let library: WritingLibrary
     let places = WritingPlaces()
+    let commands = CommandPaletteWindows.Host(kind: .library)
     var requested: WritingDestination?
     var newWriting: DevotionalEditorRequest?
     private(set) var editor: LampMeasure.EditorControls?
@@ -131,7 +132,7 @@ private final class WritingWindow {
             requestedWriting: Binding(get: { self.requested }, set: { self.requested = $0 }),
             requestedNewWriting: Binding(get: { self.newWriting }, set: { self.newWriting = $0 }),
             showImporter: {}, openReference: { _ in }, places: places
-        ).environmentObject(library.model).defaultAppStorage(library.temporary.defaults))
+        ).environmentObject(library.model).environment(\.commandHost, commands).defaultAppStorage(library.temporary.defaults))
     }
 
     func leave() { host.rootView = AnyView(Color.clear) }
@@ -393,6 +394,31 @@ extension TipTapReviewMarksPageTests {
             try await reach("the list is unfolded") { !window.places.list.layout.assistantIsOpen }
             #expect(!back.showsAssistant() && library.assistants == 0)
             #expect(back.showsDetails() == withDetails)
+        }
+    }
+
+    /// Asked by a row or a control drawn before: the editor asks its own state.
+    @Test func anEditorDoesOnlyWhatItCanNow() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A", files: ["Notes.md"])
+            let window = WritingWindow(library)
+            defer { window.close() }
+            let editor = try await open(id, in: window, files: 1)
+            try await reach("the menus have it") { window.commands.editor?.menuWriting(.panes)?.isEditing == true }
+            let chrome = try #require(window.commands.editor), file = try #require(editor.documentIDs().first)
+            #expect(chrome.choose("writing.file.\(file)"))
+            #expect(editor.tabs().front == file)
+            #expect(chrome.choose("writing.file.gone.md"))
+            #expect(editor.tabs().front == file)
+            #expect(chrome.choose("writing.file."))
+            #expect(editor.tabs().front == nil)
+
+            #expect(chrome.choose("view.writingAssistant"))
+            try await reach("the assistant opens") { editor.showsAssistant() }
+            library.temporary.defaults.set(false, forKey: AIFeatures.key)
+            try await reach("it goes with AI") { !editor.showsAssistant() }
+            #expect(chrome.choose("view.writingAssistant"))
+            #expect(!editor.showsAssistant())
         }
     }
 

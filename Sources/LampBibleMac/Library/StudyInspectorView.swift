@@ -2320,6 +2320,11 @@ final class PersonalNoteDraft {
     }
     /// Where the save on its way is counted.
     @ObservationIgnored private var countedWrites: LampPendingWrites?
+    /// Whether the save on its way is one asked for with Save or ⌘S. The page
+    /// goes on taking words meanwhile, so another can be asked for.
+    private(set) var isSavingAsAsked = false
+    /// Reads the page for the save asked for during that one.
+    @ObservationIgnored private var askedAgain: PageRead?
     var isAttaching = false { didSet { changed() } }
     var confirmingDeletion = false
     private(set) var editorID = UUID()
@@ -2777,15 +2782,36 @@ final class PersonalNoteDraft {
     /// Saves what the page holds. TipTap reports typing on a debounce, so a
     /// save straight after a keystroke has the page bring its words here first.
     /// A page that can't answer brings none, which is not an emptied note.
+    /// Asked by ⌘S where only the caret is, with nothing typed, it writes nothing.
+    ///
+    /// Asked again while it runs, it saves once more as it ends, however often
+    /// that was: what was typed meanwhile isn't in it, and nothing else would
+    /// save that before the tab closes. It doesn't follow a deletion, nor the
+    /// save made as the tab closes, which reads the page again by itself.
     @discardableResult
     func save(reading page: PageRead?, studyPane: StudyPaneState, model: LibraryModel) -> Task<Void, Never> {
-        guard let page else { return submit(studyPane: studyPane, model: model) }
+        guard !isSavingAsAsked else {
+            askedAgain = page ?? { $0() }
+            return Task {}
+        }
+        guard !isSaving, page != nil || hasUnsavedEdits else { return Task {} }
+        isSavingAsAsked = true
         isSaving = true
         return OpenNoteEditors.Hold(reference).run { [self] in
-            await withCheckedContinuation { read in page { read.resume() } }
-            // Asked by ⌘S with only the caret there, and nothing typed.
-            guard hasUnsavedEdits else { return isSaving = false }
-            await submit(studyPane: studyPane, model: model).value
+            var next = page
+            repeat {
+                askedAgain = nil
+                isSaving = true
+                if let page = next { await withCheckedContinuation { read in page { read.resume() } } }
+                if hasUnsavedEdits {
+                    await submit(studyPane: studyPane, model: model).value
+                } else {
+                    isSaving = false
+                }
+                next = askedAgain
+            } while next != nil && !isSaving
+            askedAgain = nil
+            isSavingAsAsked = false
         }
     }
 
@@ -2982,6 +3008,8 @@ private struct NoteDraftEditor: View {
     @State private var editorSelection = TipTapSelectionState()
     @State private var editorIsReady = false
     @State private var editorIsFocused = false
+    /// Whether the page has lost the caret and may hold typing it has yet to report.
+    @State private var editorIsUnread = false
     @State private var editorHeight = NoteEditorMetrics.minimumHeight
     @State private var rowID = UUID()
     @FocusState private var focusedField: NoteEditorField?
@@ -3145,6 +3173,7 @@ private struct NoteDraftEditor: View {
         .onChange(of: draft.editorID) { _, _ in
             editorCoordinator = nil
             editorIsFocused = false
+            editorIsUnread = false
             editorIsReady = false
             editorSelection = TipTapSelectionState()
             editorHeight = NoteEditorMetrics.minimumHeight
@@ -3207,10 +3236,14 @@ private struct NoteDraftEditor: View {
     }
 
     /// Whether File's Save is this note's: it is on screen, and has words to
-    /// save or the caret, since its page tells of typing only after a pause.
+    /// save or may have, since its page tells of typing only after a pause.
+    /// Not while its pane closes. Hidden, a note keeps its words unsaved in
+    /// its tab, as it does while another verse is chosen, and they are saved
+    /// as the tab or its window closes (`NotesClosing`).
     private var takesSave: Bool {
-        draft.hasLoaded && !draft.isLoading && !draft.isSaving && studyPane.isSelectedTab && studyPane.isStudyOnScreen
-            && (hasUnsavedEdits || editorIsFocused || focusedField != nil)
+        draft.hasLoaded && !draft.isLoading && studyPane.isOpen && studyPane.isSelectedTab && studyPane.isStudyOnScreen
+            && (draft.isSaving ? draft.isSavingAsAsked
+                : hasUnsavedEdits || editorIsFocused || editorIsUnread || focusedField != nil)
     }
 
     private func load() async {
@@ -3265,8 +3298,16 @@ private struct NoteDraftEditor: View {
     }
 
     private func save() {
-        draft.save(reading: editorCoordinator.map { page in { page.flush(then: $0) } },
-                   studyPane: studyPane, model: model)
+        guard draft.hasLoaded, !draft.isLoading else { return }
+        let isUnread = $editorIsUnread
+        draft.save(reading: editorCoordinator.map { page in
+            { then in
+                page.flush {
+                    isUnread.wrappedValue = isUnread.wrappedValue && page.mayHoldTyping
+                    then()
+                }
+            }
+        }, studyPane: studyPane, model: model)
     }
 
     /// The same visual editor the devotional editor uses, in its compact layout so
@@ -3335,7 +3376,7 @@ private struct NoteDraftEditor: View {
                 // whole editor would keep the pane, whose drafts hold their verses.
                 onCoordinatorReady: { [weak draft = draft, page = $editorCoordinator, isReady = $editorIsReady,
                                        selection = $editorSelection, height = $editorHeight,
-                                       isFocused = $editorIsFocused] coordinator in
+                                       isFocused = $editorIsFocused, isUnread = $editorIsUnread] coordinator in
                     page.wrappedValue = coordinator
                     draft?.pageOpened(coordinator) { [weak coordinator] in
                         // The callbacks keep this state, which keeps the page they belong to.
@@ -3348,6 +3389,7 @@ private struct NoteDraftEditor: View {
                         page.wrappedValue = nil
                         isReady.wrappedValue = false
                         isFocused.wrappedValue = false
+                        isUnread.wrappedValue = false
                         selection.wrappedValue = TipTapSelectionState()
                     }
                     isReady.wrappedValue = true
@@ -3357,8 +3399,16 @@ private struct NoteDraftEditor: View {
                     coordinator.onContentHeightChanged = { latest in
                         DispatchQueue.main.async { height.wrappedValue = NoteEditorMetrics.clamped(latest) }
                     }
-                    coordinator.onFocusChanged = { latest in
+                    coordinator.onFocusChanged = { [weak coordinator] latest in
                         DispatchQueue.main.async { isFocused.wrappedValue = latest }
+                        // It says that the caret has gone at once, and what was typed
+                        // before that only after its pause. So it is asked.
+                        guard let coordinator, !latest, coordinator.mayHoldTyping else { return }
+                        isUnread.wrappedValue = true
+                        coordinator.flush { [weak coordinator] in
+                            guard let coordinator, page.wrappedValue === coordinator else { return }
+                            isUnread.wrappedValue = coordinator.mayHoldTyping
+                        }
                     }
                 }
             )

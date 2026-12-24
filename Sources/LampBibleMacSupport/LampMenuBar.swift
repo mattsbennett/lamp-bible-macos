@@ -98,6 +98,14 @@ public struct LampMenuItem: Identifiable, Equatable, Sendable {
     public var flattened: [LampMenuItem] { [self] + items.flatMap(\.flattened) }
 }
 
+extension [LampMenuItem] {
+    /// Whether these rows, as they are now, have `row` by the name it had as
+    /// it was drawn, and on. A list only holds others: it is never chosen.
+    public func offers(_ row: LampMenuItem) -> Bool {
+        flatMap(\.flattened).contains { $0.id == row.id && $0.title == row.title && $0.isEnabled && $0.items.isEmpty }
+    }
+}
+
 public struct LampMenu: Identifiable, Equatable, Sendable {
     public let title: String
     public let items: [LampMenuItem]
@@ -486,7 +494,7 @@ public enum LampMenuBar {
     public static func deck(_ context: LampMenuContext) -> LampMenuItem {
         let decks = context.writing?.decks ?? []
         if decks.count > 1 {
-            return item("writing.deck", "Decks", kind: .list, items: decks.map { item("writing.deck.\($0.id)", $0.title) })
+            return item("writing.decks", "Decks", kind: .list, items: decks.map { item("writing.deck.\($0.id)", $0.title) })
         }
         // By its deck, so that one that goes meanwhile isn't built again.
         return decks.first.map { item("writing.deck.\($0.id)", "Open Deck") }

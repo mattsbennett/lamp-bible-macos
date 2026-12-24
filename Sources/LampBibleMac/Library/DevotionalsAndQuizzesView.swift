@@ -448,7 +448,8 @@ struct WritingOutput {
         case "writing.present": present(devotional)
         case "writing.share": share(devotional)
         case "writing.export": export(devotional)
-        case "writing.deck": openDeck(nil, for: devotional)
+        // One built since then is opened by its own row.
+        case "writing.deck": if decks.isEmpty { openDeck(nil, for: devotional) }
         default:
             if let deck = decks.first(where: { "writing.deck.\($0.id)" == row }) { openDeck(deck.id, for: devotional) }
         }
@@ -2397,7 +2398,9 @@ struct DevotionalsView: View {
     // the live selection each time, even while its highlight settles.
     private func step(forward: Bool, in sections: [WritingListSection]) {
         let neighbours = previewNeighbours(of: selection ?? paneWritingID, in: sections)
-        if let id = forward ? neighbours.next : neighbours.previous { choose(id) }
+        guard let id = forward ? neighbours.next : neighbours.previous,
+              model.devotionals.contains(where: { LampExactID.same($0.id, id) }) else { return }
+        choose(id)
     }
 
     /// What the read view's strip offered for the writer's own writing,

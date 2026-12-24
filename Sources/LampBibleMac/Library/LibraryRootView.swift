@@ -2185,14 +2185,17 @@ extension LibraryRootView {
         // The window can have gone to another place since the row was drawn.
         guard isReaderSelection(selection) else { return }
         switch request {
-        case .translation(let id): workspace.switchTranslation(to: id)
+        case .translation(let id):
+            // One removed since then can't be read in.
+            guard model.translations.contains(where: { LampExactID.same($0.id, id) }) else { return }
+            workspace.switchTranslation(to: id)
         case .addCompanion: companionChoices.add(beside: workspace.selectedTranslationID, layout: layoutChoice, in: model)
         case .swapTranslations:
             guard companionOffer.canSwap else { return }
             companionChoices.translations(beside: workspace.selectedTranslationID, in: model).first
                 .map { workspace.switchTranslation(to: $0.id) }
-        case .readFromBeginning: startReadAloud(at: nil)
-        case .readFromVerse: startReadAloud(at: workspace.selectedVerseReference)
+        case .readFromBeginning: if canReadAloud { startReadAloud(at: nil) }
+        case .readFromVerse: if canReadAloud { startReadAloud(at: workspace.selectedVerseReference) }
         }
     }
 
@@ -2985,7 +2988,14 @@ enum CommandPaletteWindows {
             if self.canSave == savers.isEmpty { self.canSave = !savers.isEmpty }
         }
 
-        func isSaved(by view: UUID) -> Bool { savers.last == view }
+        /// Of the views that say they can save as Save is chosen, the last to come.
+        func saver(among able: Set<UUID>) -> UUID? { savers.last(where: able.contains) }
+
+        /// Has each view that can save now say so. What it last said can be
+        /// a moment old, or older where it is hidden.
+        @MainActor final class CanSave {
+            var views: Set<UUID> = []
+        }
 
         /// The toolbar of the writing being edited here, whose state the
         /// menus read, and otherwise the writing being read.
@@ -3034,6 +3044,8 @@ enum CommandPaletteWindows {
         /// Whether the keys are with a sheet, or a window that doesn't
         /// register: a step in `front` would then happen behind it.
         private(set) var isCovered = false
+        /// The window that has the keys, a popover or a sheet included.
+        private weak var keyed: NSWindow?
         /// The Readers reading aloud, in any window.
         @ObservationIgnored let readingAloud: ReadingAloud
         /// The editor with the caret, in any window.
@@ -3273,24 +3285,35 @@ enum CommandPaletteWindows {
         var text: LampTextAppearance? { uncovered?.text }
 
         /// What Format's rows act on now: the editor with the caret, where
-        /// that is in the window in front.
+        /// that is in the window in front and the window itself has the keys.
+        /// A popover of its can have them instead, with what is typed.
         var formatTarget: LampMenuContext.FormatTarget { formatTarget(in: uncovered) }
 
         func formatTarget(in host: Host?) -> LampMenuContext.FormatTarget {
             let target = caret.target
-            guard let host, target != .none, self.host(of: caret.editor?.window) === host else { return .none }
+            guard let host, target != .none, let window = caret.editor?.window, window === keyed,
+                  self.host(of: window) === host else { return .none }
             return target
         }
 
         func format(_ row: String) {
-            guard formatTarget != .none else { return }
-            caret.editor?.format(row)
+            guard formatTarget != .none, let editor = caret.editor, editor.window === keyWindow(),
+                  editor.formatTarget != .none else { return }
+            editor.format(row)
         }
 
-        /// Steps the window in front, by the view that said it could.
+        /// Steps the window in front, by the view that said it could. Each
+        /// asks again whether it can, from what it has now.
         func step(_ step: Host.Step) {
-            guard !isCovered, let window = front?.window else { return }
-            notifications.post(name: .lampStep, object: window, userInfo: ["step": step])
+            guard !isCovered, let front, let window = front.window else { return }
+            var asking: [String: Any] = ["step": step]
+            if step == .save {
+                let asked = Host.CanSave()
+                notifications.post(name: .lampCanSave, object: window, userInfo: ["asked": asked])
+                guard let view = front.saver(among: asked.views) else { return }
+                asking["view"] = view
+            }
+            notifications.post(name: .lampStep, object: window, userInfo: asking)
         }
 
         /// Closes one thing in the window that has the keys: its palette or
@@ -3344,6 +3367,11 @@ enum CommandPaletteWindows {
             if host !== front { front = host }
             let library = frontmostLibrary(closing: closing)
             if library !== self.library { self.library = library }
+            let keyed = keyWindow === closing ? nil : keyWindow
+            if keyed !== self.keyed { self.keyed = keyed }
+            // The caret never left a window that comes back with it, so its
+            // text has nothing to say. A page says that it has it again.
+            if let editor = keyed?.firstResponder as? any FormattedEditor, editor.formatTarget != .none { caret.moved(to: editor) }
         }
     }
 
@@ -3522,19 +3550,31 @@ struct StepsTabs: ViewModifier {
 /// for as long as there is something to save and the view can be used. Out of
 /// sight behind another place, or while its editor is covered, it is disabled.
 struct TakesSave: ViewModifier {
-    let canSave: Bool
-    let save: () -> Void
+    private let canSaveAsDrawn: Bool
+    /// The same, asked again as Save is chosen.
+    private let canSave: () -> Bool
+    private let save: () -> Void
     @Environment(\.commandHost) private var host
     @Environment(\.isEnabled) private var isEnabled
     @State private var id = UUID()
 
+    init(canSave: @escaping @autoclosure () -> Bool, save: @escaping () -> Void) {
+        canSaveAsDrawn = canSave()
+        self.canSave = canSave
+        self.save = save
+    }
+
     func body(content: Content) -> some View {
-        let offered = canSave && isEnabled
+        let offered = canSaveAsDrawn && isEnabled
         content
             .onChange(of: offered, initial: true) { _, offered in host?.publishSave(offered, by: id) }
             .onDisappear { host?.publishSave(false, by: id) }
+            .onReceive(NotificationCenter.default.publisher(for: .lampCanSave)) { note in
+                guard isEnabled, let window = note.object as? NSWindow, window === host?.window, canSave() else { return }
+                (note.userInfo?["asked"] as? CommandPaletteWindows.Host.CanSave)?.views.insert(id)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
-                guard let host, let window = note.object as? NSWindow, window === host.window, host.isSaved(by: id),
+                guard let window = note.object as? NSWindow, window === host?.window, note.userInfo?["view"] as? UUID == id,
                       case .save = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
                 save()
             }

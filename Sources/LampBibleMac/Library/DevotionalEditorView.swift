@@ -4051,9 +4051,9 @@ struct DevotionalEditorView: View, Equatable {
             showsDetails: showsDetails && !showingAgentWorkspace,
             showingAssistant: showingAgentWorkspace,
             decks: linkedPresentationDecks.map { .init(id: $0.id, title: $0.title) },
-            canBuildDeck: hasSavableContent && !isOpeningPresentation,
+            canBuildDeck: canBuildDeck,
             hasSavableContent: hasSavableContent,
-            showsReview: showsReviewMarks && reviewSession.hasMarks,
+            showsReview: hasShownMarks,
             isEditingVisually: isEditingVisually,
             isEditingPrimaryDocument: isEditingPrimaryDocument,
             canMarkSelectionAsReviewed: canMarkSelectionAsReviewed,
@@ -4063,17 +4063,23 @@ struct DevotionalEditorView: View, Equatable {
         )
     }
 
-    /// What the toolbar's controls do, here. Each reads this editor's state
-    /// as it is pressed.
+    private var canBuildDeck: Bool { hasSavableContent && !isOpeningPresentation }
+
+    /// What the toolbar's controls and the menus' rows do, here. Each asks
+    /// this editor's state as it is pressed whether it can be done, and does
+    /// nothing where it can't: what was drawn is from before.
     private var toolbarActions: WritingEditorToolbarActions {
         WritingEditorToolbarActions(
             showHistory: { showActiveRevisionHistory() },
             showRecoveryCopies: { showingRecoveryCopies = true },
-            selectTab: { selectWorkspaceDocument($0) },
+            selectTab: { id in
+                guard id == nil || workspaceDocuments.contains(where: { $0.id == id }) else { return }
+                selectWorkspaceDocument(id)
+            },
             newFile: { showingNewWorkspaceDocument = true },
-            trash: { trashRequest = $0 },
-            openOtherFile: { openWorkspaceFile() },
-            revealWorkspace: { NSWorkspace.shared.activateFileViewerSelecting([workspaceURL]) },
+            trash: { if canTrash($0) { trashRequest = $0 } },
+            openOtherFile: { if workspaceIsAvailable { openWorkspaceFile() } },
+            revealWorkspace: { if workspaceIsAvailable { NSWorkspace.shared.activateFileViewerSelecting([workspaceURL]) } },
             setSurface: { switchEditorMode(to: $0) },
             setDetails: { isShowing in
                 withAnimation(.lampPaneReveal) {
@@ -4082,23 +4088,28 @@ struct DevotionalEditorView: View, Equatable {
                 }
             },
             setAssistant: { isShowing in
+                guard !isShowing || aiFeaturesEnabled else { return }
                 // The assistant covers the details rather than closing them:
                 // closed again, it leaves the side as it found it, details
                 // open or not.
                 withAnimation(.lampPaneReveal) { showingAgentWorkspace = isShowing }
             },
             openDeck: { id in
-                guard let id else { return openPresentationDeck(nil) }
+                guard let id else {
+                    // Not over a deck built since the control was drawn.
+                    if linkedPresentationDecks.isEmpty, canBuildDeck { openPresentationDeck(nil) }
+                    return
+                }
                 // A deck unlinked while the menu still showed it: nothing,
                 // not the build that a nil deck asks for. The menu redraws
                 // with the decks as they are.
                 guard let deck = linkedPresentationDecks.first(where: { $0.id == id }) else { return }
                 openPresentationDeck(deck)
             },
-            markSelectionAsReviewed: { markSelectionAsReviewed() },
-            markAllAsReviewed: { reviewSession.clearAll() },
-            restoreOriginalWording: { offerRestoreForSelection() },
-            stepToChange: { stepToMarkedPassage(forward: $0) },
+            markSelectionAsReviewed: { if hasShownMarks { markSelectionAsReviewed() } },
+            markAllAsReviewed: { if hasShownMarks { reviewSession.clearAll() } },
+            restoreOriginalWording: { if hasShownMarks { offerRestoreForSelection() } },
+            stepToChange: { if hasShownMarks { stepToMarkedPassage(forward: $0) } },
             done: { action in
                 // The page read before the editor goes, while its document
                 // can still take the text: after, a write to it may be
@@ -4136,6 +4147,10 @@ struct DevotionalEditorView: View, Equatable {
     private var showsReviewMarks: Bool {
         aiFeaturesEnabled && reviewMarksEnabled
     }
+
+    /// Whether there are marks here for the review commands to act on. None
+    /// that are hidden is cleared.
+    private var hasShownMarks: Bool { showsReviewMarks && reviewSession.hasMarks }
 
     private var reviewFollowing: ReviewFollowing {
         let key = reviewKey
@@ -7902,7 +7917,8 @@ struct TakesWritingRows: ViewModifier {
         context.window = host.kind
         context.aiEnabled = aiEnabled()
         context.writing = host.writing()
-        return LampMenuBar.rows(context)[row]?.isEnabled == true
+        // A list has an id too, and does nothing.
+        return LampMenuBar.rows(context)[row].map { $0.isEnabled && $0.items.isEmpty } == true
     }
 }
 

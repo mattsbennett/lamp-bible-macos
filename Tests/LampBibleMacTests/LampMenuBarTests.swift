@@ -727,7 +727,23 @@ struct LampMenuBarTests {
         #expect(try deck([one]).id == "writing.deck.one")
         #expect(try deck([one, two]).title == "Decks")
         #expect(try deck([one, two]).items.map(\.title) == ["Waiting", "Four Days"])
+        // Nor by the row that built one, where two have come since.
+        #expect(try deck([]).id != deck([one, two]).id)
         #expect(try !Self.row("writing.deck", in: Self.reader()).isEnabled)
+    }
+
+    @Test func rowsOfferOneByItsNameWhileItIsOn() throws {
+        let two = [LampMenuContext.Row(id: "one", title: "Waiting"), .init(id: "two", title: "Four Days")]
+        let rows = Self.rows(Self.writing { $0.writing?.decks = two })
+        let list = try #require(rows.first { $0.id == "writing.decks" }), deck = try #require(list.items.first)
+        #expect([list].offers(deck) && ![list].offers(list))
+        var other = deck
+        other.isEnabled = false
+        #expect(![other].offers(deck))
+        other = deck
+        (other.isEnabled, other.state) = (true, .on)
+        #expect([other].offers(deck))
+        #expect(!LampMenuBar.pinRows(Self.reader()).offers(deck))
     }
 
     @Test func resumeNamesTheLastWritingUnlessItIsInFront() throws {

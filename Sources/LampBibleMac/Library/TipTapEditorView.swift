@@ -351,6 +351,7 @@ private enum TipTapEditorError: LocalizedError {
     }
 }
 
+@MainActor
 final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     weak var webView: WKWebView?
     /// The pooled page this editor is showing, while it holds one.
@@ -695,7 +696,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             pinOffset = nil
             evaluate("window.scrollTo(0, \(y))")
         }
-        webView?.isHidden = !visible
+        guard let webView, webView.isHidden == visible else { return }
+        webView.isHidden = !visible
+        // Format has nothing to do in a page that isn't shown.
+        tellCaretLater()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1283,7 +1287,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     }
 
     private func tellCaret() {
-        if hasCaret, isInUse, viewMode == .edit, page != nil { caret.moved(to: self) } else { caret.left(self) }
+        if formatTarget == .none { caret.left(self) } else { caret.moved(to: self) }
     }
 
     /// Whether the page has had the caret, or been given a picture, since it
@@ -2496,7 +2500,11 @@ final class TipTapWebView: WKWebView {
 }
 
 extension TipTapEditorCoordinator: FormattedEditor {
-    var formatTarget: LampMenuContext.FormatTarget { .visual }
+    /// None once it is covered, saving, only read, hidden or let go: it says
+    /// that it has lost the caret some time after.
+    var formatTarget: LampMenuContext.FormatTarget {
+        hasCaret && isInUse && viewMode == .edit && page != nil && webView?.isHiddenOrHasHiddenAncestor == false ? .visual : .none
+    }
     var window: NSWindow? { webView?.window }
 
     func format(_ row: String) {
@@ -2513,7 +2521,7 @@ extension TipTapEditorCoordinator: FormattedEditor {
         case "format.numberedList": .numberedList
         default: nil
         }
-        style.map(applyStyle)
+        if let style, formatTarget == .visual { applyStyle(style) }
     }
 }
 

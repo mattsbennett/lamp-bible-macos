@@ -2384,9 +2384,10 @@ struct LampWindowRegistryTests {
         let start = try #require(root.range(of: "private func follow(_ request: ReaderRequest) {")).upperBound
         let follow = root[start...].components(separatedBy: "\n    }\n")[0]
         for line in [
-            "case .translation(let id): workspace.switchTranslation(to: id)",
-            "case .readFromBeginning: startReadAloud(at: nil)",
-            "case .readFromVerse: startReadAloud(at: workspace.selectedVerseReference)",
+            "guard model.translations.contains(where: { LampExactID.same($0.id, id) }) else { return }",
+            "workspace.switchTranslation(to: id)",
+            "case .readFromBeginning: if canReadAloud { startReadAloud(at: nil) }",
+            "case .readFromVerse: if canReadAloud { startReadAloud(at: workspace.selectedVerseReference) }",
         ] { #expect(follow.contains(line), "\(line)") }
         // Nothing is changed in a Reader out of sight.
         #expect(follow.components(separatedBy: "switch request {")[0].contains("guard isReaderSelection(selection) else { return }"))
@@ -4412,7 +4413,7 @@ struct LampWindowRegistryTests {
     @Test(arguments: [
         ("Library/DevotionalEditorView.swift", "TakesSave(canSave: true, save: saveActiveDocument)"),
         ("Library/StudyInspectorView.swift", "TakesSave(canSave: takesSave, save: save)"),
-        ("Library/SkillEditorWindow.swift", "TakesSave(canSave: !isReadOnly && canSave && !isSaving) { Task { await save() } }"),
+        ("Library/SkillEditorWindow.swift", "TakesSave(canSave: canSave) { Task { await save() } }"),
         ("Presentation/SlideStudioView.swift", "TakesSave(canSave: canSave) { _ = saveNow() }"),
     ])
     func eachEditorSavesByTheOneRow(_ file: String, _ save: String) throws {
@@ -4526,6 +4527,19 @@ struct LampWindowRegistryTests {
         host.planReading = .init(PlanReadingMode(planID: second.planID, planName: second.planName, day: day - 1, year: second.year,
                                                  readings: second.readings, activeReadingID: second.activeReadingID))
         #expect(try await shown().allSatisfy { $0.state == .off })
+
+        // Chosen as the first of two plans is no longer among them.
+        try await library.setPlanSelected(moduleID: "other", selected: true)
+        await model.refreshNow()
+        try await wait(NSView()) { shelf.readings.count == 2 }
+        let named = shelf.todaysReadings(reading: nil).map { $0.rows.map { "go.todaysReadings.\($0.id)" } }
+        let first = try #require(shelf.readings.first).planID
+        #expect(named.map { $0.compactMap(shelf.reading).map(\.planID) } == shelf.readings.map { [$0.planID, $0.planID] })
+        try await library.setPlanSelected(moduleID: first, selected: false)
+        await model.refreshNow()
+        try await wait(NSView()) { shelf.readings.count == 1 }
+        #expect(named[0].compactMap(shelf.reading).isEmpty)
+        #expect(named[1].compactMap(shelf.reading).count == 2)
 
         // The next day has none.
         now += 86_400
@@ -4645,7 +4659,16 @@ struct LampWindowRegistryTests {
         let files = commands(of: menu).map(\.row).filter { ["Main Prose", "Outline — changed", "Notes"].contains($0.title) }
         #expect(files.map(\.state) == [.on, .off, .mixed])
 
-        // Asked for by a menu a moment behind.
+        // Asked for by a menu a moment behind. A list of decks builds none.
+        edited.asked = []
+        edited.state.decks = [.init(id: "a", title: "Waiting"), .init(id: "b", title: "Four Days")]
+        edited.publish()
+        try choose("Build Deck", of: menu)
+        for row in ["writing.deck", "writing.decks", "writing.files"] { desk.registry.step(.writing(row)) }
+        #expect(edited.asked == [])
+        desk.registry.step(.writing("writing.deck.b"))
+        #expect(edited.asked == ["deck b"])
+        edited.state.decks = []
         edited.asked = []
         edited.state.historyEnabled = false
         edited.publish()
@@ -4701,7 +4724,8 @@ struct LampWindowRegistryTests {
             (["Files"], change { $0.workspace.trashable = nil }),
             (["Review"], change { $0.canMarkSelectionAsReviewed = false }),
             (["Resume", "Open Recent"], { shelf.take([devotional("One", changed: 1)]) }),
-            ([], { shelf.take([devotional("One", changed: 1)]) }),
+            // Saved again, at another time.
+            ([], { shelf.take([devotional("One", changed: 2)]) }),
             (["Open Recent"], { shelf.clearRecent() }),
         ], of: NSHostingMenu(rootView: Group {
             OpenRecentMenu(windows: desk.registry)
@@ -4820,6 +4844,269 @@ struct LampWindowRegistryTests {
         let perform: () -> Void
         init(_ perform: @escaping () -> Void) { self.perform = perform }
         @objc func choose() { perform() }
+    }
+
+    /// A view can change, or be hidden, with nothing drawn since: each is asked again.
+    @Test func saveAsksAgainWhoCanSave() async throws {
+        let desk = Desk(notifications: .default), note = Written(true), deck = Written(true)
+        let (window, host) = desk.open(.library)
+        let view = NSHostingView(rootView: Writes(written: [note, deck]).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        await turns(view)
+        desk.bringForward(window)
+        deck.canSave = false
+        desk.registry.step(.save)
+        #expect([note, deck].map(\.saves) == [1, 0])
+        note.canSave = false
+        desk.registry.step(.save)
+        #expect([note, deck].map(\.saves) == [1, 0])
+        note.canSave = true
+        desk.registry.step(.save)
+        #expect([note, deck].map(\.saves) == [2, 0])
+    }
+
+    @Observable fileprivate final class WrittenTabs {
+        let ids = [UUID(), UUID()]
+        let written = [Written(true), Written(false)]
+        var front = 0
+        var kept = [0]
+        var isOpen = true
+
+        func show(_ tab: Int) {
+            if !kept.contains(tab) { kept.append(tab) }
+            // A note's, out of sight.
+            written[front].canSave = false
+            front = tab
+        }
+    }
+
+    private struct HostedTabs: View {
+        let tabs: WrittenTabs
+
+        var body: some View {
+            if tabs.isOpen {
+                ReaderTabHosts(keptIDs: tabs.kept.map { tabs.ids[$0] }, currentID: tabs.ids[tabs.front]) { id in
+                    AnyView(Writes(written: [tabs.written[tabs.ids.firstIndex(of: id)!]]))
+                }
+            }
+        }
+    }
+
+    /// Each tab is in a hosting view of its own, hidden with it.
+    @Test func aHiddenOrClosedTabHasNothingToSave() async throws {
+        let desk = Desk(notifications: .default), tabs = WrittenTabs()
+        let (window, host) = desk.open(.library)
+        let view = NSHostingView(rootView: HostedTabs(tabs: tabs).environment(\.commandHost, host))
+        window.contentView = view
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        try await wait(view) { host.canSave }
+        tabs.show(1)
+        desk.registry.step(.save)
+        #expect(tabs.written.map(\.saves) == [0, 0])
+        try await wait(view) { !host.canSave }
+        tabs.written[1].canSave = true
+        try await wait(view) { host.canSave }
+        desk.registry.step(.save)
+        #expect(tabs.written.map(\.saves) == [0, 1])
+        tabs.show(0)
+        try await wait(view) { !host.canSave }
+        tabs.written[0].canSave = true
+        try await wait(view) { host.canSave }
+        desk.registry.step(.save)
+        #expect(tabs.written.map(\.saves) == [1, 1])
+        // The column closes with its tabs in it.
+        tabs.isOpen = false
+        try await wait(view) { !host.canSave }
+        desk.registry.step(.save)
+        #expect(tabs.written.map(\.saves) == [1, 1])
+    }
+
+    /// The text keeps its window's caret while another has the keys, and has
+    /// nothing to say as they come back. A popover of its own can have them too.
+    @Test func formatComesBackWithItsWindowAndIsOffUnderAPopover() async throws {
+        guard #available(macOS 15, *) else { return }
+        let desk = Desk()
+        let (library, _) = desk.open(.library), (writing, _) = desk.open(.writing)
+        let text = MeasuredTextView(usingTextLayoutManager: false), page = FakeEditor(.visual, in: library)
+        text.caret = desk.caret
+        text.string = "One two"
+        text.setSelectedRange(NSRange(location: 4, length: 3))
+        writing.contentView = text
+        defer { writing.contentView = nil }
+        desk.bringForward(writing)
+        try #require(writing.makeFirstResponder(text))
+        await turns(NSView())
+        let menu = NSHostingMenu(rootView: FormatRows(windows: desk.registry))
+        func isOn() async -> Bool {
+            await refresh(menu)
+            return menu.items[0].isEnabled
+        }
+        #expect(await isOn())
+        for leaves in [false, true] {
+            desk.bringForward(library)
+            desk.caret.moved(to: page)
+            if leaves { desk.caret.left(page) }
+            #expect(await isOn() != leaves)
+            desk.bringForward(writing)
+            #expect(await isOn())
+        }
+        let popover = FakeWindow()
+        popover.popoverOf = writing
+        desk.key = popover
+        // Chosen before the menu has heard.
+        try choose("Bold", of: menu)
+        #expect(text.string == "One two")
+        desk.notifications.post(name: NSWindow.didBecomeKeyNotification, object: popover)
+        #expect(!(await isOn()))
+        desk.registry.format("format.bold")
+        #expect(text.string == "One two")
+        desk.bringForward(writing)
+        #expect(await isOn())
+        try choose("Bold", of: menu)
+        #expect(text.string == "One **two**")
+        // Locked, with nothing drawn since.
+        await refresh(menu)
+        page.formatTarget = .visual
+        desk.caret.moved(to: page)
+        page.window = writing
+        page.formatTarget = .none
+        desk.registry.format("format.bold")
+        #expect(page.asked == [])
+    }
+
+    /// A row that names a thing is for that one, or for nothing, where
+    /// another has its place as the row is chosen.
+    @Test func aRowIsForWhatItNames() async throws {
+        guard #available(macOS 15, *) else { return }
+        let temporary = TemporaryDefaults("lamp.menu.names.")
+        defer { temporary.remove() }
+        let defaults = temporary.defaults
+        defaults.set(true, forKey: AIFeatures.key)
+        let desk = Desk(notifications: .default), edited = Edited(), shown = Shown(), shelf = MenuShelf(store: defaults)
+        desk.shelf = shelf
+        let pane = StudyPaneState(defaults: defaults, scrollDefaults: defaults)
+        let (library, host) = desk.open(.library)
+        host.pane = pane
+        host.place = .reader
+        desk.bringForward(library)
+        shown.place = .writing
+        let view = NSHostingView(rootView: Edits(edited: edited, shown: shown).environment(\.commandHost, host))
+        library.contentView = view
+        defer { library.contentView = nil }
+        edited.claim()
+        pane.pinBesideReader(Self.judea)
+        pane.pinBesideReader(Self.bethany)
+        let waited = LampPinnedItem.writing(moduleID: "writing", id: "waited", title: "Why Jesus Waited")
+        let offer = UUID(), john = ReaderLocation(translationID: "BSB", bookNumber: 43, chapterNumber: 11)
+        host.publishPin(waited, by: offer)
+        host.recentPins = [.init(item: Self.judea, title: "Judea"), .init(item: waited, title: "Waited")]
+        host.visits = [.init(location: john, title: "John 11")]
+        shelf.take([devotional("One", changed: 1)])
+        await turns(view)
+        let menu = NSHostingMenu(rootView: Group {
+            StudyColumnRows(windows: desk.registry)
+            StudyTools(windows: desk.registry)
+            StudyPin(windows: desk.registry)
+            ReadingHistoryMenu(windows: desk.registry)
+            WritingPanesInView(windows: desk.registry)
+            WritingMenuRows(windows: desk.registry)
+        }.defaultAppStorage(defaults))
+        func list(_ title: String) throws -> NSMenu { try #require(menu.items.first { $0.title == title }?.submenu) }
+        let other = LampPinnedItem(kind: .bookSection, moduleID: "atlas", key: "jericho", title: "Jericho")
+        let rows: [(title: String, of: String?, change: () -> Void)] = [
+            ("Hide Study Tools", nil, { pane.column = nil }),
+            ("Bethany", nil, { pane.pinBesideReader(other) }),
+            ("Unpin Bethany", nil, { pane.pinBesideReader(other) }),
+            ("Back to Villages of Judea", nil, { pane.pinBesideReader(other) }),
+            ("Pin Why Jesus Waited Beside Reader", nil, { host.publishPin(other, by: offer) }),
+            ("Judea", "Recent Pins", { host.recentPins.removeFirst() }),
+            ("John 11", "Reading History", { host.visits = [] }),
+            ("Show Writing Details", nil, { edited.state.showsDetails = true; edited.publish() }),
+            ("Move “Notes” to Trash…", "Files", {
+                edited.state.workspace.trashable = .init(id: "outline.md", title: "Outline")
+                edited.publish()
+            }),
+        ]
+        for (title, submenu, change) in rows {
+            await refresh(menu)
+            desk.posted = []
+            change()
+            try choose(title, of: try submenu.map(list) ?? menu)
+            #expect(desk.posted.map(\.command) == [], "\(title)")
+            #expect(edited.asked == [], "\(title)")
+            // Back as it was, for the next.
+            pane.apply(.unpin)
+            pane.pinBesideReader(Self.judea)
+            pane.pinBesideReader(Self.bethany)
+            host.publishPin(waited, by: offer)
+        }
+        // Each as it is now does what it says.
+        await refresh(menu)
+        try choose("Hide Study Tools", of: menu)
+        try choose("Unpin Bethany", of: menu)
+        try choose("Move “Outline” to Trash…", of: try list("Files"))
+        #expect(desk.posted.map(\.command) == [.route(.study(.toggleTools)), .unpin])
+        #expect(edited.asked == ["trash outline.md"])
+
+        // The one it names, though another has been written in since.
+        desk.posted = []
+        shelf.take([devotional("Two", changed: 2), devotional("One", changed: 1)])
+        try choose("Resume One", of: menu)
+        #expect(desk.posted.map(\.command) == [.route(.writing("One", module: LampExactID("writing")))])
+    }
+
+    // MARK: - The skill's window
+
+    @WritingWorkspaceFiles private static func holdFiles(until release: DispatchSemaphore, isHeld: @Sendable () -> Void) {
+        isHeld()
+        release.wait()
+    }
+
+    /// Asked twice over, one save follows the other, with what was typed between them.
+    @Test func aSkillsWindowSavesOnceAtATime() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temporary = TemporaryDefaults("lamp.menu.skill.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await WorkspaceSkillStore.saveSkill(name: "outline", description: "Outlines", instructions: "Begin.", in: root)
+        let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let desk = Desk(notifications: .default)
+        let (window, host) = desk.open(.skill)
+        let view = NSHostingView(rootView: SkillEditorWindow(request: SkillEditorRequest(name: "outline"))
+            .environmentObject(model).environment(\.commandHost, host).defaultAppStorage(temporary.defaults))
+        window.contentView = view
+        defer { window.contentView = nil }
+        desk.bringForward(window)
+        func texts(_ view: NSView) -> [NSTextView] { [view].compactMap { $0 as? NSTextView } + view.subviews.flatMap(texts) }
+        func instructions() -> MeasuredTextView? { texts(view).lazy.compactMap { $0 as? MeasuredTextView }.first }
+        func stored() async throws -> String {
+            try await WorkspaceSkillStore.markdownFiles(ofSkill: "outline", in: root).first { $0.path == "SKILL.md" }?.text ?? ""
+        }
+        try await wait(view) { instructions()?.string == "Begin." && instructions()?.isEditable == true }
+        #expect(!host.canSave)
+        let text = try #require(instructions())
+        func type(_ words: String) { text.insertText(words, replacementRange: NSRange(location: (text.string as NSString).length, length: 0)) }
+        type(" Then go on.")
+        try await wait(view) { host.canSave }
+        // The save begins, and waits for the files behind this.
+        let release = DispatchSemaphore(value: 0), (held, hold) = AsyncStream.makeStream(of: Void.self)
+        defer { release.signal() }
+        Task { await Self.holdFiles(until: release) { hold.finish() } }
+        for await _ in held {}
+        desk.registry.step(.save)
+        try await wait(view) { instructions()?.isEditable == false }
+        // As typed before the fields were drawn held still.
+        text.string += " And end."
+        text.didChangeText()
+        for _ in 0..<3 { desk.registry.step(.save) }
+        release.signal()
+        try await wait(view) { !host.canSave }
+        #expect(try await stored().contains("Begin. Then go on. And end."))
+        #expect(instructions()?.string == "Begin. Then go on. And end." && instructions()?.isEditable == true)
     }
 
     // MARK: - The source

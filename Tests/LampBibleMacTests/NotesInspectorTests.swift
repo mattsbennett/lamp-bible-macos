@@ -1186,8 +1186,9 @@ struct NotesInspectorTests {
                 page.userContentController(WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": focused]))
             }
             say(focused: true)
-            try await wait(shown.host) { tabs.host.canSave }
-            #expect(registry.formatTarget == .visual)
+            try await wait(shown.host) { tabs.host.canSave && !web.isHidden }
+            // One revealed with the caret in it says so then.
+            try await wait(shown.host) { registry.formatTarget == .visual }
             // Nothing typed: nothing is written, whatever date it would give the note.
             let before = try await shown.model.library.verseNotes(reference: six).map(\.lastModified)
             registry.step(.save)
@@ -1207,6 +1208,19 @@ struct NotesInspectorTests {
             registry.format("format.bold")
             #expect(await pages.evaluate(web, "window.editorAPI.getContent()") as? String == "**Body 6**")
 
+            // Covered, only read, or out of sight, before anything has said so.
+            for (change, back) in [
+                ({ page.isInUse = false }, { page.isInUse = true }), ({ page.setViewMode(.read) }, { page.setViewMode(.edit) }),
+                ({ web.isHidden = true }, { web.isHidden = false }),
+            ] as [(() -> Void, () -> Void)] {
+                change()
+                registry.format("format.italic")
+                back()
+            }
+            await turn()
+            #expect(await pages.evaluate(web, "window.editorAPI.getContent()") as? String == "**Body 6**")
+            #expect(registry.formatTarget == .visual)
+
             // Typed and not yet told of, it is saved whole.
             registry.step(.save)
             #expect(draft.isSaving)
@@ -1223,6 +1237,138 @@ struct NotesInspectorTests {
             // Behind the chat it isn't on screen.
             shown.pane.column = .chat
             try await wait(shown.host) { !tabs.host.canSave }
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    private func registry(of tabs: Tabs, _ shown: Shown) throws -> CommandPaletteWindows.Registry {
+        let window = try #require(shown.host.window)
+        let registry = CommandPaletteWindows.Registry(
+            keyWindow: { [weak window] in window }, windows: { [weak window] in [window].compactMap { $0 } }, beep: {}, caret: EditorWithCaret()
+        )
+        registry.register(tabs.host, in: window)
+        return registry
+    }
+
+    private func say(focused: Bool, _ page: TipTapEditorCoordinator) {
+        page.userContentController(WKUserContentController(), didReceive: PageReport(["type": "focusChanged", "focused": focused]))
+    }
+
+    /// The page says that the caret has gone before it says what was typed.
+    /// It is asked, and if it doesn't answer, it is asked again by ⌘S.
+    @Test(arguments: [true, false])
+    func whatWasTypedJustBeforeTheCaretWentIsSaved(answers: Bool) async throws {
+        let tabs = Tabs(self)
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let registry = try registry(of: tabs, shown)
+            let (draft, web, text) = try await typeUnreported(on: six, shown)
+            let page = try #require(page(in: shown.host))
+            page.caret = EditorWithCaret()
+            say(focused: true, page)
+            try await wait(shown.host) { tabs.host.canSave }
+            let giveUps = pages.holdingGiveUps { say(focused: false, page) }
+            if !answers { giveUps.forEach { $0() } }
+            var turns = 0, isOffered = true
+            try await wait(shown.host) {
+                turns += 1
+                isOffered = isOffered && tabs.host.canSave
+                return !isOffered || (answers ? draft.hasUnsavedEdits : turns > 200)
+            }
+            try #require(isOffered)
+            #expect(draft.hasUnsavedEdits == answers)
+            registry.step(.save)
+            #expect(draft.isSaving)
+            try await wait(shown.host) { !draft.isSaving }
+            #expect(draft.saved.content == text)
+            #expect(try await shown.model.personalNote(for: six)?.content == text)
+            // It has told all it had.
+            try await wait(shown.host) { !tabs.host.canSave }
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    /// With a page or without one, as before it is ready.
+    @Test func aSaveWithNothingToSaveWritesNothing() async throws {
+        try await withPane { shown in
+            let draft = try await open(six, shown), ended = draft.finishedWrites
+            await draft.save(reading: nil, studyPane: shown.pane, model: shown.model).value
+            #expect(draft.finishedWrites == ended)
+            #expect(!draft.isSaving)
+            // Nor while the note is being deleted, which would bring it back.
+            draft.current.content = "Typed"
+            draft.isSaving = true
+            await draft.save(reading: nil, studyPane: shown.pane, model: shown.model).value
+            draft.isSaving = false
+            #expect(!draft.isSavingAsAsked)
+            #expect(try await shown.model.personalNote(for: six)?.content == "Body 6")
+        }
+    }
+
+    /// One save at a time. Asked for again meanwhile, it saves once more as
+    /// the first ends. Not asked for, the words wait until the tab closes.
+    @Test(arguments: [true, false])
+    func whatIsTypedDuringASaveIsSavedAfterIt(isAskedAgain: Bool) async throws {
+        let tabs = Tabs(self)
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let registry = try registry(of: tabs, shown)
+            let (draft, web, first) = try await typeUnreported(on: six, shown)
+            let page = try #require(page(in: shown.host))
+            page.caret = EditorWithCaret()
+            say(focused: true, page)
+            try await wait(shown.host) { tabs.host.canSave }
+            let ended = draft.finishedWrites, release = DispatchSemaphore(value: 0)
+            holdNow(shown.model.library, until: release)
+            registry.step(.save)
+            try await wait(shown.host) { draft.hasUnsavedEdits && !draft.hasWordsNotBeingSaved }
+            let second = await pages.evaluate(
+                web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String
+            try #require(second != first && draft.current.content == first)
+            for _ in 0..<20 {
+                await turn()
+                shown.host.layoutSubtreeIfNeeded()
+            }
+            #expect(tabs.host.canSave)
+            if isAskedAgain { for _ in 0..<3 { registry.step(.save) } }
+            #expect(draft.finishedWrites == ended && draft.isSaving)
+            release.signal()
+            try await wait(shown.host) { !draft.isSavingAsAsked }
+            #expect(draft.finishedWrites == ended + (isAskedAgain ? 2 : 1))
+            #expect(try await shown.model.personalNote(for: six)?.content == (isAskedAgain ? second : first))
+            if !isAskedAgain {
+                tabs.pressCommandW()
+                try await wait(shown.host) { tabs.closed.count == 1 }
+                #expect(try await shown.model.personalNote(for: six)?.content == second)
+            }
+            #expect(tabs.kept == [])
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    /// Hidden with its pane or its tab, a note isn't ⌘S's from that moment,
+    /// drawn or not, and its words are saved as its window closes.
+    @Test(arguments: [true, false])
+    func aNoteOutOfSightIsLeftForItsWindowToSave(isTabGone: Bool) async throws {
+        let tabs = Tabs(self)
+        try await withPane(tabs: tabs) { shown in
+            shown.pane.showVerseNotes(in: shown.model)
+            let registry = try registry(of: tabs, shown)
+            let (draft, web, text) = try await typeUnreported(on: six, shown)
+            let page = try #require(page(in: shown.host))
+            page.caret = EditorWithCaret()
+            say(focused: true, page)
+            try await wait(shown.host) { tabs.host.canSave }
+            let ended = draft.finishedWrites
+            if isTabGone { tabs.pool.show(tabs.ids[1]) } else { shown.pane.column = nil }
+            registry.step(.save)
+            #expect(!draft.isSaving)
+            try await wait(shown.host) { !tabs.host.canSave && draft.hasUnsavedEdits }
+            registry.step(.save)
+            #expect(draft.finishedWrites == ended && !draft.isSaving)
+            tabs.closeWindow()
+            try await wait(shown.host) { tabs.windowsClosed == 1 }
+            #expect(try await shown.model.personalNote(for: six)?.content == text)
             await pages.runHeldTimers(web)
         }
     }

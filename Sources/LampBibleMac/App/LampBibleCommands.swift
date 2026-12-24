@@ -58,6 +58,10 @@ extension Notification.Name {
     /// `CommandPaletteWindows.Registry.step`.
     static let lampStep = Notification.Name("lampStep")
 
+    /// Asks the views in the window it names, its `object`, which of them can
+    /// save now (`Host.CanSave`). Sent by `Registry.step`.
+    static let lampCanSave = Notification.Name("lampCanSave")
+
     /// Asks the window it names (`object`) to close the tab in front, where
     /// it has several (`Host.CloseTab`). Sent by `Registry.closeTab`.
     static let lampCloseTab = Notification.Name("lampCloseTab")
@@ -352,13 +356,10 @@ struct StudyColumnRows: View {
 
         var body: some View {
             let _ = menuDrawn("View’s study column", reading: windows)
-            let context = {
-                var context = windows.studyContext
-                context.aiEnabled = aiEnabled
-                return context
-            }()
-            ForEach(LampMenuBar.studyColumn(context)) { row in
+            ForEach(LampMenuBar.studyColumn(windows.studyContext(aiEnabled: aiEnabled))) { row in
                 CommandRow(row: row) {
+                    // Hidden already, it isn't shown again by the row that hides it.
+                    guard LampMenuBar.studyColumn(windows.studyContext(aiEnabled: aiEnabled)).offers(row) else { return }
                     windows.sendToReader(.route(.study(row.id == "view.readerChat" ? .toggleChat : .toggleTools)))
                 }
             }
@@ -451,9 +452,14 @@ struct TextRows: View {
 /// menu is drawn again only when what it lists has changed.
 @MainActor @Observable
 final class MenuShelf {
-    /// The writer's own, the last changed first.
-    private(set) var writings: [LampMenuBar.RecentWriting] = []
-    private(set) var clearedAt: Date?
+    /// The writer's own, the last changed first. Not watched: each save
+    /// gives one a new time, which no menu shows.
+    @ObservationIgnored private(set) var writings: [LampMenuBar.RecentWriting] = []
+    @ObservationIgnored private(set) var clearedAt: Date?
+    /// Those changed last, but for any from before Open Recent was cleared.
+    private(set) var openRecent: [LampMenuContext.Row] = []
+    /// The writing last changed, though Open Recent has been cleared of it.
+    private(set) var lastWriting: LampMenuContext.Row?
     /// Each chosen plan that has readings today, on its first.
     private(set) var readings: [PlanReadingMode] = []
 
@@ -505,7 +511,15 @@ final class MenuShelf {
                 title: $0.title.isEmpty ? "Untitled" : $0.title, changed: $0.lastModified ?? .distantPast
             )
         }
-        if writings != recent { writings = recent }
+        writings = recent
+        listWritings()
+    }
+
+    private func listWritings() {
+        let recent = LampMenuBar.openRecent(writings, clearedAt: clearedAt)
+        if openRecent != recent { openRecent = recent }
+        let last = writings.first.map { LampMenuContext.Row(id: $0.id, title: $0.title) }
+        if lastWriting != last { lastWriting = last }
     }
 
     /// The day's, for each plan, as the menu bar's extra reads them.
@@ -526,13 +540,6 @@ final class MenuShelf {
         }
     }
 
-    var openRecent: [LampMenuContext.Row] { LampMenuBar.openRecent(writings, clearedAt: clearedAt) }
-
-    /// The writing last changed, though Open Recent has been cleared of it.
-    var lastWriting: LampMenuContext.Row? {
-        writings.first.map { LampMenuContext.Row(id: $0.id, title: $0.title) }
-    }
-
     func place(of writing: String) -> (module: String, id: String)? { places[writing] }
 
     /// Empties Open Recent until something is written again. A writing from
@@ -541,23 +548,25 @@ final class MenuShelf {
         let cleared = ([now()] + writings.prefix(1).map(\.changed)).max()
         clearedAt = cleared
         store.set(cleared, forKey: Self.clearedKey)
+        listWritings()
     }
 
     /// Each plan's readings, with a check on the one that is on screen.
     func todaysReadings(reading: CommandPaletteWindows.Host.PlanReading?) -> [LampMenuContext.Group] {
-        readings.enumerated().map { index, plan in
+        readings.map { plan in
             LampMenuContext.Group(title: plan.planName, rows: plan.readings.map { each in
                 var mode = plan
                 mode.activeReadingID = each.id
-                return .init(id: "\(index).\(each.id)", title: each.displayDescription, isOn: reading == .init(mode))
+                return .init(id: "\(plan.planID).\(each.id)", title: each.displayDescription, isOn: reading == .init(mode))
             })
         }
     }
 
-    /// The plan on the reading that a row of `todaysReadings` names.
+    /// The plan on the reading that a row of `todaysReadings` names, while
+    /// the plan is still chosen.
     func reading(_ row: String) -> PlanReadingMode? {
-        for (index, plan) in readings.enumerated() {
-            for each in plan.readings where row == "go.todaysReadings.\(index).\(each.id)" {
+        for plan in readings {
+            for each in plan.readings where row == "go.todaysReadings.\(plan.planID).\(each.id)" {
                 var mode = plan
                 mode.activeReadingID = each.id
                 return mode
@@ -689,6 +698,8 @@ struct ReadingHistoryMenu: View {
                 } else {
                     CommandRow(row: row) {
                         if visits.indices.contains(index) {
+                            // Cleared since, or another window's by now, it isn't there to go back to.
+                            guard windows.library?.visits.contains(visits[index]) == true else { return }
                             windows.sendIfOpen(.route(.location(visits[index].location, placement: .here)))
                         } else {
                             windows.clearHistory()
@@ -775,7 +786,7 @@ struct ReadAloudRows: View {
                 // Where the reading ended after the row was drawn, Stop doesn't start another.
                 if row.id == "passage.readAloud", context.isReadingAloud || windows.readingAloud.isOn {
                     windows.readingAloud.stop()
-                } else {
+                } else if LampMenuBar.readAloudRows(self.context).offers(row) {
                     windows.sendToReader(.route(.reader(
                         row.id == "passage.readFromBeginning" ? .readFromBeginning : .readFromVerse)))
                 }
@@ -799,7 +810,7 @@ struct StudyTools: View {
             CommandToggle(row: row) {
                 if let tool = LampStudyPane.Tool.allCases.first(where: { LampMenuBar.toolRow($0) == row.id }) {
                     windows.send(.route(.study(.tool(tool)))) { openWindow(id: "reader") }
-                } else {
+                } else if LampMenuBar.studyTools(windows.studyContext).offers(row) {
                     windows.sendIfOpen(.route(.study(.pinned)))
                 }
             }
@@ -815,15 +826,16 @@ struct StudyPin: View {
 
     var body: some View {
         let _ = menuDrawn("Study’s pin", reading: windows)
+        let pins = windows.library?.recentPins ?? []
         ForEach(LampMenuBar.pinRows(context)) { row in
             if row.kind == .list {
                 Menu(row.title) {
                     ForEach(Array(row.items.enumerated()), id: \.element.id) { index, pin in
-                        CommandRow(row: pin) { pinAgain(index) }
+                        CommandRow(row: pin) { if pins.indices.contains(index) { pinAgain(pins[index]) } }
                     }
                 }
             } else {
-                CommandRow(row: row) { choose(row.id) }
+                CommandRow(row: row) { choose(row) }
             }
         }
     }
@@ -836,13 +848,15 @@ struct StudyPin: View {
         return context
     }
 
-    private func pinAgain(_ index: Int) {
-        guard let pins = windows.library?.recentPins, pins.indices.contains(index) else { return }
-        windows.sendIfOpen(.route(.study(.pin(pins[index].item))))
+    private func pinAgain(_ pin: CommandPaletteWindows.Host.RecentPin) {
+        guard windows.library?.recentPins.contains(pin) == true else { return }
+        windows.sendIfOpen(.route(.study(.pin(pin.item))))
     }
 
-    private func choose(_ id: String) {
-        switch id {
+    /// Each is of the pin it names, or of what is in front.
+    private func choose(_ row: LampMenuItem) {
+        guard LampMenuBar.pinRows(context).offers(row) else { return }
+        switch row.id {
         case "study.pin":
             if let item = windows.uncovered?.pinnable {
                 windows.send(.route(.study(.pin(item)))) { openWindow(id: "reader") }
@@ -986,9 +1000,10 @@ private struct WritingRows: View {
 
     var body: some View {
         let _ = menuDrawn(part.rawValue, reading: windows)
+        let last = part == .resume ? windows.shelf.lastWriting : nil
         ForEach(rows) { row in
             if row.items.isEmpty {
-                CommandRow(row: row) { choose(row) }
+                CommandRow(row: row) { choose(row, resuming: last) }
             } else {
                 Menu(row.title) {
                     ForEach(row.items) { row in
@@ -1004,10 +1019,13 @@ private struct WritingRows: View {
         }
     }
 
-    private func choose(_ row: LampMenuItem) {
-        if part == .resume {
-            if let last = windows.shelf.lastWriting { windows.openWriting(last.id) { openWindow(id: "reader") } }
-        } else {
+    /// Each is still what it says as it is chosen: another writing can be in
+    /// front by then, or another file, or the pane it hides hidden already.
+    private func choose(_ row: LampMenuItem, resuming last: LampMenuContext.Row? = nil) {
+        if let last {
+            // By its key: one changed since then isn't the one named.
+            if last.id != windows.uncovered?.writing([])?.id { windows.openWriting(last.id) { openWindow(id: "reader") } }
+        } else if rows.offers(row) {
             windows.step(.writing(row.id))
         }
     }

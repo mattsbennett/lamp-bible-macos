@@ -99,6 +99,12 @@ extension CommandPaletteWindows.Registry {
     /// to, which can be behind another kind of window.
     var studyContext: LampMenuContext { studyContext(of: uncovered) }
 
+    func studyContext(aiEnabled: Bool) -> LampMenuContext {
+        var context = studyContext
+        context.aiEnabled = aiEnabled
+        return context
+    }
+
     private func placeContext(of host: CommandPaletteWindows.Host?) -> LampMenuContext {
         var context = LampMenuContext()
         context.window = host?.kind ?? .none
