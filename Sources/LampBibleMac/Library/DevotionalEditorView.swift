@@ -2630,6 +2630,7 @@ struct DevotionalEditorView: View, Equatable {
             libraryRootURL: model.library.rootURL,
             bundledModulesArchiveURL: LampBundledModules.archiveURL,
             devotionalID: identifier,
+            editorToken: editorClaim.token,
             devotionalTitle: title,
             setupContentsReady: { mount.status },
             draft: prose,

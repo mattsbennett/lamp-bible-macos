@@ -423,9 +423,11 @@ enum WritingChatTurns {
     /// as the writing moving and file the agent's work away. The window's
     /// own preparation and poll do this work against its live text, so
     /// while one is open both leave it to the window.
-    static func watch(writingID: String) -> WritingWatch {
+    ///
+    /// `editor` is the token of the claim of the editor whose window it is.
+    static func watch(writingID: String, editor: UUID?) -> WritingWatch {
         watchers[writingID, default: 0] += 1
-        return WritingWatch(writingID: writingID)
+        return WritingWatch(writingID: writingID, editor: editor)
     }
 
     static func isWatched(_ writingID: String) -> Bool {
@@ -609,12 +611,7 @@ enum WritingChatTurns {
         }
     }
 
-    /// Those watched or barred. A hold says so for itself (`WritingActivity`).
-    static var busyWritingIDs: Set<String> {
-        // A release waiter registers only under a hold and leaves in the
-        // same main-actor turn that releases the final hold.
-        Set(watchers.keys).union(barred.keys.map(\.string))
-    }
+    static var barredWritingIDs: Set<String> { Set(barred.keys.map(\.string)) }
 
     static func isBarred(_ writingID: String) -> Bool {
         barred[LampExactID(writingID)] != nil
@@ -861,15 +858,16 @@ enum WritingChatTurns {
 @MainActor
 final class WritingWatch {
     let writingID: String
-    private var ended = false
+    private var use: WritingActivity?
 
-    fileprivate init(writingID: String) {
+    fileprivate init(writingID: String, editor: UUID?) {
         self.writingID = writingID
+        use = WritingActivity([writingID], editor: editor)
     }
 
     func end() {
-        guard !ended else { return }
-        ended = true
+        guard use != nil else { return }
+        use = nil
         WritingChatTurns.unwatch(writingID)
     }
 }

@@ -13,6 +13,7 @@ import Testing
 /// one the library would give it. So each of these saves something and then
 /// asks the library for the whole list, and the two must agree — in contents
 /// and in order.
+@Suite(.withoutOthersChats)
 @MainActor
 struct WritingListSpliceTests {
     /// `ai` turns the AI features on, which the take-in of a requested
@@ -579,7 +580,6 @@ struct WritingListSpliceTests {
         }
         try #require(store.decks().count == 3)
 
-        await WritingActivity.untilKnown()
         try await model.deletePersonalDevotional(id: mine)
 
         #expect(Set(try store.decks().map(\.title)) == [held, draft])

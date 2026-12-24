@@ -17,7 +17,7 @@ private extension EnvironmentValues {
 /// The writing page's review marks across an undo, driven in the bundled page
 /// itself: a real WebKit view, the real coordinator, a real ⌘Z.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5)))
+@Suite(.serialized, .withoutOthersChats, .timeLimit(.minutes(5)))
 struct TipTapReviewMarksPageTests {
     /// The waits `holdingGiveUps` holds. Another suite's pages can have their own.
     var reads = PageReleaseReads.shared

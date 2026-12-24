@@ -5,6 +5,7 @@ import LampModuleKit
 import Testing
 @testable import LampBibleMac
 
+@Suite(.withoutOthersChats)
 @MainActor
 struct LibrarySyncControllerLockTests {
     private final class Settings: UserDefaults {

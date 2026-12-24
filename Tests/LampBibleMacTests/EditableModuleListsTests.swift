@@ -8,6 +8,7 @@ import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
+@Suite(.withoutOthersChats)
 @MainActor
 struct EditableModuleListsTests {
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -988,7 +989,6 @@ extension EditableModuleListsTests {
             try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)],
                                                   ofItemAtPath: url.path)
             try #require(store.decks().count == 1)
-            await WritingActivity.untilKnown()
             try await model.deletePersonalDevotional(id: id)
             #expect(try await model.library.devotional(moduleID: module.id, id: id) == nil)
             #expect(try store.decks().isEmpty)

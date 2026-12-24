@@ -28,16 +28,24 @@ final class WritingActivity {
         identified[workspace.lastPathComponent] = id
     }
 
+    #if DEBUG
+    /// Whether a chat runs in a folder whose writing isn't known, for this
+    /// test alone: tests share a process, and one's would stop every other's
+    /// sweeps.
+    @TaskLocal static var testUnnamedChat: Bool?
+    #endif
+
     /// Every writing in use on this Mac, for whatever would remove or move a
     /// writing's files, asked as it does. Nil where a chat runs in a folder
     /// whose writing isn't known: it could be any (`LampSyncWritingFiles.InUse`).
     ///
     /// An editor recovering its own writing leaves out what it registered
-    /// itself. Its assistant's pane and chats still count.
+    /// itself, its assistant's open pane included. A turn, a waiting message
+    /// or a Terminal there still counts.
     static func inUse(otherThan own: WritingEditorClaim? = nil) -> Set<String>? {
         var ids = WritingChatAsked.ids
         ids.formUnion(WritingPaneVisibility.writingIDs)
-        ids.formUnion(WritingChatTurns.busyWritingIDs)
+        ids.formUnion(WritingChatTurns.barredWritingIDs)
         // The temporary array from the weak table can otherwise keep
         // a finished operation alive through the next read on this turn.
         autoreleasepool {
@@ -45,11 +53,14 @@ final class WritingActivity {
                 ids.formUnion(use.ids)
             }
         }
+        var unnamed = false
         for folder in KeptAgentChats.busyWritingFolders {
-            guard let id = identified[folder] else { return nil }
-            ids.insert(id)
+            if let id = identified[folder] { ids.insert(id) } else { unnamed = true }
         }
-        return ids
+        #if DEBUG
+        unnamed = testUnnamedChat ?? unnamed
+        #endif
+        return unnamed ? nil : ids
     }
 }
 

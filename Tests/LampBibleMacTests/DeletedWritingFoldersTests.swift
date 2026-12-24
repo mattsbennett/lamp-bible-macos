@@ -32,7 +32,8 @@ extension LibrarySyncControllerPassTests {
         let unknown = h.workspace("unknown-at-read")
         KeptAgentChats.beginTurn(in: unknown)
         defer { KeptAgentChats.endTurn(in: unknown) }
-        #expect(WritingActivity.inUse() == nil)
+        // Nothing here waits, so no other test sees this folder.
+        #expect(WritingActivity.$testUnnamedChat.withValue(nil) { WritingActivity.inUse() } == nil)
         WritingActivity.identify(unknown, as: "unknown-at-read")
         #expect(WritingActivity.inUse()?.contains("unknown-at-read") == true)
     }
@@ -105,7 +106,7 @@ extension LibrarySyncControllerPassTests {
         let claim = WritingEditorClaim()
         try #require(claim.reserve("editor"))
         let hold = WritingChatTurns.hold("held", revision: .distantPast, digest: nil)
-        let watch = WritingChatTurns.watch(writingID: "watch")
+        let watch = WritingChatTurns.watch(writingID: "watch", editor: nil)
         WritingChatTurns.bar(["bar"])
         WritingChatAsked.ids.insert("notice")
         WritingPaneVisibility.register(PaneVisibility(), writingID: "pane", token: "held")
@@ -232,13 +233,10 @@ extension LibrarySyncControllerPassTests {
         }
     }
 
-    @Test func deletedWritingDailyAttempt() async throws {
+    @Test(.withAnUnnamedChat) func deletedWritingDailyAttempt() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
         try await deletedFolders(h, ids: ["free"])
-        let unknown = h.workspace("unidentified")
-        KeptAgentChats.beginTurn(in: unknown)
-        defer { KeptAgentChats.endTurn(in: unknown) }
         h.defaults.set(true, forKey: "sync.automatic")
         var c = relaunched(h)
         func probes(_ expected: Int, _ label: String) async {
@@ -379,6 +377,9 @@ struct DeletedWritingFoldersTests {
             ("AgentRemoteHost", "func model(for chat:", "WritingActivity.identify(workspace, as: id)"),
             ("DevotionalAgentWorkspaceView", "func prepareWorkspace(", "WritingActivity.identify(workspace, as: devotionalID)"),
             ("DevotionalAgentWorkspaceView", "func addContextFiles(_ urls:", "WritingActivity([devotionalID])"),
+            ("DevotionalAgentWorkspaceView", #"task(id: "\(libraryRootURL.path)|\(devotionalID)")"#,
+             "WritingChatTurns.watch(writingID: devotionalID, editor: editorToken)"),
+            ("DevotionalEditorView", "var agentWorkspacePane:", "editorToken: editorClaim.token"),
             ("DevotionalEditorView", "func saveNow(", "WritingActivity([identifier], editor: editorClaim.token)"),
             ("DevotionalEditorView", "func saveEditsAsCopy(", "WritingActivity([originalID, copyID])"),
             ("DevotionalsAndQuizzesView", "func choose(_ chosen:", "openingWriting = chosen.map"),
@@ -592,15 +593,12 @@ extension DeletedWritingFoldersTests {
 }
 
 extension LibrarySyncControllerPassTests {
-    @Test func deletedWritingNoFoldersNoDailyPass() async throws {
+    @Test(.withAnUnnamedChat) func deletedWritingNoFoldersNoDailyPass() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
         let c = try #require(h.controller)
         c.remoteCheckQuiet = -1
         h.defaults.set(true, forKey: "sync.automatic")
-        let unknown = h.workspace("busy-without-id")
-        KeptAgentChats.beginTurn(in: unknown)
-        defer { KeptAgentChats.endTurn(in: unknown) }
         c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
         try #require(await c.sync(library: h.library))
         #expect(c.writingFolders == nil)

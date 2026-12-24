@@ -172,7 +172,7 @@ final class Counter: @unchecked Sendable {
     func next() -> Int { lock.withLock { value += 1; return value } }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .withoutOthersChats)
 @MainActor
 struct LibrarySyncControllerPassTests {
     @Test(arguments: [false, true])

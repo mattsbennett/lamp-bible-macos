@@ -1789,6 +1789,8 @@ struct DevotionalAgentWorkspaceView: View {
     let libraryRootURL: URL
     let bundledModulesArchiveURL: URL?
     let devotionalID: String
+    /// The token of the claim of the editor this pane is in.
+    let editorToken: UUID
     /// What the chat calls the workspace: the writing's title.
     var devotionalTitle: String = ""
     /// The workspace starts with the page. The setup controls inside its
@@ -2262,7 +2264,7 @@ struct DevotionalAgentWorkspaceView: View {
         .task(id: "\(libraryRootURL.path)|\(devotionalID)") {
             // A phone's turn on this writing leaves its draft to this pane
             // while it is open (`WritingChatTurns.watch`).
-            let watch = WritingChatTurns.watch(writingID: devotionalID)
+            let watch = WritingChatTurns.watch(writingID: devotionalID, editor: editorToken)
             defer { watch.end() }
             // Before anything can read it. A pass that ran against the empty
             // string would find the draft newer than "the writing" and take

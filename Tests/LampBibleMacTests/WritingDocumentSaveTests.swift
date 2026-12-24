@@ -9,7 +9,7 @@ import Testing
 @testable import LampBibleMac
 
 /// A document the person saves beside a writing whose row has gone.
-@Suite(.serialized)
+@Suite(.serialized, .withoutOthersChats)
 @MainActor
 struct WritingDocumentSaveTests {
     private static let written: Int64 = 1_700_000_000_000
@@ -389,12 +389,11 @@ struct WritingDocumentSaveTests {
             editor.hold.leave()
             OpenWritingEditors.unregister(writingID: editor.id, token: token)
             #expect(!OpenWritingEditors.isOpen(editor.id))
-            #expect(WritingActivity.inUse()?.contains(editor.id) != false)
+            #expect(WritingActivity.inUse()?.contains(editor.id) == true)
             try await deleteAnother(in: editor)
             #expect(FileManager.default.fileExists(atPath: url.path))
             editor.hold.release()
-            #expect(WritingActivity.inUse()?.contains(editor.id) != true)
-            await WritingActivity.untilKnown()
+            #expect(WritingActivity.inUse()?.contains(editor.id) == false)
             try await deleteAnother(in: editor)
             #expect(!FileManager.default.fileExists(atPath: url.path))
         }
@@ -403,9 +402,9 @@ struct WritingDocumentSaveTests {
     @Test func aSweepAsksOnlyWhoStillNeedsTheFiles() throws {
         let id = "use-\(UUID().uuidString)", token = UUID()
         OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
-        #expect(WritingActivity.inUse()?.contains(id) != false)
+        #expect(WritingActivity.inUse()?.contains(id) == true)
         OpenWritingEditors.unregister(writingID: id, token: token)
-        #expect(WritingActivity.inUse()?.contains(id) != true)
+        #expect(WritingActivity.inUse()?.contains(id) == false)
     }
 
     /// The module this writing was in is deleted on this Mac, by another
@@ -589,9 +588,9 @@ struct WritingDocumentSaveTests {
             editor.hold.release()
             // Queued behind the retry, so run once that waits for the library.
             await Task {}.value
-            #expect(!writes.isQuiet && WritingActivity.inUse()?.contains(editor.id) != false)
+            #expect(!writes.isQuiet && WritingActivity.inUse()?.contains(editor.id) == true)
             editor.saves.forget([editor.id])
-            #expect(WritingActivity.inUse()?.contains(editor.id) != true && writes.registrationCount == 0)
+            #expect(WritingActivity.inUse()?.contains(editor.id) == false && writes.registrationCount == 0)
             try other.inDatabase { try $0.execute(sql: "ROLLBACK") }
             await retry.value
             #expect(editor.putBacks.isEmpty && writes.isQuiet)
