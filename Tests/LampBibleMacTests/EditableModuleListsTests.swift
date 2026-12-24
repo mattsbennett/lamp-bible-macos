@@ -826,6 +826,43 @@ extension EditableModuleListsTests {
         #expect(try await entry.load().afterMarkdown == "Unsaved")
     }
 
+    /// The page and the Markdown view hold the old documents until they are
+    /// drawn again, and a page let go answers later. Only what they bring
+    /// that was not there is kept, from a document in front or out of sight.
+    @Test(arguments: [true, false]) func aDocumentTypedInAfterARecoveryIsKeptAgain(isShown: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = WritingWorkspaceDocuments(), names = ["clean.md", "unsaved.md"]
+        old.set(names.map {
+            .init(url: root.appendingPathComponent($0), text: $0 == "clean.md" ? "Saved" : "Unsaved", persistedText: "Saved")
+        })
+        let bindings = names.map { old.surfaceTextBinding($0) { isShown } }
+        let files = WorkspaceRecoveryFiles(workspace: root.appendingPathComponent("new"), writingID: "new",
+                                           localRoot: root.appendingPathComponent("recovery"))
+        let queue = WorkspaceRecoveryQueue(writes: LampPendingWrites()) { Issue.record(Comment(rawValue: $0)) }
+        let fresh = old.forRecoveredCopy(
+            from: "old", files: files, queue: queue,
+            obligations: WritingReviewObligations(fileURL: root.appendingPathComponent("owed.json")), restores: [])
+        func kept(_ name: String) async throws -> [String] {
+            await fresh.exit.waitForRecovery()
+            var words: [String] = []
+            for copy in await files.copies(for: name, report: { Issue.record(Comment(rawValue: $0)) }) {
+                #expect(copy.writingID == "new")
+                words.append(try await copy.load().afterMarkdown)
+            }
+            return words.sorted()
+        }
+        for binding in bindings { binding.wrappedValue = binding.wrappedValue }
+        #expect(try await kept("clean.md") == [])
+        #expect(try await kept("unsaved.md") == ["Unsaved"])
+        for binding in bindings { binding.wrappedValue += ", then more" }
+        #expect(try await kept("clean.md") == ["Saved, then more"])
+        #expect(try await kept("unsaved.md") == ["Unsaved", "Unsaved, then more"])
+        #expect(fresh.all.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".md") } == [])
+    }
+
     @Test func autosavePrefersHeldRowDuringInstallRemoval() async throws {
         try await withLibrary { model, _, _, module in
             let library = model.library

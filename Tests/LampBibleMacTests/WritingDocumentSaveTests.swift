@@ -758,12 +758,12 @@ struct WritingDocumentSaveTests {
         }
 
         /// The words kept outside the library, by document.
-        func copies(of path: String) async throws -> [String] {
+        func copies(of path: String, in writing: String? = nil) async throws -> [String] {
             var words: [String] = []
             for copy in await WorkspaceRecoveryFiles.orphanedCopies(
                 under: model.writingRecoveryRoot, existingWritingIDs: [], report: { Issue.record("\($0)") }
             ) where copy.resolvedDocumentPath == path {
-                #expect(copy.writingID == id)
+                #expect(copy.writingID == writing ?? id)
                 words.append(try await copy.load().afterMarkdown)
             }
             return words.sorted()
@@ -1033,6 +1033,48 @@ struct WritingDocumentSaveTests {
         #expect(editor.history() == history, "sync would carry it")
         #expect(try await library.personalDevotionals().map(\.content) == (how == .notAtAll ? ["Its body."] : []))
         #expect(model.writingRecoveries.textForQuit == nil)
+    }
+
+    /// A key can come in a document as the editor goes over to a recovered
+    /// copy, before its text view is drawn again. The words are kept as a
+    /// recovery copy of the new writing, and the file, which moves to it, is
+    /// left as it was. Without a key there is no such copy.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func wordsTypedInADocumentAsTheEditorFollowsARecoveryAreKept(typed: Bool) async throws {
+        let editor = try await OpenEditor(module: "study")
+        defer { editor.remove() }
+        let model = editor.model, recording = try #require(model.writings.summaries.testRecording)
+        var saving = false, goesOn = false
+        model.testHeldSave = {
+            saving = true
+            while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+            return nil
+        }
+        try await editor.type(" And more.", after: "Its body.")
+        try await editor.waitUntil { saving }
+        try editor.showNotes()
+        try await editor.waitUntil { editor.field("Plain notes") != nil }
+        try #require(try await editor.library.removeEditableModuleDeletedElsewhere(
+            id: "study", kind: .devotional, ifUnchangedSince: nil))
+        var recovered = false
+        recording.recovered = {
+            recovered = true
+            guard typed, let text = editor.field("Plain notes") else { return }
+            text.insertText(", typed late", replacementRange: NSRange(location: (text.string as NSString).length, length: 0))
+        }
+        goesOn = true
+        try await editor.waitUntil { recovered && editor.field("Its body. And more.") != nil }
+        let new = try #require(try await editor.library.personalDevotionals().first)
+        #expect(new.id != editor.id && new.content == "Its body. And more.")
+
+        try await editor.close()
+        try await editor.waitUntil { !WritingChatTurns.isHeld(new.id) }
+        #expect(try await editor.copies(of: "Notes.txt", in: new.id) == (typed ? ["Plain notes, typed late"] : []))
+        #expect(model.writingRecoveries.textForQuit == nil)
+        // Whichever folder has it by now, and the old one is given nothing.
+        let moved = LampWritingWorkspace.url(libraryRootURL: editor.root, writingID: new.id).appendingPathComponent("Notes.txt")
+        let files = [editor.notes, moved].compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+        #expect(files == ["Plain notes"])
     }
 
     /// The window closes while the save that keeping the edits falls back to

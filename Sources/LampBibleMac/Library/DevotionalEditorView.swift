@@ -8511,8 +8511,18 @@ final class WritingWorkspaceDocuments {
         obligations.keptAsCopy(restores, of: original, as: files.writingID, waiting: pending)
         let fresh = WritingWorkspaceDocuments()
         fresh.exit.capture(all, before: all, files: files, queue: queue)
+        // The page and the Markdown view write here until they are next
+        // drawn, and a page let go then answers later still.
+        keepTypedLate = { [exit = fresh.exit] in exit.capture([$0], before: [$0], files: files, queue: queue) }
         return fresh
     }
+
+    /// Set once a recovered copy's documents have taken the place of these:
+    /// takes a document a surface has written to since, as a recovery copy
+    /// again if it holds words the last had not. Its file moves to the
+    /// copy's folder at a time of its own, so the words are written neither
+    /// there nor where it was.
+    @ObservationIgnored private var keepTypedLate: ((DevotionalWorkspaceEditorDocument) -> Void)?
 
     let exit = WorkspaceExit()
     @ObservationIgnored var observations: WorkspaceObservation?
@@ -8930,12 +8940,16 @@ final class WritingWorkspaceDocuments {
         Binding(
             get: { self.all.first { $0.id == id }?.text ?? "" },
             set: { text in
-                if isShown() { return self.takeFromSurface(text, in: id) }
                 guard let index = self.all.firstIndex(where: { $0.id == id }) else { return }
-                var next = self.all
-                next[index].text = text
-                next[index].errorMessage = nil
-                self.set(next)
+                if isShown() {
+                    self.takeFromSurface(text, in: id)
+                } else {
+                    var next = self.all
+                    next[index].text = text
+                    next[index].errorMessage = nil
+                    self.set(next)
+                }
+                self.keepTypedLate?(self.all[index])
             }
         )
     }

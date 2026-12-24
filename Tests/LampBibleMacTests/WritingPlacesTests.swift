@@ -1,6 +1,6 @@
 import AppKit
 import LampBibleMacSupport
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import SwiftUI
 import Testing
@@ -264,6 +264,49 @@ extension TipTapReviewMarksPageTests {
             _ = try await open(id, in: other, files: 2)
             #expect(try #require(other.firstDrawn) == (false, [:]))
             #expect(other.page != nil && other.markdown == nil)
+        }
+    }
+
+    /// Typed in a document's page as the editor goes over to a recovered
+    /// copy, and not reported yet: the page is read as it is let go, which
+    /// answers after the copy's documents have taken the old ones' place.
+    @Test(.timeLimit(.minutes(1))) func wordsTypedInADocumentsPageAsTheEditorFollowsARecoveryAreKept() async throws {
+        try await withLibrary { library in
+            let model = library.model
+            try await model.createEditableModule(kind: .devotional, name: "Study")
+            let module = try #require(model.editableModules.first { $0.name == "Study" })
+            let id = try await library.add("A", "Its body.", module: (module.id, module.name), files: ["Notes.md"])
+            let window = WritingWindow(library)
+            defer { window.close(); library.recording.recovered = nil; model.testHeldSave = nil }
+            let editor = try await open(id, in: window, files: 1)
+            var saving = false, goesOn = false
+            model.testHeldSave = {
+                saving = true
+                while !goesOn { try await Task.sleep(for: .milliseconds(25)) }
+                return nil
+            }
+            let prose = try #require(window.page)
+            while await text(of: prose) != "Its body." { try await Task.sleep(for: .milliseconds(25)) }
+            await type("And more. ", in: prose)
+            try await reach("the save has begun") { saving }
+            editor.select(try #require(editor.documentIDs().first))
+            while await text(of: window.page)?.hasPrefix("Paragraph 1 ") != true { try await Task.sleep(for: .milliseconds(25)) }
+            let page = try #require(window.page)
+            try #require(try await model.library.removeEditableModuleDeletedElsewhere(
+                id: module.id, kind: .devotional, ifUnchangedSince: nil))
+            var recovered = false
+            library.recording.recovered = {
+                recovered = true
+                page.evaluateJavaScript(
+                    "document.querySelector('.ProseMirror').editor.commands.insertContentAt(1, 'Late. '); true",
+                    completionHandler: nil)
+            }
+            goesOn = true
+            try await reach("the words are kept") { recovered && model.writingRecoveries.textForQuit != nil }
+            // Held in memory, as this library keeps no copies on disk.
+            let copies = await model.writingRecoveries.copies { [] }
+            #expect(copies.map(\.resolvedDocumentPath) == ["Notes.md"])
+            #expect(copies.first.map { $0.writingID != id && $0.preview.hasPrefix("Late. Paragraph 1 ") } == true)
         }
     }
 
