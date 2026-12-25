@@ -221,6 +221,22 @@ struct PresentationAssetSyncTests {
         #expect(assetContents(picture, in: library) == nil)
     }
 
+    /// The deck it was a draft of has gone, and the draft is still offered.
+    @Test func pruneKeepsWhatADraftShows() throws {
+        let library = try makeLibrary(), support = library.appendingPathComponent("Support")
+        let draft = deck(named: "", usingAsset: "drafted.jpg")
+        try LampSlideStudioDrafts.write(draft, inApplicationSupport: support)
+        try LampPresentationDeckStore(rootURL: library).save(deck(named: "Another", usingAsset: nil))
+        try writeAsset("drafted.jpg", "draft", in: library)
+
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library, applicationSupportURL: support)
+        #expect(assetContents("drafted.jpg", in: library) == "draft")
+
+        LampSlideStudioDrafts.discard(forDeck: draft.id, inApplicationSupport: support)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library, applicationSupportURL: support)
+        #expect(assetContents("drafted.jpg", in: library) == nil)
+    }
+
     @Test("An image shared by two decks survives deleting one of them")
     func pruneKeepsSharedAssets() throws {
         let library = try makeLibrary()

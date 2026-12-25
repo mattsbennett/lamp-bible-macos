@@ -19,13 +19,16 @@ public extension LampPresentationDeckSync {
     /// Removes images no deck in `libraryRoot` references any more, and
     /// nothing in the app holds (`LampPresentationAssetHolds`): a picture
     /// Studio is adding, a still being drawn, and what Studio's undo or its
-    /// deck on screen names before it is saved. Called when a deck is
-    /// deleted, not on every sync.
+    /// deck on screen names before it is saved. Nor what an import's undo or
+    /// a draft shows, both kept in `applicationSupportURL`. Called when a
+    /// deck is deleted, not on every sync.
     static func pruneUnreferencedAssets(
         in libraryRoot: URL,
+        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL(),
         fileManager: FileManager = .default
     ) throws {
-        try pruneUnreferencedAssets(in: libraryRoot, fileManager: fileManager, afterReading: {})
+        try pruneUnreferencedAssets(
+            in: libraryRoot, applicationSupportURL: applicationSupportURL, fileManager: fileManager, afterReading: {})
     }
 
     /// The prune after decks have gone, which their removal doesn't fail
@@ -48,17 +51,20 @@ public extension LampPresentationDeckSync {
     /// The prune, with `afterReading` run once the holds are read and
     /// before anything is removed: for a test to take a hold between.
     internal static func pruneUnreferencedAssets(
-        in libraryRoot: URL, fileManager: FileManager, afterReading: () throws -> Void
+        in libraryRoot: URL, applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL(),
+        fileManager: FileManager, afterReading: () throws -> Void
     ) throws {
         // Read once the folder is listed (core record 0137): what the app
-        // holds (`LampPresentationAssetHolds`), and the pictures a deck an
+        // holds (`LampPresentationAssetHolds`), the pictures a deck an
         // import changed or made would show again if that import were undone,
-        // kept while it can be, from the import's undo record on disk.
+        // kept while it can be, from the import's undo record on disk, and
+        // those a draft shows.
         try LampPresentationDeckStore(rootURL: libraryRoot).pruneUnreferencedAssets(keeping: {
-            let undoable = LampAgentDescriptorStore.defaultApplicationSupportURL().map {
+            let shown = applicationSupportURL.map {
                 LampWritingImportUndoHistory.deckAssetNames(inApplicationSupport: $0)
+                    .union(LampSlideStudioDrafts.assetNames(inApplicationSupport: $0))
             } ?? []
-            let kept = undoable.union(LampPresentationAssetHolds.held())
+            let kept = shown.union(LampPresentationAssetHolds.held())
             try afterReading()
             return kept
         }, removing: LampPresentationAssetHolds.removeUnheld, fileManager: fileManager)

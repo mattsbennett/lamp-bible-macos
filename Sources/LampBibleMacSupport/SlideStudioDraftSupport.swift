@@ -135,6 +135,14 @@ public enum LampSlideStudioDrafts {
         }.max { (one: (LampPresentationDeck, Date), other: (LampPresentationDeck, Date)) in one.1 < other.1 }?.0
     }
 
+    /// The pictures every draft shows. A draft can outlast its deck, and is
+    /// then all that names them.
+    static func assetNames(inApplicationSupport root: URL) -> Set<String> {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directoryURL(inApplicationSupport: root), includingPropertiesForKeys: nil)) ?? []
+        return files.reduce(into: []) { names, url in names.formUnion(read(url)?.deck.referencedAssetNames ?? []) }
+    }
+
     /// Forgets the draft, once the real deck has been stored.
     public static func discard(forDeck id: String, inApplicationSupport root: URL) {
         for url in urls(forDeck: id, inApplicationSupport: root) {

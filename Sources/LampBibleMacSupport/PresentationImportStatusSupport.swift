@@ -463,8 +463,9 @@ public enum LampWorkspaceDeckImport {
         /// What working the charts out from the library said: for the
         /// reader, on screen, and never for a file in the workspace.
         public var libraryChartIssues: [LampPresentationDeckIssue]
-        /// What to tell the person of a file this Lamp couldn't read, which
-        /// had the deck's name and is kept beside it.
+        /// What to tell the person of another version that had the deck's
+        /// file and is kept beside it: one this Lamp couldn't read, or one
+        /// changed while the import was waiting.
         public var notice: String?
     }
 
@@ -475,7 +476,9 @@ public enum LampWorkspaceDeckImport {
     /// Asked again with the same deck, as a poll does until the deck is
     /// marked as taken: one that was saved is not saved again, over whatever
     /// Studio has changed since, and one that failed fails the same way
-    /// until something it depends on has changed, or `tryAgain(in:)`.
+    /// until something it depends on has changed, a minute has passed, or
+    /// `tryAgain(in:)`. The person can have changed the deck here by then, so
+    /// a later try keeps any version but the one the first try found.
     public static func run(
         artifact: Data,
         writingID: String,
@@ -487,29 +490,40 @@ public enum LampWorkspaceDeckImport {
     ) async throws -> Outcome {
         let place = LampDeckImportAttempts.Place(workspace: workspace, library: store.rootURL)
         let given = LampDeckImportAttempts.Given(artifact: artifact, manuscript: manuscript, workspace: workspace)
+        var waiting: LampDeckImportAttempts.Failure?
         switch LampDeckImportAttempts.last(in: place) {
         case .saved(let digest, let outcome)? where digest == given.artifact: return outcome
-        case .failed(let before, let library, let error)? where before == given && library == given.library(store): throw error
+        case .failed(let failure)? where failure.given.artifact == given.artifact:
+            guard failure.isOver(given, given.library(store), now) else { throw failure.error }
+            waiting = failure
         default: break
         }
+        let found: LampPresentationDeck? = waiting.map(\.found) ?? given.deckID.flatMap { try? store.deck(id: $0) }
         do {
             let outcome = try await take(
                 artifact: artifact, writingID: writingID, workspace: workspace, manuscript: manuscript,
-                store: store, now: now, charts: charts
+                store: store, now: now, foundBefore: waiting.map(\.found), charts: charts
             )
             LampDeckImportAttempts.note(.saved(artifact: given.artifact, outcome), in: place)
             return outcome
         } catch let error where !(error is CancellationError) {
             // The library as the attempt left it, its own staging included.
-            LampDeckImportAttempts.note(.failed(given, library: given.library(store), error), in: place)
+            LampDeckImportAttempts.note(
+                .failed(.init(given: given, library: given.library(store), found: found, at: now, error: error)), in: place)
             throw error
         }
     }
 
     /// Lets a deck that failed be tried once more, as a writing is opened:
     /// what stopped it can be a full disk, which nothing here sees change.
-    public static func tryAgain(in workspace: URL) { LampDeckImportAttempts.forgetFailures(in: workspace) }
+    public static func tryAgain(in workspace: URL) { LampDeckImportAttempts.allowAnother(in: workspace) }
 
+    /// Runs with the pictures in the library and the deck not yet saved, for
+    /// a test to act there.
+    @TaskLocal static var beforeSaving: @Sendable () throws -> Void = {}
+
+    /// `foundBefore` is what the library had of this deck at the first try,
+    /// nil inside where it had none, and nil where this is the first.
     private static func take(
         artifact: Data,
         writingID: String,
@@ -517,6 +531,7 @@ public enum LampWorkspaceDeckImport {
         manuscript: String,
         store: LampPresentationDeckStore,
         now: Date,
+        foundBefore: LampPresentationDeck??,
         charts: (LampPresentationDeck) async -> LampPresentationChartReport
     ) async throws -> Outcome {
         var imported = try store.decode(artifact)
@@ -571,18 +586,24 @@ public enum LampWorkspaceDeckImport {
         // One that can't be marked as taken would be taken again at every
         // launch, over whatever Studio has changed since.
         try checkItCanBeMarked(in: workspace)
-        let deck = try assets.place(for: worked.deck)
+        // Nothing names the pictures until the deck is saved.
+        let hold = LampPresentationAssetHolds.hold()
+        defer { hold.release() }
+        let deck = try assets.place(for: worked.deck, holding: hold.hold(names:))
+        try beforeSaving()
         let identity = LampPresentationImportStatus.slideIdentity(
             importing: deck,
             over: try? store.deck(id: deck.id)
         )
         let destination = store.deckFileURL(for: deck.id)
+        let isReadable = (try? store.deck(id: deck.id)) != nil
         var kept: [String] = []
-        if (try? store.deck(id: deck.id)) != nil {
+        if isReadable, foundBefore == nil {
             try store.save(deck)
         } else {
-            // No deck there, or one this Lamp can't read, which is kept.
-            kept = try store.save(deck, madeFrom: nil)
+            // One this Lamp can't read is kept, and one changed since the
+            // first try.
+            kept = try store.save(deck, madeFrom: foundBefore ?? nil)
         }
         // What went into the library, not what came out of the workspace:
         // the two differ by everything Lamp derives, so only this can tell a
@@ -620,7 +641,10 @@ public enum LampWorkspaceDeckImport {
             status: status,
             libraryChartIssues: worked.issues,
             notice: LampPresentationDeckStore.keptNotice(
-                of: deck, was: "had a file here that this Lamp can\u{2019}t open. The agent\u{2019}s presentation took its place.",
+                of: deck, was: (isReadable
+                    ? "was changed while the agent\u{2019}s presentation was waiting to be imported."
+                    : "had a file here that this Lamp can\u{2019}t open.")
+                    + " The agent\u{2019}s presentation took its place.",
                 keptAs: kept
             )
         )
@@ -646,10 +670,13 @@ private enum LampDeckImportAttempts {
         }
     }
 
-    /// What an import works from: the deck, the writing, and the files the
-    /// deck names as they were delivered.
+    /// What an import works from: the deck and its file, the writing, and
+    /// the files the deck names as they were delivered.
     struct Given: Equatable {
         let artifact: String, manuscript: String
+        /// The deck's own file: written again with the same words, it is to
+        /// be tried again.
+        let file: LampFileIdentity?
         let delivered: [String: LampFileIdentity]
         let names: Set<String>
         let deckID: String?
@@ -657,6 +684,7 @@ private enum LampDeckImportAttempts {
         init(artifact: Data, manuscript: String, workspace: URL) {
             self.artifact = LampSyncContentRevision.digest(for: artifact)
             self.manuscript = LampSyncContentRevision.digest(for: Data(manuscript.utf8))
+            file = try? LampFileIdentity(regularFileAt: workspace.appendingPathComponent(LampAgentDeckFiles.deck))
             let deck = try? LampPresentationDeckStore.decodeUnvalidated(artifact)
             names = Set(deck?.slides.flatMap(\.assetPaths).filter(LampPresentationDeckValidator.isSafeAssetPath) ?? [])
             deckID = deck?.id
@@ -676,9 +704,31 @@ private enum LampDeckImportAttempts {
         }
     }
 
+    /// How long a failure stands with nothing seen to change.
+    static let wait: TimeInterval = 60
+
+    struct Failure {
+        let given: Given, library: [String: LampFileIdentity]
+        /// What the library had of the deck when this was first tried.
+        let found: LampPresentationDeck?
+        let at: Date
+        var anotherIsAsked = false
+        let error: any Error
+
+        init(given: Given, library: [String: LampFileIdentity], found: LampPresentationDeck?, at: Date, error: any Error) {
+            (self.given, self.library, self.found, self.at, self.error) = (given, library, found, at, error)
+        }
+
+        /// Whether the import can be tried again. A clock set back counts
+        /// as time passing, or it would hold the import up.
+        func isOver(_ now: Given, _ library: [String: LampFileIdentity], _ date: Date) -> Bool {
+            anotherIsAsked || now != given || library != self.library || abs(date.timeIntervalSince(at)) >= LampDeckImportAttempts.wait
+        }
+    }
+
     enum Attempt {
         case saved(artifact: String, LampWorkspaceDeckImport.Outcome)
-        case failed(Given, library: [String: LampFileIdentity], any Error)
+        case failed(Failure)
     }
 
     private static let lock = NSLock()
@@ -687,12 +737,13 @@ private enum LampDeckImportAttempts {
     static func last(in place: Place) -> Attempt? { lock.withLock { attempts[place] } }
     static func note(_ attempt: Attempt, in place: Place) { lock.withLock { attempts[place] = attempt } }
 
-    static func forgetFailures(in workspace: URL) {
+    static func allowAnother(in workspace: URL) {
         let path = workspace.standardizedFileURL.path
         lock.withLock {
-            attempts = attempts.filter { place, attempt in
-                if case .failed = attempt { return place.workspace != path }
-                return true
+            for (place, attempt) in attempts where place.workspace == path {
+                guard case .failed(var failure) = attempt else { continue }
+                failure.anotherIsAsked = true
+                attempts[place] = .failed(failure)
             }
         }
     }

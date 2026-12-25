@@ -813,7 +813,7 @@ struct SlideStudioView: View {
             } else {
                 SlideStudioNoDeck(
                     reason: nothingToOpen,
-                    openDraft: draftOfNothing.map { draft in { openAsNew(draft) } },
+                    openDraft: draftOfNothing.map { draft in { openAsNew(draftOf: draft.id) } },
                     startBlank: draftOfNothing != nil && blankIsOffered ? { loadInitialDeck(pastDraft: true) } : nil
                 )
             }
@@ -1935,8 +1935,11 @@ struct SlideStudioView: View {
     private var blankIsOffered: Bool { nothingToOpen == LampSlideStudioOpening.writingHasOnlyADraft }
 
     /// The draft as a deck of its own, with an ID nothing has had. The draft
-    /// goes once that deck is stored.
-    private func openAsNew(_ draft: LampPresentationDeck) {
+    /// goes once that deck is stored. Another window can have opened it since
+    /// this one offered it, and then this one looks again.
+    private func openAsNew(draftOf id: String) {
+        guard let draft = LampSlideStudioDrafts.read(forDeck: id, inApplicationSupport: applicationSupportURL)
+        else { return loadInitialDeck() }
         var new = draft
         new.id = LampSlideStudioOpening.freshID()
         applySelection(new)

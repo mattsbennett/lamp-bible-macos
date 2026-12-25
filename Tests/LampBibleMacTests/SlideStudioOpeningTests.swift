@@ -254,17 +254,23 @@ struct SlideStudioOpeningTests {
         draft.title = "Unfinished \(UUID().uuidString)"
         try LampSlideStudioDrafts.write(draft, inApplicationSupport: support)
         let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: support)
-        let window = studio(.init(deckID: Self.id), model, h)
-        defer { window.close() }
-        func button(_ name: String) -> SpokenElement? {
+        let window = studio(.init(deckID: Self.id), model, h), second = studio(.init(deckID: Self.id), model, h)
+        defer { [window, second].forEach { $0.close() } }
+        func button(_ name: String, in window: NSWindow) -> SpokenElement? {
             SpokenElement.all(in: window.contentView).first { $0.name == name }
         }
+        let open = "Open as a New Presentation"
         try await withAssistiveReading {
-            try await Self.until(in: window) { button("Open as a New Presentation") != nil }
-            #expect(button("Start a Blank Presentation") == nil)
-            button("Open as a New Presentation")?.press()
+            for window in [window, second] { try await Self.until(in: window) { button(open, in: window) != nil } }
+            #expect(button("Start a Blank Presentation", in: window) == nil)
+            button(open, in: window)?.press()
             try await Self.until(in: window) { ((try? store.decks()) ?? []).contains { $0.title == draft.title } }
+            // The other window still offers it, and looks again.
+            button(open, in: second)?.press()
+            try await Self.until(in: second) { button(open, in: second) == nil }
+            #expect(button("Can’t Open Presentation", in: second) != nil)
         }
+        try #require(try store.decks().filter { $0.title == draft.title }.count == 1)
         let saved = try #require(try store.decks().first { $0.title == draft.title })
         draft.id = saved.id
         #expect(saved == draft && saved.id != Self.id)

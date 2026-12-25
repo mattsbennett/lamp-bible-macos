@@ -108,7 +108,7 @@ struct PresentationImportStatusTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = LampPresentationDeckStore(rootURL: root.appendingPathComponent("library", isDirectory: true))
         let folder = root.appendingPathComponent("agent", isDirectory: true)
-        var tries = 0
+        var tries = 0, now = Date(timeIntervalSince1970: 1_800_000_000)
         func deck(_ id: String, _ title: String) -> LampPresentationDeck {
             LampPresentationDeck(id: id, title: title, slides: [.init(id: "s", layout: .title, blocks: [
                 .init(id: "b", kind: .title, text: title), .init(id: "p", kind: .image, assetPath: "Assets/cover.png", altText: "A cover"),
@@ -116,7 +116,7 @@ struct PresentationImportStatusTests {
         }
         func poll(_ deck: LampPresentationDeck) async throws -> LampPresentationDeck {
             try await LampWorkspaceDeckImport.run(
-                artifact: store.encoded(deck), writingID: "w", workspace: folder, manuscript: "", store: store,
+                artifact: store.encoded(deck), writingID: "w", workspace: folder, manuscript: "", store: store, now: now,
                 charts: { tries += 1; return .init(deck: $0, issues: [], changed: false) }).deck
         }
         // Saved, but not marked: Studio's edit since is not saved over.
@@ -144,12 +144,23 @@ struct PresentationImportStatusTests {
         LampWorkspaceDeckImport.tryAgain(in: folder)
         await #expect(throws: LampPresentationDeckStoreError.self) { _ = try await poll(deck("a/b", "Talk")) }
         #expect(tries == 5)
+        // The agent writes the same deck again.
+        try store.encoded(deck("a/b", "Talk")).write(to: folder.appendingPathComponent(LampAgentDeckFiles.deck), options: .atomic)
+        await #expect(throws: LampPresentationDeckStoreError.self) { _ = try await poll(deck("a/b", "Talk")) }
+        #expect(tries == 6)
+        // What stopped it can have passed with nothing to show for it.
+        for (seconds, tried) in [(59, 6), (1, 7), (59, 7), (-200, 8)] {
+            now += TimeInterval(seconds)
+            await #expect(throws: LampPresentationDeckStoreError.self) { _ = try await poll(deck("a/b", "Talk")) }
+            #expect(tries == tried)
+        }
         try FileManager.default.removeItem(at: held)
-        #expect(try await poll(deck("a/b", "Talk")).title == "Talk" && tries == 6)
+        #expect(try await poll(deck("a/b", "Talk")).title == "Talk" && tries == 9)
         // Trying again never means saving again.
         LampWorkspaceDeckImport.tryAgain(in: folder)
+        now += 100
         _ = try await poll(deck("a/b", "Talk"))
-        #expect(tries == 6)
+        #expect(tries == 9)
 
         // One that couldn't be marked as taken would be taken again at each
         // launch, so it isn't saved.
@@ -159,6 +170,85 @@ struct PresentationImportStatusTests {
         defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: marker.path) }
         await #expect(throws: CocoaError.self) { _ = try await poll(deck("lent", "Lent")) }
         #expect(try store.deck(id: "lent") == nil)
+    }
+
+    /// The import waits, the person edits the deck in Studio, and their save
+    /// is what sets the import off again.
+    @Test(arguments: [true, false]) func aWaitingImportKeepsAnEditMadeMeanwhile(isInLibrary: Bool) async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampPresentationDeckStore(rootURL: root.appendingPathComponent("library", isDirectory: true))
+        let folder = root.appendingPathComponent("agent", isDirectory: true)
+        let marker = folder.appendingPathComponent(LampAgentDeckFiles.imported)
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: marker)
+        func lock(_ locked: Bool) throws {
+            try FileManager.default.setAttributes([.immutable: locked], ofItemAtPath: marker.path)
+        }
+        defer { try? lock(false) }
+        func titled(_ title: String) -> LampPresentationDeck {
+            .init(id: "easter", title: title, slides: [.init(id: "s", layout: .title, blocks: [.init(id: "b", kind: .title, text: "Easter")])])
+        }
+        func poll(_ title: String) async throws -> String? {
+            try await LampWorkspaceDeckImport.run(
+                artifact: store.encoded(titled(title)), writingID: "w", workspace: folder, manuscript: "", store: store,
+                charts: { .init(deck: $0, issues: [], changed: false) }).notice
+        }
+        func files() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: store.decksDirectoryURL.path).sorted()
+        }
+        if isInLibrary { try store.save(titled("Easter")) }
+        try lock(true)
+        await #expect(throws: CocoaError.self) { _ = try await poll("The agent's") }
+        for edit in ["Edited", "Edited again"] {
+            try store.save(titled(edit))
+            // Opened again, it is still waiting.
+            LampWorkspaceDeckImport.tryAgain(in: folder)
+            await #expect(throws: CocoaError.self) { _ = try await poll("The agent's") }
+        }
+        #expect(try store.deck(id: "easter") == titled("Edited again"))
+        try lock(false)
+        LampWorkspaceDeckImport.tryAgain(in: folder)
+        #expect(try await poll("The agent's") == "“The agent's” was changed while the agent’s presentation was waiting to be "
+            + "imported. The agent’s presentation took its place. The other version was kept beside it, as “easter.lampdeck.kept”.")
+        #expect(try store.deck(id: "easter")?.title == "The agent's")
+        #expect(try files() == ["easter.lampdeck", "easter.lampdeck.kept"])
+        #expect(try LampPresentationDeckStore.decode(Data(
+            contentsOf: store.decksDirectoryURL.appendingPathComponent("easter.lampdeck.kept"))) == titled("Edited again"))
+
+        // Left as the first try found it, it is replaced and not kept.
+        try lock(true)
+        await #expect(throws: CocoaError.self) { _ = try await poll("The next") }
+        try lock(false)
+        LampWorkspaceDeckImport.tryAgain(in: folder)
+        #expect(try await poll("The next") == nil)
+        #expect(try files() == ["easter.lampdeck", "easter.lampdeck.kept"])
+    }
+
+    /// Another deck is deleted between the pictures going in and the save.
+    @Test func aPruneDuringAnImportLeavesItsPictures() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appendingPathComponent("library", isDirectory: true), store = LampPresentationDeckStore(rootURL: library)
+        let folder = root.appendingPathComponent("agent", isDirectory: true), name = "cover-\(UUID().uuidString).png"
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try Data("cover".utf8).write(to: folder.appendingPathComponent("Assets/\(name)"))
+        try store.save(.starter(title: "Another"))
+        func files() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: store.assetsDirectoryURL.path) }
+        @Sendable func prune() throws { try LampPresentationDeckSync.pruneUnreferencedAssets(in: library, applicationSupportURL: root) }
+        let deck = LampPresentationDeck(id: "easter", title: "Easter", slides: [.init(id: "s", layout: .image, blocks: [
+            .init(id: "p", kind: .image, assetPath: "Assets/\(name)", altText: "A cover"),
+        ])])
+        try await LampWorkspaceDeckImport.$beforeSaving.withValue(prune) {
+            _ = try await LampWorkspaceDeckImport.run(
+                artifact: store.encoded(deck), writingID: "w", workspace: folder, manuscript: "", store: store,
+                charts: { .init(deck: $0, issues: [], changed: false) })
+        }
+        #expect(try files() == [name])
+        // The deck is what keeps it from then on.
+        try store.delete(id: "easter")
+        try prune()
+        #expect(try files() == [])
     }
 
     /// One from a later Lamp, say. A deck this Lamp can read is replaced as
