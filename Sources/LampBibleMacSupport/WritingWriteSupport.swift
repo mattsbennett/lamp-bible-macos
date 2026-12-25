@@ -207,6 +207,10 @@ public enum LampWritingWrite {
     /// put the undone work back, with its turn already gone from the
     /// conversation.
     ///
+    /// So it says both texts. A writing that still holds the one replaced
+    /// was never reached. One that holds anything else has been written
+    /// since, and is not to be written over.
+    ///
     /// A revision cannot tell the two apart: it says what happened, not
     /// what is still outstanding. This does, and is torn up as soon as the
     /// writing is seen to hold the restored text.
@@ -218,10 +222,14 @@ public enum LampWritingWrite {
     public enum Restore {
         public struct Receipt: Codable, Equatable, Sendable {
             public let restored: String
+            /// What the writing held. Nil from a Lamp that did not say, whose
+            /// restore cannot be told from a finished one.
+            public let replaced: String?
             public let writtenAt: Date
 
-            public init(restored: String, writtenAt: Date = Date()) {
+            public init(restored: String, replaced: String?, writtenAt: Date = Date()) {
                 self.restored = restored
+                self.replaced = replaced
                 self.writtenAt = writtenAt
             }
         }
@@ -236,6 +244,7 @@ public enum LampWritingWrite {
 
         public static func begin(
             restored: String,
+            replacing writing: String,
             applicationSupportURL: URL,
             writingID: String,
             now: Date = Date(),
@@ -250,7 +259,9 @@ public enum LampWritingWrite {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            let receipt = Receipt(restored: fingerprint(restored), writtenAt: now)
+            let receipt = Receipt(
+                restored: fingerprint(restored), replaced: fingerprint(writing), writtenAt: now
+            )
             try encoder.encode(receipt).write(to: destination, options: .atomic)
         }
 
@@ -280,6 +291,11 @@ public enum LampWritingWrite {
         /// putting back.
         public static func matches(_ receipt: Receipt, _ text: String) -> Bool {
             receipt.restored == fingerprint(text)
+        }
+
+        /// Whether a writing still holds what the restore was replacing.
+        public static func isUnreached(_ receipt: Receipt, by writing: String) -> Bool {
+            receipt.replaced == fingerprint(writing)
         }
     }
 

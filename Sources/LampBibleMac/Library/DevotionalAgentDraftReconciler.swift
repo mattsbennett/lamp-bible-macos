@@ -272,12 +272,16 @@ struct DevotionalAgentDraftReconciler {
             // had already taken its turn out of the conversation, so
             // nothing was left to say it had happened.
             //
-            // Only an outstanding receipt says so. The history cannot: it
+            // Only an outstanding receipt says so, over a writing that still
+            // holds what it was replacing. Pane closed at once, a restore can
+            // reach the writing with nothing left to tear its receipt up, and
+            // the writer then edits it. The history cannot say: it
             // records what happened, not what is still in progress, and
             // reading a finished restoration as an unfinished one threw
             // away the text of somebody who had deliberately typed the
             // old version back.
-            if outstandingRestore(matching: diskDraft) {
+            let receipt = outstandingRestore(matching: diskDraft)
+            if let receipt, LampWritingWrite.Restore.isUnreached(receipt, by: writing) {
                 try markSynced(diskDraft)
                 finishRestore()
                 return Pass(
@@ -288,6 +292,7 @@ struct DevotionalAgentDraftReconciler {
             // current text is the newer side of the live workspace.
             try DevotionalAgentWorkspaceStore.writeDraftContent(writing, to: workspace)
             try markSynced(writing)
+            if receipt != nil { finishRestore() }
             return Pass(outcome: .unchanged, draftLeft: writing, markerLeft: writing)
         }
         // Both sides may have moved: a run outlives its pane, so the agent
@@ -464,6 +469,7 @@ struct DevotionalAgentDraftReconciler {
     func undo(
         turns: [UUID],
         writing: String,
+        stored: String? = nil,
         provider: String? = nil,
         readWriting: (@MainActor () async throws -> String)? = nil
     ) async throws -> Pass<UndoOutcome> {
@@ -497,7 +503,7 @@ struct DevotionalAgentDraftReconciler {
                 reviewChanges: adopting.reviewChanges
             )
         }
-        let restoring = try restore(markdown, writing: writing, provider: provider)
+        let restoring = try restore(markdown, writing: writing, stored: stored, provider: provider)
         return Pass(
             outcome: .restored(restoring.outcome),
             draftLeft: restoring.draftLeft, markerLeft: restoring.markerLeft,
@@ -515,13 +521,18 @@ struct DevotionalAgentDraftReconciler {
     /// caller: an outside app can write `draft.md` between two passes, and
     /// a run outlives its pane. Recording anything else files a version
     /// nobody ever had and loses the one they did.
+    ///
+    /// `stored` is the writing as the library holds it, which is what a
+    /// restore cut short is found over. `writing` can be spelled otherwise,
+    /// or have typing the library does not.
     @WritingWorkspaceFiles
     func restore(
         _ markdown: String,
         writing: String,
+        stored: String? = nil,
         provider: String? = nil
     ) throws -> Pass<String> {
-        let (_, adopting) = try adopted(writing, provider: provider)
+        let (held, adopting) = try adopted(writing, provider: provider)
         let replaced = (try? draftOnDisk()) ?? marker() ?? writing
         guard markdown != replaced else {
             return Pass(
@@ -543,6 +554,7 @@ struct DevotionalAgentDraftReconciler {
         if let applicationSupportURL {
             try? LampWritingWrite.Restore.begin(
                 restored: markdown,
+                replacing: stored ?? held,
                 applicationSupportURL: applicationSupportURL,
                 writingID: writingID
             )
@@ -555,16 +567,16 @@ struct DevotionalAgentDraftReconciler {
         )
     }
 
-    /// Whether a restore this Mac began is still outstanding, and this is
-    /// the text it was putting back.
+    /// A restore this Mac began that is still outstanding, where this is the
+    /// text it was putting back.
     @WritingWorkspaceFiles
-    private func outstandingRestore(matching draft: String) -> Bool {
+    private func outstandingRestore(matching draft: String) -> LampWritingWrite.Restore.Receipt? {
         guard let applicationSupportURL,
               let receipt = LampWritingWrite.Restore.outstanding(
                   applicationSupportURL: applicationSupportURL, writingID: writingID
-              )
-        else { return false }
-        return LampWritingWrite.Restore.matches(receipt, draft)
+              ), LampWritingWrite.Restore.matches(receipt, draft)
+        else { return nil }
+        return receipt
     }
 
     @WritingWorkspaceFiles
@@ -579,7 +591,7 @@ struct DevotionalAgentDraftReconciler {
     /// The writing holds what was being restored, so the restore is done.
     @WritingWorkspaceFiles
     private func clearFinishedRestore(given writing: String) {
-        guard outstandingRestore(matching: writing) else { return }
+        guard outstandingRestore(matching: writing) != nil else { return }
         finishRestore()
     }
 

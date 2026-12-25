@@ -180,10 +180,12 @@ struct WritingFootnoteStorageTests {
         func stored() async throws -> LampDevotional { try #require(try await model.library.heldWriting(id: id)) }
 
         /// Stored as a pass stores it: to the database, and not the list.
-        func bringIn(json: String, field: String?, later seconds: Double) async throws -> LampDevotional {
+        func bringIn(
+            json: String, field: String?, title: String? = nil, later seconds: Double
+        ) async throws -> LampDevotional {
             let now = try await stored()
             try await model.library.savePersonalDevotional(LampDevotional(
-                id: id, moduleID: now.moduleID, moduleName: now.moduleName, title: now.title,
+                id: id, moduleID: now.moduleID, moduleName: now.moduleName, title: title ?? now.title,
                 content: LampPortableDevotionalContent.plainText(from: json) ?? "", contentJSON: json, footnotes: field,
                 lastModified: try #require(now.lastModified).addingTimeInterval(seconds), isEditable: true
             ), preserveLastModified: true)
@@ -318,6 +320,27 @@ struct WritingFootnoteStorageTests {
             #expect(try await turn.write(third) == .take(third))
             #expect(try await turn.stored().displayMarkdown == third)
             #expect(try await turn.stored().footnotes == kept.footnotes)
+        }
+    }
+
+    /// Another device renamed the writing while a write was being stored. Its
+    /// body has not moved, so the write goes in, under the new title.
+    @Test func aNewTitleDoesNotKeepAWriteOut() async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            defer { WritingChatTurns.testWillStore = nil }
+            WritingChatTurns.testWillStore = {
+                _ = try await turn.bringIn(json: Self.blocks, field: Self.field, title: "Renamed", later: 120)
+            }
+            #expect(try await turn.write(Self.page) == .take(Self.page))
+            #expect(try await turn.stored().title == "Renamed")
+            #expect(try await turn.stored().displayMarkdown == Self.storedProse)
+            #expect(try await turn.stored().footnotes == Self.storedField)
+            // And the turn's next write follows it.
+            WritingChatTurns.testWillStore = nil
+            #expect(try await turn.write(Self.page + ":8") == .take(Self.page + ":8"))
+            #expect(try await turn.stored().title == "Renamed")
+            #expect(try await turn.stored().footnotes == Self.storedField + ":8")
         }
     }
 

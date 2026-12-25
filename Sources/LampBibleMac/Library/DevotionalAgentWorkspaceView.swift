@@ -3290,6 +3290,11 @@ struct DevotionalAgentWorkspaceView: View {
 
     /// The deciding, which lives in `DevotionalAgentDraftReconciler` so a
     /// test can run it. Everything here is what to do with its answer.
+    /// The writing as the library holds it, spelled as it will be read.
+    private func storedText() async -> String? {
+        (try? await libraryModel.library.heldWriting(id: devotionalID))?.displayMarkdown
+    }
+
     private func reconciler(for workspace: URL) -> DevotionalAgentDraftReconciler {
         WritingChatTurns.reconciler(writingID: devotionalID, workspace: workspace, libraryModel: libraryModel)
     }
@@ -3474,8 +3479,9 @@ struct DevotionalAgentWorkspaceView: View {
             do {
                 // Failing, nothing is undone and the editor keeps its text:
                 // the typing it holds is in no file yet.
+                let stored = await storedText()
                 let pass = try await reconciler(for: workspaceURL).undo(
-                    turns: turns, writing: work.editorText, provider: activeProvider?.shortName
+                    turns: turns, writing: work.editorText, stored: stored, provider: activeProvider?.shortName
                 ) {
                     try await takeInPageText(in: workspaceURL)
                     return work.editorText
@@ -3516,8 +3522,9 @@ struct DevotionalAgentWorkspaceView: View {
             do {
                 // As for an undo: failing, nothing is restored.
                 try await takeInPageText(in: workspaceURL)
+                let stored = await storedText()
                 let pass = try await reconciler(for: workspaceURL).restore(
-                    markdown, writing: work.editorText, provider: activeProvider?.shortName
+                    markdown, writing: work.editorText, stored: stored, provider: activeProvider?.shortName
                 )
                 reviewChanges.make(pass.reviewChanges)
                 work.editorText = pass.outcome

@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import LampBibleMacSupport
+@testable import LampBibleMacSupport
 import LampCore
 import Testing
 @testable import LampBibleMac
@@ -304,6 +304,71 @@ struct DevotionalAgentDraftReconcilerTests {
         let outcome = try await reconciler(workspace, support: support).prepare(writing: "The agent's").outcome
         #expect(outcome == .take("Mine"), "the receipt says the restore was still outstanding")
         #expect(try await draft(in: workspace) == "Mine")
+    }
+
+    /// The editor holds a draft as the agent spelled it, and the library as
+    /// its blocks give it back. Cut short, an undo is found over the second.
+    @Test func anInterruptedUndoIsFinishedOverTheLibrarysSpelling() async throws {
+        let support = try workspace()
+        let workspace = try workspace()
+        defer {
+            try? FileManager.default.removeItem(at: workspace)
+            try? FileManager.default.removeItem(at: support)
+        }
+        let turn = UUID()
+        try await writeDraft("Mine", to: workspace)
+        try await reconciler(workspace, support: support).synchronize(writing: "Mine")
+        let editor = WritingWorkspaceDocuments()
+        try editor.turnBoundary(in: workspace, starting: turn)
+        try await writeDraft("The agent's\n", to: workspace)
+        _ = try await reconciler(workspace, support: support).reconcile(writing: "Mine", turnID: turn)
+        try editor.turnBoundary(in: workspace, ending: turn)
+        #expect(try await reconciler(workspace, support: support).undo(
+            turns: [turn], writing: "The agent's\n", stored: "The agent's"
+        ).outcome == .restored("Mine"))
+        #expect(try await reconciler(workspace, support: support).prepare(writing: "The agent's").outcome == .take("Mine"))
+    }
+
+    /// A receipt from a Lamp that did not say what it replaced.
+    @Test func anOlderReceiptIsNotHonoured() async throws {
+        let support = try workspace()
+        let workspace = try workspace()
+        defer {
+            try? FileManager.default.removeItem(at: workspace)
+            try? FileManager.default.removeItem(at: support)
+        }
+        try await writeDraft("The agent's", to: workspace)
+        try await reconciler(workspace, support: support).synchronize(writing: "The agent's")
+        _ = try await reconciler(workspace, support: support).restore("Mine", writing: "The agent's").outcome
+        let file = LampWritingWrite.Restore.url(applicationSupportURL: support, writingID: "writing-1")
+        var receipt = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(receipt.removeValue(forKey: "replaced") != nil)
+        try JSONSerialization.data(withJSONObject: receipt).write(to: file)
+        #expect(LampWritingWrite.Restore.outstanding(applicationSupportURL: support, writingID: "writing-1") != nil)
+        #expect(try await reconciler(workspace, support: support).prepare(writing: "The agent's").outcome == .unchanged)
+        #expect(try await draft(in: workspace) == "The agent's")
+    }
+
+    /// A restore whose pane closed before its next pass: it reached the
+    /// writing, its receipt is still there, and the writer edited after it.
+    @Test func anEditAfterARestoreIsNotAnInterruptedRestore() async throws {
+        let support = try workspace()
+        let workspace = try workspace()
+        defer {
+            try? FileManager.default.removeItem(at: workspace)
+            try? FileManager.default.removeItem(at: support)
+        }
+        try await writeDraft("The agent's", to: workspace)
+        try await reconciler(workspace, support: support).synchronize(writing: "The agent's")
+        _ = try await reconciler(workspace, support: support).restore("Mine", writing: "The agent's").outcome
+
+        let edited = "Mine, edited on the phone"
+        #expect(try await reconciler(workspace, support: support).prepare(writing: edited).outcome == .unchanged)
+        #expect(try await draft(in: workspace) == edited)
+        #expect(
+            LampWritingWrite.Restore.outstanding(applicationSupportURL: support, writingID: "writing-1") == nil,
+            "its receipt is spent"
+        )
     }
 
     /// The same shape, from a restore that **finished**: the person

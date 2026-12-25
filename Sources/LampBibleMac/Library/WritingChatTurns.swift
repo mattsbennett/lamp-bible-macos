@@ -678,13 +678,6 @@ enum WritingChatTurns {
         let stored: LampDevotional
         /// The field it was stored over, without the notes it wrote.
         let footnotes: String
-
-        /// Whether a writing's body is still this one, byte for byte.
-        func isBody(of writing: LampDevotional) -> Bool {
-            LampExactID.same(stored.contentJSON, writing.contentJSON)
-                && LampExactID.same(stored.content, writing.content)
-                && LampExactID.same(stored.footnotes, writing.footnotes)
-        }
     }
 
     /// By writing, until its next turn begins. Not kept past a quit, which
@@ -729,7 +722,7 @@ enum WritingChatTurns {
         let (writing, workspace, root) = try await located(writingID, in: libraryModel)
         // Opened while the copy was being read.
         guard !isWatched(writingID) else { return .unchanged }
-        let remembered = taken[LampExactID(writingID)].flatMap { $0.isBody(of: writing) ? $0 : nil }
+        let remembered = taken[LampExactID(writingID)].flatMap { $0.stored.hasBody(of: writing) ? $0 : nil }
         let (pass, wasStoredFrom) = try await reconciler(
             writingID: writingID, workspace: workspace, libraryModel: libraryModel
         ).reconcileUnwatched(writing: writing.displayMarkdown, storedFrom: remembered?.draft, turnID: turnID)
@@ -789,24 +782,35 @@ enum WritingChatTurns {
         // Its marks are anchored in the draft, so they are carried from it.
         // Over the copy it was judged against, so long as one is stored: a
         // writing deleted while the turn ran is not brought back by its draft.
-        switch try await libraryModel.savePersonalDevotional(
-            writing.replacingBody(body), reviewTexts: [draft], overCopySavedAt: writing.lastModified
-        ) {
-        case .saved(let stored):
-            taken[LampExactID(id)] = Taken(draft: draft, stored: stored, footnotes: footnotes)
-            return pass.outcome
-        case .notStored:
-            throw notOnThisMac
-        case .newer:
-            // Edited on another device since it was read, which stays. The
-            // draft is in the history already, and the agent goes on from
-            // the writer's text, as when a pass finds that both moved.
-            taken[LampExactID(id)] = nil
-            guard let newer = try await libraryModel.library.heldWriting(id: id) else { throw notOnThisMac }
-            guard !isWatched(id) else { return .unchanged }
-            _ = try await reconciler(writingID: id, workspace: workspace, libraryModel: libraryModel)
-                .synchronize(writing: newer.displayMarkdown, lastKnownMarker: draft, turnID: turnID)
-            return .keep(note: "You had edited this writing since. Your text is unchanged, and the draft is in the history.")
+        var judged = writing
+        while true {
+            switch try await libraryModel.savePersonalDevotional(
+                judged.replacingBody(body), reviewTexts: [draft], overCopySavedAt: judged.lastModified
+            ) {
+            case .saved(let stored):
+                taken[LampExactID(id)] = Taken(draft: draft, stored: stored, footnotes: footnotes)
+                return pass.outcome
+            case .notStored:
+                throw notOnThisMac
+            case .newer:
+                guard let newer = try await libraryModel.library.heldWriting(id: id) else { throw notOnThisMac }
+                // Only its title or another detail was edited: the draft is
+                // as good over this copy, whose details it keeps. Its date
+                // is later, or the next save would be refused as this was.
+                if newer.hasBody(of: judged), !isWatched(id),
+                   newer.lastModified ?? .distantPast > judged.lastModified ?? .distantPast {
+                    judged = newer
+                    continue
+                }
+                // Edited on another device since it was read, which stays.
+                // The draft is in the history already, and the agent goes on
+                // from the writer's text, as when a pass finds both moved.
+                taken[LampExactID(id)] = nil
+                guard !isWatched(id) else { return .unchanged }
+                _ = try await reconciler(writingID: id, workspace: workspace, libraryModel: libraryModel)
+                    .synchronize(writing: newer.displayMarkdown, lastKnownMarker: draft, turnID: turnID)
+                return .keep(note: "You had edited this writing since. Your text is unchanged, and the draft is in the history.")
+            }
         }
     }
 
@@ -987,6 +991,12 @@ struct StoredWritingBody: Equatable, Sendable {
 }
 
 private extension LampDevotional {
+    /// Whether two copies of a writing have one body, byte for byte.
+    func hasBody(of other: LampDevotional) -> Bool {
+        LampExactID.same(contentJSON, other.contentJSON) && LampExactID.same(content, other.content)
+            && LampExactID.same(footnotes, other.footnotes)
+    }
+
     /// The same writing with a new body, saved now.
     func replacingBody(_ body: StoredWritingBody) -> LampDevotional {
         LampDevotional(
