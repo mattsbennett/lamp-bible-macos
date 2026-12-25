@@ -8,7 +8,9 @@ import LampModuleKit
 @testable import LampBibleMac
 
 extension LibrarySyncControllerPassTests {
-    private func seedDeletedFolders(_ h: SyncHarness, ids: [String]) async throws {
+    /// Leaves the writings' folders here, and their deletions on the server
+    /// as another Mac's. Its days are counted only for a deletion of its own.
+    private func seedDeletedFolders(_ h: SyncHarness, ids: [String], at server: FakeWebDAVServer? = nil) async throws {
         var ledger = LampPersonalDeletionLedger()
         for id in ids {
             ledger.recordDeletion(.devotional, id, at: 90_000)
@@ -16,12 +18,15 @@ extension LibrarySyncControllerPassTests {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data("{}".utf8).write(to: folder.appendingPathComponent("sync-files.json"))
         }
-        try await h.library.mergePersonalDeletionLedger(ledger)
+        let store = (server ?? h.server).store(at: try #require(URL(string: SyncHarness.endpoint)), credentials: nil)
+        _ = try await LampSyncSettingsStore.update(in: store) { [ledger] in
+            try LampSyncBundleLedgers.Contribution(personal: ledger).apply(to: &$0)
+        }
     }
 
     private func deletedFolders(_ h: SyncHarness, ids: [String]) async throws {
         try await seedDeletedFolders(h, ids: ids)
-        // Publish the deletion history and create this Mac’s file records.
+        // Hear the deletion history and create this Mac’s file records.
         // Neither is available to count until the next pass.
         try #require(await h.controller.sync(library: h.library))
     }
@@ -158,10 +163,17 @@ extension LibrarySyncControllerPassTests {
         let h = try SyncHarness()
         defer { h.tearDown() }
         h.defaults.set(true, forKey: "sync.automatic")
-        try await seedDeletedFolders(h, ids: ["gone"])
         for (user, address) in [(SyncHarness.username, SyncHarness.endpoint),
                                 ("second", SyncHarness.endpoint), ("second", "https://elsewhere.invalid/")] {
             let server = FakeWebDAVServer()
+            try await seedDeletedFolders(h, ids: ["gone"], at: server)
+            // The first pass takes this in, too late for its own count.
+            let peer = try SyncHarness(server: server)
+            defer { peer.tearDown() }
+            let module = LampPersonalModule.writing
+            try await peer.library.savePersonalDevotional(LampDevotional(
+                id: UUID().uuidString, moduleID: module.id, moduleName: module.name, title: "Theirs", content: "Notes"))
+            try #require(await peer.controller.sync(library: peer.library))
             let c = relaunched(h, server: server)
             c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
             c.username = user
