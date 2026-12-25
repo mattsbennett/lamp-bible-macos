@@ -49,18 +49,6 @@ struct LampChatContents {
     }
 
     func row(of message: NativeAgentChatMessage) -> UUID { replyRows[message.id] ?? message.id }
-
-    /// Whether both hold the very same messages, told without reading any: a
-    /// reply arriving changes none of them, about ten times a second. An
-    /// array still held here is copied before it is changed, never written
-    /// over, so one storage is one list of messages.
-    func holdsTheSameMessages(as other: Self) -> Bool {
-        func same(_ left: [NativeAgentChatMessage], _ right: [NativeAgentChatMessage]) -> Bool {
-            left.count == right.count
-                && left.withUnsafeBufferPointer(\.baseAddress) == right.withUnsafeBufferPointer(\.baseAddress)
-        }
-        return same(messages, other.messages) && same(pending, other.pending)
-    }
 }
 
 /// One row to draw: a message's cell, and the date over it where more than an
@@ -255,7 +243,7 @@ final class LampChatScrollView: NSScrollView {
         self.cell = cell
         self.content = content
         if before.isReplying != next.isReplying { turnChanged = true }
-        if !before.holdsTheSameMessages(as: next) { keepTheWindow() }
+        keepTheWindow()
         if before.conversation != next.conversation {
             follower.follow()
             built = page(of: next.count)
@@ -272,7 +260,8 @@ final class LampChatScrollView: NSScrollView {
 
     private func page(of count: Int) -> Int { min(Self.page, count) }
 
-    /// The same first row built as before, where the messages have changed.
+    /// The same first row built as before, whatever has come in below it or
+    /// gone. Read from the newest back, no further than what is built.
     private func keepTheWindow() {
         let first = rows.first.flatMap { index(of: $0.id) }.map { contents.count - $0 } ?? built
         built = min(contents.count, max(first, Self.page))
