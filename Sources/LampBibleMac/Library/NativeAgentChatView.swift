@@ -4892,8 +4892,9 @@ final class NativeAgentChatModel: ObservableObject {
             for: AgentChatModeChoice.defaultsKey(wire),
             orAppDefault: UserDefaults.standard.string(forKey: AgentChatModeChoice.defaultsKey(wire))
         )
+        let readOnly = mode.isReadOnly
         let onLine: @Sendable (String) -> Void = { line in
-            let parsed = AgentChatWireParser.parse(line, provider: wire)
+            let parsed = AgentChatWireParser.parse(line, provider: wire, readOnly: readOnly)
             guard !parsed.isEmpty else { return }
             lines.yield(parsed)
         }
@@ -5294,7 +5295,8 @@ final class NativeAgentChatModel: ObservableObject {
         cancelRequested = false
         let summary = AgentChatRunSummary.summarize(
             output: result.output,
-            provider: provider.wireProvider
+            provider: provider.wireProvider,
+            readOnly: mode.isReadOnly
         )
         let disposition = AgentChatRunDisposition.of(
             output: result.output,
@@ -5302,7 +5304,8 @@ final class NativeAgentChatModel: ObservableObject {
             launchError: result.launchError,
             wasStopped: wasStopped,
             provider: provider.wireProvider,
-            providerName: provider.shortName
+            providerName: provider.shortName,
+            readOnly: mode.isReadOnly
         )
 
         // A stopped run keeps its session too. The provider recorded the

@@ -268,13 +268,14 @@ public struct AgentChatRunSummary: Equatable, Sendable {
 
     public static func summarize(
         output: String,
-        provider: AgentChatWireProvider
+        provider: AgentChatWireProvider,
+        readOnly: Bool = false
     ) -> AgentChatRunSummary {
         var summary = AgentChatRunSummary()
         var fragments = ""
         var finalText: String?
         for line in output.split(whereSeparator: \.isNewline) {
-            for event in AgentChatWireParser.parse(String(line), provider: provider) {
+            for event in AgentChatWireParser.parse(String(line), provider: provider, readOnly: readOnly) {
                 switch event {
                 case .sessionStarted(let value): summary.sessionID = value
                 case .textFragment(let value): fragments += value

@@ -226,6 +226,29 @@ struct AgentChatSupportTests {
         )
     }
 
+    /// OpenCode's free models refuse a reader chat as if a limit were
+    /// reached; the reader is told what will actually help. A writing chat
+    /// keeps OpenCode's own words, since there the limit may be real.
+    @Test func openCodesFreeRefusalOfAReaderChatSaysWhatHelps() {
+        let line = #"{"type":"error","sessionID":"ses_1","error":{"type":"provider.free-limit","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","status":429}}"#
+        let readerFailure = AgentChatRunDisposition.of(
+            output: line, exitCode: 1, launchError: nil, wasStopped: false,
+            provider: .openCode, providerName: "OpenCode", readOnly: true
+        )
+        #expect(readerFailure == .failed(AgentChatWireParser.openCodeFreeReaderRefusal))
+        #expect(AgentChatRunDisposition.of(
+            output: line, exitCode: 1, launchError: nil, wasStopped: false,
+            provider: .openCode, providerName: "OpenCode"
+        ) == .failed("Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."))
+        #expect(AgentChatWireParser.parse(line, provider: .openCode, readOnly: true)
+            == [.sessionStarted("ses_1"), .failure(AgentChatWireParser.openCodeFreeReaderRefusal)])
+        #expect(AgentChatWireParser.parse(line, provider: .openCode)
+            == [.sessionStarted("ses_1"), .failure("Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.")])
+        let otherError = #"{"type":"error","error":{"type":"provider.auth","message":"No provider configured"}}"#
+        #expect(AgentChatWireParser.parse(otherError, provider: .openCode, readOnly: true)
+            == [.failure("No provider configured")])
+    }
+
     @Test func ignoresNonJSONProgressOutput() {
         #expect(AgentChatWireParser.parse("Working…", provider: .codex).isEmpty)
     }

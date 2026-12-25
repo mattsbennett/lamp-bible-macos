@@ -1442,9 +1442,12 @@ public enum AgentChatSecrets {
 }
 
 public enum AgentChatWireParser {
+    /// `readOnly` is a reader chat's run, whose failures some providers
+    /// explain differently.
     public static func parse(
         _ line: String,
-        provider: AgentChatWireProvider
+        provider: AgentChatWireProvider,
+        readOnly: Bool = false
     ) -> [AgentChatWireEvent] {
         guard let data = line.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1456,7 +1459,7 @@ public enum AgentChatWireParser {
         case .claude:
             return parseClaude(object)
         case .openCode:
-            return parseOpenCode(object)
+            return parseOpenCode(object, readOnly: readOnly)
         case .antigravity:
             return parseACP(object)
         }
@@ -1730,7 +1733,17 @@ public enum AgentChatWireParser {
         }
     }
 
-    private static func parseOpenCode(_ object: [String: Any]) -> [AgentChatWireEvent] {
+    /// What a reader chat shows when OpenCode's free models refuse it. Their
+    /// gateway turns away a run whose agent may use none of OpenCode's own
+    /// tools, as a reader chat's may not, and says its free usage limit is
+    /// reached, though the same model answers a writing chat at once (tried
+    /// 2026-12-25 with OpenCode 2.5.1). A chat on "Default model" can reach a
+    /// free one too, so connecting a provider alone may not be enough.
+    static let openCodeFreeReaderRefusal =
+        "OpenCode\u{2019}s free models don\u{2019}t answer read-only chats like this one. "
+        + "Choose a model from a provider you\u{2019}ve connected in OpenCode, or another assistant for this chat."
+
+    private static func parseOpenCode(_ object: [String: Any], readOnly: Bool) -> [AgentChatWireEvent] {
         var events: [AgentChatWireEvent] = []
         if let sessionID = object.string("sessionID"), !sessionID.isEmpty {
             events.append(.sessionStarted(sessionID))
@@ -1742,7 +1755,11 @@ public enum AgentChatWireParser {
                 events.append(.textFragment(text))
             }
         case "error":
-            events.append(contentsOf: failureEvents(in: object))
+            if readOnly, object.dictionary("error")?.string("type") == "provider.free-limit" {
+                events.append(.failure(openCodeFreeReaderRefusal))
+            } else {
+                events.append(contentsOf: failureEvents(in: object))
+            }
         default:
             break
         }
@@ -1815,9 +1832,10 @@ public enum AgentChatRunDisposition: Equatable, Sendable {
         launchError: String?,
         wasStopped: Bool,
         provider: AgentChatWireProvider,
-        providerName: String
+        providerName: String,
+        readOnly: Bool = false
     ) -> AgentChatRunDisposition {
-        let summary = AgentChatRunSummary.summarize(output: output, provider: provider)
+        let summary = AgentChatRunSummary.summarize(output: output, provider: provider, readOnly: readOnly)
         // Checked before anything else: a stopped run's exit status and its
         // truncated output describe the stop, not the request.
         if wasStopped { return .stopped(partialReply: summary.response) }
