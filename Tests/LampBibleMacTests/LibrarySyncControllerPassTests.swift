@@ -470,29 +470,100 @@ struct LibrarySyncControllerPassTests {
         #expect(LampKeptPresentations(stored: Data("x".utf8)).waiting(inLibraryAt: root) == [])
     }
 
+    /// Each says what Lamp did, and nothing of what the library holds now: it
+    /// stays up until it's dismissed.
     @Test func keptPresentationsAreOneNotice() {
-        func kept(_ name: String, _ reason: LampSyncLibraryPass.KeptDeck.Reason) -> LampSyncLibraryPass.KeptDeck {
-            .init(path: "Workspaces/Presentations/\(name).lampdeck", name: name, keptAs: "\(name).lampdeck.kept", digest: name, reason: reason)
+        func kept(
+            _ id: String, _ reason: LampSyncLibraryPass.KeptDeck.Reason, name: String? = nil, _ ending: String = "kept"
+        ) -> LampSyncLibraryPass.KeptDeck {
+            .init(path: "Workspaces/Presentations/\(id).lampdeck", name: name ?? id, keptAs: "\(id).lampdeck.\(ending)", digest: id, reason: reason)
         }
         let message = LampKeptPresentations.message
         #expect(message([kept("Grace", .savedLaterHere)]) == "The presentation “Grace” was changed on this Mac and on another "
-            + "device. The version from this Mac was saved later, so it’s the one in your library. The other was kept in a file beside it.")
-        #expect(message([kept("Grace", .sentLaterThere)]) == "The presentation “Grace” was changed on this Mac and on another "
-            + "device. The other device’s version was sent later, so it’s the one in your library. This Mac’s was kept in a file beside it.")
-        #expect(message([kept("Grace", .undated)]) == "The presentation “Grace” was different on the server, and Lamp couldn’t "
-            + "tell which version was saved last. Your library now has the server’s. This Mac’s was kept in a file beside it.")
+            + "device. This Mac’s version was saved later, so Lamp kept it in your library and put the other in a file beside it.")
+        #expect(message([kept("Grace", .sentLaterThere)]) == "The presentation “Grace” was changed on this Mac and on another device. "
+            + "The other device’s version was sent later, so Lamp put it in your library and kept this Mac’s in a file beside it.")
+        #expect(message([kept("Grace", .undated)]) == "The presentation “Grace” was different on the server, and Lamp couldn’t tell "
+            + "which version was saved last. It put the server’s in your library and kept this Mac’s in a file beside it.")
         #expect(message([kept("Grace", .damaged)]) == "The presentation “Grace” had a damaged file on this Mac, so Lamp brought "
-            + "back the server’s copy. The damaged file was kept beside it.")
+            + "back the server’s copy and kept the damaged file beside it.")
+
         let changed = [kept("A", .savedLaterHere), kept("B", .sentLaterThere)]
-        #expect(message(changed) == "The presentations “A” and “B” were changed on this Mac and on another device. "
-            + "Your library has the later version of each. The others were kept in files beside them.")
+        #expect(message(changed) == "The presentations “A” and “B” were changed on this Mac and on another device. Lamp kept "
+            + "the later version of each in your library and put the others in files beside them.")
+        #expect(message([kept("A", .undated), kept("B", .undated)]) == "The presentations “A” and “B” were different on the server, "
+            + "and Lamp couldn’t tell which versions were saved last. It put the server’s in your library and kept this Mac’s in "
+            + "files beside them.")
+        #expect(message([kept("A", .damaged), kept("B", .damaged)]) == "The presentations “A” and “B” had damaged files on this Mac, "
+            + "so Lamp brought back the server’s copies and kept the damaged files beside them.")
+
         let mixed = message(changed + [kept("C", .damaged)])
         #expect(mixed == message(changed) + " " + message([kept("C", .damaged)]))
         #expect(!mixed.contains("lampdeck"))
-        #expect(message(["A", "B", "C", "D", "E"].map { kept($0, .undated) }).contains("“C”")
-            && !message(["A", "B", "C", "D", "E"].map { kept($0, .undated) }).contains("“D”"))
+        let five = ["A", "B", "C", "D", "E"].map { kept($0, .undated) }
+        #expect(message(five).contains("“C”") && message(five).contains(" 2 more were different") && !message(five).contains("“D”"))
         #expect(LampKeptPresentations.files(changed)
-            == "In the Presentations folder of your library: A.lampdeck.kept and B.lampdeck.kept")
+            == "Kept in the Presentations folder of your library: A.lampdeck.kept and B.lampdeck.kept")
+        for deck in five { #expect(LampKeptPresentations.files(five).contains(deck.keptAs)) }
+    }
+
+    /// Kept twice, a deck is one deck, by the name it had last. Two decks
+    /// that share a name are two.
+    @Test func aPresentationKeptTwiceIsNamedOnce() {
+        func kept(
+            _ id: String, _ name: String, _ reason: LampSyncLibraryPass.KeptDeck.Reason, _ ending: String
+        ) -> LampSyncLibraryPass.KeptDeck {
+            .init(path: "Workspaces/Presentations/\(id).lampdeck", name: name, keptAs: "\(id).lampdeck.\(ending)", digest: ending, reason: reason)
+        }
+        let message = LampKeptPresentations.message
+        let twice = [kept("a", "Grace", .savedLaterHere, "kept"), kept("a", "Grace and Truth", .sentLaterThere, "kept-2")]
+        #expect(message(twice) == "The presentation “Grace and Truth” was changed on this Mac and on another device more than once. "
+            + "Each time, Lamp kept the later version in your library and put the other in a file beside it.")
+        #expect(LampKeptPresentations.files(twice)
+            == "Kept in the Presentations folder of your library: a.lampdeck.kept and a.lampdeck.kept-2")
+        #expect(message([kept("a", "Grace", .undated, "kept"), kept("a", "Grace", .undated, "kept-2")])
+            == "The presentation “Grace” was different on the server more than once, and Lamp couldn’t tell which version was saved "
+            + "last. Each time, it put the server’s in your library and kept this Mac’s in a file beside it.")
+        #expect(message([kept("a", "Grace", .damaged, "damaged"), kept("a", "Grace", .damaged, "damaged-2")])
+            == "The presentation “Grace” had a damaged file on this Mac more than once. Each time, Lamp brought back the server’s "
+            + "copy and kept the damaged file beside it.")
+        #expect(message(twice + [kept("b", "Hope", .savedLaterHere, "kept")])
+            .hasPrefix("The presentations “Grace and Truth” and “Hope” were changed"))
+        #expect(message([kept("a", "Grace", .damaged, "damaged"), kept("b", "Grace", .damaged, "damaged")])
+            .hasPrefix("The presentations “Grace” and “Grace” had"))
+        // One name for it in every sentence.
+        #expect(!message([kept("a", "Grace", .damaged, "damaged"), kept("a", "Truth", .undated, "kept")]).contains("Grace"))
+    }
+
+    /// A library window shows, as it opens, what nobody has been told of yet,
+    /// without a pass. A window that never does runs into the time limit.
+    @Test(.timeLimit(.minutes(2))) func aLibraryWindowReadsTheKeptPresentationsAsItOpens() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let deck = LampSyncLibraryPass.KeptDeck(
+            path: "Workspaces/Presentations/a.lampdeck", name: "Grace", keptAs: "a.lampdeck.kept", digest: "1", reason: .undated)
+        var held = LampKeptPresentations(stored: nil)
+        held.add([deck], inLibraryAt: h.library.rootURL)
+        h.defaults.set(held.stored, forKey: LibrarySyncController.keptPresentationsKey)
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 200, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: Color.clear.modifier(LibrarySyncSchedule())
+            .environmentObject(model).environmentObject(h.controller))
+        #expect(h.controller.keptPresentations == [])
+        window.showOffScreen()
+        window.contentView?.layoutSubtreeIfNeeded()
+        for await shown in h.controller.$keptPresentations.values where !shown.isEmpty {
+            #expect(shown == [deck])
+            break
+        }
+        try #require(!Task.isCancelled, "the window never read them")
+        #expect(h.server.passes == 0)
+        // What the launch does next is over before its library goes.
+        _ = await h.controller.makeInstalledModulesEditable(library: h.library)
     }
 
     @Test func deviceNameLookupRunsOffTheMainThread() async {

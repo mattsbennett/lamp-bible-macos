@@ -54,43 +54,53 @@ public struct LampKeptPresentations: Codable, Equatable, Sendable {
         }
     }
 
-    /// What happened to these, a sentence or two for each way it can.
+    /// What happened to these, a sentence or two for each way it can. It
+    /// stays up until it's dismissed, so it says what Lamp did and nothing of
+    /// what the library holds now.
     public static func message(_ kept: [LampSyncLibraryPass.KeptDeck]) -> String {
-        let changed = kept.filter { $0.reason == .savedLaterHere || $0.reason == .sentLaterThere }
-        let undated = kept.filter { $0.reason == .undated }, damaged = kept.filter { $0.reason == .damaged }
-        var parts: [String] = []
-        if let only = changed.first, changed.count == 1 {
-            parts.append("\(named(changed)) was changed on this Mac and on another device. " + (only.reason == .savedLaterHere
-                ? "The version from this Mac was saved later, so it’s the one in your library. The other was kept in a file beside it."
-                : "The other device’s version was sent later, so it’s the one in your library. This Mac’s was kept in a file beside it."))
-        } else if !changed.isEmpty {
-            parts.append("\(named(changed)) were changed on this Mac and on another device. "
-                + "Your library has the later version of each. The others were kept in files beside them.")
+        // A deck kept more than once is one deck, by the name it had last.
+        var names: [LampExactID: String] = [:]
+        for deck in kept { names[LampExactID(deck.path)] = deck.name }
+        func part(
+            _ reasons: Set<LampSyncLibraryPass.KeptDeck.Reason>, one: (LampSyncLibraryPass.KeptDeck) -> String,
+            oneAgain: String, several: String
+        ) -> String? {
+            let these = kept.filter { reasons.contains($0.reason) }
+            guard let first = these.first else { return nil }
+            var seen: Set<LampExactID> = []
+            let decks = these.map { LampExactID($0.path) }.filter { seen.insert($0).inserted }
+            let named = listed(decks.map { "“\(names[$0] ?? first.name)”" })
+            guard decks.count == 1 else { return "The presentations \(named) \(several)" }
+            return "The presentation \(named) " + (these.count == 1 ? one(first) : oneAgain)
         }
-        if undated.count == 1 {
-            parts.append("\(named(undated)) was different on the server, and Lamp couldn’t tell which version was saved last. "
-                + "Your library now has the server’s. This Mac’s was kept in a file beside it.")
-        } else if !undated.isEmpty {
-            parts.append("\(named(undated)) were different on the server, and Lamp couldn’t tell which versions were saved last. "
-                + "Your library now has the server’s. This Mac’s were kept in files beside them.")
-        }
-        if damaged.count == 1 {
-            parts.append("\(named(damaged)) had a damaged file on this Mac, so Lamp brought back the server’s copy. "
-                + "The damaged file was kept beside it.")
-        } else if !damaged.isEmpty {
-            parts.append("\(named(damaged)) had damaged files on this Mac, so Lamp brought back the server’s copies. "
-                + "The damaged files were kept beside them.")
-        }
-        return parts.joined(separator: " ")
+        return [
+            part([.savedLaterHere, .sentLaterThere], one: {
+                "was changed on this Mac and on another device. " + ($0.reason == .savedLaterHere
+                    ? "This Mac’s version was saved later, so Lamp kept it in your library and put the other in a file beside it."
+                    : "The other device’s version was sent later, so Lamp put it in your library and kept this Mac’s in a file beside it.")
+            }, oneAgain: "was changed on this Mac and on another device more than once. Each time, Lamp kept the later version "
+                + "in your library and put the other in a file beside it.",
+            several: "were changed on this Mac and on another device. Lamp kept the later version of each in your library "
+                + "and put the others in files beside them."),
+            part([.undated], one: { _ in
+                "was different on the server, and Lamp couldn’t tell which version was saved last. It put the server’s "
+                    + "in your library and kept this Mac’s in a file beside it."
+            }, oneAgain: "was different on the server more than once, and Lamp couldn’t tell which version was saved last. "
+                + "Each time, it put the server’s in your library and kept this Mac’s in a file beside it.",
+            several: "were different on the server, and Lamp couldn’t tell which versions were saved last. It put the server’s "
+                + "in your library and kept this Mac’s in files beside them."),
+            part([.damaged], one: { _ in
+                "had a damaged file on this Mac, so Lamp brought back the server’s copy and kept the damaged file beside it."
+            }, oneAgain: "had a damaged file on this Mac more than once. Each time, Lamp brought back the server’s copy and kept "
+                + "the damaged file beside it.",
+            several: "had damaged files on this Mac, so Lamp brought back the server’s copies and kept the damaged files beside them.")
+        ].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// Where the kept files are.
+    /// Where the files were put, naming each one.
     public static func files(_ kept: [LampSyncLibraryPass.KeptDeck]) -> String {
-        "In the \(LampPresentationDeckStore.directoryName) folder of your library: " + listed(kept.map(\.keptAs))
-    }
-
-    private static func named(_ kept: [LampSyncLibraryPass.KeptDeck]) -> String {
-        (kept.count == 1 ? "The presentation " : "The presentations ") + listed(kept.map { "“\($0.name)”" })
+        "Kept in the \(LampPresentationDeckStore.directoryName) folder of your library: "
+            + kept.map(\.keptAs).formatted(.list(type: .and))
     }
 
     private static func listed(_ names: [String]) -> String {

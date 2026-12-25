@@ -73,7 +73,7 @@ struct SyncOffTheTypingPathTests {
         let window = root[start.upperBound..<end.lowerBound]
         #expect(!window.contains("syncController"), "the window watches sync again")
         #expect(window.contains(".modifier(LibrarySyncSchedule())"))
-        let schedule = try #require(root.range(of: "private struct LibrarySyncSchedule: ViewModifier {"))
+        let schedule = try #require(root.range(of: "\nstruct LibrarySyncSchedule: ViewModifier {"))
         let scheduled = root[schedule.upperBound...]
         for pass in ["syncAutomaticallyIfNeeded", "syncLocalWorkIfAppeared", "syncRemoteChangesIfAny"] {
             #expect(scheduled.contains(pass), "\(pass) is no longer scheduled")

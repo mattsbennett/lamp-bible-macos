@@ -436,6 +436,21 @@ struct ManuscriptNotesRefreshTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: store.decksDirectoryURL.path) == ["deck-1.lampdeck"])
     }
 
+    /// A save of the writing has nowhere on screen to say which hidden file
+    /// another version of the deck was left in, so the log does.
+    @Test func notesThatHideAnotherVersionAreLogged() async throws {
+        let library = try directory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let store = LampPresentationDeckStore(rootURL: library)
+        _ = try store.save(deck(anchors: ["The opening words"]))
+        let hidden = LampPresentationDeckStoreError.otherVersionHidden("Sunday", filename: ".saving-1", folder: "/Library")
+        let logged = await LampManuscriptNotesRefresh().logged(.init(
+            libraryRootURL: library, devotionalID: "writing-1", manuscript: "The opening words."
+        ), whereSavingThrows: hidden)
+        #expect(logged == [hidden.localizedDescription])
+        #expect(logged.first?.contains("in the hidden file “.saving-1” in “/Library”") == true)
+    }
+
     /// Nor is a deck that follows another writing by then, or has gone, given
     /// this one's notes.
     @Test(arguments: [true, false])
@@ -487,5 +502,14 @@ struct ManuscriptNotesRefreshTests {
         // The last writing in the burst is the one that reached the deck.
         #expect(saved.slides.first?.speakerNotes.contains("abc") == true)
         #expect(LampPresentationImportStatusStore.read(in: workspace)?.speakerNotes?.stale == 0)
+    }
+}
+
+private extension LampManuscriptNotesRefresh {
+    /// What a refresh logs, on its own actor.
+    func logged(_ request: Request, whereSavingThrows error: LampPresentationDeckStoreError) -> [String] {
+        var logged: [String] = []
+        _ = refresh(request, beforeSaving: { _ in }, save: { _, _, _ in throw error }, log: { logged.append($0) })
+        return logged
     }
 }

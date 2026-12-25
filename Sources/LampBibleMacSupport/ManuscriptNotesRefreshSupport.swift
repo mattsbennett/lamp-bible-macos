@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import OSLog
 
 /// Re-splits the writing across the decks whose notes follow it, once per burst
 /// of saves, and reports each split where the agent that wrote the deck can
@@ -90,8 +91,20 @@ public actor LampManuscriptNotesRefresh {
     static let mostReads = 3
 
     /// `beforeSaving` runs between working a deck's notes out and saving
-    /// them, for a test to change the deck there.
-    func refresh(_ request: Request, beforeSaving: (LampPresentationDeck) -> Void) -> [String] {
+    /// them, for a test to change the deck there. `save` saves the notes over
+    /// the deck they were worked out from, or says it gave way. `log` is told
+    /// of another writer's version it left in a hidden file, since a save of
+    /// the writing has nowhere on screen to say so.
+    func refresh(
+        _ request: Request, beforeSaving: (LampPresentationDeck) -> Void,
+        save: (LampPresentationDeckStore, LampPresentationDeck, LampPresentationDeck) throws -> Bool = {
+            try $0.save($1, onlyOver: $2)
+        },
+        log: (_ reason: String) -> Void = { reason in
+            Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "presentations")
+                .error("Notes worked out again left another version hidden (\(reason, privacy: .private))")
+        }
+    ) -> [String] {
         let store = LampPresentationDeckStore(rootURL: request.libraryRootURL)
         guard let decks = try? store.decks() else { return [] }
         // A workspace holds one deck, but a writing may have several decks
@@ -113,7 +126,12 @@ public actor LampManuscriptNotesRefresh {
                 beforeSaving(deck)
                 // Slide Studio or sync can have saved the deck since it was
                 // read. These notes give way: they are worked out again.
-                stands = (try? store.save(resolved, onlyOver: deck)) ?? true
+                do {
+                    stands = try save(store, resolved, deck)
+                } catch {
+                    if case LampPresentationDeckStoreError.otherVersionHidden = error { log(error.localizedDescription) }
+                    stands = true
+                }
                 if stands {
                     rewritten.append(deck.id)
                     break

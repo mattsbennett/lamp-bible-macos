@@ -3915,7 +3915,7 @@ struct LibraryCommandReceiver: ViewModifier {
 /// by the window itself, each word a pass reports (preparing, syncing,
 /// done, and what it found) drew the whole window again, the reader
 /// rebuilding each paragraph's text, though the window shows none of them.
-private struct LibrarySyncSchedule: ViewModifier {
+struct LibrarySyncSchedule: ViewModifier {
     @EnvironmentObject private var model: LibraryModel
     @EnvironmentObject private var syncController: LibrarySyncController
 
