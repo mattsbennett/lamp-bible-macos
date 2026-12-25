@@ -287,7 +287,7 @@ struct AgentChatSteerWayTests {
         func said(_ id: UUID, _ text: String, _ at: Double, user: Bool = true) -> NativeAgentChatMessage {
             NativeAgentChatMessage(
                 id: id, user: user ? you : agent,
-                messageKind: .custom(user ? PersonMessageContent(text: text) as Any : AgentMessageContent(markdown: text) as Any),
+                content: user ? .person(text) : .reply(text),
                 isSender: user, date: Date(timeIntervalSince1970: at)
             )
         }
@@ -648,7 +648,7 @@ struct AgentChatSteerTurnTests {
         let model = chat(fake)
         let ids = model.messages.map(\.id)
         #expect(Set(ids).count == ids.count)
-        let steps = model.messages.filter { if case .custom(let content) = $0.messageKind { content is TurnStepsContent } else { false } }
+        let steps = model.messages.filter { if case .steps = $0.content { true } else { false } }
         #expect(steps.count == 1)
         // Under the question, before the steer.
         let stepsAt = try #require(ids.firstIndex(of: steps[0].id))

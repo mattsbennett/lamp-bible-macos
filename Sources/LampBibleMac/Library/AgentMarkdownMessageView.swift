@@ -98,6 +98,9 @@ private struct SelectableProseView: NSViewRepresentable {
         guard let container = textView.textContainer,
               let layoutManager = textView.layoutManager
         else { return nil }
+        #if DEBUG
+        (textView as? ProseTextView)?.timesMeasuredForTesting += 1
+        #endif
         // Without a width on offer, the reply's own limit.
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 640
         // Measuring lays the text out at the width on offer; afterwards it goes
@@ -187,7 +190,13 @@ private struct SelectableProseView: NSViewRepresentable {
 
 /// Copies a table as rows of tab-separated cells, and without the lines that
 /// only space blocks apart. Rich text keeps the table as a table.
-private final class ProseTextView: NSTextView {
+final class ProseTextView: NSTextView {
+    #if DEBUG
+    /// Times its words were laid out to be measured, for a test that counts
+    /// the work a reply's arrival takes.
+    var timesMeasuredForTesting = 0
+    #endif
+
     /// Copying asks for plain text by its legacy name.
     private static let plainTextTypes: Set<NSPasteboard.PasteboardType> = [
         .string, NSPasteboard.PasteboardType("NSStringPboardType"),

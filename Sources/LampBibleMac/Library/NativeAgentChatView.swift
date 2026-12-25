@@ -1836,72 +1836,56 @@ struct NativeAgentChatUser: ChatUser {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
-/// An agent's reply, carried whole so the bubble can render it as Markdown and
-/// the transcript can still read back what was said.
-///
-/// SwiftyChat's `.text` kind holds a plain `String`, which is why a reply full
-/// of fenced code and lists arrived on screen as characters. `.custom` carries
-/// this instead, and the cell registered below draws it.
-struct AgentMessageContent {
-    let markdown: String
+/// What a row of the chat holds, which says how it is drawn.
+enum NativeAgentChatContent: Equatable {
+    /// What the person typed.
+    case person(String)
+    /// An agent's reply, as the Markdown it wrote.
+    case reply(String)
+    /// A reply while it is still arriving.
+    case arriving(StreamingAgentMessage)
+    /// The row that stands for a reply until its first words arrive.
+    case waiting
+    /// What the agent did during one turn, for reading the conversation back:
+    /// whether an answer came from the passage, a search or the model alone.
+    /// For study that is the difference between a claim and a cited one.
+    case steps([String])
+    /// Where a conversation copied from a reader chat ends and the writing's
+    /// own chat begins. See `ReaderChatWritingCopy.copiedEventKind`.
+    case copied(at: Date)
+    /// A turn that ran with full access (`AgentChatTranscript.Event.fullAccess`).
+    case fullAccess
+    /// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
+    case restored(String)
+    /// A hand-off note the turn's question was sent with
+    /// (`LampWritingHandOffs.eventKind`), and the folder of the writing whose
+    /// chat left it; nil for a reader chat.
+    case handOff(String, fromWritingFolder: String?)
+    /// A writing the turn asked Lamp to open (`LampWritingOpens.eventKind`),
+    /// and the hand-off note left with it, or nil.
+    case openWriting(String, note: String?)
+
+    /// A reply, or what stands for one until it has words.
+    var isAReply: Bool { self == .waiting || isAReplyWithWords }
+
+    var isAReplyWithWords: Bool {
+        switch self {
+        case .reply, .arriving: true
+        default: false
+        }
+    }
 }
 
-/// A reply while it is still arriving, held by reference.
-///
-/// Replacing the message in the array for each new fragment leaves the chat
-/// unscrollable: SwiftyChat measures a row when it first draws it and keeps
-/// that height when the same message is replaced, so a reply that grew from
-/// one line to a page was drawn at its full height inside a scroll view that
-/// still thought it was one line tall. Nothing could reach the rest of it
-/// until something else rebuilt the list. Watching one object instead leaves
-/// `messages` untouched while the reply arrives, and the row measures itself
-/// as it grows.
-final class StreamingAgentMessage: ObservableObject {
+/// A reply while it is still arriving, held by reference: its row watches it,
+/// and the conversation's messages stay as they are while it grows.
+final class StreamingAgentMessage: ObservableObject, Equatable {
     @Published var markdown: String
 
     init(markdown: String = "") {
         self.markdown = markdown
     }
-}
 
-/// What the agent did during one turn, for reading the conversation back.
-///
-/// A turn's tool calls were shown while it ran and then gone. A week
-/// later the conversation said what was asked and what came back, and
-/// nothing about where the answer came from — whether it had read the
-/// passage, searched, or answered from the model alone. For study that is
-/// the difference between a claim and a cited one.
-struct TurnStepsContent {
-    let steps: [String]
-}
-
-/// Where a conversation copied from a reader chat ends and the writing's own
-/// chat begins. See `ReaderChatWritingCopy.copiedEventKind`.
-struct CopiedConversationContent {
-    let copiedAt: Date
-}
-
-/// A turn that ran with full access (`AgentChatTranscript.Event.fullAccess`).
-struct FullAccessTurnContent {}
-
-/// A writing the turn asked Lamp to open (`LampWritingOpens.eventKind`).
-struct OpenWritingContent {
-    let writingID: String
-    /// The hand-off note left with it, or nil.
-    var note: String? = nil
-}
-
-/// A hand-off note the turn's question was sent with
-/// (`LampWritingHandOffs.eventKind`).
-struct HandOffNoteContent {
-    let text: String
-    /// The folder of the writing whose chat left it; nil for a reader chat.
-    let fromWritingFolder: String?
-}
-
-/// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
-struct LampRestoredContent {
-    let text: String
+    static func == (left: StreamingAgentMessage, right: StreamingAgentMessage) -> Bool { left === right }
 }
 
 /// One thing the chat's header says that isn't an error.
@@ -1995,31 +1979,21 @@ struct ChatHeaderNotices: View {
     }
 }
 
-/// What the person typed. Lamp draws it rather than SwiftyChat, whose text cell
-/// can't be selected.
-struct PersonMessageContent {
-    let text: String
-}
-
-struct NativeAgentChatMessage: ChatMessage {
+struct NativeAgentChatMessage: Identifiable {
     let id: UUID
     let user: NativeAgentChatUser
-    let messageKind: ChatMessageKind
+    let content: NativeAgentChatContent
     let isSender: Bool
     let date: Date
 
-    /// The message as written: Markdown for the agent's replies.
+    /// The message as written: Markdown for the agent's replies. A reply
+    /// still arriving has none, on purpose: the transcript is written from
+    /// what a finished run said, and a half-written reply must never be
+    /// mistaken for one.
     var text: String? {
-        switch messageKind {
-        case .text(let value):
-            value
-        case .custom(let payload):
-            // A reply still arriving has no text here on purpose: the
-            // transcript is written from what a finished run said, and a
-            // half-written reply must never be mistaken for one.
-            (payload as? AgentMessageContent)?.markdown ?? (payload as? PersonMessageContent)?.text
-        default:
-            nil
+        switch content {
+        case .person(let text), .reply(let text): text
+        default: nil
         }
     }
 }
@@ -2104,41 +2078,23 @@ private struct AgentActivityLine: View {
 /// narrow lost a fifth of its width to the bubble's border and padding, and
 /// a long answer became a tall grey slab.
 ///
-/// Shared by the finished reply and the one still arriving, so the words do
-/// not move when the last fragment lands and the message is replaced by the
-/// run's own reading of its output.
+/// Drawn alike for a finished reply and one still arriving, which it watches,
+/// so the words do not move when the last fragment lands and the message is
+/// replaced by the run's own reading of its output.
 private struct AgentReplyBubble: View {
-    let markdown: String
+    @ObservedObject var content: StreamingAgentMessage
 
     var body: some View {
-        AgentMarkdownMessageView(markdown: markdown)
+        AgentMarkdownMessageView(markdown: content.markdown)
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.vertical, 6)
-            .modifier(CopyableMessage(text: markdown))
+            .modifier(CopyableMessage(text: content.markdown))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 18)
     }
 }
 
-/// The same bubble, watching a reply that is still arriving.
-private struct StreamingAgentReplyBubble: View {
-    @ObservedObject var content: StreamingAgentMessage
-
-    var body: some View {
-        AgentReplyBubble(markdown: content.markdown)
-            .background { ChatScrollEndKeeping(length: content.markdown.utf16.count) }
-    }
-}
-
-/// The row that stands for a reply until its first words arrive.
-struct AgentWaitingContent {}
-
-/// Three dots in the reply's bubble, as SwiftyChat's loading row draws them,
-/// but Lamp's own so it can carry `ChatEndPin`. SwiftyChat scrolls to a new
-/// row as soon as it is added, while the lazy stack still has its height as
-/// an estimate; where the row came out taller the scroll stopped short, and
-/// the dots sat half under the message field (owner, 2026-11-25, not every
-/// time).
+/// Three dots in the reply's bubble, while its first words are awaited.
 private struct AgentWaitingBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lit = 0
@@ -2177,10 +2133,6 @@ private struct AgentWaitingBubble: View {
             guard !reduceMotion else { return }
             withAnimation(.linear(duration: 0.5)) { lit = (lit + 1) % 3 }
         }
-        .background {
-            ChatEndPin()
-            ChatScrollEndKeeping()
-        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
         .accessibilityElement()
@@ -2188,279 +2140,80 @@ private struct AgentWaitingBubble: View {
     }
 }
 
-/// Scrolls the chat to its true end once the row it sits in has been laid
-/// out, and again after SwiftyChat's own 0.2 s scroll has finished, which
-/// was aimed at the estimate. The end is this row's, the last, where the
-/// document's own end lies well past it (`ChatScrollEndKeeper.end`). It acts
-/// when the row appears, which is just after a message is sent, so a reader
-/// who scrolls up while the reply is awaited is left where they are.
-private struct ChatEndPin: NSViewRepresentable {
-    func makeNSView(context: Context) -> PinView { PinView() }
-    func updateNSView(_ view: PinView, context: Context) {}
+/// A message as the chat's list holds it: all that is drawn of it, compared
+/// to tell whether to draw it again.
+struct ChatMessageCell: Equatable {
+    /// The message's own id, which names the turn where it is a question.
+    let turn: UUID
+    let content: NativeAgentChatContent
+    let text: String?
+    /// What the row names that the message does not hold: a writing's title,
+    /// where a note came from, or the provider.
+    var name: String?
+    var canFork = false
+    var canStartWriting = false
+    var canUndo = false
+    let actions: ChatMessageActions
 
-    final class PinView: NSView {
-        /// Set once the reader scrolls, which ends the pinning: the second
-        /// pin is for SwiftyChat's scroll, not for a reader who has moved.
-        private var readerScrolled = false
-        private var scrollObservers: [NSObjectProtocol] = []
-        private var keeper: ChatScrollEndKeeper?
-
-        deinit {
-            scrollObservers.forEach(NotificationCenter.default.removeObserver)
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            scrollObservers.forEach(NotificationCenter.default.removeObserver)
-            scrollObservers = []
-            guard window != nil, let scrollView = enclosingScrollView else {
-                keeper?.rowGone(self)
-                return
-            }
-            readerScrolled = false
-            keeper = ChatScrollEndKeeper.keeper(for: scrollView)
-            keeper?.addEndingRow(self)
-            // A trackpad starts a live scroll; a legacy mouse wheel only
-            // reports one in progress.
-            scrollObservers = [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification].map { name in
-                NotificationCenter.default.addObserver(forName: name, object: enclosingScrollView, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.readerScrolled = true }
-                }
-            }
-            DispatchQueue.main.async { [weak self] in self?.pin() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.pin() }
-        }
-
-        private func pin() {
-            guard !readerScrolled, let scrollView = enclosingScrollView,
-                  let end = ChatScrollEndKeeper.end(of: scrollView, endingRow: keeper?.endingRow ?? self) else { return }
-            let clip = scrollView.contentView
-            guard abs(clip.bounds.origin.y - end) > 0.5 else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: end))
-            scrollView.reflectScrolledClipView(clip)
-        }
+    /// The actions are left out: one object holds the pane's own, and they
+    /// are looked up as they are used.
+    static func == (left: Self, right: Self) -> Bool {
+        left.turn == right.turn && left.content == right.content && left.text == right.text && left.name == right.name
+            && left.canFork == right.canFork && left.canStartWriting == right.canStartWriting && left.canUndo == right.canUndo
     }
 }
 
-/// Has the chat's scroll view kept from standing past its end, from the row
-/// it sits in; see `ChatScrollEndKeeper`. In the arriving reply it also looks
-/// each time the reply grows.
-private struct ChatScrollEndKeeping: NSViewRepresentable {
-    /// Changes as the reply does, which is when to look again.
-    var length = 0
-
-    func makeNSView(context: Context) -> KeepingView { KeepingView() }
-
-    func updateNSView(_ view: KeepingView, context: Context) {
-        view.keeper?.clampSoon()
-    }
-
-    final class KeepingView: NSView {
-        private(set) var keeper: ChatScrollEndKeeper?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard window != nil, let scrollView = enclosingScrollView else {
-                // Put away, or gone: no longer the row the chat ends with.
-                keeper?.rowGone(self)
-                return
-            }
-            keeper = ChatScrollEndKeeper.keeper(for: scrollView)
-            // It sits in the waiting dots or the arriving reply, one of
-            // which is the chat's last row.
-            keeper?.addEndingRow(self)
-            keeper?.clampSoon()
-        }
-
-        override func setFrameSize(_ newSize: NSSize) {
-            super.setFrameSize(newSize)
-            keeper?.clampSoon()
-        }
-    }
+/// What a message's menu and buttons do, as the pane last gave it.
+final class ChatMessageActions {
+    var fork: ((UUID) -> Void)?
+    var startWriting: ((UUID) -> Void)?
+    var undo: ((UUID) -> Void)?
+    var lists: ((String) async -> Bool)?
 }
 
-/// Keeps the chat from standing past its end.
-///
-/// SwiftyChat lists its messages in a lazy stack anchored at the bottom. As
-/// a reply grows, and as a message is sent and the chat scrolled to it, the
-/// stack re-estimates the rows it has put away, and the content can come out
-/// shorter than the place it is scrolled to: the whole pane goes blank until
-/// the reader scrolls (user, 2026-11-05, part way through a long reply;
-/// owner, 2026-11-26, sometimes just after sending).
-///
-/// It belongs to the scroll view rather than to a row. It was a row's, the
-/// arriving reply's, and a lazy stack draws only the rows in view: once the
-/// view stood past the end there was no row drawn to bring it back, and
-/// after a send it had no reply row yet at all. So it watches the list's own
-/// height and the view's place, and lives as long as the scroll view does.
-///
-/// It moves the view only when it is past the end, and only as far back as
-/// the end, insets counted, so a reader who has scrolled up is left where
-/// they are; and not while they are scrolling, so an overscroll still
-/// springs back on its own.
-///
-/// **The end is the last row's where the list's own height overshoots it.**
-/// A row just added is given a guessed height, about an average row's, and
-/// SwiftyChat scrolls to the list's end at once, which is then the guess's
-/// end. The rows drawn there are a few points tall, the guess is not
-/// corrected until the list next changes, and the view stood over empty
-/// space past the waiting dots, inside the list's height, where a check
-/// against that height saw nothing wrong: blank from Send until the reply
-/// began, or for the whole of a turn (owner, 2026-12-04, still). The
-/// waiting dots and the arriving reply say where they are, and the lowest of
-/// them drawn is the chat's last row (`endingRow`): two can be drawn at once,
-/// a message still being prepared below another's turn.
-@MainActor
-final class ChatScrollEndKeeper: NSObject {
-    /// Held by the scroll view itself, so it goes when the scroll view does.
-    private static let key = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+struct ChatMessageCellView: View {
+    let cell: ChatMessageCell
 
-    static func keeper(for scrollView: NSScrollView) -> ChatScrollEndKeeper {
-        if let keeper = objc_getAssociatedObject(scrollView, key) as? ChatScrollEndKeeper { return keeper }
-        let keeper = ChatScrollEndKeeper(scrollView)
-        objc_setAssociatedObject(scrollView, key, keeper, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return keeper
+    var body: some View {
+        content.contextMenu { menu }
     }
 
-    private weak var scrollView: NSScrollView?
-    private weak var watchedDocument: NSView?
-    /// Views in the waiting dots and the arriving replies drawn now.
-    private let endingRows = NSHashTable<NSView>.weakObjects()
-
-    func addEndingRow(_ row: NSView) {
-        endingRows.add(row)
-    }
-
-    /// Put away, or gone: it says nothing more of where the chat ends.
-    func rowGone(_ row: NSView) {
-        endingRows.remove(row)
-    }
-
-    /// The lowest of the ending rows drawn and laid out in this list, which
-    /// is the chat's last row: the list ends with the waiting dots or a reply.
-    /// One not yet placed is passed over, so it never hides one that is.
-    var endingRow: NSView? {
-        guard let scrollView, let document = scrollView.documentView else { return nil }
-        return endingRows.allObjects
-            .compactMap { row in Self.placed(row, in: document).map { (row, $0) } }
-            .max { $0.1.maxY < $1.1.maxY }?.0
-    }
-
-    /// Where `row` stands in `document`, once it is drawn there and laid
-    /// out: a row not yet given its frame says nothing of where it is, and
-    /// taken as the end, it would put the view at the top, where the keeper
-    /// never moves it forward from.
-    static func placed(_ row: NSView, in document: NSView) -> NSRect? {
-        guard row.window != nil, row.isDescendant(of: document) else { return nil }
-        let frame = row.convert(row.bounds, to: document)
-        guard !frame.isEmpty, document.bounds.contains(frame) else { return nil }
-        return frame
-    }
-
-    /// How much further down the list's own end may lie than the ending row
-    /// before it is taken for a guess. More than any row's padding below its
-    /// drawn part, far less than the guessed row that put it there.
-    static let guessSlack: CGFloat = 40
-    /// What is left below the ending row when the view is put back to it,
-    /// as the row's own padding leaves.
-    static let endingRowMargin: CGFloat = 12
-
-    /// Where the view stands at the chat's end: the furthest the clip view
-    /// allows, insets counted, or, where that lies well past the bottom of
-    /// `endingRow`, just past that row. Nil without a document.
-    static func end(of scrollView: NSScrollView, endingRow: NSView?) -> CGFloat? {
-        guard let document = scrollView.documentView else { return nil }
-        let clip = scrollView.contentView
-        // Asked for the document's foot and given back the furthest the
-        // view may go, insets counted. A huge number in its place came
-        // back as 0, the top: precision lost in the clamp.
-        var far = clip.bounds
-        far.origin.y = document.frame.maxY
-        let listEnd = clip.constrainBoundsRect(far).origin.y
-        guard let row = endingRow, placed(row, in: document) != nil else { return listEnd }
-        let rowBottom = row.convert(row.bounds, to: clip).maxY
-        let shown = clip.bounds.height - scrollView.contentInsets.bottom
-        let rowEnd = rowBottom + endingRowMargin - shown
-        guard rowEnd + guessSlack < listEnd else { return listEnd }
-        // Never above the top, where a short chat stands anyway.
-        var top = clip.bounds
-        top.origin.y = rowEnd
-        return max(rowEnd, clip.constrainBoundsRect(top).origin.y)
-    }
-    private var observers: [NSObjectProtocol] = []
-    private var documentObserver: NSObjectProtocol?
-    private var readerIsScrolling = false
-    private var clampIsQueued = false
-
-    private init(_ scrollView: NSScrollView) {
-        self.scrollView = scrollView
-        super.init()
-        let center = NotificationCenter.default
-        let clip = scrollView.contentView
-        clip.postsBoundsChangedNotifications = true
-        clip.postsFrameChangedNotifications = true
-        // Where the view stands, and how tall it is: a card arriving above
-        // the chat shortens it mid-reply.
-        observers = [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification].map { name in
-            center.addObserver(forName: name, object: clip, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.clampSoon() }
-            }
-        } + [
-            center.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.readerIsScrolling = true }
-            },
-            center.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: scrollView, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.readerIsScrolling = false
-                    self?.clampSoon()
-                }
-            },
-        ]
-        watchDocument()
-    }
-
-    deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
-        documentObserver.map(NotificationCenter.default.removeObserver)
-    }
-
-    /// The list's height, which is what shrinks under the view. The
-    /// document is looked for again each time, in case SwiftUI replaced it.
-    private func watchDocument() {
-        guard let document = scrollView?.documentView, document !== watchedDocument else { return }
-        documentObserver.map(NotificationCenter.default.removeObserver)
-        document.postsFrameChangedNotifications = true
-        watchedDocument = document
-        documentObserver = NotificationCenter.default.addObserver(
-            forName: NSView.frameDidChangeNotification, object: document, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clampSoon() }
+    @ViewBuilder private var content: some View {
+        switch cell.content {
+        case .person(let text): PersonMessageView(text: text)
+        case .reply, .arriving: AgentReplyBubble(content: reply)
+        case .waiting: AgentWaitingBubble()
+        case .steps(let steps): TurnStepsRow(steps: steps)
+        case .copied(let date): CopiedConversationRow(copiedAt: date)
+        case .fullAccess: FullAccessTurnRow(providerName: cell.name ?? "")
+        case .restored(let text): LampRestoredRow(text: text)
+        case .handOff(let text, _): HandOffNoteRow(text: text, from: cell.name ?? "")
+        case .openWriting(let writingID, let note):
+            OpenWritingRow(writingID: writingID, note: note, title: { [cell] _ in cell.name },
+                           lists: { [cell] in await cell.actions.lists?($0) ?? false })
         }
     }
 
-    /// After the pass that changed the list, once it has laid out; one look
-    /// however many changes ask in the same turn of the run loop.
-    func clampSoon() {
-        guard !clampIsQueued else { return }
-        clampIsQueued = true
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                self?.clampIsQueued = false
-                self?.clamp()
-            }
-        }
+    private var reply: StreamingAgentMessage {
+        if case .arriving(let content) = cell.content { return content }
+        return StreamingAgentMessage(markdown: cell.text ?? "")
     }
 
-    func clamp() {
-        watchDocument()
-        guard !readerIsScrolling, let scrollView, scrollView.window != nil else { return }
-        let clip = scrollView.contentView
-        // The clip view's own limit, so the message field's inset is counted
-        // as the end's, not as past it; or the ending row's.
-        guard let end = Self.end(of: scrollView, endingRow: endingRow),
-              clip.bounds.origin.y > end + 0.5 else { return }
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: end))
-        scrollView.reflectScrolledClipView(clip)
+    @ViewBuilder private var menu: some View {
+        if let text = cell.text {
+            Button("Copy Message", systemImage: "doc.on.doc") { MessageClipboard.copy(text) }
+        }
+        if cell.canFork {
+            Button("Fork From Here", systemImage: "arrow.branch") { cell.actions.fork?(cell.turn) }
+        }
+        if cell.canStartWriting {
+            Button("Start a Writing from Here…", systemImage: "square.and.pencil") { cell.actions.startWriting?(cell.turn) }
+                .buttonStyle(.lampSecondary)
+                .controlSize(.small)
+        }
+        if cell.canUndo {
+            Button("Undo This Turn…", systemImage: "arrow.uturn.backward") { cell.actions.undo?(cell.turn) }
+        }
     }
 }
 
@@ -2522,8 +2275,7 @@ private struct CopyableMessage: ViewModifier {
     }
 }
 
-/// The person's message, styled as SwiftyChat styles outgoing text but
-/// selectable.
+/// The person's message, in a bubble, its text selectable.
 private struct PersonMessageView: View {
     let text: String
 
@@ -3998,8 +3750,8 @@ final class NativeAgentChatModel: ObservableObject {
         placeholderToken = token
         defer { _ = token }
         sendingPlaceholder = [
-            NativeAgentChatMessage(id: UUID(), user: person, messageKind: .custom(PersonMessageContent(text: prompt)), isSender: true, date: Date()),
-            NativeAgentChatMessage(id: UUID(), user: agentUser, messageKind: .custom(AgentWaitingContent()), isSender: false, date: Date()),
+            NativeAgentChatMessage(id: UUID(), user: person, content: .person(prompt), isSender: true, date: Date()),
+            NativeAgentChatMessage(id: UUID(), user: agentUser, content: .waiting, isSender: false, date: Date()),
         ]
         return token
     }
@@ -4354,7 +4106,7 @@ final class NativeAgentChatModel: ObservableObject {
         let userMessage = NativeAgentChatMessage(
             id: messageID ?? shown.first?.id ?? UUID(),
             user: person,
-            messageKind: .custom(PersonMessageContent(text: prompt)),
+            content: .person(prompt),
             isSender: true,
             date: Date()
         )
@@ -4393,7 +4145,7 @@ final class NativeAgentChatModel: ObservableObject {
         messages.append(NativeAgentChatMessage(
             id: loadingID,
             user: agentUser,
-            messageKind: .custom(AgentWaitingContent()),
+            content: .waiting,
             isSender: false,
             date: Date()
         ))
@@ -5166,7 +4918,7 @@ final class NativeAgentChatModel: ObservableObject {
         messages[index] = NativeAgentChatMessage(
             id: loadingMessageID,
             user: agentUser,
-            messageKind: .custom(arriving),
+            content: .arriving(arriving),
             isSender: false,
             date: messages[index].date
         )
@@ -5528,7 +5280,7 @@ final class NativeAgentChatModel: ObservableObject {
         messages.append(NativeAgentChatMessage(
             id: id,
             user: agentUser,
-            messageKind: .custom(AgentMessageContent(markdown: markdown)),
+            content: .reply(markdown),
             isSender: false,
             date: date
         ))
@@ -5556,7 +5308,7 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
                         user: agentUser,
-                        messageKind: .custom(FullAccessTurnContent()),
+                        content: .fullAccess,
                         isSender: false,
                         date: event.date
                     ))
@@ -5566,7 +5318,7 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
                         user: agentUser,
-                        messageKind: .custom(LampRestoredContent(text: text)),
+                        content: .restored(text),
                         isSender: false,
                         date: event.date
                     ))
@@ -5576,7 +5328,7 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
                         user: agentUser,
-                        messageKind: .custom(OpenWritingContent(writingID: writingID, note: event.text)),
+                        content: .openWriting(writingID, note: event.text),
                         isSender: false,
                         date: event.date
                     ))
@@ -5586,7 +5338,7 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
                         user: agentUser,
-                        messageKind: .custom(HandOffNoteContent(text: text, fromWritingFolder: event.name)),
+                        content: .handOff(text, fromWritingFolder: event.name),
                         isSender: false,
                         date: event.date
                     ))
@@ -5596,7 +5348,7 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
                         user: agentUser,
-                        messageKind: .custom(CopiedConversationContent(copiedAt: event.date)),
+                        content: .copied(at: event.date),
                         isSender: false,
                         date: event.date
                     ))
@@ -5618,11 +5370,11 @@ final class NativeAgentChatModel: ObservableObject {
                     rows.append(NativeAgentChatMessage(
                         // Its own identity. The question's event is stored
                         // under the turn's id, so giving the steps row the
-                        // same one put two rows with one id into the list
-                        // SwiftyChat draws and scrolls by.
+                        // same one put two rows with one id into the list,
+                        // which is drawn and keeps its place by them.
                         id: stepsRowID(for: turn.id, avoiding: taken),
                         user: agentUser,
-                        messageKind: .custom(TurnStepsContent(steps: turn.toolsUsed)),
+                        content: .steps(turn.toolsUsed),
                         isSender: false,
                         date: event.date
                     ))
@@ -5661,9 +5413,7 @@ final class NativeAgentChatModel: ObservableObject {
             id: message.id,
             user: isSender ? person : agentUser,
             // The person typed theirs; the agent wrote Markdown.
-            messageKind: isSender
-                ? .custom(PersonMessageContent(text: message.text))
-                : .custom(AgentMessageContent(markdown: message.text)),
+            content: isSender ? .person(message.text) : .reply(message.text),
             isSender: isSender,
             date: message.date
         )
@@ -5960,7 +5710,7 @@ final class NativeAgentChatModel: ObservableObject {
     private func recordSteer(_ message: AgentChatQueue.Message, at date: Date) {
         if runLaunch != nil { addedThisRun.insert(message.id) }
         let row = NativeAgentChatMessage(
-            id: message.id, user: person, messageKind: .custom(PersonMessageContent(text: message.text)),
+            id: message.id, user: person, content: .person(message.text),
             isSender: true, date: date
         )
         if let index = messages.firstIndex(where: { $0.id == loadingMessageID }) {
@@ -6071,8 +5821,12 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// Whether this message begins a turn the conversation still holds, so
     /// a fork taken from it has something to keep.
+    ///
+    /// Looked for from the newest back, no further than where the message was
+    /// said: the chat asks it of each question it has built, which are the
+    /// last ones, whenever it is drawn. A steer is said in another's turn.
     func canFork(from turn: UUID) -> Bool {
-        events.contains { $0.turn == turn }
+        events.last { $0.turn == turn || $0.id == turn }?.turn == turn
     }
 
     private func transcriptMessages() -> [AgentChatTranscript.Message] {
@@ -6249,7 +6003,9 @@ struct NativeAgentChatView: View {
     /// The settings that stopped an OpenCode turn, for Show in Finder beside
     /// the words.
     @State private var refusedSettings: [URL] = []
-    @State private var scrollToBottom = false
+    /// Goes up as a message is sent here, which brings the chat to its end.
+    @State private var messagesSent = 0
+    @State private var cellActions = ChatMessageActions()
     @State private var connectionState = AIProviderConnectionState.checking
     @State private var authenticationProvider: AIProviderCLI?
     @State private var terminalRequest: AIProviderTerminalRequest?
@@ -6323,15 +6079,39 @@ struct NativeAgentChatView: View {
     /// See `headerRowShownBesideHost(_:)`.
     private var headerRowBesideHost: Int?
 
-    /// The conversation, and after it the message being prepared, if one
-    /// is; only the conversation is ever written back.
-    private var shownMessages: Binding<[NativeAgentChatMessage]> {
-        Binding(
-            get: { model.messages + model.sendingPlaceholder },
-            set: { [model] new in
-                let placeholders = Set(model.sendingPlaceholder.map(\.id))
-                model.messages = new.filter { !placeholders.contains($0.id) }
-            }
+    /// The conversation, and after it the message being prepared, if one is.
+    private var shownContents: LampChatContents {
+        LampChatContents(
+            messages: model.messages, pending: model.sendingPlaceholder,
+            conversation: model.conversationID, isReplying: model.isRunning, sent: messagesSent
+        )
+    }
+
+    /// A message's cell: what it holds, and what it says that the pane looks
+    /// up, compared each time so that either's change is drawn.
+    private func cell(for message: NativeAgentChatMessage) -> ChatMessageCell {
+        cellActions.fork = forkFromTurn
+        cellActions.startWriting = startWritingFromTurn
+        cellActions.undo = { turnToUndo = $0 }
+        cellActions.lists = { [writingListed] in await writingListed?($0) ?? false }
+        let name: String? = switch message.content {
+        case .handOff(_, let folder): handOffSource(folder)
+        case .openWriting(let writingID, _): writingTitle?(writingID)
+        case .fullAccess: provider.shortName
+        default: nil
+        }
+        // Offered on what the reader asked, because a turn is named by its
+        // question: forking from an answer would mean forking from the
+        // question above it, which is not what the menu would appear to say.
+        let isATurn = message.isSender && model.canFork(from: message.id)
+        return ChatMessageCell(
+            turn: message.id, content: message.content, text: message.text, name: name,
+            canFork: isATurn && forkFromTurn != nil,
+            // Not while a reply is arriving: copied now, the conversation
+            // would end without it.
+            canStartWriting: isATurn && startWritingFromTurn != nil && !model.isRunning,
+            canUndo: isATurn && revertTurn != nil,
+            actions: cellActions
         )
     }
 
@@ -6418,7 +6198,9 @@ struct NativeAgentChatView: View {
         let conversation = model.conversationID
         // Shown at once, while the prompt is prepared; see `sendingPlaceholder`.
         let placeholder = model.showSending(prompt)
-        scrollToBottom = true
+        // One that waited its turn and goes by itself leaves a reader who
+        // has scrolled away where they are.
+        if queued == nil { messagesSent += 1 }
         // Started now, and on the main actor until it first waits, so the
         // reader's place is read at Send and not after a navigation.
         Task { [workspaceFolder, preparePrompt] in
@@ -6504,7 +6286,6 @@ struct NativeAgentChatView: View {
                         }
                     }
                 }
-                scrollToBottom = true
             } catch {
                 model.clearSending(placeholder)
                 submissionError = error.localizedDescription
@@ -6596,8 +6377,8 @@ struct NativeAgentChatView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                 }
-                // Under the header, beside Stop, rather than in the chat's input
-                // slot: SwiftyChat lays that out at the input's own height.
+                // Under the header, beside Stop, rather than over the message
+                // field, which it would push up the pane.
                 if let request = model.pendingApprovals.first {
                     AgentToolApprovalCard(
                         request: request,
@@ -6624,7 +6405,7 @@ struct NativeAgentChatView: View {
                 sendNow: { sendWaitingNow($0, shown: $1) }
             )
             ZStack {
-                ChatView(messages: shownMessages, scrollToBottom: $scrollToBottom) {
+                LampChatList(contents: shownContents, cell: cell(for:)) {
                     VStack(spacing: 0) {
                         if let attachment {
                             ChatAttachmentChip(attachment: attachment, dismiss: dismissAttachment)
@@ -6667,66 +6448,6 @@ struct NativeAgentChatView: View {
                         .disabled(!canSend || isPreparing || connectionState != .connected)
                     }
                 }
-                // SwiftyChat gives every message its own right-click menu,
-                // which hides the one selected text would have.
-                .messageCellContextMenu { message in
-                    if let text = message.text {
-                        Button("Copy Message", systemImage: "doc.on.doc") {
-                            MessageClipboard.copy(text)
-                        }
-                    }
-                    // Offered on what the reader asked, because a turn is
-                    // named by its question: forking from an answer would
-                    // mean forking from the question above it, which is not
-                    // what the menu would appear to say.
-                    if let forkFromTurn, message.isSender, model.canFork(from: message.id) {
-                        Button("Fork From Here", systemImage: "arrow.branch") {
-                            forkFromTurn(message.id)
-                        }
-                    }
-                    // Not while a reply is arriving: copied now, the
-                    // conversation would end without it.
-                    if let startWritingFromTurn, message.isSender, !model.isRunning,
-                       model.canFork(from: message.id) {
-                        Button("Start a Writing from Here…", systemImage: "square.and.pencil") {
-                            startWritingFromTurn(message.id)
-                        }
-                        .buttonStyle(.lampSecondary)
-                        .controlSize(.small)
-                    }
-                    if revertTurn != nil, message.isSender, model.canFork(from: message.id) {
-                        Button("Undo This Turn…", systemImage: "arrow.uturn.backward") {
-                            turnToUndo = message.id
-                        }
-                    }
-                }
-                .registerCustomCell { payload in
-                    if let content = payload as? PersonMessageContent {
-                        PersonMessageView(text: content.text)
-                    } else if let content = payload as? AgentMessageContent {
-                        AgentReplyBubble(markdown: content.markdown)
-                    } else if let content = payload as? StreamingAgentMessage {
-                        StreamingAgentReplyBubble(content: content)
-                    } else if payload is AgentWaitingContent {
-                        AgentWaitingBubble()
-                    } else if let content = payload as? TurnStepsContent {
-                        TurnStepsRow(steps: content.steps)
-                    } else if let content = payload as? CopiedConversationContent {
-                        CopiedConversationRow(copiedAt: content.copiedAt)
-                    } else if payload is FullAccessTurnContent {
-                        FullAccessTurnRow(providerName: provider.shortName)
-                    } else if let content = payload as? LampRestoredContent {
-                        LampRestoredRow(text: content.text)
-                    } else if let content = payload as? HandOffNoteContent {
-                        HandOffNoteRow(text: content.text, from: handOffSource(content.fromWritingFolder))
-                    } else if let content = payload as? OpenWritingContent {
-                        OpenWritingRow(
-                            writingID: content.writingID, note: content.note, title: { [writingTitle] in writingTitle?($0) },
-                            lists: { [writingListed] in await writingListed?($0) ?? false }
-                        )
-                    }
-                }
-                .environment(\.chatStyle, chatStyle)
                 // Lines scrolled up under the header fade out rather than
                 // being cut through the middle of a word.
                 //
@@ -7169,10 +6890,15 @@ struct NativeAgentChatView: View {
                     .buttonStyle(.lampProminent)
                     .controlSize(.small)
             }
-            if model.isRunning {
-                Button("Stop", systemImage: "stop.fill") { model.cancel() }
-                    .controlSize(.small)
-            }
+            // Its height is kept when there is nothing to stop, so that the
+            // chat under this row does not move as a reply finishes.
+            Button("Stop", systemImage: "stop.fill") { model.cancel() }
+                .controlSize(.small)
+                .fixedSize()
+                .frame(width: model.isRunning ? nil : 0)
+                .opacity(model.isRunning ? 1 : 0)
+                .disabled(!model.isRunning)
+                .accessibilityHidden(!model.isRunning)
             // What Always Allow kept for this writing, to see and take back:
             // Lamp keeps it, out of Claude's own permission settings.
             if !savedPermissions.isEmpty {
@@ -7322,36 +7048,6 @@ struct NativeAgentChatView: View {
         return provider.supportsBrowserAuthentication
             ? "Lamp will open your browser so you can sign in without using a terminal."
             : "OpenCode supports many providers, so its provider and credential selection opens in the built-in terminal."
-    }
-
-    private var chatStyle: ChatMessageCellStyle {
-        ChatMessageCellStyle(
-            incomingTextStyle: TextCellStyle(
-                textStyle: CommonTextStyle(textColor: .primary, font: .body),
-                textPadding: 12,
-                cellBackgroundColor: LampChatSurface.agentBubble,
-                cellCornerRadius: 14,
-                cellBorderColor: LampChatSurface.agentBubbleBorder,
-                cellBorderWidth: 1,
-                cellShadowRadius: 0,
-                cellRoundedCorners: [.topRight, .bottomRight, .bottomLeft]
-            ),
-            outgoingTextStyle: TextCellStyle(
-                // Tinted rather than filled: a saturated bubble beside a muted
-                // code panel reads as two different designs, and white on
-                // accent is the one text here that cannot be themed.
-                textStyle: CommonTextStyle(textColor: .primary, font: .body),
-                textPadding: 12,
-                cellBackgroundColor: LampChatSurface.personBubble,
-                cellCornerRadius: 14,
-                cellBorderColor: LampChatSurface.personBubbleBorder,
-                cellBorderWidth: 1,
-                cellShadowRadius: 0,
-                cellRoundedCorners: [.topLeft, .bottomRight, .bottomLeft]
-            ),
-            incomingAvatarStyle: AvatarStyle(imageStyle: CommonImageStyle(imageSize: .zero)),
-            outgoingAvatarStyle: AvatarStyle(imageStyle: CommonImageStyle(imageSize: .zero))
-        )
     }
 
     private func connect() {

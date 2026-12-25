@@ -190,6 +190,7 @@
 		A10000000000000000000046 /* AgentChatTranscriptSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000040 /* AgentChatTranscriptSupport.swift */; };
 		A10000000000000000000028 /* AgentMCPConfigurationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000026 /* AgentMCPConfigurationSupport.swift */; };
 		A16EB02664215BCA62E1C55F /* ChatEndFollower.swift in Sources */ = {isa = PBXBuildFile; fileRef = B16EB02664215BCA62E1C55F /* ChatEndFollower.swift */; };
+		A16EB02664215BCA62E1C560 /* LampChatList.swift in Sources */ = {isa = PBXBuildFile; fileRef = B16EB02664215BCA62E1C560 /* LampChatList.swift */; };
 		A10000000000000000000029 /* AgentModuleAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000027 /* AgentModuleAccess.swift */; };
 		A1000000000000000000002A /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000028 /* main.swift */; };
 		A100000000000000000000F1 /* DeckPreviewSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F1 /* DeckPreviewSupport.swift */; };
@@ -405,6 +406,7 @@
 		B10000000000000000000040 /* AgentChatTranscriptSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentChatTranscriptSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000026 /* AgentMCPConfigurationSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentMCPConfigurationSupport.swift; sourceTree = SOURCE_ROOT; };
 		B16EB02664215BCA62E1C55F /* ChatEndFollower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/ChatEndFollower.swift; sourceTree = SOURCE_ROOT; };
+		B16EB02664215BCA62E1C560 /* LampChatList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/LampChatList.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000027 /* AgentModuleAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/AgentModuleAccess.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000028 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampMCP/main.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000F1 /* DeckPreviewSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/DeckPreviewSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -795,6 +797,7 @@
 				B10000000000000000000040 /* AgentChatTranscriptSupport.swift */,
 				B10000000000000000000026 /* AgentMCPConfigurationSupport.swift */,
 				B16EB02664215BCA62E1C55F /* ChatEndFollower.swift */,
+				B16EB02664215BCA62E1C560 /* LampChatList.swift */,
 				B10000000000000000000027 /* AgentModuleAccess.swift */,
 			);
 			name = Sources;
@@ -1177,6 +1180,7 @@
 				A10000000000000000000046 /* AgentChatTranscriptSupport.swift in Sources */,
 				A10000000000000000000028 /* AgentMCPConfigurationSupport.swift in Sources */,
 				A16EB02664215BCA62E1C55F /* ChatEndFollower.swift in Sources */,
+				A16EB02664215BCA62E1C560 /* LampChatList.swift in Sources */,
 				A10000000000000000000029 /* AgentModuleAccess.swift in Sources */,
 				A10000000000000000000011 /* DevotionalEditorView.swift in Sources */,
 				A10000000000000000000017 /* DevotionalContentView.swift in Sources */,
