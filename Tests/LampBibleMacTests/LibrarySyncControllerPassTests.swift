@@ -958,6 +958,38 @@ struct LibrarySyncControllerPassTests {
         #expect(NSHostingView(rootView: WaitingWritingsRow(lines: [])).fittingSize.height == 0)
     }
 
+    /// An undone import's deck was never the server's, so the one another Mac
+    /// has there under its ID stays. Once this Mac has had that one from the
+    /// server, deleting it takes it from both.
+    @Test func aDeckAnImportMadeIsDeletedOnlyWhereItHadGone() async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let other = try SyncHarness(server: mac.server)
+        defer { other.tearDown() }
+        func deck(in h: SyncHarness) throws -> LampPresentationDeck? { try LampPresentationDeckStore(rootURL: h.root).deck(id: "sunday") }
+        func save(_ title: String, in h: SyncHarness) throws -> LampPresentationDeck {
+            let deck = LampPresentationDeck(
+                id: "sunday", title: title, slides: [.init(id: "slide", layout: .title, blocks: [.init(kind: .title, text: title)])])
+            let url = try LampPresentationDeckStore(rootURL: h.root).save(deck)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)], ofItemAtPath: url.path)
+            return deck
+        }
+        func deleteHere(_ deck: LampPresentationDeck) async throws {
+            #expect(try await LampMacWritingImportStore(library: mac.library).deleteImportedDeck(id: deck.id, expecting: deck))
+        }
+        _ = try save("Theirs", in: other)
+        try #require(await other.controller.sync(library: other.library))
+        try await deleteHere(try save("Imported", in: mac))
+        for h in [mac, other, mac] { try #require(await h.controller.sync(library: h.library)) }
+        let here = try #require(try deck(in: mac))
+        #expect(try here.title == "Theirs" && deck(in: other)?.title == "Theirs")
+
+        try await deleteHere(here)
+        for h in [mac, other, mac] { try #require(await h.controller.sync(library: h.library)) }
+        #expect(try deck(in: mac) == nil && deck(in: other) == nil)
+        #expect(mac.server.data(at: "Workspaces/Presentations/sunday.lampdeck") == nil)
+    }
+
     /// Two failures that stand from pass to pass once kept a new one off the
     /// status line, and it was said nowhere else.
     @Test func aNewFailureIsSaidBeforeThoseThatStand() async throws {
