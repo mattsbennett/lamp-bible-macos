@@ -506,7 +506,7 @@ struct LibraryRootView: View {
             do {
                 let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
                 let deck = try store.decode(Data(contentsOf: url))
-                try store.save(deck)
+                model.errorMessage = try LampSlideStudioSaving.bringIn(deck, to: store) ?? model.errorMessage
                 SlideStudioInbox.shared.deckFilesChanged()
                 openWindow(
                     id: "slide-studio",

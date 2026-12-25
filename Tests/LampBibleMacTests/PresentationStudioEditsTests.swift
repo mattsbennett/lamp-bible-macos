@@ -281,6 +281,114 @@ struct PresentationStudioEditsTests {
         )
     }
 
+    /// Sync, or another window, put another version in the library while this
+    /// one was being edited.
+    @Test func aVersionThatCameDownWhileEditingIsKept() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = LampPresentationDeckStore(rootURL: workspace.appendingPathComponent("library", isDirectory: true))
+        let support = workspace.appendingPathComponent("support", isDirectory: true)
+        let opened = deck()
+        var theirs = opened, mine = opened
+        theirs.title = "From the other Mac"
+        mine.title = "Typed here"
+        try store.save(theirs)
+        let name = store.deckFileURL(for: opened.id).lastPathComponent + ".kept"
+        #expect(try LampSlideStudioSaving.save(mine, madeFrom: opened, in: store, inApplicationSupport: support)
+            == .stored(mine, notice: "“Typed here” was changed outside this window before your changes were saved. "
+                + "Yours are saved now. The other version was kept beside it, as “\(name)”."))
+        let kept = store.decksDirectoryURL.appendingPathComponent(name)
+        #expect(try LampPresentationDeckStore.decode(Data(contentsOf: kept)) == theirs)
+        #expect(try store.deck(id: opened.id) == mine)
+        // Said once: the next save was made from this one.
+        var more = mine
+        more.title = "Typed more"
+        #expect(try LampSlideStudioSaving.save(more, madeFrom: mine, in: store, inApplicationSupport: support)
+            == .stored(more, notice: nil))
+    }
+
+    /// The draft remembers what it was made from, so the version that came
+    /// down between the two is not taken for it.
+    @Test func aDraftOpenedAgainKeepsWhatCameDownMeanwhile() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = LampPresentationDeckStore(rootURL: workspace.appendingPathComponent("library", isDirectory: true))
+        let support = workspace.appendingPathComponent("support", isDirectory: true)
+        let opened = deck()
+        try store.save(opened)
+        var mine = opened
+        mine.title = ""
+        #expect(try LampSlideStudioSaving.save(mine, madeFrom: opened, in: store, inApplicationSupport: support) == .unfinished)
+        #expect(try store.deck(id: opened.id) == opened)
+        var theirs = opened
+        theirs.title = "From the other Mac"
+        try store.save(theirs)
+
+        let draft = try #require(LampSlideStudioDrafts.kept(forDeck: opened.id, inApplicationSupport: support))
+        #expect(draft.deck == mine && draft.madeFrom == opened)
+        var finished = draft.deck
+        finished.title = "Finished"
+        guard case .stored(finished, let notice) = try LampSlideStudioSaving.save(
+            finished, madeFrom: draft.madeFrom, in: store, inApplicationSupport: support
+        ) else { Issue.record("not stored"); return }
+        #expect(notice != nil)
+        let kept = store.deckFileURL(for: opened.id).appendingPathExtension("kept")
+        #expect(try LampPresentationDeckStore.decode(Data(contentsOf: kept)) == theirs)
+        #expect(LampSlideStudioDrafts.read(forDeck: opened.id, inApplicationSupport: support) == nil)
+    }
+
+    /// With nowhere to keep the other version, neither it nor the work goes.
+    @Test func workThatCannotBeSavedIsHeldAsADraft() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = workspace.appendingPathComponent("library", isDirectory: true)
+        let store = LampPresentationDeckStore(rootURL: library)
+        let support = workspace.appendingPathComponent("support", isDirectory: true)
+        let opened = deck()
+        var theirs = opened, mine = opened
+        theirs.title = "From the other Mac"
+        mine.title = "Typed here"
+        try store.save(theirs)
+        // Where a version is staged is no folder.
+        try Data().write(to: library.appendingPathComponent(".lamp-sync-staging"))
+        guard case .notSavedOver(let message) = try LampSlideStudioSaving.save(
+            mine, madeFrom: opened, in: store, inApplicationSupport: support
+        ) else { Issue.record("saved over it"); return }
+        #expect(message.hasPrefix("“Typed here” wasn’t saved. Your library has another version of it"))
+        #expect(message.hasSuffix(" Your changes are kept as a draft on this Mac."))
+        #expect(try store.deck(id: opened.id) == theirs)
+        #expect(LampSlideStudioDrafts.kept(forDeck: opened.id, inApplicationSupport: support)?.deck == mine)
+        #expect(LampSlideStudioDrafts.kept(forDeck: opened.id, inApplicationSupport: support)?.madeFrom == opened)
+    }
+
+    /// The window has no save of its own beside that one, but for a new deck.
+    @Test func studioSavesNoOtherWay() throws {
+        let window = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/Presentation/SlideStudioView.swift")
+        let lines = try String(contentsOf: window, encoding: .utf8).split(separator: "\n")
+        #expect(lines.filter { $0.contains("store.save(") }.allSatisfy { $0.contains("store.save(newDeck") })
+        #expect(lines.contains { $0.contains("deck, madeFrom: madeFrom, in: store,") })
+        #expect(lines.contains { $0.contains("madeFrom = draft.map(\\.madeFrom) ?? selected") })
+        #expect(lines.contains { $0.contains("madeFrom = diskDeck") })
+    }
+
+    @Test func aDeckOpenedFromAFileKeepsTheLibrarysVersion() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = LampPresentationDeckStore(rootURL: workspace.appendingPathComponent("library", isDirectory: true))
+        let held = deck()
+        var opened = held
+        opened.title = "An old export"
+        try store.save(held)
+        #expect(try LampSlideStudioSaving.bringIn(held, to: store) == nil)
+        let name = store.deckFileURL(for: held.id).lastPathComponent + ".kept"
+        #expect(try LampSlideStudioSaving.bringIn(opened, to: store)
+            == "“An old export” was already in your library in another version. The one you opened took its place. "
+                + "The other version was kept beside it, as “\(name)”.")
+        #expect(try store.deck(id: held.id) == opened)
+    }
+
     /// Once the deck is storable again the draft goes, or reopening would hand
     /// back the broken version of a deck that has since been fixed.
     @Test func thedraftIsForgottenOnceTheDeckIsStorable() throws {

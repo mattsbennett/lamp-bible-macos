@@ -32,12 +32,39 @@ public enum LampSlideStudioDrafts {
             .appendingPathExtension("json")
     }
 
-    /// Keeps `deck` as the unfinished version of itself.
+    /// A draft and the library's version it was made from, in one file that
+    /// still reads as the deck alone.
+    private struct Kept: Codable {
+        var deck: LampPresentationDeck
+        var madeFrom: LampPresentationDeck?
+
+        private enum CodingKeys: String, CodingKey { case madeFrom = "draftMadeFrom" }
+
+        init(deck: LampPresentationDeck, madeFrom: LampPresentationDeck?) {
+            (self.deck, self.madeFrom) = (deck, madeFrom)
+        }
+
+        init(from decoder: any Decoder) throws {
+            deck = try LampPresentationDeck(from: decoder)
+            madeFrom = try? decoder.container(keyedBy: CodingKeys.self).decode(LampPresentationDeck.self, forKey: .madeFrom)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            try deck.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(madeFrom, forKey: .madeFrom)
+        }
+    }
+
+    /// Keeps `deck` as the unfinished version of itself, with the library's
+    /// version it was made from: the file there can change before the draft
+    /// is opened again.
     ///
     /// Encoded directly rather than through the store, whose `encoded(_:)`
     /// rejects exactly the decks this exists to hold.
     public static func write(
         _ deck: LampPresentationDeck,
+        madeFrom base: LampPresentationDeck? = nil,
         inApplicationSupport root: URL
     ) throws {
         let directory = directoryURL(inApplicationSupport: root)
@@ -47,7 +74,7 @@ public enum LampSlideStudioDrafts {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(deck).write(
+        try encoder.encode(Kept(deck: deck, madeFrom: base)).write(
             to: url(forDeck: deck.id, inApplicationSupport: root),
             options: .atomic
         )
@@ -62,9 +89,19 @@ public enum LampSlideStudioDrafts {
         forDeck id: String,
         inApplicationSupport root: URL
     ) -> LampPresentationDeck? {
+        kept(forDeck: id, inApplicationSupport: root)?.deck
+    }
+
+    /// The same, with the library's version it was made from, which is nil
+    /// where that isn't known.
+    public static func kept(
+        forDeck id: String,
+        inApplicationSupport root: URL
+    ) -> (deck: LampPresentationDeck, madeFrom: LampPresentationDeck?)? {
         let url = url(forDeck: id, inApplicationSupport: root)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(LampPresentationDeck.self, from: data)
+        guard let data = try? Data(contentsOf: url),
+              let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
+        return (kept.deck, kept.madeFrom)
     }
 
     /// Forgets the draft, once the real deck has been stored.
@@ -81,6 +118,58 @@ public enum LampSlideStudioDrafts {
         let readable = id.unicodeScalars.map { allowed.contains($0) ? Character(String($0)) : "_" }
         let result = String(readable.prefix(96))
         return result.isEmpty ? "deck" : result
+    }
+}
+
+/// Slide Studio's save: into the library, or beside the app where the library
+/// can't take the deck as it is.
+public enum LampSlideStudioSaving {
+    public enum Outcome: Equatable, Sendable {
+        /// In the library as `deck`. `notice` is what to tell the person of a
+        /// version that was there and is kept beside it.
+        case stored(LampPresentationDeck, notice: String?)
+        /// Not valid yet, so held as a draft.
+        case unfinished
+        /// The library has a version this deck wasn't made from, which
+        /// couldn't be kept. That one stays, and this is held as a draft.
+        case notSavedOver(String)
+    }
+
+    /// `base` is the library's version `deck` was made from: what the window
+    /// last read from the file or wrote there. The file is compared with it
+    /// first, since sync or another window can have changed it since.
+    public static func save(
+        _ deck: LampPresentationDeck,
+        madeFrom base: LampPresentationDeck?,
+        in store: LampPresentationDeckStore,
+        inApplicationSupport root: URL
+    ) throws -> Outcome {
+        let stored = deck.withoutEmptyTextBlocks
+        do {
+            let kept = try store.save(stored, madeFrom: base)
+            LampSlideStudioDrafts.discard(forDeck: deck.id, inApplicationSupport: root)
+            return .stored(stored, notice: LampPresentationDeckStore.keptNotice(
+                of: stored, was: "was changed outside this window before your changes were saved. "
+                    + "Yours are saved now.", keptAs: kept
+            ))
+        } catch LampPresentationDeckStoreError.invalidDeck {
+            // The draft keeps everything as typed, empty blocks and all.
+            try LampSlideStudioDrafts.write(deck, madeFrom: base, inApplicationSupport: root)
+            return .unfinished
+        } catch let error as LampPresentationDeckStoreError {
+            guard case .otherVersionNotKept = error else { throw error }
+            try LampSlideStudioDrafts.write(deck, madeFrom: base, inApplicationSupport: root)
+            return .notSavedOver("\(error.localizedDescription) Your changes are kept as a draft on this Mac.")
+        }
+    }
+
+    /// Saves a deck brought in from a file. The library's version of it, if
+    /// another, is kept beside it, and the answer says so.
+    public static func bringIn(_ deck: LampPresentationDeck, to store: LampPresentationDeckStore) throws -> String? {
+        LampPresentationDeckStore.keptNotice(
+            of: deck, was: "was already in your library in another version. The one you opened took its place.",
+            keptAs: try store.save(deck, madeFrom: nil)
+        )
     }
 }
 

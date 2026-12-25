@@ -357,6 +357,11 @@ struct SlideStudioView: View {
     @State private var canUndoEdit = false
     @State private var canRedoEdit = false
     @State private var savedDeck: LampPresentationDeck?
+    /// The library's version the deck on screen was made from, as this window
+    /// last read or wrote it. A draft's can be older than `savedDeck`.
+    @State private var madeFrom: LampPresentationDeck?
+    /// The autosave has said that it can't save over another version.
+    @State private var saidNotSaved = false
     /// What the validator last said, and of which deck (`validateDeck`).
     @State private var check: SlideStudioDeckCheck?
     /// Runs those checks one at a time, a moment after the last edit.
@@ -896,7 +901,7 @@ struct SlideStudioView: View {
         .onDisappear {
             inbox.setWindow(windowToken, showing: nil)
             saveTask?.cancel()
-            saveNow()
+            saveNow(closing: true)
             // A video still being prepared would land after the save, in a
             // deck no longer shown; it is dropped, and its files with it.
             preparingVideos.removeAll()
@@ -1943,6 +1948,7 @@ struct SlideStudioView: View {
                 let priorSlideID = selectedSlideID
                 deck = diskDeck
                 savedDeck = diskDeck
+                madeFrom = diskDeck
                 selectedSlideID = diskDeck.slides.contains { $0.id == priorSlideID }
                     ? priorSlideID : diskDeck.slides.first?.id
                 statusMessage = "Updated from agent workspace"
@@ -1964,7 +1970,11 @@ struct SlideStudioView: View {
         }
         var newDeck = starterDeck(devotionalID: request.devotionalID)
         newDeck.id = id
-        try store.save(newDeck)
+        // The file can be there all the same, and not listed: a later
+        // Lamp's deck, which this one can't read.
+        errorMessage = LampPresentationDeckStore.keptNotice(
+            of: newDeck, was: "has a file this Lamp can’t open.", keptAs: try store.save(newDeck, madeFrom: nil)
+        )
         inbox.deckFilesChanged()
         decks.append(newDeck)
         decks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -1997,13 +2007,16 @@ struct SlideStudioView: View {
         // what the writer last had on screen, and the only reason it is not in
         // the library is that it does not validate yet. `savedDeck` stays the
         // stored deck, so the draft still counts as unsaved work.
-        let draft = LampSlideStudioDrafts.read(
+        let draft = LampSlideStudioDrafts.kept(
             forDeck: selected.id, inApplicationSupport: applicationSupportURL
         )
-        deck = draft ?? selected
+        deck = draft?.deck ?? selected
         savedDeck = selected
+        // The file can have changed since the draft was made from it.
+        madeFrom = draft.map(\.madeFrom) ?? selected
+        saidNotSaved = false
         selectedDeckID = selected.id
-        selectedSlideID = (draft ?? selected).slides.first?.id
+        selectedSlideID = (draft?.deck ?? selected).slides.first?.id
         statusMessage = draft == nil ? "Saved" : "Unfinished — fix the errors to save"
     }
 
@@ -2044,7 +2057,7 @@ struct SlideStudioView: View {
         saveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(550))
             guard !Task.isCancelled, deck == updatedDeck else { return }
-            saveNow()
+            saveNow(byItself: true)
         }
     }
 
@@ -2064,13 +2077,36 @@ struct SlideStudioView: View {
     /// that will not remember what you typed is a worse failure than a deck
     /// that is briefly unpresentable.
     @discardableResult
-    private func saveNow() -> SlideStudioSave {
+    private func saveNow(byItself: Bool = false, closing: Bool = false) -> SlideStudioSave {
         saveTask?.cancel()
         guard let deck else { return .noDeck }
         guard deck != savedDeck else { return .stored }
+        // A window that is closing can show nothing: the library's says it.
+        func tell(_ message: String) {
+            if closing { model.errorMessage = message } else { errorMessage = message }
+        }
         do {
-            let stored = deck.withoutEmptyTextBlocks
-            try store.save(stored)
+            let stored: LampPresentationDeck
+            switch try LampSlideStudioSaving.save(
+                deck, madeFrom: madeFrom, in: store, inApplicationSupport: applicationSupportURL
+            ) {
+            case .unfinished:
+                // Held rather than stored, so closing the window does not
+                // throw the work away.
+                statusMessage = "Unfinished — fix the errors to save"
+                return .heldAsDraft
+            case .notSavedOver(let message):
+                // Once, not at every autosave while it lasts.
+                if !byItself || !saidNotSaved { tell(message) }
+                saidNotSaved = true
+                statusMessage = "Not saved — kept as a draft"
+                return .heldAsDraft
+            case .stored(let saved, let notice):
+                stored = saved
+                if let notice { tell(notice) }
+            }
+            madeFrom = stored
+            saidNotSaved = false
             inbox.deckFilesChanged()
             // The editor's own copy, empty blocks and all; but the list holds
             // what is on disk, so a refresh does not take the save for a
@@ -2083,29 +2119,9 @@ struct SlideStudioView: View {
             }
             decks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             statusMessage = "Saved"
-            LampSlideStudioDrafts.discard(
-                forDeck: deck.id, inApplicationSupport: applicationSupportURL
-            )
             return .stored
-        } catch let error as LampPresentationDeckStoreError {
-            // The library takes valid decks only. Keep the work beside the app
-            // so closing the window does not throw it away, and say that it is
-            // held rather than stored.
-            guard case .invalidDeck = error else {
-                errorMessage = error.localizedDescription
-                return .failed
-            }
-            do {
-                try LampSlideStudioDrafts.write(deck, inApplicationSupport: applicationSupportURL)
-                // The draft keeps everything as typed, empty blocks and all.
-                statusMessage = "Unfinished — fix the errors to save"
-                return .heldAsDraft
-            } catch {
-                errorMessage = error.localizedDescription
-                return .failed
-            }
         } catch {
-            errorMessage = error.localizedDescription
+            tell(error.localizedDescription)
             return .failed
         }
     }
@@ -2132,6 +2148,7 @@ struct SlideStudioView: View {
             LampSlideStudioDrafts.discard(forDeck: deck.id, inApplicationSupport: applicationSupportURL)
             self.deck = nil
             savedDeck = nil
+            madeFrom = nil
             // Its own window, closed directly: the dismiss action left a
             // studio window open on "No Deck".
             hostWindow.window?.close()
@@ -3116,7 +3133,7 @@ struct SlideStudioView: View {
         defer { if didAccess { source.stopAccessingSecurityScopedResource() } }
         do {
             let imported = try store.decode(Data(contentsOf: source))
-            try store.save(imported)
+            errorMessage = try LampSlideStudioSaving.bringIn(imported, to: store)
             inbox.deckFilesChanged()
             if let index = decks.firstIndex(where: { $0.id == imported.id }) {
                 decks[index] = imported
