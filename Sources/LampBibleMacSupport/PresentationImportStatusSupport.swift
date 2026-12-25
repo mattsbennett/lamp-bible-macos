@@ -490,13 +490,15 @@ public enum LampWorkspaceDeckImport {
         }
 
         // Images arrive in an `Assets` folder beside the deck, because the
-        // agent cannot write into the library itself.
-        let assets = try store.importAssets(from: workspace, referencedBy: imported)
+        // agent cannot write into the library itself. They wait beside it for
+        // the deck's save, which can be refused.
+        var assets = try store.stageAssets(from: workspace, referencedBy: imported)
+        defer { assets.discard() }
 
         // The deck as the agent wrote it, before its charts are worked out:
         // what the status says is the same whatever the library holds. The
-        // library's copies now, so read by path: what is too big or not for
-        // every device is said here as validate_deck says it.
+        // files are read by path: what is too big or not for every device is
+        // said here as validate_deck says it.
         //
         // Less the warnings about values a chart has yet to be given, which
         // the library gives it next: "no values yet" on every chart written
@@ -506,12 +508,12 @@ public enum LampWorkspaceDeckImport {
         let issues = LampPresentationDeckValidator.validate(
             imported,
             assetExists: { assetPath in
-                store.assetURL(forAssetPath: assetPath).map {
+                assets.url(forAssetPath: assetPath).map {
                     FileManager.default.fileExists(atPath: $0.path)
                 } ?? false
             },
             videoFacts: { assetPath in
-                store.assetURL(forAssetPath: assetPath).flatMap(LampPresentationVideoFacts.read(at:))
+                assets.url(forAssetPath: assetPath).flatMap(LampPresentationVideoFacts.read(at:))
             }
         ).filter {
             !LampPresentationImportStatus.isFromTheLibrary(
@@ -523,12 +525,13 @@ public enum LampWorkspaceDeckImport {
         // source and never its values, so a deck arriving from a workspace
         // has empty bars until the library fills them.
         let worked = await charts(imported)
-        let deck = worked.deck
+        let deck = try assets.naming(worked.deck)
         let identity = LampPresentationImportStatus.slideIdentity(
             importing: deck,
             over: try? store.deck(id: deck.id)
         )
         let destination = try store.save(deck)
+        try assets.place()
         // What went into the library, not what came out of the workspace:
         // the two differ by everything Lamp derives, so only this can tell a
         // later edit in Slide Studio from Lamp's own work.

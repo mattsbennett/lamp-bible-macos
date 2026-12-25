@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampModuleKit
 
 /// A deck being edited that the library will not take yet.
 ///
@@ -26,10 +27,25 @@ public enum LampSlideStudioDrafts {
             .appendingPathComponent("SlideStudioDrafts", isDirectory: true)
     }
 
+    /// The file a deck's draft is in, or would go in. Two decks' IDs can be
+    /// given one name, so a file with another deck's draft is left to it, and
+    /// this one takes a name no other ID is given.
     public static func url(forDeck id: String, inApplicationSupport root: URL) -> URL {
-        directoryURL(inApplicationSupport: root)
-            .appendingPathComponent(storageKey(for: id))
-            .appendingPathExtension("json")
+        let names = urls(forDeck: id, inApplicationSupport: root)
+        func holds(_ url: URL) -> String? { read(url)?.deck.id }
+        return names.first { holds($0).map { LampExactID.same($0, id) } ?? false }
+            ?? (holds(names[0]) == nil ? names[0] : names[1])
+    }
+
+    private static func urls(forDeck id: String, inApplicationSupport root: URL) -> [URL] {
+        let key = storageKey(for: id), folder = directoryURL(inApplicationSupport: root)
+        return [key, "\(key)-\(LampSyncContentRevision.digest(for: Data(id.utf8)))"].map {
+            folder.appendingPathComponent($0).appendingPathExtension("json")
+        }
+    }
+
+    private static func read(_ url: URL) -> Kept? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) }
     }
 
     /// A draft and the library's version it was made from, in one file that
@@ -93,22 +109,24 @@ public enum LampSlideStudioDrafts {
     }
 
     /// The same, with the library's version it was made from, which is nil
-    /// where that isn't known.
+    /// where that isn't known. Whose draft it is, the draft says: its file's
+    /// name can be another deck's too.
     public static func kept(
         forDeck id: String,
         inApplicationSupport root: URL
     ) -> (deck: LampPresentationDeck, madeFrom: LampPresentationDeck?)? {
-        let url = url(forDeck: id, inApplicationSupport: root)
-        guard let data = try? Data(contentsOf: url),
-              let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
-        return (kept.deck, kept.madeFrom)
+        for url in urls(forDeck: id, inApplicationSupport: root) {
+            if let kept = read(url), LampExactID.same(kept.deck.id, id) { return (kept.deck, kept.madeFrom) }
+        }
+        return nil
     }
 
     /// Forgets the draft, once the real deck has been stored.
     public static func discard(forDeck id: String, inApplicationSupport root: URL) {
-        try? FileManager.default.removeItem(
-            at: url(forDeck: id, inApplicationSupport: root)
-        )
+        for url in urls(forDeck: id, inApplicationSupport: root) {
+            if let kept = read(url), !LampExactID.same(kept.deck.id, id) { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// A deck ID as a filename, by the same rule the deck store uses, so a
@@ -191,6 +209,15 @@ public enum LampSlideStudioSaving {
             of: deck, was: "was changed while a slide was being added to it. The one with the new slide is in your library.",
             keptAs: try store.save(deck, madeFrom: read)
         )
+    }
+
+    /// This deck as another, for a file whose own name here is another
+    /// presentation's. Its ID comes from the first deck's, so bringing the
+    /// same file in again as a copy updates that copy.
+    public static func copy(of deck: LampPresentationDeck) -> LampPresentationDeck {
+        var copy = deck
+        copy.id = LampWorkspaceCopies.copiedDeckID(deck.id, to: "Import as a Copy")
+        return copy
     }
 
     /// Saves a deck brought in from a file. The library's version of it, if
@@ -320,5 +347,19 @@ public enum SlideStudioIssuePlace {
               deck.slides[slideIndex].blocks.indices.contains(blockIndex)
         else { return slide }
         return "\(slide), \(deck.slides[slideIndex].blocks[blockIndex].studioName)"
+    }
+}
+
+/// A deck from a file that wasn't brought in, because another presentation
+/// has the file it would be kept in. Nil for any other refusal.
+public struct LampRefusedDeckImport {
+    public let deck: LampPresentationDeck
+    public let message: String
+
+    public init?(_ deck: LampPresentationDeck, _ error: any Error) {
+        guard case LampPresentationDeckStoreError.fileHoldsAnotherDeck = error else { return nil }
+        self.deck = deck
+        message = "\(error.localizedDescription) You can import it as a copy, in a file of its own. "
+            + "Importing it as a copy again updates that copy."
     }
 }

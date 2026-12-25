@@ -547,6 +547,28 @@ struct SyncStatusLine: View {
     }
 }
 
+/// Everything the last sync couldn't do, where that is more than the status
+/// line has room for.
+struct SyncFailuresRow: View {
+    let failures: [String]
+    @State var isOpen = false
+
+    var body: some View {
+        if failures.count > 2 {
+            DisclosureGroup("All \(failures.count) problems from the last sync", isExpanded: $isOpen) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(failures.enumerated()), id: \.offset) { Text(verbatim: $0.element) }
+                }
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .disclosureGroupStyle(LampDisclosureStyle())
+            .font(.callout)
+        }
+    }
+}
+
 /// The writings waiting to sync, a line each, for as long as any waits.
 struct WaitingWritingsRow: View {
     let lines: [String]
@@ -1584,6 +1606,7 @@ private struct ReaderSettingsView: View {
                                 SyncStatusLine(status: status)
                             }
                         }
+                        SyncFailuresRow(failures: syncController.failures)
                         if let error = syncController.errorMessage {
                             Label(error, systemImage: "exclamationmark.triangle")
                                 .font(.callout)

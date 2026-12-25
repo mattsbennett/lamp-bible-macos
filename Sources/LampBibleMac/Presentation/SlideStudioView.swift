@@ -174,6 +174,34 @@ private struct HostWindowReader: NSViewRepresentable {
     }
 }
 
+/// A window with no deck in it, and why where one was asked for.
+struct SlideStudioNoDeck: View {
+    let reason: String?
+
+    var body: some View {
+        ContentUnavailableView(
+            reason == nil ? "No Deck" : "Can’t Open Presentation",
+            systemImage: "rectangle.on.rectangle.slash",
+            description: Text(verbatim: reason ?? "Open a deck from the library to begin building slides.")
+        )
+    }
+}
+
+/// Offers a refused deck as a copy, beside the refusal.
+struct OffersImportAsACopy: ViewModifier {
+    @Binding var refused: LampRefusedDeckImport?
+    let bringIn: (LampPresentationDeck) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert("Presentation Not Imported", isPresented: Binding(
+            get: { refused != nil }, set: { if !$0 { refused = nil } }
+        ), presenting: refused) { refused in
+            Button("Import as a Copy") { bringIn(LampSlideStudioSaving.copy(of: refused.deck)) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(verbatim: $0.message) }
+    }
+}
+
 struct SlidePresentationRequest: Codable, Hashable {
     let deckID: String
 }
@@ -388,6 +416,9 @@ struct SlideStudioView: View {
     @State private var preparingVideos: [String: UUID] = [:]
     @State private var errorMessage: String?
     @State private var isLoading = true
+    /// Why there is no deck here, where one was asked for.
+    @State private var nothingToOpen: String?
+    @State private var refusedImport: LampRefusedDeckImport?
     @State private var showingDeleteConfirmation = false
     @State private var showingRemotePairing = false
     /// A PDF export is drawing. Drawing is main-actor work that yields between
@@ -765,11 +796,7 @@ struct SlideStudioView: View {
                         .frame(minWidth: 820)
                 }
             } else {
-                ContentUnavailableView(
-                    "No Deck",
-                    systemImage: "rectangle.on.rectangle.slash",
-                    description: Text("Open a deck from the library to begin building slides.")
-                )
+                SlideStudioNoDeck(reason: nothingToOpen)
             }
         }
         .navigationTitle(deck?.title ?? "Slide Studio")
@@ -888,6 +915,7 @@ struct SlideStudioView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .modifier(OffersImportAsACopy(refused: $refusedImport) { bringIn($0, isCopy: true) })
         .confirmationDialog(
             "Delete \(deck?.title ?? "this deck")?",
             isPresented: $showingDeleteConfirmation,
@@ -1887,33 +1915,21 @@ struct SlideStudioView: View {
     private func loadInitialDeck() {
         saveTask?.cancel()
         do {
-            decks = try store.decks()
-            if let newDeckID = request.newDeckID {
-                // Asked for a new deck. Opening the first existing one instead
-                // meant File → New Deck handed you a deck you had
-                // already written, and Slide Studio saves as you type.
-                try openOrMakeDeck(id: newDeckID)
-                isLoading = false
-                return
-            }
-            var requestedDeck: LampPresentationDeck?
-            if let deckID = request.deckID {
-                requestedDeck = decks.first { $0.id == deckID }
-            } else if let devotionalID = request.devotionalID {
-                requestedDeck = decks.first {
-                    $0.writingID == devotionalID
-                }
-            }
-
-            if let requestedDeck {
-                applySelection(requestedDeck)
-            } else {
-                let newDeck = starterDeck(devotionalID: request.devotionalID)
-                try store.save(newDeck)
-                inbox.deckFilesChanged()
-                decks.append(newDeck)
-                decks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-                applySelection(newDeck)
+            // A new deck is asked for by name: opening the first one there
+            // meant File → New Deck handed you a deck you had already
+            // written, and Slide Studio saves as you type.
+            var newDeck = starterDeck(devotionalID: request.devotionalID)
+            if let id = request.newDeckID { newDeck.id = id }
+            let opening = try LampSlideStudioOpening.open(
+                deck: request.newDeckID ?? request.deckID, orWriting: request.devotionalID, new: newDeck, in: store
+            )
+            decks = opening.decks
+            switch opening.found {
+            case .opens(let deck):
+                if deck.id == newDeck.id { inbox.deckFilesChanged() }
+                applySelection(deck)
+            case .makes: throw CocoaError(.fileWriteFileExists)
+            case .nothing(let reason): nothingToOpen = reason
             }
             isLoading = false
         } catch {
@@ -1954,31 +1970,14 @@ struct SlideStudioView: View {
                 statusMessage = "Updated from agent workspace"
             }
             decks = refreshed
+            // The deck this window was asked for has come, or can be read now.
+            if deck == nil, nothingToOpen != nil, let id = request.newDeckID ?? request.deckID,
+               let arrived = refreshed.first(where: { $0.id == id }) {
+                applySelection(arrived)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-
-    /// Opens the deck with this ID, making it first if it is not there.
-    ///
-    /// Idempotent, which is what lets a restored window carry the same request
-    /// without making a second deck.
-    private func openOrMakeDeck(id: String) throws {
-        if let existing = decks.first(where: { $0.id == id }) {
-            applySelection(existing)
-            return
-        }
-        var newDeck = starterDeck(devotionalID: request.devotionalID)
-        newDeck.id = id
-        // The file can be there all the same, and not listed: a later
-        // Lamp's deck, which this one can't read.
-        errorMessage = LampPresentationDeckStore.keptNotice(
-            of: newDeck, was: "has a file this Lamp can’t open.", keptAs: try store.save(newDeck, madeFrom: nil)
-        )
-        inbox.deckFilesChanged()
-        decks.append(newDeck)
-        decks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        applySelection(newDeck)
     }
 
     private func starterDeck(devotionalID: String?) -> LampPresentationDeck {
@@ -1996,6 +1995,7 @@ struct SlideStudioView: View {
     }
 
     private func applySelection(_ selected: LampPresentationDeck) {
+        nothingToOpen = nil
         // A different deck is a different history. Undoing across that
         // boundary would put one deck's slides into another.
         if selected.id != deck?.id {
@@ -2023,8 +2023,7 @@ struct SlideStudioView: View {
     /// Where this machine's own unfinished work is kept. Not the library: the
     /// library syncs, and a broken deck is not something to send to a phone.
     private var applicationSupportURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        model.agentApplicationSupportURL ?? FileManager.default.temporaryDirectory
     }
 
     private func undoEdit() {
@@ -2129,10 +2128,7 @@ struct SlideStudioView: View {
         guard let deck else { return }
         saveTask?.cancel()
         do {
-            // Recorded first, so the deletion reaches other Macs rather than
-            // their copies bringing the deck back.
-            try LampPresentationDeckSync.recordDeletion(of: deck.id, in: model.library.rootURL)
-            try store.delete(id: deck.id)
+            try store.deleteEverywhere(id: deck.id)
             inbox.deckFilesChanged()
             decks.removeAll { $0.id == deck.id }
             // Its history first: the prune keeps what an open history could
@@ -3131,7 +3127,14 @@ struct SlideStudioView: View {
         let didAccess = source.startAccessingSecurityScopedResource()
         defer { if didAccess { source.stopAccessingSecurityScopedResource() } }
         do {
-            let imported = try store.decode(Data(contentsOf: source))
+            bringIn(try store.decode(Data(contentsOf: source)))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func bringIn(_ imported: LampPresentationDeck, isCopy: Bool = false) {
+        do {
             errorMessage = try LampSlideStudioSaving.bringIn(imported, to: store)
             inbox.deckFilesChanged()
             if let index = decks.firstIndex(where: { $0.id == imported.id }) {
@@ -3142,7 +3145,8 @@ struct SlideStudioView: View {
             decks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             applySelection(imported)
         } catch {
-            errorMessage = error.localizedDescription
+            refusedImport = isCopy ? nil : LampRefusedDeckImport(imported, error)
+            if refusedImport == nil { errorMessage = error.localizedDescription }
         }
     }
 

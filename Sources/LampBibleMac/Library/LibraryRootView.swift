@@ -48,6 +48,7 @@ struct LibraryRootView: View {
     @State private var showingRecoveryCopies = false
     @State private var interfaceMounted = false
     @State private var showingStudyDataImporter = false
+    @State private var refusedDeck: LampRefusedDeckImport?
     @State private var readerTabs = ReaderTabCollection()
     @State private var hasRestoredReaderTabs = false
     @State private var waitingTabs = WaitingReaderTabs()
@@ -444,6 +445,7 @@ struct LibraryRootView: View {
         } message: {
             Text(model.errorMessage ?? "An unexpected error occurred.")
         }
+        .modifier(OffersImportAsACopy(refused: $refusedDeck) { openDeck($0, isCopy: true) })
         .alert(
             "Study Data Imported",
             isPresented: Binding(
@@ -502,19 +504,25 @@ struct LibraryRootView: View {
         }
     }
 
+    /// Brings a deck in from a file and opens it.
+    private func openDeck(_ deck: LampPresentationDeck, isCopy: Bool = false) {
+        do {
+            let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
+            model.errorMessage = try LampSlideStudioSaving.bringIn(deck, to: store) ?? model.errorMessage
+            SlideStudioInbox.shared.deckFilesChanged()
+            openWindow(id: "slide-studio", value: SlideStudioRequest(deckID: deck.id))
+        } catch {
+            refusedDeck = isCopy ? nil : LampRefusedDeckImport(deck, error)
+            if refusedDeck == nil { model.errorMessage = error.localizedDescription }
+        }
+    }
+
     private func handleOpenURL(_ url: URL) {
         if url.pathExtension.lowercased() == "lampdeck" {
             let didAccess = url.startAccessingSecurityScopedResource()
             defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
             do {
-                let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
-                let deck = try store.decode(Data(contentsOf: url))
-                model.errorMessage = try LampSlideStudioSaving.bringIn(deck, to: store) ?? model.errorMessage
-                SlideStudioInbox.shared.deckFilesChanged()
-                openWindow(
-                    id: "slide-studio",
-                    value: SlideStudioRequest(deckID: deck.id)
-                )
+                openDeck(try LampPresentationDeckStore.decode(Data(contentsOf: url)))
             } catch {
                 model.errorMessage = error.localizedDescription
             }

@@ -397,7 +397,8 @@ struct PresentationStudioEditsTests {
             contentsOf: store.decksDirectoryURL.appendingPathComponent(name))) == theirs)
     }
 
-    /// The window has no save of its own beside that one, but for a new deck.
+    /// The window has no save of its own beside that one, and no deletion but
+    /// the one that is recorded.
     @Test func studioSavesNoOtherWay() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/LampBibleMac")
@@ -405,7 +406,8 @@ struct PresentationStudioEditsTests {
             try String(contentsOf: app.appendingPathComponent(path), encoding: .utf8).split(separator: "\n")
         }
         let lines = try source("Presentation/SlideStudioView.swift")
-        #expect(lines.filter { $0.contains("store.save(") }.allSatisfy { $0.contains("store.save(newDeck") })
+        #expect(!lines.contains { $0.contains("store.save(") || $0.contains("store.delete(") || $0.contains("recordDeletion(") })
+        #expect(lines.contains { $0.contains("try store.deleteEverywhere(id: deck.id)") })
         #expect(lines.contains { $0.contains("deck, madeFrom: &madeFrom, in: store,") })
         #expect(lines.contains { $0.contains("madeFrom = draft.map(\\.madeFrom) ?? selected") })
         #expect(lines.contains { $0.contains("madeFrom = diskDeck") })
@@ -430,6 +432,64 @@ struct PresentationStudioEditsTests {
             == "“An old export” was already in your library in another version. The one you opened took its place. "
                 + "The other version was kept beside it, as “\(name)”.")
         #expect(try store.deck(id: held.id) == opened)
+    }
+
+    /// The copy is another deck, in a file of its own beside the one that has
+    /// the name, and importing the file again updates it.
+    @Test func aCopyTakesTheSameIDEachTime() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = LampPresentationDeckStore(rootURL: workspace.appendingPathComponent("library", isDirectory: true))
+        var held = deck(), opened = deck()
+        (held.id, held.title, opened.id, opened.title) = ("a_b", "Good Friday", "a/b", "Easter Talk")
+        try store.save(held)
+        let error = #expect(throws: LampPresentationDeckStoreError.self) { try LampSlideStudioSaving.bringIn(opened, to: store) }
+        let refused = try #require(error.flatMap { LampRefusedDeckImport(opened, $0) })
+        #expect(refused.deck == opened)
+        #expect(refused.message == "“Easter Talk” wasn’t saved. Lamp would keep it in the same file as “Good Friday”, which was "
+            + "left as it is. You can import it as a copy, in a file of its own. Importing it as a copy again updates that copy.")
+        #expect(LampRefusedDeckImport(opened, CocoaError(.fileWriteOutOfSpace)) == nil)
+
+        let copy = LampSlideStudioSaving.copy(of: opened)
+        #expect(try LampSlideStudioSaving.bringIn(copy, to: store) == nil)
+        #expect(copy.title == "Easter Talk" && copy.slides == opened.slides)
+        opened.title = "Easter Talk, again"
+        let again = LampSlideStudioSaving.copy(of: opened)
+        #expect(again.id == copy.id && copy.id != opened.id)
+        // As any version already here, the first is kept beside it.
+        #expect(try LampSlideStudioSaving.bringIn(again, to: store)?.contains("“\(copy.id).lampdeck.kept”") == true)
+        #expect(Set(try store.decks().map(\.title)) == ["Good Friday", "Easter Talk, again"])
+        #expect(LampSlideStudioSaving.copy(of: held).id != copy.id)
+    }
+
+    /// Two IDs one file name is made from: neither deck opens in, replaces or
+    /// forgets the other's draft.
+    @Test func aDraftBelongsToItsDeck() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let support = workspace.appendingPathComponent("support", isDirectory: true)
+        func title(_ id: String) -> String? { LampSlideStudioDrafts.read(forDeck: id, inApplicationSupport: support)?.title }
+        func write(_ id: String, _ title: String) throws {
+            var draft = deck()
+            (draft.id, draft.title) = (id, title)
+            try LampSlideStudioDrafts.write(draft, inApplicationSupport: support)
+        }
+        try write("a/b", "Easter")
+        #expect(title("a_b") == nil)
+        try write("a_b", "Good Friday")
+        #expect(title("a/b") == "Easter" && title("a_b") == "Good Friday")
+        try write("a_b", "Good Friday 2")
+        try write("a/b", "Easter 2")
+        #expect(title("a/b") == "Easter 2" && title("a_b") == "Good Friday 2")
+        LampSlideStudioDrafts.discard(forDeck: "a_b", inApplicationSupport: support)
+        #expect(title("a/b") == "Easter 2" && title("a_b") == nil)
+        try write("a_b", "Good Friday 2")
+        LampSlideStudioDrafts.discard(forDeck: "a/b", inApplicationSupport: support)
+        #expect(title("a/b") == nil && title("a_b") == "Good Friday 2")
+        try write("a_b", "Good Friday 3")
+        #expect(title("a_b") == "Good Friday 3")
+        LampSlideStudioDrafts.discard(forDeck: "a_b", inApplicationSupport: support)
+        #expect(title("a_b") == nil)
     }
 
     /// Once the deck is storable again the draft goes, or reopening would hand

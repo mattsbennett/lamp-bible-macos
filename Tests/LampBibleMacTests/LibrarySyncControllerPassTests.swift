@@ -958,6 +958,40 @@ struct LibrarySyncControllerPassTests {
         #expect(NSHostingView(rootView: WaitingWritingsRow(lines: [])).fittingSize.height == 0)
     }
 
+    /// Two failures that stand from pass to pass once kept a new one off the
+    /// status line, and it was said nowhere else.
+    @Test func aNewFailureIsSaidBeforeThoseThatStand() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        func damaged(_ name: String) { harness.server.put(Data("damaged".utf8), at: "Workspaces/Presentations/\(name).lampdeck") }
+        ["advent", "easter"].forEach(damaged)
+        _ = await controller.sync(library: harness.library)
+        let standing = controller.failures
+        try #require(standing.count == 2)
+        #expect(controller.statusMessage?.hasSuffix(standing.joined(separator: "; ")) == true)
+
+        damaged("lent")
+        _ = await controller.sync(library: harness.library)
+        try #require(controller.failures.count == 3)
+        #expect(controller.failures[0].contains("lent") && Array(controller.failures[1...]) == standing)
+        let status = try #require(controller.statusMessage)
+        #expect(status.hasSuffix("\(controller.failures[0]); \(standing[0]); and 1 more"))
+        // It stands from now on, and stays in its place.
+        let all = controller.failures
+        _ = await controller.sync(library: harness.library)
+        #expect(controller.failures == all)
+
+        // Settings lists every one where the line has no room for them.
+        func height(_ failures: [String]) -> CGFloat {
+            NSHostingView(rootView: SyncFailuresRow(failures: failures, isOpen: true).frame(width: 400)).fittingSize.height
+        }
+        #expect(height(standing) == 0)
+        #expect(height(all) > 0 && height(all + all) > height(all))
+        controller.provider = .off
+        #expect(controller.failures.isEmpty)
+    }
+
     @Test func waitingWritingsStayUntilAFinishedPassFindsNone() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }

@@ -52,6 +52,48 @@ struct PresentationImportStatusTests {
         ))
     }
 
+    /// A deck's pictures come in with it. One that is then refused changes
+    /// nothing, and one that is saved leaves another deck's picture of the
+    /// same name as it was.
+    @Test func aDecksPicturesWaitForItsSave() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampPresentationDeckStore(rootURL: root.appendingPathComponent("library", isDirectory: true))
+        func showing(_ id: String) -> LampPresentationDeck {
+            LampPresentationDeck(id: id, title: "Deck \(id)", slides: [.init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Title"), .init(kind: .image, assetPath: "Assets/cover.png", altText: "A cover"),
+            ])])
+        }
+        func run(_ id: String, _ picture: String) async throws -> LampWorkspaceDeckImport.Outcome {
+            let folder = root.appendingPathComponent("agent-\(picture)", isDirectory: true)
+            let assets = folder.appendingPathComponent("Assets", isDirectory: true)
+            try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+            try Data(picture.utf8).write(to: assets.appendingPathComponent("cover.png"))
+            return try await LampWorkspaceDeckImport.run(
+                artifact: store.encoded(showing(id)), writingID: "w", workspace: folder, manuscript: "", store: store,
+                charts: { .init(deck: $0, issues: [], changed: false) })
+        }
+        func pictures() throws -> [String: String] {
+            try FileManager.default.contentsOfDirectory(atPath: store.assetsDirectoryURL.path).reduce(into: [:]) {
+                $0[$1] = String(decoding: try Data(contentsOf: store.assetsDirectoryURL.appendingPathComponent($1)), as: UTF8.self)
+            }
+        }
+        _ = try await run("a_b", "theirs")
+        #expect(try pictures() == ["cover.png": "theirs"])
+        // Its file is the first deck's, so it isn't saved.
+        await #expect(throws: LampPresentationDeckStoreError.self) { try await run("a/b", "mine") }
+        #expect(try pictures() == ["cover.png": "theirs"])
+
+        let saved = try await run("other", "mine").deck
+        let path = try #require(saved.slides[0].blocks[1].assetPath)
+        try #require(path != "Assets/cover.png")
+        #expect(try store.deck(id: "other") == saved)
+        #expect(try pictures() == ["cover.png": "theirs", (path as NSString).lastPathComponent: "mine"])
+        // Its own older picture is replaced.
+        #expect(try await run("a_b", "theirs, again").deck.slides[0].blocks[1].assetPath == "Assets/cover.png")
+        #expect(try pictures()["cover.png"] == "theirs, again")
+    }
+
     @Test func countsSlidesKeptAndSlidesReplaced() {
         func deck(_ ids: [String]) -> LampPresentationDeck {
             LampPresentationDeck(title: "Deck", slides: ids.map {

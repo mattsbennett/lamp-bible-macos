@@ -1013,6 +1013,21 @@ final class LibrarySyncController: ObservableObject {
     /// What Settings says of the writings waiting to sync, as the last pass to
     /// finish here found them. Empty after a relaunch until a pass finishes.
     @Published private(set) var waitingWritings: [String] = []
+    /// What the last finished pass couldn't do, the newest first. A refusal
+    /// that stands from pass to pass says the same each time, and would
+    /// otherwise keep what has just gone wrong off the status line.
+    @Published private(set) var failures: [String] = []
+
+    /// `now` in the order the status line says them: what `before` didn't
+    /// have, then what stands from it.
+    static func newestFirst(_ now: [String], after before: [String]) -> [String] {
+        now.filter { !before.contains($0) } + before.filter(now.contains)
+    }
+
+    /// The first two, and how many more there are.
+    static func summary(of failures: [String]) -> String {
+        failures.prefix(2).joined(separator: "; ") + (failures.count > 2 ? "; and \(failures.count - 2) more" : "")
+    }
     private var destinationGeneration = 0
 
     /// Which destination sync points at, counted up as it is pointed
@@ -1029,6 +1044,7 @@ final class LibrarySyncController: ObservableObject {
         judgedArchiveRevision = nil
         conflictActedOnAt = .distantPast
         waitingWritings = []
+        failures = []
         forgetFolderReport()
     }
 
@@ -2680,9 +2696,9 @@ extension LibrarySyncController {
                 "waiting on the server for: \(skippedHighlightSets.joined(separator: ", "))"
             )
         }
-        if !outcome.failures.isEmpty {
-            parts.append(outcome.failures.prefix(2).joined(separator: "; "))
-        }
+        let failures = Self.newestFirst(outcome.failures, after: failures)
+        if failures != self.failures { self.failures = failures }
+        if !failures.isEmpty { parts.append(Self.summary(of: failures)) }
         statusMessage = parts.joined(separator: " — ")
         // Said in the log rather than the status line: it is a fault in the
         // app, not something the reader did or can mend, and it means this
