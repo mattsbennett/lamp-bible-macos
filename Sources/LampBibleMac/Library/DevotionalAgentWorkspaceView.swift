@@ -625,6 +625,10 @@ enum DevotionalAgentWorkspaceStore {
 
         let draftURL = workspace.appendingPathComponent(draftFilename)
         if !FileManager.default.fileExists(atPath: draftURL.path) {
+            // Marked, and before it is there to be read: the writing can have
+            // moved on from the caller's copy, and a draft with no mark is
+            // taken for an agent's work and saved over it.
+            try DevotionalAgentRevisionStore.markSynced(initialDraft, in: workspace)
             try initialDraft.write(to: draftURL, atomically: true, encoding: .utf8)
         }
         let contextURL = workspace.appendingPathComponent(contextFilename)

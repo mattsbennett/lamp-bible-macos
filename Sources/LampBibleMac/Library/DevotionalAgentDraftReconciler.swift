@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampModuleKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -228,19 +229,26 @@ struct DevotionalAgentDraftReconciler {
     /// So nothing is taken then, and the next turn's `prepare` levels the
     /// draft. Where the agent wrote as well, both moved: the writer's words
     /// stay and the draft goes to the history.
+    ///
+    /// `storedFrom` is the draft `writing` was stored from, where that is
+    /// known. The two can differ, with neither having moved since: while the
+    /// mark is still that draft, which `wasStoredFrom` says.
     @WritingWorkspaceFiles
     func reconcileUnwatched(
-        writing: String, provider: String? = nil, turnID: UUID? = nil
-    ) throws -> Pass<Outcome> {
-        guard let marker = marker(), marker != writing else {
-            return try reconcile(writing: writing, provider: provider, turnID: turnID)
+        writing: String, storedFrom: String? = nil, provider: String? = nil, turnID: UUID? = nil
+    ) throws -> (pass: Pass<Outcome>, wasStoredFrom: Bool) {
+        let marker = marker()
+        let wasStoredFrom = marker != nil && LampExactID.same(marker, storedFrom)
+        guard let marker, marker != writing else {
+            return (try reconcile(writing: writing, provider: provider, turnID: turnID), wasStoredFrom)
         }
         let diskDraft = try draftOnDisk()
-        guard diskDraft != marker else { return Pass(outcome: .unchanged) }
-        return try takeOrKeep(
+        guard diskDraft != marker else { return (Pass(outcome: .unchanged), wasStoredFrom) }
+        let pass = try takeOrKeep(
             diskDraft: diskDraft, writing: writing, previous: marker,
-            provider: provider, turnID: turnID, writingMovedSince: true
+            provider: provider, turnID: turnID, writingMovedSince: !wasStoredFrom
         )
+        return (pass, wasStoredFrom)
     }
 
     /// Opening the pane, where the two may have moved apart while it was
@@ -297,7 +305,10 @@ struct DevotionalAgentDraftReconciler {
             // with no turn, that work belonged to nothing, and undoing the
             // turn that asked for it left it in the writing.
             turnID: turnID,
-            writingMovedSince: persisted.map { $0 != writing } ?? false
+            // With no mark, nothing says what the draft came from: it can be
+            // a new workspace's, older than the writing. A draft written
+            // from outside has its note, which is asked first.
+            writingMovedSince: persisted.map { $0 != writing } ?? true
         )
     }
 

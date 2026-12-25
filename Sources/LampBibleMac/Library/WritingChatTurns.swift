@@ -660,22 +660,41 @@ enum WritingChatTurns {
         writingID: String, turnID: UUID?, libraryModel: LibraryModel
     ) async throws -> DevotionalAgentDraftReconciler.Outcome {
         guard !isWatched(writingID) else { return .unchanged }
-        let (writing, workspace, root) = try located(writingID, in: libraryModel)
-        let current = writing.displayMarkdown
+        let (writing, workspace, root) = try await located(writingID, in: libraryModel)
+        // Opened while the copy was being read.
+        guard !isWatched(writingID) else { return .unchanged }
+        taken[LampExactID(writingID)] = nil
         let pass = try await reconciler(writingID: writingID, workspace: workspace, libraryModel: libraryModel)
-            .prepare(writing: current, turnID: turnID)
-        var taking: String?
-        if case .take(let draft) = pass.outcome, draft != current { taking = draft }
-        // The marks, then the save, with nothing awaited between them: a
-        // save reserved after them saved the draft's text and runs after,
-        // and one reserved before saved what came before it. See
-        // `DevotionalAgentDraftReconciler.ReviewChange`.
-        reviewChanges(writingID: writingID, libraryRootURL: root).make(pass.reviewChanges)
-        if let taking {
-            try await save(taking, as: writing, in: libraryModel)
-        }
-        return pass.outcome
+            .prepare(writing: writing.displayMarkdown, turnID: turnID)
+        return try await store(
+            pass, over: writing, after: nil, turnID: turnID, workspace: workspace, root: root, in: libraryModel
+        )
     }
+
+    /// What the last write taken in with no window open was stored as.
+    private struct Taken {
+        let draft: String
+        /// The stored copy as it was read back: storing trims the field.
+        let stored: LampDevotional
+        /// The field it was stored over, without the notes it wrote.
+        let footnotes: String
+
+        /// Whether a writing's body is still this one, byte for byte.
+        func isBody(of writing: LampDevotional) -> Bool {
+            LampExactID.same(stored.contentJSON, writing.contentJSON)
+                && LampExactID.same(stored.content, writing.content)
+                && LampExactID.same(stored.footnotes, writing.footnotes)
+        }
+    }
+
+    /// By writing, until its next turn begins. Not kept past a quit, which
+    /// ends the turn too.
+    private static var taken: [LampExactID: Taken] = [:]
+
+    #if DEBUG
+    /// Waited for once a draft is taken and before it is saved.
+    static var testWillStore: (() async throws -> Void)?
+    #endif
 
     /// Takes in what a turn wrote to the writing's draft when no window is
     /// watching it, and saves it as the writing: recorded in the history
@@ -694,51 +713,100 @@ enum WritingChatTurns {
     /// Where the writing moved and the agent wrote too, the writer's words
     /// stay and the agent's draft goes to the history, as it does in a
     /// window when both sides moved.
+    ///
+    /// Storing a write can move its notes to the Footnotes field, and the
+    /// writing then differs from the draft with nobody having edited it. So
+    /// where it is still byte for byte what the last write was stored as, and
+    /// the draft has been levelled with nothing since, the next is taken too,
+    /// over the field that one was stored over: a note the agent has since
+    /// reworded takes the place of its own first wording, as in a window,
+    /// which holds on to the field it opened with.
     @discardableResult
     static func collect(
         writingID: String, turnID: UUID?, libraryModel: LibraryModel
     ) async throws -> DevotionalAgentDraftReconciler.Outcome {
         guard !isWatched(writingID) else { return .unchanged }
-        let (writing, workspace, root) = try located(writingID, in: libraryModel)
-        let current = writing.displayMarkdown
-        let pass = try await reconciler(writingID: writingID, workspace: workspace, libraryModel: libraryModel)
-            .reconcileUnwatched(writing: current, turnID: turnID)
-        var taking: String?
-        if case .take(let draft) = pass.outcome, draft != current { taking = draft }
+        let (writing, workspace, root) = try await located(writingID, in: libraryModel)
+        // Opened while the copy was being read.
+        guard !isWatched(writingID) else { return .unchanged }
+        let remembered = taken[LampExactID(writingID)].flatMap { $0.isBody(of: writing) ? $0 : nil }
+        let (pass, wasStoredFrom) = try await reconciler(
+            writingID: writingID, workspace: workspace, libraryModel: libraryModel
+        ).reconcileUnwatched(writing: writing.displayMarkdown, storedFrom: remembered?.draft, turnID: turnID)
+        // A window opened in between levels the draft with the writing, and
+        // the notes in the field are no longer the draft's to write again.
+        return try await store(
+            pass, over: writing, after: wasStoredFrom ? remembered : nil,
+            turnID: turnID, workspace: workspace, root: root, in: libraryModel
+        )
+    }
+
+    /// The stored copy, not the list's: a pass writes what another device
+    /// edited to the database, and the list is read again only when the
+    /// whole pass is over. An edit judged by the list would not be seen.
+    /// The list's copy where none is stored, whose save then says so.
+    private static func located(
+        _ writingID: String, in libraryModel: LibraryModel
+    ) async throws -> (LampDevotional, URL, URL) {
+        let root = libraryModel.library.rootURL
+        guard let writing = try await libraryModel.library.heldWriting(id: writingID)
+            ?? libraryModel.devotionals.first(where: { LampExactID.same($0.id, writingID) })
+        else { throw notOnThisMac }
+        return (writing, DevotionalAgentWorkspaceStore.workspaceURL(libraryRootURL: root, devotionalID: writingID), root)
+    }
+
+    private static var notOnThisMac: CocoaError {
+        CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "That writing isn't on this Mac."])
+    }
+
+    /// Saves the draft a pass took as the writing, over the copy the pass
+    /// was given, and remembers what it was stored as. `last` is the write
+    /// that copy was stored from, where it is known.
+    private static func store(
+        _ pass: DevotionalAgentDraftReconciler.Pass<DevotionalAgentDraftReconciler.Outcome>,
+        over writing: LampDevotional, after last: Taken?,
+        turnID: UUID?, workspace: URL, root: URL, in libraryModel: LibraryModel
+    ) async throws -> DevotionalAgentDraftReconciler.Outcome {
+        let id = writing.id
         // The marks, then the save, with nothing awaited between them: a
         // save reserved after them saved the draft's text and runs after,
         // and one reserved before saved what came before it. See
         // `DevotionalAgentDraftReconciler.ReviewChange`.
-        reviewChanges(writingID: writingID, libraryRootURL: root).make(pass.reviewChanges)
-        if let taking {
-            try await save(taking, as: writing, in: libraryModel)
+        reviewChanges(writingID: id, libraryRootURL: root).make(pass.reviewChanges)
+        // After a write whose notes moved, a draft that reads as the writing
+        // does has had those notes taken out, and the field still holds them.
+        guard case .take(let draft) = pass.outcome, last != nil || draft != writing.displayMarkdown else {
+            return pass.outcome
         }
-        return pass.outcome
-    }
-
-    private static func located(
-        _ writingID: String, in libraryModel: LibraryModel
-    ) throws -> (LampDevotional, URL, URL) {
-        let root = libraryModel.library.rootURL
-        guard let writing = libraryModel.devotionals.first(where: { $0.id == writingID }) else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "That writing isn't on this Mac."])
-        }
-        return (writing, DevotionalAgentWorkspaceStore.workspaceURL(libraryRootURL: root, devotionalID: writingID), root)
-    }
-
-    private static func save(_ draft: String, as writing: LampDevotional, in libraryModel: LibraryModel) async throws {
+        let footnotes = last?.footnotes ?? writing.footnotes ?? ""
         let body = try await storedBody(
-            markdown: draft, footnotes: writing.footnotes ?? "", originalJSON: writing.contentJSON,
+            markdown: draft, footnotes: footnotes, originalJSON: writing.contentJSON,
             originalPlainContent: writing.content, bodyChanged: true
         )
+        #if DEBUG
+        try await testWillStore?()
+        #endif
         // Its marks are anchored in the draft, so they are carried from it.
-        // Over whatever copy is stored, so long as one is: a writing deleted
-        // while the turn ran is not brought back by its draft.
-        let outcome = try await libraryModel.savePersonalDevotional(
-            writing.replacingBody(body), reviewTexts: [draft], overCopySavedAt: nil
-        )
-        if outcome == .notStored {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "That writing isn't on this Mac."])
+        // Over the copy it was judged against, so long as one is stored: a
+        // writing deleted while the turn ran is not brought back by its draft.
+        switch try await libraryModel.savePersonalDevotional(
+            writing.replacingBody(body), reviewTexts: [draft], overCopySavedAt: writing.lastModified
+        ) {
+        case .saved(let stored):
+            taken[LampExactID(id)] = Taken(draft: draft, stored: stored, footnotes: footnotes)
+            return pass.outcome
+        case .notStored:
+            throw notOnThisMac
+        case .newer:
+            // Edited on another device since it was read, which stays. The
+            // draft is in the history already, and the agent goes on from
+            // the writer's text, as when a pass finds that both moved.
+            taken[LampExactID(id)] = nil
+            guard let newer = try await libraryModel.library.heldWriting(id: id) else { throw notOnThisMac }
+            guard !isWatched(id) else { return .unchanged }
+            _ = try await reconciler(writingID: id, workspace: workspace, libraryModel: libraryModel)
+                .synchronize(writing: newer.displayMarkdown, lastKnownMarker: draft, turnID: turnID)
+            return .keep(note: "You had edited this writing since. Your text is unchanged, and the draft is in the history.")
         }
     }
 

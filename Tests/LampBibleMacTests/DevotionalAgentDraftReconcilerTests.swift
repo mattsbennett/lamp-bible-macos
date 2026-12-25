@@ -449,6 +449,21 @@ struct DevotionalAgentDraftReconcilerTests {
         )
     }
 
+    /// Left by a workspace whose pane closed before its first pass. The
+    /// writer has written since, and the draft is only an older copy.
+    @Test func aDraftWithNoMarkIsFiledAndNotTaken() async throws {
+        let workspace = try workspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try await writeDraft("As it was", to: workspace)
+        guard case .keep = try await reconciler(workspace).prepare(writing: "Mine, written since").outcome else {
+            Issue.record("the older draft was taken")
+            return
+        }
+        #expect(try await draft(in: workspace) == "Mine, written since")
+        #expect(await reconciler(workspace).marker() == "Mine, written since")
+        #expect(try await history(in: workspace).contains { $0.afterMarkdown == "As it was" })
+    }
+
     // MARK: - A turn no window is watching
 
     @Test func unwatchedAnAgentsWriteIsTaken() async throws {
@@ -457,7 +472,7 @@ struct DevotionalAgentDraftReconcilerTests {
         try await writeDraft("Mine", to: workspace)
         try await reconciler(workspace).synchronize(writing: "Mine")
         try await writeDraft("The agent's", to: workspace)
-        #expect(try await reconciler(workspace).reconcileUnwatched(writing: "Mine").outcome == .take("The agent's"))
+        #expect(try await reconciler(workspace).reconcileUnwatched(writing: "Mine").pass.outcome == .take("The agent's"))
     }
 
     @Test func unwatchedAnEditSyncedInUnderAnUntouchedDraftIsNotUndone() async throws {
@@ -466,7 +481,7 @@ struct DevotionalAgentDraftReconcilerTests {
         try await writeDraft("Before", to: workspace)
         try await reconciler(workspace).synchronize(writing: "Before")
         // Edited on the phone and synced here; the draft has not moved.
-        #expect(try await reconciler(workspace).reconcileUnwatched(writing: "Edited on the phone").outcome == .unchanged)
+        #expect(try await reconciler(workspace).reconcileUnwatched(writing: "Edited on the phone").pass.outcome == .unchanged)
         #expect(try await draft(in: workspace) == "Before", "left for the next turn to level")
         // And the next turn's prepare levels it.
         _ = try await reconciler(workspace).prepare(writing: "Edited on the phone").outcome
@@ -479,7 +494,7 @@ struct DevotionalAgentDraftReconcilerTests {
         try await writeDraft("Base", to: workspace)
         try await reconciler(workspace).synchronize(writing: "Base")
         try await writeDraft("The agent's, from the base", to: workspace)
-        guard case .keep = try await reconciler(workspace).reconcileUnwatched(writing: "Mine, synced in since").outcome else {
+        guard case .keep = try await reconciler(workspace).reconcileUnwatched(writing: "Mine, synced in since").pass.outcome else {
             Issue.record("expected the writing to be kept")
             return
         }

@@ -151,6 +151,213 @@ struct WritingFootnoteStorageTests {
         }
     }
 
+    // MARK: - A turn no window is watching
+
+    /// One turn's writes to a writing of blocks, taken in as they come.
+    @MainActor private struct Turn {
+        let id = UUID().uuidString, turn = UUID()
+        let model: LibraryModel
+        let workspace: URL
+
+        init(_ model: LibraryModel, root: URL, _ writing: (String) -> LampDevotional) async throws {
+            self.model = model
+            workspace = DevotionalAgentWorkspaceStore.workspaceURL(libraryRootURL: root, devotionalID: id)
+            try await model.savePersonalDevotional(writing(id))
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            try await DevotionalAgentWorkspaceStore.writeDraftContent(prose, to: workspace)
+            try await WritingChatTurns.begin(writingID: id, turnID: nil, libraryModel: model)
+        }
+
+        func write(_ draft: String) async throws -> DevotionalAgentDraftReconciler.Outcome {
+            try await DevotionalAgentWorkspaceStore.writeDraftContent(draft, to: workspace)
+            return try await collect()
+        }
+
+        func collect() async throws -> DevotionalAgentDraftReconciler.Outcome {
+            try await WritingChatTurns.collect(writingID: id, turnID: turn, libraryModel: model)
+        }
+
+        func stored() async throws -> LampDevotional { try #require(try await model.library.heldWriting(id: id)) }
+
+        /// Stored as a pass stores it: to the database, and not the list.
+        func bringIn(json: String, field: String?, later seconds: Double) async throws -> LampDevotional {
+            let now = try await stored()
+            try await model.library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: now.moduleID, moduleName: now.moduleName, title: now.title,
+                content: LampPortableDevotionalContent.plainText(from: json) ?? "", contentJSON: json, footnotes: field,
+                lastModified: try #require(now.lastModified).addingTimeInterval(seconds), isEditable: true
+            ), preserveLastModified: true)
+            return try await stored()
+        }
+    }
+
+    /// The first write's note moves to the field, and the writing no longer
+    /// reads as the draft does. Nobody edited it.
+    @Test func everyWriteOfOneTurnIsTakenThoughANoteMoved() async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            #expect(try await turn.write(Self.page) == .take(Self.page))
+            #expect(try await turn.stored().footnotes == Self.storedField)
+            // A look with nothing new written.
+            #expect(try await turn.collect() == .unchanged)
+
+            let more = "Grace alone, always." + Self.page.dropFirst("Grace alone.".count)
+            #expect(try await turn.write(more) == .take(more))
+            #expect(try await turn.stored().displayMarkdown == "Grace alone, always.\n\nFaith alone.[^2]")
+            #expect(try await turn.stored().footnotes == Self.storedField, "stored once")
+
+            // In the place of its first wording. The library trims the
+            // field, so the last space is not stored.
+            for reworded in [more + ":8 ", more + ":9"] {
+                #expect(try await turn.write(reworded) == .take(reworded))
+                #expect(try await turn.stored().displayMarkdown == "Grace alone, always.\n\nFaith alone.[^2]")
+                #expect(try await turn.stored().footnotes == Self.storedField + reworded.suffix(reworded.count - more.count)
+                    .trimmingCharacters(in: .whitespaces))
+            }
+
+            // A label the writer's own note has: renumbered, once.
+            let clash = "Grace alone.[^1]\n\nFaith alone.\n\n[^1]: Another"
+            for draft in [clash, clash + ", and more"] {
+                #expect(try await turn.write(draft) == .take(draft))
+                #expect(try await turn.stored().displayMarkdown == "Grace alone.[^2]\n\nFaith alone.")
+                #expect(try await turn.stored().footnotes
+                    == Self.field + "\n\n[^2]: Another" + draft.dropFirst(clash.count))
+            }
+        }
+    }
+
+    /// Taken out in two writes, either half first. After the first, the draft
+    /// reads just as the stored writing does.
+    @Test(arguments: [storedProse, prose + "\n\n" + note])
+    func aNoteTheAssistantTakesOutAgainLeavesTheField(halfway: String) async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            for draft in [Self.page, halfway, Self.prose] {
+                #expect(try await turn.write(draft) == .take(draft))
+            }
+            #expect(try await turn.stored().displayMarkdown == Self.prose)
+            #expect(try await turn.stored().footnotes == Self.field)
+        }
+    }
+
+    /// What a run left after its window closed is taken in as the next turn
+    /// begins, and that turn's own writes follow it.
+    @Test func aWriteAfterOneTakenInAtTheStartIsTaken() async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            try await DevotionalAgentWorkspaceStore.writeDraftContent(Self.page, to: turn.workspace)
+            #expect(try await WritingChatTurns.begin(writingID: turn.id, turnID: nil, libraryModel: model) == .take(Self.page))
+            let next = Self.page + ":8"
+            #expect(try await turn.write(next) == .take(next))
+            #expect(try await turn.stored().footnotes == Self.storedField + ":8")
+        }
+    }
+
+    /// A workspace made from the list's copy, over an edit a pass has stored
+    /// and the list does not show yet: nobody wrote that draft.
+    @Test func aNewWorkspacesDraftIsNotSavedOverAnEdit() async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            try FileManager.default.removeItem(at: turn.workspace)
+            let edited = try await turn.bringIn(
+                json: Self.blocks.replacingOccurrences(of: "Grace alone.", with: "Grace alone, mine."),
+                field: Self.field, later: 120
+            )
+            try await DevotionalAgentWorkspaceStore.prepare(
+                libraryRootURL: root, devotionalID: turn.id, initialDraft: Self.prose, contextDocument: "# A writing\n",
+                mcpConfiguration: LampAgentMCPConfiguration(
+                    helperExecutableURL: root.appendingPathComponent("lamp-mcp"), libraryRootURL: root,
+                    policyURL: root.appendingPathComponent("policy.json"), workspaceURL: turn.workspace
+                )
+            )
+            #expect(try await WritingChatTurns.begin(writingID: turn.id, turnID: nil, libraryModel: model) == .unchanged)
+            #expect(try await turn.stored() == edited)
+            #expect(try await DevotionalAgentWorkspaceStore.readDraft(from: turn.workspace) == edited.displayMarkdown)
+        }
+    }
+
+    enum Arrival: CaseIterable { case beforeTheWrite, inTheSameSecond, whileItIsStored }
+
+    /// An edit a sync pass stored after a write is the writer's, in the prose
+    /// or in the field alone, and before the list shows it: it stays, and
+    /// the next write is filed. The turn then goes on from the writer's text.
+    @Test(arguments: Arrival.allCases, [true, false])
+    func aWritersEditBetweenTwoWritesIsKept(_ arrival: Arrival, inTheField: Bool) async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            #expect(try await turn.write(Self.page) == .take(Self.page))
+            let first = try await turn.stored()
+            let json = try #require(first.contentJSON), field = try #require(first.footnotes)
+            func edit() async throws -> LampDevotional {
+                try await turn.bringIn(
+                    json: inTheField ? json : json.replacingOccurrences(of: "Grace alone.", with: "Grace alone, mine."),
+                    field: inTheField ? field.replacingOccurrences(of: "Old", with: "Mine") : field,
+                    later: arrival == .inTheSameSecond ? 0 : 120
+                )
+            }
+            var edited: LampDevotional?
+            defer { WritingChatTurns.testWillStore = nil }
+            switch arrival {
+            case .beforeTheWrite, .inTheSameSecond: edited = try await edit()
+            case .whileItIsStored: WritingChatTurns.testWillStore = { edited = try await edit() }
+            }
+            let second = Self.page + ":8"
+            guard case .keep = try await turn.write(second) else {
+                Issue.record("the writer's edit was written over"); return
+            }
+            WritingChatTurns.testWillStore = nil
+            let kept = try #require(edited)
+            #expect(kept.displayMarkdown.contains("mine") == !inTheField)
+            #expect(kept.footnotes?.contains("Mine") == inTheField)
+            #expect(try await turn.stored() == kept)
+            let history = try await DevotionalAgentRevisionStore.revisions(in: turn.workspace)
+            #expect(history.filter { $0.afterMarkdown == second }.count == 1)
+
+            #expect(try await turn.collect() == .unchanged)
+            let third = kept.displayMarkdown + " Always."
+            #expect(try await turn.write(third) == .take(third))
+            #expect(try await turn.stored().displayMarkdown == third)
+            #expect(try await turn.stored().footnotes == kept.footnotes)
+        }
+    }
+
+    /// A window opened and closed while a write is stored, over a newer copy:
+    /// what was typed in it goes to the history before the draft is levelled.
+    @Test func typingInAWindowWhileAWriteIsRefusedIsFiled() async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            defer { WritingChatTurns.testWillStore = nil }
+            WritingChatTurns.testWillStore = {
+                _ = try await turn.bringIn(json: Self.blocks, field: "[^1]: Mine", later: 120)
+                _ = try await DevotionalAgentDraftReconciler(
+                    workspace: turn.workspace, writingID: turn.id, applicationSupportURL: nil
+                ).synchronize(writing: "Typed in a window", lastKnownMarker: Self.page)
+            }
+            guard case .keep = try await turn.write(Self.page) else {
+                Issue.record("the newer copy was written over"); return
+            }
+            #expect(try await DevotionalAgentWorkspaceStore.readDraft(from: turn.workspace) == Self.prose)
+            let history = try await DevotionalAgentRevisionStore.revisions(in: turn.workspace)
+            #expect(history.contains { $0.kind == .userEdit && $0.afterMarkdown == "Typed in a window" })
+        }
+    }
+
+    /// A window opened between two writes levels the draft with the writing,
+    /// so the next draft has the marker and not the note, which must stay.
+    @Test func aNoteStaysWhenTheDraftWasLevelledBetweenTwoWrites() async throws {
+        try await withModel { model, root, _ in
+            let turn = try await Turn(model, root: root) { writing($0) }
+            #expect(try await turn.write(Self.page) == .take(Self.page))
+            _ = try await DevotionalAgentDraftReconciler(
+                workspace: turn.workspace, writingID: turn.id, applicationSupportURL: nil
+            ).prepare(writing: Self.storedProse)
+            let next = Self.storedProse + " Always."
+            #expect(try await turn.write(next) == .take(next))
+            #expect(try await turn.stored().displayMarkdown == next)
+            #expect(try await turn.stored().footnotes == Self.storedField)
+        }
+    }
+
     // MARK: - The open editor
 
     #if DEBUG
