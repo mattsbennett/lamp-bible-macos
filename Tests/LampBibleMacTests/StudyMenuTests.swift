@@ -228,6 +228,10 @@ extension NotesInspectorTests {
                     window.requestAnimationFrame = draw => { draw(0); return 0 }; true
                     """)
                 try #require(window.makeFirstResponder(nil))
+                // Asked for again before the pane is drawn without the first
+                // asking, it is no change to it.
+                await turn()
+                shown.host.layoutSubtreeIfNeeded()
                 shown.pane.composeNote(on: verse, in: shown.reader, model: shown.model)
                 #expect(shown.reader.verseToKeepInView == nil)
                 try await wait(shown.host) { isWriting(on: verse, shown) }
@@ -297,15 +301,11 @@ extension TipTapReviewMarksPageTests {
         app.mainMenu = bar
         defer { app.mainMenu = before }
         for menu in [view, study] { menu.submenu?.update() }
-        func press(_ key: String, _ code: UInt16, with shift: NSEvent.ModifierFlags = []) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: shift.union(.command), timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
-                isARepeat: false, keyCode: code
-            ))
+        func press(_ code: UInt16, with others: CGEventFlags = []) throws -> NSEvent {
+            try #require(LampMeasure.commandKey(code, others))
         }
 
-        #expect(window.performKeyEquivalent(with: try press("3", 20)))
+        #expect(window.performKeyEquivalent(with: try press(20)))
         try await waitUntil("the row is chosen") { !chosen.isEmpty }
         await pageHasAnswered(web)
         #expect(chosen == [.route(.study(.tool(.notes)))])
@@ -315,7 +315,7 @@ extension TipTapReviewMarksPageTests {
         // Italic is ⌘I in the note, and the column's key has Shift.
         for (key, code, asked) in [("I", 34, StudyRequest.toggleTools), ("J", 38, .toggleChat)] as [(String, UInt16, StudyRequest)] {
             let before = chosen.count
-            #expect(window.performKeyEquivalent(with: try press(key, code, with: .shift)))
+            #expect(window.performKeyEquivalent(with: try press(code, with: .maskShift)))
             try await waitUntil("\(key) is chosen") { chosen.count > before }
             await pageHasAnswered(web)
             #expect(chosen.last == .route(.study(asked)) && chosen.count == before + 1)
@@ -327,10 +327,10 @@ extension TipTapReviewMarksPageTests {
         let plain = MeasuredTextView(usingTextLayoutManager: false)
         window.contentView = plain
         try #require(window.makeFirstResponder(plain))
-        let verse = try press("2", 19)
+        let verse = try press(19)
         #expect(!window.performKeyEquivalent(with: verse) && bar.performKeyEquivalent(with: verse))
         #expect(chosen.last == .route(.study(.tool(.verse))) && chosen.count == 2)
-        let column = try #require(LampMeasure.commandKey(34, .maskShift))
+        let column = try press(34, with: .maskShift)
         #expect(!window.performKeyEquivalent(with: column) && bar.performKeyEquivalent(with: column))
         #expect(chosen.last == .route(.study(.toggleTools)))
     }
