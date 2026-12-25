@@ -240,6 +240,101 @@ struct LampChatListTests {
         #expect(pane.stands("Newest.") == .partWay, "\(pane.state)")
     }
 
+    /// Nor does it move one who hasn't scrolled, but reads a long reply from
+    /// its first line.
+    @Test func aMessageThatWaitedLeavesAReaderAtTheFirstLineOfALongReply() async throws {
+        let pane = try Pane(Pane.conversation(turns: 10))
+        defer { pane.close() }
+        try await pane.open()
+        try await arrive(Pane.longReply, usesATool: true, in: pane)
+        #expect(pane.model.enqueue("And the next one") != nil)
+        await pane.pass(3)
+        #expect(pane.stands("Newest.") == .top)
+        let top = try #require(pane.topInWindow("Newest."))
+        try await pane.finishes(Pane.longReply, thenRuns: true)
+        await pane.pass(3)
+        #expect(pane.list.rows.last?.cell.content == .waiting)
+        // The strip loses its button just before the reply ends, and the
+        // first line goes with the chat's top by those few points. The turn
+        // that begins then, and the strip's going, move it no further.
+        let now = try #require(pane.topInWindow("Newest."), "\(pane.state)")
+        #expect(now <= top + 1 && now > top - 12, "\(top) to \(now), \(pane.state)")
+    }
+
+    @Test func aReaderAtTheEndFollowsEachMessageThatWaited() async throws {
+        let pane = try Pane(Pane.conversation(turns: 10))
+        defer { pane.close() }
+        try await pane.open()
+        try await arrive("Reply A, a short one.", pieces: 1, in: pane)
+        #expect(pane.model.enqueue("The second") != nil && pane.model.enqueue("The third") != nil)
+        await pane.pass(3)
+        for (name, isLast) in [("A", false), ("B", false), ("C", true)] {
+            let words = "Reply \(name), a short one."
+            if name != "A" { try await pane.arrives(words) }
+            await pane.pass(2)
+            #expect(pane.stands(words) == .end, "\(pane.state)")
+            try await pane.finishes(words, thenRuns: !isLast)
+            await pane.pass(3)
+            if isLast {
+                #expect(pane.stands(words) == .end, "\(pane.state)")
+            } else {
+                let dots = try #require(pane.row { $0 == .waiting }, "\(pane.state)")
+                #expect(dots.maxY <= pane.shownHeight && dots.maxY > pane.shownHeight - 20, "\(pane.state)")
+            }
+        }
+    }
+
+    /// The reply ending and the next turn beginning in one update of the
+    /// list, with no layout between.
+    @Test(.serialized, arguments: [true, false])
+    func aTurnThatBeginsAsTheReplyEndsMovesOnlyAReaderAtTheEnd(isLong: Bool) async throws {
+        let actions = ChatMessageActions(), date = Date(timeIntervalSince1970: 1_760_000_000)
+        func message(_ content: NativeAgentChatContent, sent: Bool = false, id: UUID = UUID()) -> NativeAgentChatMessage {
+            NativeAgentChatMessage(id: id, content: content, isSender: sent, date: date)
+        }
+        let words = isLong ? Pane.longReply : "Newest. A short reply.", arriving = UUID(), finished = UUID()
+        let before = [message(.person("One?"), sent: true), message(.reply(Pane.longReply)), message(.person("Two?"), sent: true)]
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func list(_ contents: LampChatContents) -> LampChatList<some View> {
+            LampChatList(contents: contents, cell: {
+                ChatMessageCell(turn: $0.id, content: $0.content, text: $0.text, actions: actions)
+            }) { Color.clear.frame(height: 40) }
+        }
+        let host = NSHostingView(rootView: list(LampChatContents(
+            messages: before + [message(.arriving(StreamingAgentMessage(markdown: words)), id: arriving)], isReplying: true
+        )))
+        window.contentView = host
+        window.showOffScreen()
+        func pass() async {
+            for _ in 0..<5 {
+                await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        await pass()
+        func scrollView(_ view: NSView) -> LampChatScrollView? {
+            view as? LampChatScrollView ?? view.subviews.lazy.compactMap(scrollView).first
+        }
+        let scroll = try #require(scrollView(host))
+        func top() -> CGFloat? { scroll.places.layout.rows[arriving].map { $0.minY - scroll.contentView.bounds.minY } }
+        let was = top()
+        host.rootView = list(LampChatContents(
+            messages: before + [message(.steps(["Command"])), message(.reply(words), id: finished),
+                                message(.person("Three?"), sent: true), message(.waiting)],
+            replyRows: [finished: arriving], isReplying: true
+        ))
+        await pass()
+        #expect(scroll.rows.last?.cell.content == .waiting)
+        if isLong {
+            #expect(near(was, ChatEndFollower.aboveAReply) && near(top(), was))
+        } else {
+            #expect(near(scroll.contentView.bounds.minY, scroll.places.layout.end))
+        }
+    }
+
     /// As a writing's window hosts the chat, its header holds Stop alone, and
     /// stands there only while there is a reply to stop.
     @Test(.serialized, arguments: [true, false])

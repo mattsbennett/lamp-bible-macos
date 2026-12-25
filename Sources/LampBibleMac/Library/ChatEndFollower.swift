@@ -54,25 +54,65 @@ struct ChatEndFollower: Equatable {
     /// Left above the newest reply just now: more than `aboveAReply` once the
     /// chat has gained room at its top as a turn ended.
     private(set) var roomAbove = Self.aboveAReply
+    /// Set by a message the person sends until its turn has begun.
+    private var hasSent = false
+    /// The list as the reader last saw it, and where the view stood on it.
+    private var seen: Sight?
+
+    private struct Sight: Equatable {
+        var offset: CGFloat
+        var layout: Layout
+        var showsTheEnd: Bool { offset >= layout.end - ChatEndFollower.nearTheEnd }
+    }
+
+    /// What became of a turn since the list was last laid out.
+    enum TurnChange { case began, ended }
 
     // MARK: What happens
 
-    /// The chat opened, or the person sent a message.
+    /// The chat opened.
     mutating func follow() {
         place = .following
         roomAbove = Self.aboveAReply
     }
 
-    /// The conversation has a new reply to wait for. One the person did not
-    /// just send leaves a reader who is elsewhere where they are.
+    /// The person sent a message, which brings them to the chat's end from
+    /// wherever they were, and along with the turn it begins.
+    mutating func messageSent() {
+        follow()
+        hasSent = true
+    }
+
+    /// The conversation has a new reply to wait for. Where the person did not
+    /// just send its message (it waited its turn, or came from their phone),
+    /// only a reader who had the chat's end in view goes on with it. Any other
+    /// stays where they are, one stopped at the first line of a long reply
+    /// too. Judged by what they last saw: the reply before it may have ended
+    /// in the same update, with rows of its own not laid out yet.
     mutating func turnBegan() {
         roomAbove = Self.aboveAReply
-        if place == .atTheEnd { place = .following }
+        defer { hasSent = false }
+        guard !hasSent, let seen, !seen.showsTheEnd else { return place = .following }
+        if case .held = place { return }
+        // By the reply they are reading, though a sliver of the row above it
+        // is in view: a steps row may come in between the two.
+        if let reply = seen.layout.newestReply, let frame = seen.layout.rows[reply], frame.maxY > seen.offset {
+            place = .held(row: reply, below: frame.minY - seen.offset)
+        } else {
+            hold(at: seen.offset, in: seen.layout)
+        }
+    }
+
+    /// The list was laid out, and the reader sees it from `offset` down.
+    mutating func stood(at offset: CGFloat, in layout: Layout) {
+        seen = Sight(offset: offset, layout: layout)
     }
 
     /// The reader moved the view to `offset`.
     mutating func readerMoved(to offset: CGFloat, in layout: Layout) {
         roomAbove = Self.aboveAReply
+        hasSent = false
+        stood(at: offset, in: layout)
         let near = layout.end - Self.nearTheEnd
         guard offset >= near else { return hold(at: offset, in: layout) }
         place = followed(in: layout) >= near ? .following : .atTheEnd
@@ -84,12 +124,13 @@ struct ChatEndFollower: Equatable {
     /// The view's top went `distance` points up the window, with its bottom
     /// where it was: a header above the chat came or went. As a turn begins
     /// or ends, what the reader sees stays still in the window; at any other
-    /// time it goes with the view's top.
-    mutating func topRose(by distance: CGFloat, asATurnChanged: Bool) {
+    /// time it goes with the view's top. A reader following a turn as it
+    /// begins is on their way to the end, with no first line to keep still.
+    mutating func topRose(by distance: CGFloat, as turn: TurnChange?) {
         switch place {
-        case .held(let row, let below) where asATurnChanged:
+        case .held(let row, let below) where turn != nil:
             place = .held(row: row, below: below + distance)
-        case .following where asATurnChanged || distance < 0:
+        case .following where turn == .ended || distance < 0:
             roomAbove = max(Self.aboveAReply, roomAbove + distance)
         default:
             break

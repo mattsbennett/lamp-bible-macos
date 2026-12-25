@@ -188,9 +188,9 @@ final class LampChatScrollView: NSScrollView {
     /// The row the conversation's newest reply has, from its waiting dots on.
     private var awaited: UUID?
     /// How far the view's top stood below the window's when last settled, and
-    /// whether a turn has begun or ended since.
+    /// what became of a turn since.
     private var topInWindow: CGFloat?
-    private var turnChanged = false
+    private var turnChange: ChatEndFollower.TurnChange?
     private var isPlacing = false
     private var isSettling = false
     private var observers: [NSObjectProtocol] = []
@@ -242,14 +242,12 @@ final class LampChatScrollView: NSScrollView {
         contents = next
         self.cell = cell
         self.content = content
-        if before.isReplying != next.isReplying { turnChanged = true }
+        if before.isReplying != next.isReplying { turnChange = next.isReplying ? .began : .ended }
+        if before.sent != next.sent { follower.messageSent() }
         keepTheWindow()
         if before.conversation != next.conversation {
             follower.follow()
             built = page(of: next.count)
-        } else if before.sent != next.sent {
-            follower.follow()
-            trim()
         }
         if contentInsets.bottom != inset {
             placing { contentInsets = NSEdgeInsets(top: contentInsets.top, left: 0, bottom: inset, right: 0) }
@@ -275,6 +273,7 @@ final class LampChatScrollView: NSScrollView {
         }
         guard newest != awaited else { return }
         awaited = newest
+        if newest != nil { turnChange = .began }
         follower.turnBegan()
         trim()
     }
@@ -342,6 +341,7 @@ final class LampChatScrollView: NSScrollView {
         defer { isSettling = false }
         layRows()
         followTheTop()
+        defer { follower.stood(at: contentView.bounds.origin.y, in: places.layout) }
         while true {
             let y = contentView.bounds.origin.y, target = follower.offset(in: places.layout, from: y)
             if abs(y - target) > 0.25 {
@@ -383,9 +383,9 @@ final class LampChatScrollView: NSScrollView {
     private func followTheTop() {
         guard let content = window?.contentView else { return topInWindow = nil }
         let top = content.bounds.height - convert(bounds, to: nil).maxY
-        if let was = topInWindow, was != top { follower.topRose(by: was - top, asATurnChanged: turnChanged) }
+        if let was = topInWindow, was != top { follower.topRose(by: was - top, as: turnChange) }
         topInWindow = top
-        turnChanged = false
+        turnChange = nil
     }
 
     /// Whether the view is within two of its heights of the top of the rows
