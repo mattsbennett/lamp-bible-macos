@@ -65,13 +65,20 @@ struct AgentChatSteeringTests {
     }
 }
 
+/// Waits for something a turn does, however long its fake takes to start on
+/// a busy Mac. The suite's time limit ends one that never comes.
+@MainActor
+func waitUntil(_ happened: () -> Bool) async throws {
+    while !happened() { try await Task.sleep(for: .milliseconds(10)) }
+}
+
 /// Stop and Send against a fake Codex app-server, with no pane open: the
 /// reply is interrupted, as Stop interrupts it, nothing is written into the
 /// running turn, and the chosen message waits at the front of the queue, not
 /// lost and not sent without a pane, until the chat is next opened, which
 /// sends it first.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct AgentChatStopAndSendTests {
     @Test func stopAndSendWithNoPaneLeavesTheMessageFirstForWhenTheChatOpens() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("stop-send-\(UUID().uuidString)", isDirectory: true)
@@ -113,7 +120,7 @@ struct AgentChatStopAndSendTests {
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
         // The runner has the turn's id once the reply's first words come,
         // read after the turn's start.
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let message = try #require(model.queued.first { $0.id == chosen })
         #expect(model.offersStopAndSend(for: message))
@@ -178,7 +185,7 @@ struct AgentChatStopAndSendTests {
         let earlier = try #require(model.enqueue("Then check the references"))
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         // The chat's folder can't be written now.
         let folder = AgentChatTranscriptStore.directory(in: workspace)
@@ -230,7 +237,7 @@ struct AgentChatStopAndSendTests {
         let earlier = try #require(model.enqueue("Then check the references"))
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
 
         // Another Mac's legacy copy, with no conversation id.
@@ -346,7 +353,7 @@ struct AgentChatSteerWayTests {
 /// end only if the conversation is still the one it was launched with, plus
 /// what the turn added (`AgentChatSessionContinuity`).
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct AgentChatSteerTurnTests {
     struct Fake {
         let root: URL
@@ -421,7 +428,7 @@ struct AgentChatSteerTurnTests {
     /// `meanwhile`.
     func steer(_ chosen: UUID, in model: NativeAgentChatModel, meanwhile: () throws -> Void = {}) async throws -> (sent: Bool, steered: Bool) {
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let message = try #require(model.queued.first { $0.id == chosen })
         #expect(model.steerWay(for: message) == .steer)
@@ -530,7 +537,7 @@ struct AgentChatSteerTurnTests {
         let earlier = try #require(model.enqueue("Then check the references"))
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let (reserved, token) = try #require(model.beginSteer(chosen))
         model.cancel()
@@ -549,7 +556,7 @@ struct AgentChatSteerTurnTests {
         let providerID = AIProviderCLI.codex.rawValue
         let model = chat(fake)
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let replacement = UUID(), later = Date().addingTimeInterval(3_600)
         try AgentChatTranscriptStore.save(AgentChatTranscript(
@@ -575,7 +582,7 @@ struct AgentChatSteerTurnTests {
         let model = chat(fake)
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lamp.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
@@ -605,7 +612,7 @@ struct AgentChatSteerTurnTests {
         let earlier = try #require(model.enqueue("Then check the references"))
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where !model.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { model.isRunning }
         try #require(model.isRunning)
         let message = try #require(model.queued.first { $0.id == chosen })
         #expect(model.steerWay(for: message) == .stopAndSend)
@@ -658,13 +665,13 @@ struct AgentChatSteerTurnTests {
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
         // Asked for the turn, and not yet told its name.
-        for _ in 0..<400 where !fake.sent.contains(#""method":"turn/start""#) { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { fake.sent.contains(#""method":"turn/start""#) }
         try #require(fake.sent.contains(#""method":"turn/start""#))
         let message = try #require(model.queued.first { $0.id == chosen })
         #expect(model.steerWay(for: message) == .stopAndSend)
         #expect(!model.steeringReady)
         FileManager.default.createFile(atPath: fake.root.appendingPathComponent("let-turn-start-go").path, contents: nil)
-        for _ in 0..<400 where !model.steeringReady { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { model.steeringReady }
         #expect(model.steerWay(for: message) == .steer)
         model.cancel()
         _ = await sending.value
@@ -682,7 +689,7 @@ struct AgentChatSteerTurnTests {
         let model = chat(fake)
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         var onDisk = AgentChatTranscriptStore.load(providerID: providerID, in: fake.workspace)
         let theirs = UUID(), at = Date()
@@ -711,7 +718,7 @@ struct AgentChatSteerTurnTests {
         // Written before the chat had a conversation: it has none of its own.
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let replacement = UUID(), later = Date().addingTimeInterval(3_600)
         try AgentChatTranscriptStore.save(AgentChatTranscript(
@@ -739,7 +746,7 @@ struct AgentChatSteerTurnTests {
         let model = chat(fake)
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let (reserved, token) = try #require(model.beginSteer(chosen))
         #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
@@ -810,7 +817,7 @@ struct AgentChatSteerTurnTests {
         let providerID = AIProviderCLI.codex.rawValue
         let model = chat(fake)
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<400 where !fake.sent.contains(#""method":"turn/start""#) { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { fake.sent.contains(#""method":"turn/start""#) }
         try #require(fake.sent.contains(#""method":"turn/start""#))
         var theirs = saved(fake)
         let reply = UUID(), at = Date().addingTimeInterval(1)
@@ -855,7 +862,7 @@ struct AgentChatSteerTurnTests {
         ), providerID: providerID, in: fake.workspace)
         try FileManager.default.setAttributes([.modificationDate: known], ofItemAtPath: url.path)
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: sentIn) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working", "\(model.errorMessage ?? "-")")
         try #require(model.conversationID == replacement)
         let waiting = try #require(model.enqueue("Use the blue theme"))
@@ -894,7 +901,7 @@ struct AgentChatSteerTurnTests {
         #expect(model.sessionIDForTesting == "t1")
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         #expect(fake.sent.contains(#""method":"thread/resume""#))
         var onDisk = saved(fake)

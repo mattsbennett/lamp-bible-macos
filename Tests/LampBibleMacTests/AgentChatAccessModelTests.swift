@@ -89,7 +89,7 @@ struct AgentChatAccessModelTests {
 /// merge deciding at the end whether its grant stands; the mark saved with
 /// the question, and never launched without it.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct AgentChatFullAccessTurnTests {
     private func writingWorkspace() throws -> URL {
         let url = FileManager.default.temporaryDirectory
@@ -184,7 +184,7 @@ struct AgentChatFullAccessTurnTests {
         let fake = try fakeCodex(in: root(of: workspace), holdsPreparation: true)
         let model = try chat(in: workspace, running: fake.script)
         let sending = send(model)
-        for _ in 0..<200 where !model.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil { model.isRunning }
         #expect(model.isRunning)
         #expect(model.turnOffStopsTheReply)
         model.turnOffFullAccess()
@@ -205,7 +205,7 @@ struct AgentChatFullAccessTurnTests {
         let model = try chat(in: workspace, running: fake.script)
         let sending = send(model)
         // The runner has the turn's id once the reply's first words come.
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         #expect(model.arrivingReply == "Working")
         #expect(read(fake.launched).contains(#""sandbox":"danger-full-access""#))
         #expect(model.fullAccessStrip(settingOn: model.isFullAccessOn) == .on)
@@ -271,7 +271,7 @@ struct AgentChatFullAccessTurnTests {
         let provider = AIProviderCLI.codex.rawValue
         let model = try chat(in: workspace, running: fake.script)
         let sending = send(model)
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
         try #require(model.arrivingReply == "Working")
         let sentIn = try #require(model.conversationID)
         let key = try #require(model.chatGrantKey)
