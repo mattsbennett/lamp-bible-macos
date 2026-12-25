@@ -82,6 +82,16 @@ public actor LampManuscriptNotesRefresh {
     /// through the settling interval to see what happened.
     @discardableResult
     public func refresh(_ request: Request) -> [String] {
+        refresh(request, beforeSaving: { _ in })
+    }
+
+    /// How many times a deck is read before it is left for the next save of
+    /// the writing.
+    static let mostReads = 3
+
+    /// `beforeSaving` runs between working a deck's notes out and saving
+    /// them, for a test to change the deck there.
+    func refresh(_ request: Request, beforeSaving: (LampPresentationDeck) -> Void) -> [String] {
         let store = LampPresentationDeckStore(rootURL: request.libraryRootURL)
         guard let decks = try? store.decks() else { return [] }
         // A workspace holds one deck, but a writing may have several decks
@@ -90,18 +100,30 @@ public actor LampManuscriptNotesRefresh {
         let reportedDeckID = request.workspaceURL
             .flatMap { LampPresentationImportStatusStore.read(in: $0) }
             .flatMap { $0.deckID ?? $0.lastImport?.deckID }
+        func follows(_ deck: LampPresentationDeck) -> Bool {
+            deck.followsManuscript && deck.source?.id == request.devotionalID
+        }
         var rewritten: [String] = []
-        for deck in decks
-        where deck.followsManuscript && deck.source?.id == request.devotionalID {
-            let resolution = LampPresentationManuscriptNotes.resolve(
-                deck: deck,
-                manuscript: request.manuscript
-            )
-            let resolved = LampPresentationManuscriptNotes.applying(resolution, to: deck)
-            if resolved != deck {
-                _ = try? store.save(resolved)
-                rewritten.append(deck.id)
+        for listed in decks where follows(listed) {
+            var deck = listed, reads = 1
+            var resolution = LampPresentationManuscriptNotes.resolve(deck: deck, manuscript: request.manuscript)
+            var resolved = LampPresentationManuscriptNotes.applying(resolution, to: deck)
+            var stands = true
+            while resolved != deck {
+                beforeSaving(deck)
+                // Slide Studio or sync can have saved the deck since it was
+                // read. These notes give way: they are worked out again.
+                stands = (try? store.save(resolved, onlyOver: deck)) ?? true
+                if stands {
+                    rewritten.append(deck.id)
+                    break
+                }
+                guard reads < Self.mostReads, let now = try? store.deck(id: deck.id), follows(now) else { break }
+                (deck, reads, stands) = (now, reads + 1, true)
+                resolution = LampPresentationManuscriptNotes.resolve(deck: deck, manuscript: request.manuscript)
+                resolved = LampPresentationManuscriptNotes.applying(resolution, to: deck)
             }
+            guard stands else { continue }
             // Reported whether or not a slide's notes changed. A reworded
             // opening breaks an anchor, and the slide then *keeps* the notes it
             // had — which is precisely the case that went unreported.

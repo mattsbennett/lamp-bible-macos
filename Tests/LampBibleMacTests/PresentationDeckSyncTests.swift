@@ -70,6 +70,34 @@ struct PresentationAssetSyncTests {
         #expect(assetContents("orphan.jpg", in: library) == nil)
     }
 
+    /// One kept file that can't be read stops every picture's removal. The
+    /// deletion before it stands, and the log names the file.
+    @Test func whatStopsAPruneIsLogged() throws {
+        let library = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let store = LampPresentationDeckStore(rootURL: library)
+        let deck = deck(named: "Used", usingAsset: nil)
+        try store.save(deck)
+        try writeAsset("orphan.jpg", "drop", in: library)
+        let kept = store.deckFileURL(for: deck.id).appendingPathExtension("kept")
+        try Data(#"{"id":"used"}"#.utf8).write(to: kept)
+        var logged: [String] = []
+        LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: library) { logged.append($0) }
+        #expect(logged.count == 1 && logged.first?.contains(kept.lastPathComponent) == true)
+        #expect(assetContents("orphan.jpg", in: library) == "drop")
+        try FileManager.default.removeItem(at: kept)
+        LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: library) { logged.append($0) }
+        #expect(logged.count == 1 && assetContents("orphan.jpg", in: library) == nil)
+        // No caller drops it.
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        for case let file as URL in try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        where file.pathExtension == "swift" {
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("try? LampPresentationDeckSync.pruneUnreferencedAssets"),
+                    "\(file.lastPathComponent)")
+        }
+    }
+
     /// A design's still that only an undo would bring back, and a picture
     /// only a redo would: each kept while a history could bring it back, or
     /// while the deck on screen names it, from the moment an undo restores

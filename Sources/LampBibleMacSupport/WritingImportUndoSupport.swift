@@ -143,7 +143,7 @@ public struct LampMacWritingImportStore: LampWritingImportStore {
     public func deleteImportedDeck(id: String, expecting current: LampPresentationDeck) async throws -> Bool {
         guard try await library.deleteImportedDeck(id: id, expecting: current) else { return false }
         try LampPresentationDeckSync.recordDeletion(of: id, in: library.rootURL)
-        try? LampPresentationDeckSync.pruneUnreferencedAssets(in: library.rootURL)
+        LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: library.rootURL)
         return true
     }
 }

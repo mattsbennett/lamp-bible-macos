@@ -294,7 +294,8 @@ struct PresentationStudioEditsTests {
         mine.title = "Typed here"
         try store.save(theirs)
         let name = store.deckFileURL(for: opened.id).lastPathComponent + ".kept"
-        #expect(try LampSlideStudioSaving.save(mine, madeFrom: opened, in: store, inApplicationSupport: support)
+        var base: LampPresentationDeck? = opened
+        #expect(try LampSlideStudioSaving.save(mine, madeFrom: &base, in: store, inApplicationSupport: support)
             == .stored(mine, notice: "“Typed here” was changed outside this window before your changes were saved. "
                 + "Yours are saved now. The other version was kept beside it, as “\(name)”."))
         let kept = store.decksDirectoryURL.appendingPathComponent(name)
@@ -303,8 +304,9 @@ struct PresentationStudioEditsTests {
         // Said once: the next save was made from this one.
         var more = mine
         more.title = "Typed more"
-        #expect(try LampSlideStudioSaving.save(more, madeFrom: mine, in: store, inApplicationSupport: support)
+        #expect(try LampSlideStudioSaving.save(more, madeFrom: &base, in: store, inApplicationSupport: support)
             == .stored(more, notice: nil))
+        #expect(base == more)
     }
 
     /// The draft remembers what it was made from, so the version that came
@@ -318,7 +320,9 @@ struct PresentationStudioEditsTests {
         try store.save(opened)
         var mine = opened
         mine.title = ""
-        #expect(try LampSlideStudioSaving.save(mine, madeFrom: opened, in: store, inApplicationSupport: support) == .unfinished)
+        var base: LampPresentationDeck? = opened
+        #expect(try LampSlideStudioSaving.save(mine, madeFrom: &base, in: store, inApplicationSupport: support) == .unfinished)
+        #expect(base == opened)
         #expect(try store.deck(id: opened.id) == opened)
         var theirs = opened
         theirs.title = "From the other Mac"
@@ -326,10 +330,12 @@ struct PresentationStudioEditsTests {
 
         let draft = try #require(LampSlideStudioDrafts.kept(forDeck: opened.id, inApplicationSupport: support))
         #expect(draft.deck == mine && draft.madeFrom == opened)
+        #expect(LampSlideStudioSaving.status(openingWith: draft.deck) == "Unfinished — fix the errors to save")
         var finished = draft.deck
         finished.title = "Finished"
+        base = draft.madeFrom
         guard case .stored(finished, let notice) = try LampSlideStudioSaving.save(
-            finished, madeFrom: draft.madeFrom, in: store, inApplicationSupport: support
+            finished, madeFrom: &base, in: store, inApplicationSupport: support
         ) else { Issue.record("not stored"); return }
         #expect(notice != nil)
         let kept = store.deckFileURL(for: opened.id).appendingPathExtension("kept")
@@ -351,26 +357,63 @@ struct PresentationStudioEditsTests {
         try store.save(theirs)
         // Where a version is staged is no folder.
         try Data().write(to: library.appendingPathComponent(".lamp-sync-staging"))
+        var base: LampPresentationDeck? = opened
         guard case .notSavedOver(let message) = try LampSlideStudioSaving.save(
-            mine, madeFrom: opened, in: store, inApplicationSupport: support
+            mine, madeFrom: &base, in: store, inApplicationSupport: support
         ) else { Issue.record("saved over it"); return }
         #expect(message.hasPrefix("“Typed here” wasn’t saved. Your library has another version of it"))
         #expect(message.hasSuffix(" Your changes are kept as a draft on this Mac."))
         #expect(try store.deck(id: opened.id) == theirs)
         #expect(LampSlideStudioDrafts.kept(forDeck: opened.id, inApplicationSupport: support)?.deck == mine)
         #expect(LampSlideStudioDrafts.kept(forDeck: opened.id, inApplicationSupport: support)?.madeFrom == opened)
+        #expect(base == opened)
+        // Opened again, it has no errors to fix.
+        let draft = LampSlideStudioDrafts.read(forDeck: opened.id, inApplicationSupport: support)
+        #expect(LampSlideStudioSaving.status(openingWith: draft) == "Not saved — kept as a draft")
+        #expect(LampSlideStudioSaving.status(openingWith: nil) == "Saved")
+        // Nor for a block whose words were cleared, which a save leaves out.
+        mine.slides[0].blocks[1].text = ""
+        #expect(LampSlideStudioSaving.status(openingWith: mine) == "Not saved — kept as a draft")
+    }
+
+    /// From the analysis of a word, to a deck that is open in no window.
+    @Test func aSlideAddedFromOutsideKeepsAVersionSavedMeanwhile() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = LampPresentationDeckStore(rootURL: workspace.appendingPathComponent("library", isDirectory: true))
+        let read = deck()
+        var added = read, theirs = read
+        added.slides.append(LampPresentationSlide(id: "slide-4", layout: .blank, blocks: []))
+        theirs.slides[0].blocks[0].text = "From the other Mac"
+        #expect(try LampSlideStudioSaving.saveAddedSlide(in: read, madeFrom: nil, to: store) == nil)
+        #expect(try LampSlideStudioSaving.saveAddedSlide(in: added, madeFrom: read, to: store) == nil)
+        try store.save(theirs)
+        let name = store.deckFileURL(for: read.id).lastPathComponent + ".kept"
+        #expect(try LampSlideStudioSaving.saveAddedSlide(in: added, madeFrom: read, to: store)
+            == "“Psalm 23” was changed while a slide was being added to it. The one with the new slide is in your library. "
+                + "The other version was kept beside it, as “\(name)”.")
+        #expect(try store.deck(id: read.id) == added)
+        #expect(try LampPresentationDeckStore.decode(Data(
+            contentsOf: store.decksDirectoryURL.appendingPathComponent(name))) == theirs)
     }
 
     /// The window has no save of its own beside that one, but for a new deck.
     @Test func studioSavesNoOtherWay() throws {
-        let window = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/LampBibleMac/Presentation/SlideStudioView.swift")
-        let lines = try String(contentsOf: window, encoding: .utf8).split(separator: "\n")
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/LampBibleMac")
+        func source(_ path: String) throws -> [Substring] {
+            try String(contentsOf: app.appendingPathComponent(path), encoding: .utf8).split(separator: "\n")
+        }
+        let lines = try source("Presentation/SlideStudioView.swift")
         #expect(lines.filter { $0.contains("store.save(") }.allSatisfy { $0.contains("store.save(newDeck") })
-        #expect(lines.contains { $0.contains("deck, madeFrom: madeFrom, in: store,") })
+        #expect(lines.contains { $0.contains("deck, madeFrom: &madeFrom, in: store,") })
         #expect(lines.contains { $0.contains("madeFrom = draft.map(\\.madeFrom) ?? selected") })
         #expect(lines.contains { $0.contains("madeFrom = diskDeck") })
+        #expect(lines.contains { $0.contains("LampSlideStudioSaving.status(openingWith: draft?.deck)") })
+        let analysis = try source("Library/StrongsAnalysisView.swift")
+        #expect(!analysis.contains { $0.contains("store.save(") })
+        #expect(analysis.contains { $0.contains("(deck, read) = (stored, stored)") })
+        #expect(analysis.contains { $0.contains("saveAddedSlide(in: deck, madeFrom: read, to: store)") })
     }
 
     @Test func aDeckOpenedFromAFileKeepsTheLibrarysVersion() throws {

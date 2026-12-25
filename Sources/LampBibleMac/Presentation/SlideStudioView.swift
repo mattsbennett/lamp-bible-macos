@@ -2017,7 +2017,7 @@ struct SlideStudioView: View {
         saidNotSaved = false
         selectedDeckID = selected.id
         selectedSlideID = (draft?.deck ?? selected).slides.first?.id
-        statusMessage = draft == nil ? "Saved" : "Unfinished — fix the errors to save"
+        statusMessage = LampSlideStudioSaving.status(openingWith: draft?.deck)
     }
 
     /// Where this machine's own unfinished work is kept. Not the library: the
@@ -2088,24 +2088,23 @@ struct SlideStudioView: View {
         do {
             let stored: LampPresentationDeck
             switch try LampSlideStudioSaving.save(
-                deck, madeFrom: madeFrom, in: store, inApplicationSupport: applicationSupportURL
+                deck, madeFrom: &madeFrom, in: store, inApplicationSupport: applicationSupportURL
             ) {
             case .unfinished:
                 // Held rather than stored, so closing the window does not
                 // throw the work away.
-                statusMessage = "Unfinished — fix the errors to save"
+                statusMessage = LampSlideStudioSaving.unfinishedStatus
                 return .heldAsDraft
             case .notSavedOver(let message):
                 // Once, not at every autosave while it lasts.
                 if !byItself || !saidNotSaved { tell(message) }
                 saidNotSaved = true
-                statusMessage = "Not saved — kept as a draft"
+                statusMessage = LampSlideStudioSaving.notSavedStatus
                 return .heldAsDraft
             case .stored(let saved, let notice):
                 stored = saved
                 if let notice { tell(notice) }
             }
-            madeFrom = stored
             saidNotSaved = false
             inbox.deckFilesChanged()
             // The editor's own copy, empty blocks and all; but the list holds
@@ -2140,7 +2139,7 @@ struct SlideStudioView: View {
             // bring back, and nothing will bring this deck back.
             history.forget()
             // Images the removed deck owned, unless another deck shares them.
-            try? LampPresentationDeckSync.pruneUnreferencedAssets(in: model.library.rootURL)
+            LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: model.library.rootURL)
             // The window closes rather than opening some other deck in its
             // place, which read as a deck chosen at random. The deck is let
             // go first: the window saves what it holds as it closes, and

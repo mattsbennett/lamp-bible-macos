@@ -5318,19 +5318,22 @@ struct AddToDeckMenu: View {
                 return
             }
             var deck: LampPresentationDeck
+            var read: LampPresentationDeck?
             if let deckID {
                 guard let stored = try store.deck(id: deckID) else {
                     model.errorMessage = "That deck is no longer in the library."
                     return
                 }
-                deck = stored
+                (deck, read) = (stored, stored)
                 deck.slides.append(slide)
             } else {
                 let starter = LampPresentationDeck.starter(title: deckTitle, subtitle: deckSubtitle)
                 deck = starter
                 deck.slides = Array(starter.slides.prefix(1)) + [slide]
             }
-            try store.save(deck)
+            if let notice = try LampSlideStudioSaving.saveAddedSlide(in: deck, madeFrom: read, to: store) {
+                model.errorMessage = notice
+            }
             inbox.deckFilesChanged()
             inbox.select(slide.id, in: deck.id)
             openWindow(id: "slide-studio", value: SlideStudioRequest(deckID: deck.id))

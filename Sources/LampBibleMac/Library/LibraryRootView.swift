@@ -145,16 +145,19 @@ struct LibraryRootView: View {
                     .onAppear { interfaceMounted = true }
                     .onDisappear { interfaceMounted = false }
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        RescueNoticeBanner(
-                            showNote: { reference in
-                                openReferenceInCurrentTab(reference)
-                                studyPane.chooseNoteModule(LampPersonalModule.notes.id, in: model)
-                                studyPane.tool = "notes"
-                                readerSidebar = .study
-                            },
-                            showWriting: { id in
-                                go(to: .writing(id, module: LampExactID(LampPersonalModule.writing.id)))
-                            })
+                        VStack(spacing: 0) {
+                            RescueNoticeBanner(
+                                showNote: { reference in
+                                    openReferenceInCurrentTab(reference)
+                                    studyPane.chooseNoteModule(LampPersonalModule.notes.id, in: model)
+                                    studyPane.tool = "notes"
+                                    readerSidebar = .study
+                                },
+                                showWriting: { id in
+                                    go(to: .writing(id, module: LampExactID(LampPersonalModule.writing.id)))
+                                })
+                            KeptPresentationsBanner()
+                        }
                     }
             } else {
                 LampSplashView()
@@ -3920,6 +3923,7 @@ private struct LibrarySyncSchedule: ViewModifier {
         content
             .task {
                 await syncController.readRescueNotices(library: model.library)
+                syncController.readKeptPresentations(library: model.library)
                 // With sync off, launch can still make installed modules editable.
                 if await syncController.syncAutomaticallyIfNeeded(library: model.library) {
                     model.refresh(quiet: true)
@@ -3955,6 +3959,38 @@ extension LibraryModel {
     func syncLocalWorkIfAppeared(using controller: LibrarySyncController) async {
         if await controller.syncLocalWorkIfAppeared(library: library) {
             await refresh(quiet: true).value
+        }
+    }
+}
+
+/// The presentations sync kept another file beside, all in one notice. The
+/// status line says what the last pass did, and the next pass, seconds later,
+/// writes over it.
+struct KeptPresentationsBanner: View {
+    @EnvironmentObject private var model: LibraryModel
+    @EnvironmentObject private var syncController: LibrarySyncController
+
+    var body: some View {
+        let kept = syncController.keptPresentations
+        if !kept.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: "doc.on.doc")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: LampKeptPresentations.message(kept))
+                        .wrapsAsANotice()
+                    Text(verbatim: LampKeptPresentations.files(kept))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .wrapsAsANotice()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Dismiss") { syncController.dismissKeptPresentations(kept, library: model.library) }
+            }
+            .font(.callout)
+            .padding(12)
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 }

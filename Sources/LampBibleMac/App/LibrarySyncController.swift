@@ -100,6 +100,37 @@ final class LibrarySyncController: ObservableObject {
         }
     }
 
+    /// The presentations sync kept another file beside that nobody has been
+    /// told of yet, for the library the windows show. Kept on this Mac until
+    /// dismissed, since the next pass finds nothing left to say of them.
+    @Published private(set) var keptPresentations: [LampSyncLibraryPass.KeptDeck] = []
+    nonisolated static let keptPresentationsKey = "sync.keptPresentations"
+
+    func readKeptPresentations(library: LampLibrary) {
+        show(LampKeptPresentations(stored: defaults.data(forKey: Self.keptPresentationsKey)), of: library)
+    }
+
+    private func remember(_ kept: [LampSyncLibraryPass.KeptDeck], library: LampLibrary) {
+        guard !kept.isEmpty else { return }
+        var held = LampKeptPresentations(stored: defaults.data(forKey: Self.keptPresentationsKey))
+        held.add(kept, inLibraryAt: library.rootURL)
+        defaults.set(held.stored, forKey: Self.keptPresentationsKey)
+        show(held, of: library)
+    }
+
+    /// Dismisses what was on screen. One a pass has added since stays.
+    func dismissKeptPresentations(_ shown: [LampSyncLibraryPass.KeptDeck], library: LampLibrary) {
+        var held = LampKeptPresentations(stored: defaults.data(forKey: Self.keptPresentationsKey))
+        held.dismiss(shown, inLibraryAt: library.rootURL)
+        defaults.set(held.stored, forKey: Self.keptPresentationsKey)
+        show(held, of: library)
+    }
+
+    private func show(_ held: LampKeptPresentations, of library: LampLibrary) {
+        let waiting = held.waiting(inLibraryAt: library.rootURL)
+        if waiting != keptPresentations { keptPresentations = waiting }
+    }
+
     @Published private(set) var modulesLeftReadOnly: [LampExactID: String] = [:]
     @Published private(set) var adoptionError: String?
     @Published private(set) var madeEditableIDs: [String]
@@ -2504,7 +2535,7 @@ extension LibrarySyncController {
                 end: { LampPendingWrites.shared.endLasting() }
             ),
             afterRemovingDecks: {
-                _ = try? LampPresentationDeckSync.pruneUnreferencedAssets(in: root, fileManager: fileManager)
+                LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: root, fileManager: fileManager)
             },
             observe: { [weak self] in self?.pendingObservation = ServerObservation($0, account: account) }
         )
@@ -2518,6 +2549,7 @@ extension LibrarySyncController {
             await readRescueNotices(library: library)
             throw error
         }
+        remember(result.keptDecks, library: library)
         // A deletion the server gave no answer about is still queued, and a
         // pass can leave a writing for the next, too.
         passHadFailures = !result.outcome.failures.isEmpty || !result.outcome.deferred.isEmpty || result.needsAnotherPass

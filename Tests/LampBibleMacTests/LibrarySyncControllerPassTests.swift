@@ -383,6 +383,118 @@ struct LibrarySyncControllerPassTests {
         #expect(try await library.pendingRescueNotices().isEmpty)
     }
 
+    /// A presentation changed on two Macs is said on its own, and stays said
+    /// through later passes and a relaunch until it is dismissed.
+    @Test func aKeptPresentationIsSaidUntilDismissed() async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let other = try SyncHarness(server: mac.server)
+        defer { other.tearDown() }
+        mac.defaults.set(true, forKey: "sync.automatic")
+        func save(_ title: String, id: String = "sunday", in h: SyncHarness, at seconds: TimeInterval) throws {
+            let url = try LampPresentationDeckStore(rootURL: h.root).save(LampPresentationDeck(
+                id: id, title: title, slides: [.init(id: "slide", layout: .title, blocks: [.init(kind: .title, text: title)])]))
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: url.path)
+        }
+        /// Both change it, this Mac's version being the later save.
+        func bothChange(_ id: String) async throws {
+            try save("Theirs", id: id, in: other, at: 2_000)
+            try #require(await other.controller.sync(library: other.library))
+            try save("Grace \(id)", id: id, in: mac, at: 3_000_000_000)
+            try #require(await mac.controller.sync(library: mac.library))
+        }
+        for id in ["sunday", "monday"] { try save("Agreed", id: id, in: mac, at: 1_000) }
+        for h in [mac, other] { try #require(await h.controller.sync(library: h.library)) }
+        #expect(mac.controller.keptPresentations == [])
+
+        try await bothChange("sunday")
+        let first = mac.controller.keptPresentations
+        #expect(first.map(\.name) == ["Grace sunday"] && first.map(\.keptAs) == ["sunday.lampdeck.kept"])
+        #expect(first.map(\.reason) == [.savedLaterHere])
+        #expect(mac.controller.statusMessage?.contains("kept") == false)
+        // The kept file is nothing to send, so no pass follows for it.
+        let passes = mac.server.passes
+        #expect(await !mac.controller.syncLocalWorkIfAppeared(library: mac.library))
+        #expect(mac.server.passes == passes)
+        try #require(await mac.controller.sync(library: mac.library))
+        #expect(mac.controller.keptPresentations == first)
+
+        // Another joins it, and a relaunch shows both.
+        try await bothChange("monday")
+        let both = mac.controller.keptPresentations
+        #expect(both.map(\.name) == ["Grace sunday", "Grace monday"])
+        let reopened = LibrarySyncController(defaults: mac.defaults, passwords: mac.passwords.seam)
+        #expect(reopened.keptPresentations == [])
+        reopened.readKeptPresentations(library: mac.library)
+        #expect(reopened.keptPresentations == both)
+        // Only what was on screen is dismissed.
+        reopened.dismissKeptPresentations(first, library: mac.library)
+        #expect(reopened.keptPresentations == Array(both.dropFirst()))
+        reopened.dismissKeptPresentations(both, library: mac.library)
+        #expect(reopened.keptPresentations == [])
+        try #require(await mac.controller.sync(library: mac.library))
+        reopened.readKeptPresentations(library: mac.library)
+        #expect(reopened.keptPresentations == [])
+    }
+
+    /// A pass that stops part way settles the same one again. Dismissed, it
+    /// isn't said again while its file is there. Another version kept under
+    /// the same name is.
+    @Test func theSameKeptPresentationIsNotSaidTwice() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-kept-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = LampPresentationDeckStore(rootURL: root).decksDirectoryURL
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("a.lampdeck.kept")
+        try Data("{}".utf8).write(to: file)
+        func kept(_ digest: String, name: String = "A") -> LampSyncLibraryPass.KeptDeck {
+            .init(path: "Workspaces/Presentations/a.lampdeck", name: name, keptAs: "a.lampdeck.kept", digest: digest, reason: .damaged)
+        }
+        var held = LampKeptPresentations(stored: nil)
+        held.add([kept("1")], inLibraryAt: root)
+        held.add([kept("1", name: "Renamed")], inLibraryAt: root)
+        #expect(held.waiting(inLibraryAt: root) == [kept("1")])
+        #expect(held.waiting(inLibraryAt: root.appendingPathComponent("Other")) == [])
+        held.dismiss([kept("1")], inLibraryAt: root)
+        held = LampKeptPresentations(stored: held.stored)
+        held.add([kept("1")], inLibraryAt: root)
+        #expect(held.waiting(inLibraryAt: root) == [])
+        held.add([kept("2")], inLibraryAt: root)
+        #expect(held.waiting(inLibraryAt: root) == [kept("2")])
+        // Moved away since, a version kept anew is news.
+        held.dismiss([kept("2")], inLibraryAt: root)
+        try FileManager.default.removeItem(at: file)
+        held.add([kept("1")], inLibraryAt: root)
+        #expect(held.waiting(inLibraryAt: root) == [kept("1")])
+        #expect(LampKeptPresentations(stored: Data("x".utf8)).waiting(inLibraryAt: root) == [])
+    }
+
+    @Test func keptPresentationsAreOneNotice() {
+        func kept(_ name: String, _ reason: LampSyncLibraryPass.KeptDeck.Reason) -> LampSyncLibraryPass.KeptDeck {
+            .init(path: "Workspaces/Presentations/\(name).lampdeck", name: name, keptAs: "\(name).lampdeck.kept", digest: name, reason: reason)
+        }
+        let message = LampKeptPresentations.message
+        #expect(message([kept("Grace", .savedLaterHere)]) == "The presentation “Grace” was changed on this Mac and on another "
+            + "device. The version from this Mac was saved later, so it’s the one in your library. The other was kept in a file beside it.")
+        #expect(message([kept("Grace", .sentLaterThere)]) == "The presentation “Grace” was changed on this Mac and on another "
+            + "device. The other device’s version was sent later, so it’s the one in your library. This Mac’s was kept in a file beside it.")
+        #expect(message([kept("Grace", .undated)]) == "The presentation “Grace” was different on the server, and Lamp couldn’t "
+            + "tell which version was saved last. Your library now has the server’s. This Mac’s was kept in a file beside it.")
+        #expect(message([kept("Grace", .damaged)]) == "The presentation “Grace” had a damaged file on this Mac, so Lamp brought "
+            + "back the server’s copy. The damaged file was kept beside it.")
+        let changed = [kept("A", .savedLaterHere), kept("B", .sentLaterThere)]
+        #expect(message(changed) == "The presentations “A” and “B” were changed on this Mac and on another device. "
+            + "Your library has the later version of each. The others were kept in files beside them.")
+        let mixed = message(changed + [kept("C", .damaged)])
+        #expect(mixed == message(changed) + " " + message([kept("C", .damaged)]))
+        #expect(!mixed.contains("lampdeck"))
+        #expect(message(["A", "B", "C", "D", "E"].map { kept($0, .undated) }).contains("“C”")
+            && !message(["A", "B", "C", "D", "E"].map { kept($0, .undated) }).contains("“D”"))
+        #expect(LampKeptPresentations.files(changed)
+            == "In the Presentations folder of your library: A.lampdeck.kept and B.lampdeck.kept")
+    }
+
     @Test func deviceNameLookupRunsOffTheMainThread() async {
         let name = await LibrarySyncController.deviceNameForPass {
             Thread.isMainThread ? "main thread" : "Studio"

@@ -137,10 +137,11 @@ public enum LampSlideStudioSaving {
 
     /// `base` is the library's version `deck` was made from: what the window
     /// last read from the file or wrote there. The file is compared with it
-    /// first, since sync or another window can have changed it since.
+    /// first, since sync or another window can have changed it since. Once
+    /// `deck` is stored, `base` is what was stored.
     public static func save(
         _ deck: LampPresentationDeck,
-        madeFrom base: LampPresentationDeck?,
+        madeFrom base: inout LampPresentationDeck?,
         in store: LampPresentationDeckStore,
         inApplicationSupport root: URL
     ) throws -> Outcome {
@@ -148,6 +149,7 @@ public enum LampSlideStudioSaving {
         do {
             let kept = try store.save(stored, madeFrom: base)
             LampSlideStudioDrafts.discard(forDeck: deck.id, inApplicationSupport: root)
+            base = stored
             return .stored(stored, notice: LampPresentationDeckStore.keptNotice(
                 of: stored, was: "was changed outside this window before your changes were saved. "
                     + "Yours are saved now.", keptAs: kept
@@ -157,10 +159,38 @@ public enum LampSlideStudioSaving {
             try LampSlideStudioDrafts.write(deck, madeFrom: base, inApplicationSupport: root)
             return .unfinished
         } catch let error as LampPresentationDeckStoreError {
-            guard case .otherVersionNotKept = error else { throw error }
+            switch error {
+            case .otherVersionNotKept, .otherVersionHidden: break
+            default: throw error
+            }
             try LampSlideStudioDrafts.write(deck, madeFrom: base, inApplicationSupport: root)
             return .notSavedOver("\(error.localizedDescription) Your changes are kept as a draft on this Mac.")
         }
+    }
+
+    /// What the window says of the deck it holds as a draft.
+    public static let unfinishedStatus = "Unfinished \u{2014} fix the errors to save"
+    public static let notSavedStatus = "Not saved \u{2014} kept as a draft"
+
+    /// What the window says as it opens a deck, by the draft it opened in
+    /// its place. A draft with nothing to fix was held because the library's
+    /// other version couldn't be kept.
+    public static func status(openingWith draft: LampPresentationDeck?) -> String {
+        guard let draft else { return "Saved" }
+        return LampPresentationDeckValidator.errors(in: draft.withoutEmptyTextBlocks).isEmpty
+            ? notSavedStatus : unfinishedStatus
+    }
+
+    /// Saves a deck a slide was added to outside its window. `read` is the
+    /// version that was read and added to, or nil for a new deck. A version
+    /// saved since is kept beside it, and the answer says so.
+    public static func saveAddedSlide(
+        in deck: LampPresentationDeck, madeFrom read: LampPresentationDeck?, to store: LampPresentationDeckStore
+    ) throws -> String? {
+        LampPresentationDeckStore.keptNotice(
+            of: deck, was: "was changed while a slide was being added to it. The one with the new slide is in your library.",
+            keptAs: try store.save(deck, madeFrom: read)
+        )
     }
 
     /// Saves a deck brought in from a file. The library's version of it, if

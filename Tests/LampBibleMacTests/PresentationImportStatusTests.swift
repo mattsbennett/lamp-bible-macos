@@ -408,6 +408,54 @@ struct ManuscriptNotesRefreshTests {
         #expect(broken.problems.first?.slideID == "slide-2")
     }
 
+    /// Slide Studio or sync saves the deck between the notes being worked out
+    /// and being saved: its words stay, and take the notes. Where that
+    /// happens each time, the deck is left alone.
+    @Test(arguments: [1, .max])
+    func theNotesGiveWayToADeckSavedMeanwhile(savesMeanwhile: Int) async throws {
+        let library = try directory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let store = LampPresentationDeckStore(rootURL: library)
+        _ = try store.save(deck(anchors: ["The opening words", "The closing words"]))
+        var saved = 0
+        let rewritten = await LampManuscriptNotesRefresh().refresh(.init(
+            libraryRootURL: library, devotionalID: "writing-1",
+            manuscript: "The opening words. The closing words, at last."
+        )) { read in
+            guard saved < savesMeanwhile else { return }
+            saved += 1
+            var newer = read
+            newer.title = "Saved \(saved)"
+            #expect(throws: Never.self) { try store.save(newer) }
+        }
+        let held = try #require(try store.deck(id: "deck-1"))
+        #expect(held.title == "Saved \(saved)")
+        #expect(saved == min(savesMeanwhile, LampManuscriptNotesRefresh.mostReads))
+        #expect(rewritten == (savesMeanwhile == 1 ? ["deck-1"] : []))
+        #expect(held.slides.first?.speakerNotes == (savesMeanwhile == 1 ? "The opening words." : ""))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: store.decksDirectoryURL.path) == ["deck-1.lampdeck"])
+    }
+
+    /// Nor is a deck that follows another writing by then, or has gone, given
+    /// this one's notes.
+    @Test(arguments: [true, false])
+    func theNotesLeaveADeckThatFollowsAnotherWriting(deleted: Bool) async throws {
+        let library = try directory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let store = LampPresentationDeckStore(rootURL: library)
+        _ = try store.save(deck(anchors: ["The opening words"]))
+        let rewritten = await LampManuscriptNotesRefresh().refresh(.init(
+            libraryRootURL: library, devotionalID: "writing-1", manuscript: "The opening words."
+        )) { read in
+            var newer = read
+            newer.source = .init(kind: .devotional, id: "writing-2")
+            newer.slides[0].speakerNotes = "Typed"
+            #expect(throws: Never.self) { if deleted { try store.delete(id: read.id) } else { try store.save(newer) } }
+        }
+        #expect(rewritten == [])
+        #expect(try store.deck(id: "deck-1")?.slides.first?.speakerNotes == (deleted ? nil : "Typed"))
+    }
+
     /// A burst of autosaves must do the work once, at the end, and against the
     /// newest writing — not once per keystroke, and never against an older copy.
     @Test func aBurstOfSavesSplitsTheWritingOnce() async throws {

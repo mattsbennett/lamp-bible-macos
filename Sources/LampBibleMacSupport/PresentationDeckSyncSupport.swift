@@ -1,6 +1,7 @@
 import Foundation
 import LampCore
 import LampModuleKit
+import OSLog
 
 public extension LampLibrary {
     /// Core's sweep of the decks of deleted writings, pruning the pictures no
@@ -8,7 +9,7 @@ public extension LampLibrary {
     nonisolated func removeDecksOfDeletedWritings(inUse: @escaping LampSyncWritingFiles.InUse) async throws {
         let root = rootURL
         try await removeDecksOfDeletedWritings(inUse: inUse, afterRemovingDecks: {
-            try? LampPresentationDeckSync.pruneUnreferencedAssets(in: root)
+            LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: root)
         })
     }
 }
@@ -25,6 +26,23 @@ public extension LampPresentationDeckSync {
         fileManager: FileManager = .default
     ) throws {
         try pruneUnreferencedAssets(in: libraryRoot, fileManager: fileManager, afterReading: {})
+    }
+
+    /// The prune after decks have gone, which their removal doesn't fail
+    /// over. What stopped it is logged, or pictures nothing shows would pile
+    /// up with no trace of why: one file that can't be read stops every one.
+    static func pruneAssetsAfterRemovingDecks(
+        in libraryRoot: URL, fileManager: FileManager = .default,
+        log: (_ reason: String) -> Void = { reason in
+            Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "presentations")
+                .error("Unused presentation pictures were not removed (\(reason, privacy: .private))")
+        }
+    ) {
+        do {
+            try pruneUnreferencedAssets(in: libraryRoot, fileManager: fileManager)
+        } catch {
+            log(error.localizedDescription)
+        }
     }
 
     /// The prune, with `afterReading` run once the holds are read and

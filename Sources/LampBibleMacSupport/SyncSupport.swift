@@ -5,6 +5,99 @@ import LampModuleKit
 /// Preserve the support module's public archive name while the codec lives in core.
 public typealias LampSyncArchive = LampModuleKit.LampSyncArchive
 
+/// The presentations sync kept another file beside on this Mac: those the
+/// person has yet to be told of, and those they have dismissed. A pass that
+/// stops part way settles the same one again, and it isn't said twice.
+public struct LampKeptPresentations: Codable, Equatable, Sendable {
+    private struct Item: Codable, Equatable, Sendable {
+        let library: String
+        let deck: LampSyncLibraryPass.KeptDeck
+        var dismissed = false
+
+        func isSame(_ library: String, _ other: LampSyncLibraryPass.KeptDeck) -> Bool {
+            LampExactID.same(self.library, library) && LampExactID.same(deck.path, other.path)
+                && LampExactID.same(deck.keptAs, other.keptAs) && deck.digest == other.digest
+        }
+    }
+
+    private var items: [Item] = []
+
+    /// What was stored, or nothing where it can't be read.
+    public init(stored: Data?) {
+        if let stored, let held = try? JSONDecoder().decode(Self.self, from: stored) { self = held }
+    }
+
+    public var stored: Data? { try? JSONEncoder().encode(self) }
+
+    private static func key(_ root: URL) -> String { root.standardizedFileURL.path }
+
+    public func waiting(inLibraryAt root: URL) -> [LampSyncLibraryPass.KeptDeck] {
+        items.filter { !$0.dismissed && LampExactID.same($0.library, Self.key(root)) }.map(\.deck)
+    }
+
+    public mutating func add(_ kept: [LampSyncLibraryPass.KeptDeck], inLibraryAt root: URL) {
+        let library = Self.key(root), folder = LampPresentationDeckStore(rootURL: root).decksDirectoryURL
+        // A dismissed one is remembered for as long as its file is there.
+        items.removeAll {
+            $0.dismissed && LampExactID.same($0.library, library)
+                && !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.deck.keptAs).path)
+        }
+        for deck in kept where !items.contains(where: { $0.isSame(library, deck) }) {
+            items.append(Item(library: library, deck: deck))
+        }
+    }
+
+    public mutating func dismiss(_ shown: [LampSyncLibraryPass.KeptDeck], inLibraryAt root: URL) {
+        let library = Self.key(root)
+        for index in items.indices where shown.contains(where: { items[index].isSame(library, $0) }) {
+            items[index].dismissed = true
+        }
+    }
+
+    /// What happened to these, a sentence or two for each way it can.
+    public static func message(_ kept: [LampSyncLibraryPass.KeptDeck]) -> String {
+        let changed = kept.filter { $0.reason == .savedLaterHere || $0.reason == .sentLaterThere }
+        let undated = kept.filter { $0.reason == .undated }, damaged = kept.filter { $0.reason == .damaged }
+        var parts: [String] = []
+        if let only = changed.first, changed.count == 1 {
+            parts.append("\(named(changed)) was changed on this Mac and on another device. " + (only.reason == .savedLaterHere
+                ? "The version from this Mac was saved later, so it’s the one in your library. The other was kept in a file beside it."
+                : "The other device’s version was sent later, so it’s the one in your library. This Mac’s was kept in a file beside it."))
+        } else if !changed.isEmpty {
+            parts.append("\(named(changed)) were changed on this Mac and on another device. "
+                + "Your library has the later version of each. The others were kept in files beside them.")
+        }
+        if undated.count == 1 {
+            parts.append("\(named(undated)) was different on the server, and Lamp couldn’t tell which version was saved last. "
+                + "Your library now has the server’s. This Mac’s was kept in a file beside it.")
+        } else if !undated.isEmpty {
+            parts.append("\(named(undated)) were different on the server, and Lamp couldn’t tell which versions were saved last. "
+                + "Your library now has the server’s. This Mac’s were kept in files beside them.")
+        }
+        if damaged.count == 1 {
+            parts.append("\(named(damaged)) had a damaged file on this Mac, so Lamp brought back the server’s copy. "
+                + "The damaged file was kept beside it.")
+        } else if !damaged.isEmpty {
+            parts.append("\(named(damaged)) had damaged files on this Mac, so Lamp brought back the server’s copies. "
+                + "The damaged files were kept beside them.")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// Where the kept files are.
+    public static func files(_ kept: [LampSyncLibraryPass.KeptDeck]) -> String {
+        "In the \(LampPresentationDeckStore.directoryName) folder of your library: " + listed(kept.map(\.keptAs))
+    }
+
+    private static func named(_ kept: [LampSyncLibraryPass.KeptDeck]) -> String {
+        (kept.count == 1 ? "The presentation " : "The presentations ") + listed(kept.map { "“\($0.name)”" })
+    }
+
+    private static func listed(_ names: [String]) -> String {
+        (names.prefix(3) + (names.count > 3 ? ["\(names.count - 3) more"] : [])).formatted(.list(type: .and))
+    }
+}
+
 /// What a sync pass may say about itself in a log anybody can read.
 public enum LampSyncDiagnostics {
     /// The folders a set of member paths falls under, for a line that says
