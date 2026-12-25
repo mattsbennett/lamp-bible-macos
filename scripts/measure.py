@@ -111,7 +111,8 @@ MEASURES = [
     ("writing-open-large-pictures", 6),
 ]
 
-# Measures that time nothing, and so don't wait for a quiet Mac.
+# Measures that time nothing, and so don't wait for a quiet Mac. They get
+# longer, as a busy one is slow.
 UNTIMED = {"menus"}
 
 # Measures whose copy syncs, to an empty folder the app makes in the scratch
@@ -148,7 +149,7 @@ for name in OPENING:
 BUNDLE_ID = "com.neus.Lamp-Bible.macOS.measure"
 REPO = Path(__file__).resolve().parent.parent
 REAL_SUPPORT = Path.home() / "Library" / "Application Support" / "Lamp Bible"
-LAUNCH_LIMIT = 180  # seconds; the app gives itself up after 120
+LAUNCH_LIMIT = 180  # seconds; the app gives itself up a minute sooner
 FOOTNOTE = ("Windows see-through, as the harness keeps them (a few ms a drawing at most against a visible window). "
             "The drag is timed from its asking, and draws twice.")
 
@@ -449,7 +450,7 @@ def launch(copy, home, measure, output, log, guard):
     ]
     process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    limit = LAUNCH_LIMIT + (300 if measure in SYNCING else 0)
+    limit = LAUNCH_LIMIT + (300 if measure in SYNCING | UNTIMED else 0)
     deadline = time.monotonic() + limit
     pid = None
     problem = None

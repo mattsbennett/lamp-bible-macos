@@ -425,9 +425,11 @@ enum LampMeasure {
         waiter.resume(returning: probe)
     }
 
-    /// The longest a launch may take before it's given up on.
+    /// The longest a launch may take before it's given up on. The menu bar
+    /// check takes over 100 seconds on a quiet Mac, and may run on a busy one.
     private static var limit: Duration {
-        syncingMeasures.contains(launch?.measure ?? "") ? .seconds(420) : .seconds(120)
+        let measure = launch?.measure ?? ""
+        return syncingMeasures.contains(measure) || measure == menusMeasure ? .seconds(420) : .seconds(120)
     }
 
     private static func run(
