@@ -1547,8 +1547,9 @@ final class LibrarySyncController: ObservableObject {
     /// see `LampSyncLocalWork` for why none of these numbers may be ordered
     /// against another.
     private struct LocalWork: Equatable {
-        /// Notes, writings, highlights, plans followed, readings ticked — the
-        /// ledgers answer for all of them at once.
+        /// Notes, writings, highlights, plans followed, readings ticked and
+        /// editable modules: core's mark, which every change to one here
+        /// changes, an arrival too. Not a time.
         let personal: Int64
         /// Modules installed and removed, decks, workspaces, skills: files,
         /// which no ledger records.
@@ -1567,8 +1568,8 @@ final class LibrarySyncController: ObservableObject {
     /// work done since can be told from what that pass already carried.
     private var lastPublishedWork: LocalWork?
 
-    /// Asked every few seconds, so each part is cheap: two indexed aggregates
-    /// and a small blob for the ledgers, a handful of stats and a walk of the
+    /// Asked every few seconds, so each part is cheap: one row of the library's
+    /// database for what is personal, a handful of stats and a walk of the
     /// decks and workspaces for the files, and a read of thirty-odd defaults
     /// for the preferences. Nothing is opened, read or hashed.
     private func localWork(library: LampLibrary) async -> LocalWork? {
@@ -1602,18 +1603,18 @@ final class LibrarySyncController: ObservableObject {
     /// somebody else should see, and each of them used to wait for the
     /// button. `LocalWork` is the whole question.
     ///
-    /// Asked often and does nothing nearly every time: the question is a few
-    /// aggregates, a few stats and a read of some defaults, and a pass
+    /// Asked often and does nothing nearly every time: the question is one row,
+    /// a few stats and a read of some defaults, and a pass
     /// follows only when the answer has moved. That keeps the status line
     /// still, and keeps a pass from running while a burst of edits is still
     /// arriving.
     ///
-    /// A pass that takes another device's work in moves this answer too, so
-    /// one quiet pass follows it and finds nothing to send. That was already
-    /// so of an arriving note, and the cost of recording the answer *before*
-    /// a pass rather than after: an edit made while the pass ran would
-    /// otherwise be taken as something that pass had already carried, and
-    /// wait for the next change to be noticed at all.
+    /// A pass that takes in what another device did moves this answer too, so
+    /// one quiet pass follows it, and finishes anything the first could only
+    /// do in part. That is the cost of recording the answer *before* a pass
+    /// rather than after: an edit made while the pass ran would otherwise be
+    /// taken as something that pass had already carried, and wait for the
+    /// next change to be noticed at all.
     ///
     /// After a pass that failed, what it left waits for the remote check,
     /// which first asks whether the server answers. Only work newer than that

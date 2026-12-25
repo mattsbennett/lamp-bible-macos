@@ -925,6 +925,38 @@ struct LibrarySyncControllerPassTests {
         #expect(!changed)
     }
 
+    /// Another Mac's clock is a minute fast. One quiet pass follows its note,
+    /// and an edit made here before that minute is up still goes.
+    @Test func anEditGoesWhileAnArrivalIsDatedAhead() async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let other = try SyncHarness(server: mac.server)
+        defer { other.tearDown() }
+        mac.defaults.set(true, forKey: "sync.automatic")
+        func write(_ words: String, on verse: Int, in h: SyncHarness, at time: Int64) async throws {
+            _ = try await LampLibrary.$fixedMilliseconds.withValue(time) {
+                try await h.library.setPersonalVerseNote(reference: verse, content: words)
+            }
+        }
+        try #require(await mac.controller.sync(library: mac.library))
+        try await write("Ahead", on: 1_001_001, in: other, at: 1_800_000_060_000)
+        try #require(await other.controller.sync(library: other.library))
+        try #require(await mac.controller.sync(library: mac.library))
+        try #require(try await mac.library.verseNotes(reference: 1_001_001).map(\.content) == ["Ahead"])
+
+        let arrived = mac.server.passes
+        await mac.controller.syncLocalWorkIfAppeared(library: mac.library)
+        #expect(mac.server.passes == arrived + 1)
+        await mac.controller.syncLocalWorkIfAppeared(library: mac.library)
+        #expect(mac.server.passes == arrived + 1, "nothing is left to say")
+        let passes = mac.server.passes
+        try await write("Mine", on: 1_001_002, in: mac, at: 1_800_000_000_000)
+        await mac.controller.syncLocalWorkIfAppeared(library: mac.library)
+        #expect(mac.server.passes == passes + 1)
+        try #require(await other.controller.sync(library: other.library))
+        #expect(try await other.library.verseNotes(reference: 1_001_002).map(\.content) == ["Mine"])
+    }
+
     private func saveWriting(_ id: String, _ title: String, _ content: String, in harness: SyncHarness) async throws {
         try await harness.library.savePersonalDevotional(LampDevotional(
             id: id, moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: title, content: content
