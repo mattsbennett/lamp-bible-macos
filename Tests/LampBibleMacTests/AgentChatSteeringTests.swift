@@ -282,12 +282,9 @@ struct AgentChatSteerWayTests {
     /// device sees the question, its reply, and the turn's end.
     @MainActor
     @Test func aFollowerSeesNothingAfterTheRunningTurnsQuestionUntilItEnds() throws {
-        let you = NativeAgentChatUser(id: "lamp-user", userName: "You", avatar: nil)
-        let agent = NativeAgentChatUser(id: "lamp-agent-codex", userName: "Codex", avatar: nil)
         func said(_ id: UUID, _ text: String, _ at: Double, user: Bool = true) -> NativeAgentChatMessage {
             NativeAgentChatMessage(
-                id: id, user: user ? you : agent,
-                content: user ? .person(text) : .reply(text),
+                id: id, content: user ? .person(text) : .reply(text),
                 isSender: user, date: Date(timeIntervalSince1970: at)
             )
         }

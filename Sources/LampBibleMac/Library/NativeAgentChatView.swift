@@ -6,7 +6,6 @@ import LampModuleKit
 import LampBibleMacSupport
 #endif
 import SwiftUI
-import SwiftyChat
 
 enum AgentSessionDisplayMode: String, CaseIterable, Identifiable {
     case native
@@ -1827,15 +1826,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     }
 }
 
-struct NativeAgentChatUser: ChatUser {
-    let id: String
-    let userName: String
-    let avatar: PlatformImage?
-    let avatarURL: URL? = nil
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
-}
-
 /// What a row of the chat holds, which says how it is drawn.
 enum NativeAgentChatContent: Equatable {
     /// What the person typed.
@@ -1981,7 +1971,6 @@ struct ChatHeaderNotices: View {
 
 struct NativeAgentChatMessage: Identifiable {
     let id: UUID
-    let user: NativeAgentChatUser
     let content: NativeAgentChatContent
     let isSender: Bool
     let date: Date
@@ -3750,8 +3739,8 @@ final class NativeAgentChatModel: ObservableObject {
         placeholderToken = token
         defer { _ = token }
         sendingPlaceholder = [
-            NativeAgentChatMessage(id: UUID(), user: person, content: .person(prompt), isSender: true, date: Date()),
-            NativeAgentChatMessage(id: UUID(), user: agentUser, content: .waiting, isSender: false, date: Date()),
+            NativeAgentChatMessage(id: UUID(), content: .person(prompt), isSender: true, date: Date()),
+            NativeAgentChatMessage(id: UUID(), content: .waiting, isSender: false, date: Date()),
         ]
         return token
     }
@@ -3778,12 +3767,6 @@ final class NativeAgentChatModel: ObservableObject {
     /// The bubble the arriving reply is written into. One object for the run,
     /// put in the message once; see `StreamingAgentMessage`.
     private var streamingMessage: StreamingAgentMessage?
-
-    private let person = NativeAgentChatUser(
-        id: "lamp-user",
-        userName: "You",
-        avatar: NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: nil)
-    )
 
     init(provider: AIProviderCLI, workspace: URL, mode: AgentChatMode) {
         self.provider = provider
@@ -4105,7 +4088,6 @@ final class NativeAgentChatModel: ObservableObject {
         }
         let userMessage = NativeAgentChatMessage(
             id: messageID ?? shown.first?.id ?? UUID(),
-            user: person,
             content: .person(prompt),
             isSender: true,
             date: Date()
@@ -4144,7 +4126,6 @@ final class NativeAgentChatModel: ObservableObject {
         loadingMessageID = loadingID
         messages.append(NativeAgentChatMessage(
             id: loadingID,
-            user: agentUser,
             content: .waiting,
             isSender: false,
             date: Date()
@@ -4468,14 +4449,6 @@ final class NativeAgentChatModel: ObservableObject {
         errorMessage = nil
         continuityNotice = nil
         persistTranscript()
-    }
-
-    private var agentUser: NativeAgentChatUser {
-        NativeAgentChatUser(
-            id: "lamp-agent-\(provider.rawValue)",
-            userName: provider.shortName,
-            avatar: NSImage(systemSymbolName: provider.systemImage, accessibilityDescription: nil)
-        )
     }
 
     private struct RunOutcome {
@@ -4917,7 +4890,6 @@ final class NativeAgentChatModel: ObservableObject {
         streamingMessage = arriving
         messages[index] = NativeAgentChatMessage(
             id: loadingMessageID,
-            user: agentUser,
             content: .arriving(arriving),
             isSender: false,
             date: messages[index].date
@@ -5279,7 +5251,6 @@ final class NativeAgentChatModel: ObservableObject {
         if runLaunch != nil { addedThisRun.insert(id) }
         messages.append(NativeAgentChatMessage(
             id: id,
-            user: agentUser,
             content: .reply(markdown),
             isSender: false,
             date: date
@@ -5307,7 +5278,6 @@ final class NativeAgentChatModel: ObservableObject {
                 if event.kind == AgentChatTranscript.Event.fullAccess {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
-                        user: agentUser,
                         content: .fullAccess,
                         isSender: false,
                         date: event.date
@@ -5317,7 +5287,6 @@ final class NativeAgentChatModel: ObservableObject {
                 if event.kind == AgentChatTranscript.Event.lampRestored, let text = event.text {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
-                        user: agentUser,
                         content: .restored(text),
                         isSender: false,
                         date: event.date
@@ -5327,7 +5296,6 @@ final class NativeAgentChatModel: ObservableObject {
                 if event.kind == LampWritingOpens.eventKind, let writingID = event.name {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
-                        user: agentUser,
                         content: .openWriting(writingID, note: event.text),
                         isSender: false,
                         date: event.date
@@ -5337,7 +5305,6 @@ final class NativeAgentChatModel: ObservableObject {
                 if event.kind == LampWritingHandOffs.eventKind, let text = event.text {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
-                        user: agentUser,
                         content: .handOff(text, fromWritingFolder: event.name),
                         isSender: false,
                         date: event.date
@@ -5347,7 +5314,6 @@ final class NativeAgentChatModel: ObservableObject {
                 if event.kind == ReaderChatWritingCopy.copiedEventKind {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
-                        user: agentUser,
                         content: .copied(at: event.date),
                         isSender: false,
                         date: event.date
@@ -5373,7 +5339,6 @@ final class NativeAgentChatModel: ObservableObject {
                         // same one put two rows with one id into the list,
                         // which is drawn and keeps its place by them.
                         id: stepsRowID(for: turn.id, avoiding: taken),
-                        user: agentUser,
                         content: .steps(turn.toolsUsed),
                         isSender: false,
                         date: event.date
@@ -5411,7 +5376,6 @@ final class NativeAgentChatModel: ObservableObject {
         let isSender = message.role == .user
         return NativeAgentChatMessage(
             id: message.id,
-            user: isSender ? person : agentUser,
             // The person typed theirs; the agent wrote Markdown.
             content: isSender ? .person(message.text) : .reply(message.text),
             isSender: isSender,
@@ -5710,7 +5674,7 @@ final class NativeAgentChatModel: ObservableObject {
     private func recordSteer(_ message: AgentChatQueue.Message, at date: Date) {
         if runLaunch != nil { addedThisRun.insert(message.id) }
         let row = NativeAgentChatMessage(
-            id: message.id, user: person, content: .person(message.text),
+            id: message.id, content: .person(message.text),
             isSender: true, date: date
         )
         if let index = messages.firstIndex(where: { $0.id == loadingMessageID }) {

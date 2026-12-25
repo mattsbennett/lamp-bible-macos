@@ -252,7 +252,6 @@
 		A10000000000000000002E01 /* ModuleMediaExportSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000002E01 /* ModuleMediaExportSupport.swift */; };
 		A1000000000000000000004D /* UnifiedDiffSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000004D /* UnifiedDiffSupport.swift */; };
 		A1000000000000000000004C /* ManuscriptNotesRefreshSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000004C /* ManuscriptNotesRefreshSupport.swift */; };
-		A1000000000000000000003D /* SwiftyChat in Frameworks */ = {isa = PBXBuildFile; productRef = G1000000000000000000000A /* SwiftyChat */; };
 		A1000000000000000000003E /* WorkspaceTextFileSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000039 /* WorkspaceTextFileSupport.swift */; };
 		A1000000000000000000F818 /* WorkspaceSourceOffloadSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F819 /* WorkspaceSourceOffloadSupport.swift */; };
 		A1000000000000000000003F /* WorkspaceSkillSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003A /* WorkspaceSkillSupport.swift */; };
@@ -555,7 +554,6 @@
 				A1000000000000000000004A /* LampPresentationUI in Frameworks */,
 				A10000000000000000000232 /* LampIntelligence in Frameworks */,
 				A10000000000000000000026 /* SwiftTerm in Frameworks */,
-				A1000000000000000000003D /* SwiftyChat in Frameworks */,
 				A10000000000000000000043 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -863,7 +861,6 @@
 				G1000000000000000000000D /* LampPresentationUI */,
 				G100000000000000000000F4 /* LampIntelligence */,
 				G10000000000000000000005 /* SwiftTerm */,
-				G1000000000000000000000A /* SwiftyChat */,
 				G1000000000000000000000C /* Sparkle */,
 			);
 			productName = "Lamp Bible";
@@ -923,7 +920,6 @@
 				G10000000000000000000001 /* XCLocalSwiftPackageReference "lamp-bible-core" */,
 				G10000000000000000000004 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				G10000000000000000000006 /* XCRemoteSwiftPackageReference "swift-sdk" */,
-				G10000000000000000000009 /* XCRemoteSwiftPackageReference "SwiftyChat" */,
 				G1000000000000000000000B /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			productRefGroup = H10000000000000000000003 /* Products */;
@@ -1439,14 +1435,6 @@
 				version = 1.0.0;
 			};
 		};
-		G10000000000000000000009 /* XCRemoteSwiftPackageReference "SwiftyChat" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/EnesKaraosman/SwiftyChat.git";
-			requirement = {
-				kind = exactVersion;
-				version = 4.1.1;
-			};
-		};
 		G1000000000000000000000B /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
@@ -1482,11 +1470,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = G10000000000000000000001 /* XCLocalSwiftPackageReference "lamp-bible-core" */;
 			productName = LampCore;
-		};
-		G1000000000000000000000A /* SwiftyChat */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = G10000000000000000000009 /* XCRemoteSwiftPackageReference "SwiftyChat" */;
-			productName = SwiftyChat;
 		};
 		G1000000000000000000000C /* Sparkle */ = {
 			isa = XCSwiftPackageProductDependency;

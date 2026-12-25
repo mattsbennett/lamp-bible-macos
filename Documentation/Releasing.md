@@ -77,7 +77,7 @@ This writes `Resources/Third Party Licenses/`, which ships in the app and opens 
 Help → Third-Party Notices. It exits non-zero, and the release stops, when:
 
 - a shipped dependency publishes no licence, unless the script's `ACCEPTED_GAPS` table records a
-  dated decision to ship it anyway (currently only SwiftUIEKtensions). `--allow-gaps` skips this
+  dated decision to ship it anyway. `--allow-gaps` skips this
   check entirely and is for development builds only;
 - the content database holds the KJV, under either spelling of its id (`KJV`, or `KJVs` before the
   translation rename). The download carries its own notice inside its file;

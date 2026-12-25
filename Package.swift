@@ -17,8 +17,6 @@ let package = Package(
         // Apple's separately installed Metal toolchain. 1.11.2 has the same PTY
         // API used here without imposing that unrelated build prerequisite.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.20.0"),
-        // Apache-2.0 SwiftUI chat components with first-class macOS support.
-        .package(url: "https://github.com/EnesKaraosman/SwiftyChat.git", exact: "4.1.1"),
         // Direct-download auto-updates; the app isn't sandboxed, so it can't ship through the Mac App Store.
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
     ],
@@ -44,7 +42,6 @@ let package = Package(
                 // on a Mac with no FoundationModels to load.
                 .product(name: "LampIntelligence", package: "lamp-bible-core"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
-                .product(name: "SwiftyChat", package: "SwiftyChat"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             resources: [

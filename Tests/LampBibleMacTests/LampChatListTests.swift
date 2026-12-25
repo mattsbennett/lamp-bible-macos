@@ -353,7 +353,7 @@ struct LampChatListTests {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         func show(_ content: NativeAgentChatContent, _ name: String?) async throws -> Data {
-            let message = NativeAgentChatMessage(id: id, user: .init(id: "a", userName: "A", avatar: nil), content: content,
+            let message = NativeAgentChatMessage(id: id, content: content,
                                                  isSender: false, date: Date(timeIntervalSince1970: 1_760_000_000))
             let list = LampChatList(contents: LampChatContents(messages: [message]), cell: {
                 ChatMessageCell(turn: $0.id, content: $0.content, text: $0.text, name: name, actions: actions)

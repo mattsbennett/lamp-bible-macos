@@ -5,7 +5,6 @@ each component, and any NOTICE file it publishes, is in this folder.
 
 Swift packages (in the app and its lamp-mcp helper):
 - GRDB.swift 6.29.3 — MIT — GRDB.swift-MIT.txt
-- Kingfisher 8.12.0 — MIT — Kingfisher-MIT.txt
 - MCP Swift SDK 1.0.0 — Apache-2.0 AND MIT — MCP-Swift-SDK-Apache-2.0+MIT.txt
 - Sparkle 2.10.0 — MIT — Sparkle-MIT.txt
 - Swift Crypto 5.2.0 — Apache-2.0 — Swift-Crypto-Apache-2.0.txt
@@ -14,8 +13,6 @@ Swift packages (in the app and its lamp-mcp helper):
 - swift-markdown 0.9.0 — Apache-2.0 — swift-markdown-Apache-2.0.txt
 - SwiftLog 1.15.0 — Apache-2.0 — SwiftLog-Apache-2.0.txt
 - SwiftTerm 1.20.0 — MIT — SwiftTerm-MIT.txt
-- SwiftUIEKtensions 0.4.0 — No licence published — SwiftUIEKtensions-no-licence.txt
-- SwiftyChat 4.1.1 — Apache-2.0 — SwiftyChat-Apache-2.0.txt
 - Yams 6.4.1, with libYAML 0.2.7 (MIT) — MIT — Yams-MIT.txt
 
 Writing editor (the iPhone and iPad app's bundle; the Mac's copy is styled for the Mac

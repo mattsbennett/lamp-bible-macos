@@ -89,7 +89,6 @@ class Package:
 # Keyed by Package.resolved identity. Verified against the Debug build's compiled modules.
 PACKAGES: dict[str, Package] = {
     "grdb.swift": Package("GRDB.swift", "MIT", "app and lamp-mcp helper, via LampCore"),
-    "kingfisher": Package("Kingfisher", "MIT", "app, via SwiftyChat"),
     "sparkle": Package("Sparkle", "MIT", "app (software updates)"),
     "swift-cmark": Package("swift-cmark", "BSD-2-Clause AND MIT", "app and lamp-mcp helper, via swift-markdown"),
     "swift-crypto": Package("Swift Crypto", "Apache-2.0", "lamp-mcp helper, via MCP Swift SDK"),
@@ -98,8 +97,6 @@ PACKAGES: dict[str, Package] = {
     "swift-sdk": Package("MCP Swift SDK", "Apache-2.0 AND MIT", "lamp-mcp helper"),
     "swift-system": Package("Swift System", "Apache-2.0", "lamp-mcp helper, via MCP Swift SDK"),
     "swiftterm": Package("SwiftTerm", "MIT", "app (agent terminal)"),
-    "swiftuiektensions": Package("SwiftUIEKtensions", "NOASSERTION", "app, via SwiftyChat"),
-    "swiftychat": Package("SwiftyChat", "Apache-2.0", "app (agent chat)"),
     "yams": Package("Yams", "MIT", "lamp-mcp helper, via MCP Swift SDK"),
 }
 
@@ -117,14 +114,7 @@ VENDORED: dict[str, list[Vendored]] = {
 # Shipped packages with a known licence gap that the project owner has decided to accept.
 # Each entry is a dated, deliberate decision; any gap not listed here still fails the release.
 # The reasoning stays here in the repository — the bundled notice only credits the author.
-ACCEPTED_GAPS: dict[str, str] = {
-    "swiftuiektensions": (
-        "2026-09-22: shipped without a published licence by project-owner decision. It is a "
-        "dependency of SwiftyChat (Apache-2.0) by the same author, who distributes it through "
-        "Swift Package Manager for that purpose. If the author objects or publishes restrictive "
-        "terms, fork SwiftyChat and replace the few helpers it uses."
-    ),
-}
+ACCEPTED_GAPS: dict[str, str] = {}
 
 # The Mac's editor bundle is a copy of the iPhone's, built from the editor project in the iOS
 # repository and patched by hand since. The two files are not byte-identical and will not become

@@ -11,15 +11,6 @@
       }
     },
     {
-      "identity" : "kingfisher",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/onevcat/Kingfisher.git",
-      "state" : {
-        "revision" : "be0d257b9bd47a4e6e1265fc8c237411825f107a",
-        "version" : "8.12.0"
-      }
-    },
-    {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
@@ -134,24 +125,6 @@
       "state" : {
         "revision" : "5d14406844143538cd8f8851d2d8a67c1fe443e5",
         "version" : "1.20.0"
-      }
-    },
-    {
-      "identity" : "swiftuiektensions",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/EnesKaraosman/SwiftUIEKtensions.git",
-      "state" : {
-        "revision" : "bf96c0d841d2bc81dac0d7e28aa9ab71cd7d6c2a",
-        "version" : "0.4.0"
-      }
-    },
-    {
-      "identity" : "swiftychat",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/EnesKaraosman/SwiftyChat.git",
-      "state" : {
-        "revision" : "f9e2a587bfbe4aa88ef7b7814a3b60e0e6a1fe3c",
-        "version" : "4.1.1"
       }
     },
     {
