@@ -271,15 +271,6 @@ struct NotesInspectorTests {
         views(in: view).lazy.compactMap { ($0 as? TipTapWebView)?.page?.owner }.first
     }
 
-    // SwiftUI's own text is not in views, so it is read as an assistive app
-    // reads it. SwiftUI answers only once one has asked for its whole interface.
-    private func withAssistiveReading(_ check: () async throws -> Void) async throws {
-        let wanted = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: wanted)
-        defer { NSApplication.shared.accessibilitySetValue(false, forAttribute: wanted) }
-        try await check()
-    }
-
     private func ask(_ element: NSObject, _ name: String) -> Any? {
         let selector = NSSelectorFromString(name)
         return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil

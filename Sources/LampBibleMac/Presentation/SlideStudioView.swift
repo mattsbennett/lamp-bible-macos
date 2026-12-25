@@ -177,13 +177,23 @@ private struct HostWindowReader: NSViewRepresentable {
 /// A window with no deck in it, and why where one was asked for.
 struct SlideStudioNoDeck: View {
     let reason: String?
+    /// Opens the unfinished changes to it, where there are some.
+    var openDraft: (() -> Void)?
+    /// Starts a new one past those changes, for a writing with no other.
+    var startBlank: (() -> Void)?
 
     var body: some View {
-        ContentUnavailableView(
-            reason == nil ? "No Deck" : "Can’t Open Presentation",
-            systemImage: "rectangle.on.rectangle.slash",
-            description: Text(verbatim: reason ?? "Open a deck from the library to begin building slides.")
-        )
+        ContentUnavailableView {
+            Label(reason == nil ? "No Deck" : "Can’t Open Presentation", systemImage: "rectangle.on.rectangle.slash")
+        } description: {
+            Text(verbatim: reason ?? "Open a deck from the library to begin building slides.")
+            if openDraft != nil {
+                Text("Your unfinished changes to it are kept on this Mac. You can open them as a new presentation.")
+            }
+        } actions: {
+            if let openDraft { Button("Open as a New Presentation", action: openDraft) }
+            if let startBlank { Button("Start a Blank Presentation", action: startBlank) }
+        }
     }
 }
 
@@ -418,6 +428,11 @@ struct SlideStudioView: View {
     @State private var isLoading = true
     /// Why there is no deck here, where one was asked for.
     @State private var nothingToOpen: String?
+    /// The unfinished changes kept of that deck.
+    @State private var draftOfNothing: LampPresentationDeck?
+    /// The deck whose draft the one on screen was made from, until it is
+    /// stored.
+    @State private var fromDraftOf: String?
     @State private var refusedImport: LampRefusedDeckImport?
     @State private var showingDeleteConfirmation = false
     @State private var showingRemotePairing = false
@@ -796,7 +811,11 @@ struct SlideStudioView: View {
                         .frame(minWidth: 820)
                 }
             } else {
-                SlideStudioNoDeck(reason: nothingToOpen)
+                SlideStudioNoDeck(
+                    reason: nothingToOpen,
+                    openDraft: draftOfNothing.map { draft in { openAsNew(draft) } },
+                    startBlank: draftOfNothing != nil && blankIsOffered ? { loadInitialDeck(pastDraft: true) } : nil
+                )
             }
         }
         .navigationTitle(deck?.title ?? "Slide Studio")
@@ -1912,7 +1931,20 @@ struct SlideStudioView: View {
         )
     }
 
-    private func loadInitialDeck() {
+    /// A writing whose only presentation is the draft can have a new one.
+    private var blankIsOffered: Bool { nothingToOpen == LampSlideStudioOpening.writingHasOnlyADraft }
+
+    /// The draft as a deck of its own, with an ID nothing has had. The draft
+    /// goes once that deck is stored.
+    private func openAsNew(_ draft: LampPresentationDeck) {
+        var new = draft
+        new.id = LampSlideStudioOpening.freshID()
+        applySelection(new)
+        (savedDeck, madeFrom, fromDraftOf) = (nil, nil, draft.id)
+        saveNow()
+    }
+
+    private func loadInitialDeck(pastDraft: Bool = false) {
         saveTask?.cancel()
         do {
             // A new deck is asked for by name: opening the first one there
@@ -1921,7 +1953,8 @@ struct SlideStudioView: View {
             var newDeck = starterDeck(devotionalID: request.devotionalID)
             if let id = request.newDeckID { newDeck.id = id }
             let opening = try LampSlideStudioOpening.open(
-                deck: request.newDeckID ?? request.deckID, orWriting: request.devotionalID, new: newDeck, in: store
+                deck: request.newDeckID ?? request.deckID, orWriting: request.devotionalID, new: newDeck, in: store,
+                drafts: applicationSupportURL, pastDraft: pastDraft
             )
             decks = opening.decks
             switch opening.found {
@@ -1929,7 +1962,7 @@ struct SlideStudioView: View {
                 if deck.id == newDeck.id { inbox.deckFilesChanged() }
                 applySelection(deck)
             case .makes: throw CocoaError(.fileWriteFileExists)
-            case .nothing(let reason): nothingToOpen = reason
+            case .nothing(let reason): (nothingToOpen, draftOfNothing) = (reason, opening.draft)
             }
             isLoading = false
         } catch {
@@ -1995,7 +2028,7 @@ struct SlideStudioView: View {
     }
 
     private func applySelection(_ selected: LampPresentationDeck) {
-        nothingToOpen = nil
+        (nothingToOpen, draftOfNothing, fromDraftOf) = (nil, nil, nil)
         // A different deck is a different history. Undoing across that
         // boundary would put one deck's slides into another.
         if selected.id != deck?.id {
@@ -2087,7 +2120,7 @@ struct SlideStudioView: View {
         do {
             let stored: LampPresentationDeck
             switch try LampSlideStudioSaving.save(
-                deck, madeFrom: &madeFrom, in: store, inApplicationSupport: applicationSupportURL
+                deck, madeFrom: &madeFrom, fromDraftOf: fromDraftOf, in: store, inApplicationSupport: applicationSupportURL
             ) {
             case .unfinished:
                 // Held rather than stored, so closing the window does not
@@ -2105,6 +2138,7 @@ struct SlideStudioView: View {
                 if let notice { tell(notice) }
             }
             saidNotSaved = false
+            fromDraftOf = nil
             inbox.deckFilesChanged()
             // The editor's own copy, empty blocks and all; but the list holds
             // what is on disk, so a refresh does not take the save for a
@@ -2128,7 +2162,11 @@ struct SlideStudioView: View {
         guard let deck else { return }
         saveTask?.cancel()
         do {
-            try store.deleteEverywhere(id: deck.id)
+            guard try store.deleteEverywhere(id: deck.id) else {
+                errorMessage = "“\(deck.title)” wasn’t deleted, because it was changed at the same moment. "
+                    + "Look at it again before you delete it."
+                return
+            }
             inbox.deckFilesChanged()
             decks.removeAll { $0.id == deck.id }
             // Its history first: the prune keeps what an open history could
@@ -2140,7 +2178,7 @@ struct SlideStudioView: View {
             // place, which read as a deck chosen at random. The deck is let
             // go first: the window saves what it holds as it closes, and
             // would write the deleted deck straight back.
-            LampSlideStudioDrafts.discard(forDeck: deck.id, inApplicationSupport: applicationSupportURL)
+            LampSlideStudioDrafts.discard(forDeck: fromDraftOf ?? deck.id, inApplicationSupport: applicationSupportURL)
             self.deck = nil
             savedDeck = nil
             madeFrom = nil

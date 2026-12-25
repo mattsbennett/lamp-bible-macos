@@ -30,6 +30,19 @@ struct SlideStudioOpeningTests {
         }
     }
 
+    private static func open(
+        deck id: String?, orWriting writing: String?, new: LampPresentationDeck, in store: LampPresentationDeckStore,
+        pastDraft: Bool = false, beforeMaking: () throws -> Void = {}
+    ) throws -> (found: LampSlideStudioOpening, decks: [LampPresentationDeck], draft: LampPresentationDeck?) {
+        try LampSlideStudioOpening.open(
+            deck: id, orWriting: writing, new: new, in: store, drafts: drafts(of: store), pastDraft: pastDraft,
+            beforeMaking: beforeMaking)
+    }
+
+    private static func drafts(of store: LampPresentationDeckStore) -> URL {
+        store.rootURL.appendingPathComponent("Support", isDirectory: true)
+    }
+
     private static func new(_ id: String = id) -> LampPresentationDeck {
         var deck = LampPresentationDeck.starter()
         deck.id = id
@@ -50,7 +63,7 @@ struct SlideStudioOpeningTests {
         let path = "Workspaces/Presentations/\(Self.id).lampdeck"
         try #require(h.server.data(at: path) == real)
 
-        let found = try LampSlideStudioOpening.open(deck: Self.id, orWriting: nil, new: Self.new(), in: store).found
+        let found = try Self.open(deck: Self.id, orWriting: nil, new: Self.new(), in: store).found
         #expect(found == .nothing("“Easter”" + Self.unreadable))
         #expect(await h.controller.sync(library: h.library))
         #expect(h.server.data(at: path) == real)
@@ -69,13 +82,13 @@ struct SlideStudioOpeningTests {
              "Lamp would keep this presentation in the same file as “Advent”, so it can’t be opened here."),
         ] {
             try bytes.write(to: file)
-            #expect(try LampSlideStudioOpening.open(deck: Self.id, orWriting: nil, new: Self.new(), in: store).found == .nothing(said))
+            #expect(try Self.open(deck: Self.id, orWriting: nil, new: Self.new(), in: store).found == .nothing(said))
             #expect(try files(in: store) == [file.lastPathComponent: bytes])
         }
         // One put there between the look and the save, too.
         try FileManager.default.removeItem(at: file)
         let real = Self.later(Self.id)
-        let raced = try LampSlideStudioOpening.open(deck: Self.id, orWriting: nil, new: Self.new(), in: store) {
+        let raced = try Self.open(deck: Self.id, orWriting: nil, new: Self.new(), in: store) {
             try real.write(to: file)
         }
         #expect(raced.found == .nothing("“Easter”" + Self.unreadable))
@@ -89,15 +102,15 @@ struct SlideStudioOpeningTests {
         let store = try library()
         defer { try? FileManager.default.removeItem(at: store.rootURL) }
         let new = Self.new()
-        #expect(try LampSlideStudioOpening.open(deck: "elsewhere", orWriting: nil, new: new, in: store).found == .nothing(
+        #expect(try Self.open(deck: "elsewhere", orWriting: nil, new: new, in: store).found == .nothing(
             "This presentation isn’t in your library. If it’s on another device, it opens here once it has synced."))
         #expect(try files(in: store).isEmpty)
-        let made = try LampSlideStudioOpening.open(deck: new.id, orWriting: nil, new: new, in: store)
+        let made = try Self.open(deck: new.id, orWriting: nil, new: new, in: store)
         #expect(made.found == .opens(new) && made.decks == [new])
         #expect(try store.deck(id: new.id) == new)
-        #expect(try LampSlideStudioOpening.open(deck: new.id, orWriting: nil, new: Self.new(), in: store).found == .opens(new))
+        #expect(try Self.open(deck: new.id, orWriting: nil, new: Self.new(), in: store).found == .opens(new))
         try store.deleteEverywhere(id: new.id)
-        #expect(try LampSlideStudioOpening.open(deck: new.id, orWriting: nil, new: new, in: store).found
+        #expect(try Self.open(deck: new.id, orWriting: nil, new: new, in: store).found
             == .nothing("This presentation was deleted."))
         #expect(try store.decks() == [])
     }
@@ -110,12 +123,77 @@ struct SlideStudioOpeningTests {
         new.source = .init(kind: .writing, id: "advent")
         try Self.later("other", "Other", writing: "lent").write(to: store.deckFileURL(for: "other"))
         try Self.later("real", "Easter", writing: "advent").write(to: store.deckFileURL(for: "real"))
-        #expect(try LampSlideStudioOpening.open(deck: nil, orWriting: "advent", new: new, in: store).found
+        #expect(try Self.open(deck: nil, orWriting: "advent", new: new, in: store).found
             == .nothing("“Easter”" + Self.unreadable))
         #expect(try files(in: store).count == 2)
         try FileManager.default.removeItem(at: store.deckFileURL(for: "real"))
-        #expect(try LampSlideStudioOpening.open(deck: nil, orWriting: "advent", new: new, in: store).found == .opens(new))
-        #expect(try LampSlideStudioOpening.open(deck: nil, orWriting: "advent", new: Self.new("x"), in: store).found == .opens(new))
+        #expect(try Self.open(deck: nil, orWriting: "advent", new: new, in: store).found == .opens(new))
+        #expect(try Self.open(deck: nil, orWriting: "advent", new: Self.new("x"), in: store).found == .opens(new))
+    }
+
+    /// Unfinished changes to a deck that can't be shown are kept where only
+    /// that deck would have found them.
+    @Test func aDraftOfADeckThatCannotBeOpenedIsOffered() throws {
+        let store = try library(), drafts = Self.drafts(of: store)
+        defer { try? FileManager.default.removeItem(at: store.rootURL) }
+        var mine = Self.new("lost"), other = Self.new("other")
+        mine.source = .init(kind: .writing, id: "advent")
+        other.source = .init(kind: .writing, id: "lent")
+        for draft in [mine, other] { try LampSlideStudioDrafts.write(draft, inApplicationSupport: drafts) }
+        var new = Self.new()
+        new.source = mine.source
+        func ask(_ id: String?, _ writing: String?, past: Bool = false) throws -> (LampSlideStudioOpening, LampPresentationDeck?) {
+            let answer = try Self.open(deck: id, orWriting: writing, new: new, in: store, pastDraft: past)
+            return (answer.found, answer.draft)
+        }
+        // Not here, unreadable, then deleted.
+        #expect(try ask("lost", nil).1 == mine)
+        #expect(try ask("elsewhere", nil).1 == nil)
+        #expect(try ask(nil, "advent") == (.nothing("The presentation for this writing isn’t in your library."), mine))
+        #expect(try files(in: store).isEmpty)
+        let url = store.deckFileURL(for: "lost")
+        try Self.later("lost", writing: "advent").write(to: url)
+        #expect(try ask("lost", nil) == (.nothing("“Easter”" + Self.unreadable), mine))
+        #expect(try ask(nil, "advent") == (.nothing("“Easter”" + Self.unreadable), mine))
+        try store.deleteEverywhere(id: "lost")
+        #expect(try ask("lost", nil) == (.nothing("This presentation was deleted."), mine))
+        // A blank one all the same, where that is chosen; then the writing
+        // has a presentation, and opens it.
+        #expect(try ask(nil, "advent", past: true) == (.opens(new), nil))
+        #expect(try ask(nil, "advent") == (.opens(new), nil))
+        // One whose deck is listed is found by that deck, though it names
+        // the writing the deck has left.
+        var moved = Self.new("moved")
+        try store.save(moved)
+        moved.source = .init(kind: .writing, id: "psalm")
+        try LampSlideStudioDrafts.write(moved, inApplicationSupport: drafts)
+        new = Self.new("another")
+        new.source = moved.source
+        #expect(try ask(nil, "psalm") == (.opens(new), nil))
+    }
+
+    /// Its draft is let go only once the new deck is in the library. Until
+    /// then what is typed goes back where it would be found.
+    @Test func aDraftOpenedAsANewDeckIsKeptUntilThatIsStored() throws {
+        let store = try library(), drafts = Self.drafts(of: store)
+        defer { try? FileManager.default.removeItem(at: store.rootURL) }
+        var draft = Self.new("lost")
+        draft.title = ""
+        try LampSlideStudioDrafts.write(draft, inApplicationSupport: drafts)
+        var new = draft, base: LampPresentationDeck?
+        new.id = LampSlideStudioOpening.freshID()
+        new.slides[0].blocks[0].text = "Typed since"
+        func save() throws -> LampSlideStudioSaving.Outcome {
+            try LampSlideStudioSaving.save(new, madeFrom: &base, fromDraftOf: "lost", in: store, inApplicationSupport: drafts)
+        }
+        #expect(try save() == .unfinished)
+        draft.slides = new.slides
+        #expect(LampSlideStudioDrafts.read(forDeck: "lost", inApplicationSupport: drafts) == draft)
+        #expect(LampSlideStudioDrafts.read(forDeck: new.id, inApplicationSupport: drafts) == nil)
+        new.title = "Found"
+        #expect(try save() == .stored(new, notice: nil))
+        #expect(try store.decks() == [new])
+        #expect(LampSlideStudioDrafts.read(forDeck: "lost", inApplicationSupport: drafts) == nil)
     }
 
     /// The window itself, off-screen: nothing to edit or save over a deck it
@@ -130,20 +208,9 @@ struct SlideStudioOpeningTests {
         try real.write(to: store.deckFileURL(for: Self.id))
         let model = LibraryModel(
             library: h.library, defaults: h.defaults, agentApplicationSupportURL: h.root.appendingPathComponent("Support"))
-        let window = NSWindow(
-            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 760),
-            styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = studio(.init(newDeckID: Self.id), model, h)
         defer { window.close() }
-        window.contentView = NSHostingView(rootView: SlideStudioView(request: .init(newDeckID: Self.id))
-            .environmentObject(model).environmentObject(LampPresentationRemoteHost()).defaultAppStorage(h.defaults))
-        window.showOffScreen()
-        func until(_ done: () -> Bool) async throws {
-            while !done() {
-                window.contentView?.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(10))
-            }
-        }
+        func until(_ done: () -> Bool) async throws { try await Self.until(in: window, done) }
         try await until { inbox.decks.contains { $0.id == other.id } }
         #expect(!inbox.isShowing(Self.id) && !inbox.isShowing(other.id))
         #expect(try Data(contentsOf: store.deckFileURL(for: Self.id)) == real)
@@ -154,5 +221,65 @@ struct SlideStudioOpeningTests {
         #expect(try store.deck(id: Self.id) == readable)
         window.contentView = nil
         try await until { !inbox.isShowing(Self.id) }
+    }
+
+    private func studio(_ request: SlideStudioRequest, _ model: LibraryModel, _ h: SyncHarness) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 1200, height: 760),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SlideStudioView(request: request)
+            .environmentObject(model).environmentObject(LampPresentationRemoteHost()).defaultAppStorage(h.defaults))
+        window.showOffScreen()
+        return window
+    }
+
+    private static func until(in window: NSWindow, _ done: () -> Bool) async throws {
+        while !done() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// The button, in the window: the draft goes into the library under an
+    /// ID of its own, and the file that can't be read stays.
+    @Test func theWindowOpensADraftAsANewPresentation() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let store = LampPresentationDeckStore(rootURL: h.root), real = Self.later(Self.id)
+        let support = h.root.appendingPathComponent("Support")
+        try FileManager.default.createDirectory(at: store.decksDirectoryURL, withIntermediateDirectories: true)
+        try real.write(to: store.deckFileURL(for: Self.id))
+        var draft = Self.new()
+        draft.title = "Unfinished \(UUID().uuidString)"
+        try LampSlideStudioDrafts.write(draft, inApplicationSupport: support)
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: support)
+        let window = studio(.init(deckID: Self.id), model, h)
+        defer { window.close() }
+        func button(_ name: String) -> SpokenElement? {
+            SpokenElement.all(in: window.contentView).first { $0.name == name }
+        }
+        try await withAssistiveReading {
+            try await Self.until(in: window) { button("Open as a New Presentation") != nil }
+            #expect(button("Start a Blank Presentation") == nil)
+            button("Open as a New Presentation")?.press()
+            try await Self.until(in: window) { ((try? store.decks()) ?? []).contains { $0.title == draft.title } }
+        }
+        let saved = try #require(try store.decks().first { $0.title == draft.title })
+        draft.id = saved.id
+        #expect(saved == draft && saved.id != Self.id)
+        #expect(SlideStudioInbox.shared.isShowing(saved.id))
+        #expect(LampSlideStudioDrafts.read(forDeck: Self.id, inApplicationSupport: support) == nil)
+        #expect(try Data(contentsOf: store.deckFileURL(for: Self.id)) == real)
+    }
+
+    /// What an import was copying as Lamp was stopped goes at launch.
+    @Test func aLaunchClearsAwayAStoppedImport() throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let left = h.root.appendingPathComponent(".lamp-sync-staging/delivery-left", isDirectory: true)
+        try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
+        _ = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: h.root.appendingPathComponent("Support"))
+        #expect(!FileManager.default.fileExists(atPath: left.path))
     }
 }

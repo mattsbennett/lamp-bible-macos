@@ -89,9 +89,100 @@ struct PresentationImportStatusTests {
         try #require(path != "Assets/cover.png")
         #expect(try store.deck(id: "other") == saved)
         #expect(try pictures() == ["cover.png": "theirs", (path as NSString).lastPathComponent: "mine"])
-        // Its own older picture is replaced.
-        #expect(try await run("a_b", "theirs, again").deck.slides[0].blocks[1].assetPath == "Assets/cover.png")
-        #expect(try pictures()["cover.png"] == "theirs, again")
+        // Its own older picture stays too: an undo or a draft can show it.
+        #expect(try await run("a_b", "theirs, again").deck.slides[0].blocks[1].assetPath != "Assets/cover.png")
+        #expect(try pictures().count == 3 && pictures()["cover.png"] == "theirs")
+        // The agent is told so.
+        let format = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent(
+                "Sources/LampBibleMacSupport/Resources/AgentSkills/build-lamp-deck/references/deck-format.md")
+        #expect(try String(contentsOf: format, encoding: .utf8).replacingOccurrences(of: "\n", with: " ").contains(
+            "Where the library already has a different picture under that name, even an earlier one of yours, "
+                + "Lamp gives the new one a name of its own there"))
+    }
+
+    /// The pane's poll asks for the same deck again until it is marked as
+    /// taken, 400 ms on each time.
+    @Test func aPollNeverSavesADeckTwiceOrRepeatsARefusal() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampPresentationDeckStore(rootURL: root.appendingPathComponent("library", isDirectory: true))
+        let folder = root.appendingPathComponent("agent", isDirectory: true)
+        var tries = 0
+        func deck(_ id: String, _ title: String) -> LampPresentationDeck {
+            LampPresentationDeck(id: id, title: title, slides: [.init(id: "s", layout: .title, blocks: [
+                .init(id: "b", kind: .title, text: title), .init(id: "p", kind: .image, assetPath: "Assets/cover.png", altText: "A cover"),
+            ])])
+        }
+        func poll(_ deck: LampPresentationDeck) async throws -> LampPresentationDeck {
+            try await LampWorkspaceDeckImport.run(
+                artifact: store.encoded(deck), writingID: "w", workspace: folder, manuscript: "", store: store,
+                charts: { tries += 1; return .init(deck: $0, issues: [], changed: false) }).deck
+        }
+        // Saved, but not marked: Studio's edit since is not saved over.
+        let taken = try await poll(deck("easter", "Easter"))
+        var edited = taken
+        edited.title = "Edited in Studio"
+        try store.save(edited)
+        #expect(try await poll(deck("easter", "Easter")) == taken)
+        #expect(try store.deck(id: "easter") == edited && tries == 1)
+        // The agent's next deck is another.
+        #expect(try await poll(deck("easter", "Easter 2")).title == "Easter 2" && tries == 2)
+        #expect(try store.deck(id: "easter")?.title == "Easter 2")
+
+        // Refused, and not tried again until something it depends on changes.
+        let held = try store.save(deck("a_b", "Good Friday"))
+        for _ in 0..<3 {
+            let error = await #expect(throws: LampPresentationDeckStoreError.self) { _ = try await poll(deck("a/b", "Talk")) }
+            #expect(error == .fileHoldsAnotherDeck(saving: "Talk", holding: "Good Friday"))
+        }
+        #expect(tries == 3)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try Data("cover".utf8).write(to: folder.appendingPathComponent("Assets/cover.png"))
+        await #expect(throws: LampPresentationDeckStoreError.self) { _ = try await poll(deck("a/b", "Talk")) }
+        #expect(tries == 4)
+        LampWorkspaceDeckImport.tryAgain(in: folder)
+        await #expect(throws: LampPresentationDeckStoreError.self) { _ = try await poll(deck("a/b", "Talk")) }
+        #expect(tries == 5)
+        try FileManager.default.removeItem(at: held)
+        #expect(try await poll(deck("a/b", "Talk")).title == "Talk" && tries == 6)
+        // Trying again never means saving again.
+        LampWorkspaceDeckImport.tryAgain(in: folder)
+        _ = try await poll(deck("a/b", "Talk"))
+        #expect(tries == 6)
+
+        // One that couldn't be marked as taken would be taken again at each
+        // launch, so it isn't saved.
+        let marker = folder.appendingPathComponent(LampAgentDeckFiles.imported)
+        try Data().write(to: marker)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: marker.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: marker.path) }
+        await #expect(throws: CocoaError.self) { _ = try await poll(deck("lent", "Lent")) }
+        #expect(try store.deck(id: "lent") == nil)
+    }
+
+    /// One from a later Lamp, say. A deck this Lamp can read is replaced as
+    /// before.
+    @Test func anImportKeepsADeckThisLampCannotRead() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampPresentationDeckStore(rootURL: root.appendingPathComponent("library", isDirectory: true))
+        try FileManager.default.createDirectory(at: store.decksDirectoryURL, withIntermediateDirectories: true)
+        let later = Data(#"{"id":"easter","title":"Later","slides":[{"id":"s","layout":"unheardOf"}]}"#.utf8)
+        try later.write(to: store.deckFileURL(for: "easter"))
+        func run(_ title: String) async throws -> String? {
+            var deck = LampPresentationDeck.starter(title: title)
+            deck.id = "easter"
+            return try await LampWorkspaceDeckImport.run(
+                artifact: store.encoded(deck), writingID: "w", workspace: root.appendingPathComponent("agent"), manuscript: "",
+                store: store, charts: { .init(deck: $0, issues: [], changed: false) }).notice
+        }
+        #expect(try await run("Easter") == "“Easter” had a file here that this Lamp can’t open. The agent’s presentation "
+            + "took its place. The other version was kept beside it, as “easter.lampdeck.kept”.")
+        #expect(try Data(contentsOf: store.decksDirectoryURL.appendingPathComponent("easter.lampdeck.kept")) == later)
+        #expect(try await run("Easter 2") == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: store.decksDirectoryURL.path).sorted()
+            == ["easter.lampdeck", "easter.lampdeck.kept"])
     }
 
     @Test func countsSlidesKeptAndSlidesReplaced() {

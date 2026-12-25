@@ -529,6 +529,8 @@ final class LibraryModel: ObservableObject {
         // workspace never opened again is just where an agent in a shell
         // would read them.
         let sweptRoot = resolvedLibrary.rootURL
+        // And the pictures an import was bringing in as Lamp was stopped.
+        LampPresentationDeckStore(rootURL: sweptRoot).removeLeftDeliveries()
         Task.detached(priority: .utility) {
             LampPresentationStudioEdits.sweepMarkers(libraryRootURL: sweptRoot)
         }

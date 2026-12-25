@@ -121,6 +121,20 @@ public enum LampSlideStudioDrafts {
         return nil
     }
 
+    /// The newest draft of a deck for this writing that isn't among `decks`:
+    /// one deleted, or that this Lamp can't read, or that isn't here.
+    public static func left(
+        ofWriting id: String, notAmong decks: [LampPresentationDeck], inApplicationSupport root: URL
+    ) -> LampPresentationDeck? {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directoryURL(inApplicationSupport: root), includingPropertiesForKeys: nil)) ?? []
+        return files.compactMap { url in
+            guard let deck = read(url)?.deck, deck.writingID == id, !decks.contains(where: { LampExactID.same($0.id, deck.id) })
+            else { return nil }
+            return (deck, LampFileModification.date(of: url) ?? .distantPast)
+        }.max { (one: (LampPresentationDeck, Date), other: (LampPresentationDeck, Date)) in one.1 < other.1 }?.0
+    }
+
     /// Forgets the draft, once the real deck has been stored.
     public static func discard(forDeck id: String, inApplicationSupport root: URL) {
         for url in urls(forDeck: id, inApplicationSupport: root) {
@@ -157,16 +171,23 @@ public enum LampSlideStudioSaving {
     /// last read from the file or wrote there. The file is compared with it
     /// first, since sync or another window can have changed it since. Once
     /// `deck` is stored, `base` is what was stored.
+    ///
+    /// `original` is the deck whose draft this new one was made from. Until
+    /// this is stored it is held as that draft, which is where the person
+    /// would find it again, and only then is that draft let go.
     public static func save(
         _ deck: LampPresentationDeck,
         madeFrom base: inout LampPresentationDeck?,
+        fromDraftOf original: String? = nil,
         in store: LampPresentationDeckStore,
         inApplicationSupport root: URL
     ) throws -> Outcome {
         let stored = deck.withoutEmptyTextBlocks
+        var draft = deck
+        if let original { draft.id = original }
         do {
             let kept = try store.save(stored, madeFrom: base)
-            LampSlideStudioDrafts.discard(forDeck: deck.id, inApplicationSupport: root)
+            LampSlideStudioDrafts.discard(forDeck: draft.id, inApplicationSupport: root)
             base = stored
             return .stored(stored, notice: LampPresentationDeckStore.keptNotice(
                 of: stored, was: "was changed outside this window before your changes were saved. "
@@ -174,14 +195,14 @@ public enum LampSlideStudioSaving {
             ))
         } catch LampPresentationDeckStoreError.invalidDeck {
             // The draft keeps everything as typed, empty blocks and all.
-            try LampSlideStudioDrafts.write(deck, madeFrom: base, inApplicationSupport: root)
+            try LampSlideStudioDrafts.write(draft, madeFrom: base, inApplicationSupport: root)
             return .unfinished
         } catch let error as LampPresentationDeckStoreError {
             switch error {
             case .otherVersionNotKept, .otherVersionHidden: break
             default: throw error
             }
-            try LampSlideStudioDrafts.write(deck, madeFrom: base, inApplicationSupport: root)
+            try LampSlideStudioDrafts.write(draft, madeFrom: base, inApplicationSupport: root)
             return .notSavedOver("\(error.localizedDescription) Your changes are kept as a draft on this Mac.")
         }
     }

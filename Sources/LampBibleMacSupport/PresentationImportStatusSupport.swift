@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampModuleKit
 
 /// What happened the last time Lamp looked at a workspace's
 /// `presentation.lampdeck`, written where the agent that wrote the deck can
@@ -462,11 +463,19 @@ public enum LampWorkspaceDeckImport {
         /// What working the charts out from the library said: for the
         /// reader, on screen, and never for a file in the workspace.
         public var libraryChartIssues: [LampPresentationDeckIssue]
+        /// What to tell the person of a file this Lamp couldn't read, which
+        /// had the deck's name and is kept beside it.
+        public var notice: String?
     }
 
     /// Imports `artifact`, the bytes of the workspace's deck. `charts` works
     /// the deck's charts out from the reader's library. Throws where the
     /// deck is refused or cannot be saved; the caller says so.
+    ///
+    /// Asked again with the same deck, as a poll does until the deck is
+    /// marked as taken: one that was saved is not saved again, over whatever
+    /// Studio has changed since, and one that failed fails the same way
+    /// until something it depends on has changed, or `tryAgain(in:)`.
     public static func run(
         artifact: Data,
         writingID: String,
@@ -474,6 +483,40 @@ public enum LampWorkspaceDeckImport {
         manuscript: String,
         store: LampPresentationDeckStore,
         now: Date = Date(),
+        charts: (LampPresentationDeck) async -> LampPresentationChartReport
+    ) async throws -> Outcome {
+        let place = LampDeckImportAttempts.Place(workspace: workspace, library: store.rootURL)
+        let given = LampDeckImportAttempts.Given(artifact: artifact, manuscript: manuscript, workspace: workspace)
+        switch LampDeckImportAttempts.last(in: place) {
+        case .saved(let digest, let outcome)? where digest == given.artifact: return outcome
+        case .failed(let before, let library, let error)? where before == given && library == given.library(store): throw error
+        default: break
+        }
+        do {
+            let outcome = try await take(
+                artifact: artifact, writingID: writingID, workspace: workspace, manuscript: manuscript,
+                store: store, now: now, charts: charts
+            )
+            LampDeckImportAttempts.note(.saved(artifact: given.artifact, outcome), in: place)
+            return outcome
+        } catch let error where !(error is CancellationError) {
+            // The library as the attempt left it, its own staging included.
+            LampDeckImportAttempts.note(.failed(given, library: given.library(store), error), in: place)
+            throw error
+        }
+    }
+
+    /// Lets a deck that failed be tried once more, as a writing is opened:
+    /// what stopped it can be a full disk, which nothing here sees change.
+    public static func tryAgain(in workspace: URL) { LampDeckImportAttempts.forgetFailures(in: workspace) }
+
+    private static func take(
+        artifact: Data,
+        writingID: String,
+        workspace: URL,
+        manuscript: String,
+        store: LampPresentationDeckStore,
+        now: Date,
         charts: (LampPresentationDeck) async -> LampPresentationChartReport
     ) async throws -> Outcome {
         var imported = try store.decode(artifact)
@@ -490,9 +533,9 @@ public enum LampWorkspaceDeckImport {
         }
 
         // Images arrive in an `Assets` folder beside the deck, because the
-        // agent cannot write into the library itself. They wait beside it for
-        // the deck's save, which can be refused.
-        var assets = try store.stageAssets(from: workspace, referencedBy: imported)
+        // agent cannot write into the library itself. They wait beside it
+        // until the deck is about to be saved.
+        let assets = try store.stageAssets(from: workspace, referencedBy: imported)
         defer { assets.discard() }
 
         // The deck as the agent wrote it, before its charts are worked out:
@@ -525,13 +568,22 @@ public enum LampWorkspaceDeckImport {
         // source and never its values, so a deck arriving from a workspace
         // has empty bars until the library fills them.
         let worked = await charts(imported)
-        let deck = try assets.naming(worked.deck)
+        // One that can't be marked as taken would be taken again at every
+        // launch, over whatever Studio has changed since.
+        try checkItCanBeMarked(in: workspace)
+        let deck = try assets.place(for: worked.deck)
         let identity = LampPresentationImportStatus.slideIdentity(
             importing: deck,
             over: try? store.deck(id: deck.id)
         )
-        let destination = try store.save(deck)
-        try assets.place()
+        let destination = store.deckFileURL(for: deck.id)
+        var kept: [String] = []
+        if (try? store.deck(id: deck.id)) != nil {
+            try store.save(deck)
+        } else {
+            // No deck there, or one this Lamp can't read, which is kept.
+            kept = try store.save(deck, madeFrom: nil)
+        }
         // What went into the library, not what came out of the workspace:
         // the two differ by everything Lamp derives, so only this can tell a
         // later edit in Slide Studio from Lamp's own work.
@@ -566,8 +618,83 @@ public enum LampWorkspaceDeckImport {
             deck: deck,
             destination: destination,
             status: status,
-            libraryChartIssues: worked.issues
+            libraryChartIssues: worked.issues,
+            notice: LampPresentationDeckStore.keptNotice(
+                of: deck, was: "had a file here that this Lamp can\u{2019}t open. The agent\u{2019}s presentation took its place.",
+                keptAs: kept
+            )
         )
+    }
+
+    private static func checkItCanBeMarked(in workspace: URL) throws {
+        let marker = workspace.appendingPathComponent(LampAgentDeckFiles.imported), fileManager = FileManager.default
+        try fileManager.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let isLocked = try? fileManager.attributesOfItem(atPath: marker.path)[.immutable] as? Bool
+        guard isLocked != true, fileManager.isWritableFile(atPath: marker.deletingLastPathComponent().path) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: marker.path])
+        }
+    }
+}
+
+/// How the last import of each workspace's deck went, in this process.
+private enum LampDeckImportAttempts {
+    struct Place: Hashable {
+        let workspace: String, library: String
+
+        init(workspace: URL, library: URL) {
+            (self.workspace, self.library) = (workspace.standardizedFileURL.path, library.standardizedFileURL.path)
+        }
+    }
+
+    /// What an import works from: the deck, the writing, and the files the
+    /// deck names as they were delivered.
+    struct Given: Equatable {
+        let artifact: String, manuscript: String
+        let delivered: [String: LampFileIdentity]
+        let names: Set<String>
+        let deckID: String?
+
+        init(artifact: Data, manuscript: String, workspace: URL) {
+            self.artifact = LampSyncContentRevision.digest(for: artifact)
+            self.manuscript = LampSyncContentRevision.digest(for: Data(manuscript.utf8))
+            let deck = try? LampPresentationDeckStore.decodeUnvalidated(artifact)
+            names = Set(deck?.slides.flatMap(\.assetPaths).filter(LampPresentationDeckValidator.isSafeAssetPath) ?? [])
+            deckID = deck?.id
+            delivered = names.reduce(into: [:]) {
+                $0[$1] = try? LampFileIdentity(regularFileAt: workspace.appendingPathComponent($1))
+            }
+        }
+
+        /// The library's files an import can be stopped by: the deck's, those
+        /// beside it, and its pictures.
+        func library(_ store: LampPresentationDeckStore) -> [String: LampFileIdentity] {
+            var found: [String: LampFileIdentity] = [:]
+            found["folder"] = try? LampFileIdentity(url: store.decksDirectoryURL)
+            found["deck"] = deckID.flatMap { try? LampFileIdentity(url: store.deckFileURL(for: $0)) }
+            for name in names { found[name] = store.assetURL(forAssetPath: name).flatMap { try? LampFileIdentity(url: $0) } }
+            return found
+        }
+    }
+
+    enum Attempt {
+        case saved(artifact: String, LampWorkspaceDeckImport.Outcome)
+        case failed(Given, library: [String: LampFileIdentity], any Error)
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var attempts: [Place: Attempt] = [:]
+
+    static func last(in place: Place) -> Attempt? { lock.withLock { attempts[place] } }
+    static func note(_ attempt: Attempt, in place: Place) { lock.withLock { attempts[place] = attempt } }
+
+    static func forgetFailures(in workspace: URL) {
+        let path = workspace.standardizedFileURL.path
+        lock.withLock {
+            attempts = attempts.filter { place, attempt in
+                if case .failed = attempt { return place.workspace != path }
+                return true
+            }
+        }
     }
 }
 

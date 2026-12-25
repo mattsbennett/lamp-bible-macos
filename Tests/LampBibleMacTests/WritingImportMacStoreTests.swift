@@ -57,6 +57,27 @@ struct WritingImportMacStoreTests {
         #expect(try await library.personalDevotionals().isEmpty)
     }
 
+    /// An undo takes away only the version the import saved, and not where
+    /// the other Macs couldn't be told.
+    @Test func anUndoneDeckIsDeletedOnlyWithItsRecord() async throws {
+        let (root, _, library) = try folderWithADeck()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampMacWritingImportStore(library: library), decks = LampPresentationDeckStore(rootURL: library.rootURL)
+        var deck = LampPresentationDeck.starter(title: "Watch")
+        try decks.save(deck)
+        let imported = deck
+        deck.title = "Watch, revised"
+        try decks.save(deck)
+        #expect(try await !store.deleteImportedDeck(id: deck.id, expecting: imported))
+        #expect(try LampPresentationDeckSync.deletions(in: library.rootURL).isEmpty)
+        let record = decks.decksDirectoryURL.appendingPathComponent(LampPresentationDeckSync.deletionsFilename)
+        try Data("{".utf8).write(to: record)
+        await #expect(throws: LampPresentationDeckSync.MirrorDeletionRefusal.self) {
+            _ = try await store.deleteImportedDeck(id: deck.id, expecting: deck)
+        }
+        #expect(try decks.deck(id: deck.id) == deck && Data(contentsOf: record) == Data("{".utf8))
+    }
+
     /// Imported again once its deck is in the library, the folder's deck is
     /// compared with the library's copy: unchanged, it is left; changed in
     /// Slide Studio since, it waits to be chosen, and is never a second deck.

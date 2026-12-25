@@ -838,10 +838,10 @@ it.
 Put image files in an `Assets` folder beside `presentation.lampdeck` and
 reference them as `Assets/name.jpg`. On import Lamp copies the files the deck
 names into the library's presentation assets; files it does not name are left
-alone. Where another deck already shows a different picture under that name,
-Lamp gives yours a name of its own there, and the library's copy of the deck
-uses it. Until then the preview reads them from where you put them, so an image
-can be checked before it has been imported.
+alone. Where the library already has a different picture under that name, even
+an earlier one of yours, Lamp gives the new one a name of its own there, and
+the library's copy of the deck uses it. Until then the preview reads them from
+where you put them, so an image can be checked before it has been imported.
 
 An image Lamp cannot find renders as a placeholder on every platform rather
 than failing, and both the validator and the preview report it by path.

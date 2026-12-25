@@ -13,6 +13,12 @@ public enum LampSlideStudioOpening: Equatable, Sendable {
     /// Nothing to edit, and why.
     case nothing(String)
 
+    /// Why a writing with a draft, and no presentation, opens nothing.
+    public static let writingHasOnlyADraft = "The presentation for this writing isn\u{2019}t in your library."
+
+    /// An ID no deck has had.
+    public static func freshID() -> String { UUID().uuidString.lowercased() }
+
     /// What a window asked for this deck or writing opens, with every deck
     /// `store` lists. `new` is the deck to make where one may be made: a new
     /// deck's window asks by `new`'s own ID, so one opened again finds the
@@ -21,10 +27,18 @@ public enum LampSlideStudioOpening: Equatable, Sendable {
     /// A deck that hasn't synced to this Mac yet looks the same from here as
     /// one nobody has made, but only a new deck's window makes one by ID, and
     /// its ID is fresh.
+    ///
+    /// Where nothing opens, `draft` is the unfinished work on that deck kept
+    /// in `drafts`, which nothing else would show. A writing with no deck
+    /// but such a draft opens nothing either, unless `pastDraft`.
     public static func open(
         deck id: String?, orWriting writing: String?, new: LampPresentationDeck, in store: LampPresentationDeckStore,
-        beforeMaking: () throws -> Void = {}
-    ) throws -> (found: Self, decks: [LampPresentationDeck]) {
+        drafts root: URL, pastDraft: Bool = false, beforeMaking: () throws -> Void = {}
+    ) throws -> (found: Self, decks: [LampPresentationDeck], draft: LampPresentationDeck?) {
+        func draft() -> LampPresentationDeck? {
+            if let id { return LampSlideStudioDrafts.read(forDeck: id, inApplicationSupport: root) }
+            return writing.flatMap { LampSlideStudioDrafts.left(ofWriting: $0, notAmong: decks, inApplicationSupport: root) }
+        }
         var decks: [LampPresentationDeck] = [], found = makes
         // Looked at again where a file was put there as this one was made.
         for _ in 0..<2 {
@@ -35,12 +49,16 @@ public enum LampSlideStudioOpening: Equatable, Sendable {
                 found = writing.map { .init(writing: $0, among: decks, in: store) } ?? .makes
             }
             guard found == .makes else { break }
+            if id == nil, !pastDraft, let draft = draft() {
+                return (.nothing(writingHasOnlyADraft), decks, draft)
+            }
             try beforeMaking()
             guard try store.save(new, onlyOver: nil) else { continue }
             decks = (decks + [new]).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            return (.opens(new), decks)
+            return (.opens(new), decks, nil)
         }
-        return (found, decks)
+        if case .nothing = found { return (found, decks, draft()) }
+        return (found, decks, nil)
     }
 
     /// The deck with this ID, among those `store` lists. `making`, where it

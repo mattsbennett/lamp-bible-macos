@@ -407,8 +407,11 @@ struct PresentationStudioEditsTests {
         }
         let lines = try source("Presentation/SlideStudioView.swift")
         #expect(!lines.contains { $0.contains("store.save(") || $0.contains("store.delete(") || $0.contains("recordDeletion(") })
-        #expect(lines.contains { $0.contains("try store.deleteEverywhere(id: deck.id)") })
-        #expect(lines.contains { $0.contains("deck, madeFrom: &madeFrom, in: store,") })
+        #expect(lines.contains { $0.contains("guard try store.deleteEverywhere(id: deck.id) else {") })
+        #expect(lines.contains { $0.contains("LampSlideStudioDrafts.discard(forDeck: fromDraftOf ?? deck.id,") })
+        // Once stored, its later drafts are its own.
+        #expect(lines.contains("            fromDraftOf = nil"))
+        #expect(lines.contains { $0.contains("deck, madeFrom: &madeFrom, fromDraftOf: fromDraftOf, in: store,") })
         #expect(lines.contains { $0.contains("madeFrom = draft.map(\\.madeFrom) ?? selected") })
         #expect(lines.contains { $0.contains("madeFrom = diskDeck") })
         #expect(lines.contains { $0.contains("LampSlideStudioSaving.status(openingWith: draft?.deck)") })

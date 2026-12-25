@@ -1024,9 +1024,13 @@ final class LibrarySyncController: ObservableObject {
         now.filter { !before.contains($0) } + before.filter(now.contains)
     }
 
-    /// The first two, and how many more there are.
+    /// The first two, and how many more there are. One that another follows
+    /// loses its full stop.
     static func summary(of failures: [String]) -> String {
-        failures.prefix(2).joined(separator: "; ") + (failures.count > 2 ? "; and \(failures.count - 2) more" : "")
+        var said = Array(failures.prefix(2))
+        if failures.count > 2 { said.append("and \(failures.count - 2) more") }
+        for index in said.indices.dropLast() where said[index].hasSuffix(".") { said[index].removeLast() }
+        return said.joined(separator: "; ")
     }
     private var destinationGeneration = 0
 

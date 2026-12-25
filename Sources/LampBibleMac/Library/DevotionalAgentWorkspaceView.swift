@@ -3184,6 +3184,7 @@ struct DevotionalAgentWorkspaceView: View {
             // marker from before it.
             apply(pass, stillHolds: work.stillHolds(opening, live: editorWriting()))
             await refreshWorkspaceMetadata(in: workspace)
+            LampWorkspaceDeckImport.tryAgain(in: workspace)
             Task { await importPresentationArtifactIfNeeded(in: workspace) }
         } catch {
             errorMessage = error.localizedDescription
@@ -3710,7 +3711,8 @@ struct DevotionalAgentWorkspaceView: View {
             SlideStudioInbox.shared.deckFilesChanged()
             try await DevotionalAgentWorkspaceStore.markPresentationImported(data, in: workspace)
             poll.studioEditCheck = nil
-            if presentationStatus != outcome.status.message { presentationStatus = outcome.status.message }
+            let said = [outcome.status.message, outcome.notice].compactMap { $0 }.joined(separator: " ")
+            if presentationStatus != said { presentationStatus = said }
             if libraryChartNotes != outcome.libraryChartIssues { libraryChartNotes = outcome.libraryChartIssues }
         } catch {
             // A deck that fails fails again at every pass until the agent

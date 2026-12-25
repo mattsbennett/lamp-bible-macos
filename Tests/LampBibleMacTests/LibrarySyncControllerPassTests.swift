@@ -969,14 +969,18 @@ struct LibrarySyncControllerPassTests {
         _ = await controller.sync(library: harness.library)
         let standing = controller.failures
         try #require(standing.count == 2)
-        #expect(controller.statusMessage?.hasSuffix(standing.joined(separator: "; ")) == true)
+        // One that another follows loses its full stop.
+        func open(_ failure: String) -> String { String(failure.dropLast(failure.hasSuffix(".") ? 1 : 0)) }
+        #expect(LibrarySyncController.summary(of: ["One.", "Two."]) == "One; Two.")
+        #expect(LibrarySyncController.summary(of: ["One.", "Two.", "Three."]) == "One; Two; and 1 more")
+        #expect(controller.statusMessage?.hasSuffix("\(open(standing[0])); \(standing[1])") == true)
 
         damaged("lent")
         _ = await controller.sync(library: harness.library)
         try #require(controller.failures.count == 3)
         #expect(controller.failures[0].contains("lent") && Array(controller.failures[1...]) == standing)
         let status = try #require(controller.statusMessage)
-        #expect(status.hasSuffix("\(controller.failures[0]); \(standing[0]); and 1 more"))
+        #expect(status.hasSuffix("\(open(controller.failures[0])); \(open(standing[0])); and 1 more"))
         // It stands from now on, and stays in its place.
         let all = controller.failures
         _ = await controller.sync(library: harness.library)

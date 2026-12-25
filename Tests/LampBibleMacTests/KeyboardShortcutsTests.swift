@@ -258,6 +258,24 @@ struct KeyboardShortcutsTests {
     }
 }
 
+/// SwiftUI's own text is not in views, so it is read as an assistive app
+/// reads it. SwiftUI answers only once one has asked for its whole interface,
+/// which is asked of the whole app: tests side by side share it, and the last
+/// to finish takes it back.
+@MainActor
+func withAssistiveReading(_ check: () async throws -> Void) async throws {
+    let wanted = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    AssistiveReading.readers += 1
+    NSApplication.shared.accessibilitySetValue(true, forAttribute: wanted)
+    defer {
+        AssistiveReading.readers -= 1
+        if AssistiveReading.readers == 0 { NSApplication.shared.accessibilitySetValue(false, forAttribute: wanted) }
+    }
+    try await check()
+}
+
+@MainActor private enum AssistiveReading { static var readers = 0 }
+
 /// An element VoiceOver reads in a view hosted with `accessibilityEnabled`.
 /// SwiftUI's own don't say they are `NSAccessibilityProtocol`.
 @MainActor
