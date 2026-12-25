@@ -34,6 +34,9 @@ struct LampChatContents {
     var messages: [NativeAgentChatMessage] = []
     /// Shown after them: the message being prepared, and its waiting dots.
     var pending: [NativeAgentChatMessage] = []
+    /// The row a message is drawn as, where that isn't its own id: a finished
+    /// reply takes the row it arrived in.
+    var replyRows: [UUID: UUID] = [:]
     var conversation: UUID?
     var isReplying = false
     /// Goes up each time the person sends a message, which brings a reader
@@ -44,6 +47,8 @@ struct LampChatContents {
     subscript(index: Int) -> NativeAgentChatMessage {
         index < messages.count ? messages[index] : pending[index - messages.count]
     }
+
+    func row(of message: NativeAgentChatMessage) -> UUID { replyRows[message.id] ?? message.id }
 
     /// Whether both hold the very same messages, told without reading any: a
     /// reply arriving changes none of them, about ten times a second. An
@@ -276,7 +281,7 @@ final class LampChatScrollView: NSScrollView {
         var newest: UUID?
         for index in (0..<contents.count).reversed() {
             let message = read(index)
-            if message.content.isAReply { newest = message.id }
+            if message.content.isAReply { newest = contents.row(of: message) }
             if message.isSender || newest != nil { break }
         }
         guard newest != awaited else { return }
@@ -286,7 +291,7 @@ final class LampChatScrollView: NSScrollView {
     }
 
     private func index(of row: UUID) -> Int? {
-        (0..<contents.count).last { read($0).id == row }
+        (0..<contents.count).last { contents.row(of: read($0)) == row }
     }
 
     private func read(_ index: Int) -> NativeAgentChatMessage {
@@ -312,7 +317,9 @@ final class LampChatScrollView: NSScrollView {
         rows = (contents.count - built..<contents.count).map { index in
             let message = read(index)
             let isDated = index == 0 || message.date.timeIntervalSince(read(index - 1).date) > 3600
-            return LampChatRow(id: message.id, date: isDated ? message.date : nil, isSender: message.isSender, cell: cell(message))
+            return LampChatRow(
+                id: contents.row(of: message), date: isDated ? message.date : nil, isSender: message.isSender, cell: cell(message)
+            )
         }
         places.layout.order = rows.map(\.id)
         places.layout.newestReply = rows.last { $0.id == awaited && $0.cell.content.isAReplyWithWords }?.id

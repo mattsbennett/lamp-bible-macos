@@ -3717,6 +3717,13 @@ final class NativeAgentChatModel: ObservableObject {
     /// Published, so a waiting message's button goes as Stop is pressed.
     @Published private var cancelRequested = false
     private var loadingMessageID: UUID?
+    /// The row each finished reply took over from the one that arrived, which
+    /// is its place in the list the pane draws. A finished reply is a message
+    /// under an id of its own, the transcript's and the phone's; drawn as a
+    /// new row, it would lose the place of a reader part-way up it.
+    private(set) var replyRows: [UUID: UUID] = [:]
+    /// The row of the reply now ending, for its finished message to take.
+    private var endingRow: UUID?
     private var approvalChannel: AgentToolApprovalChannel?
     /// The message being prepared and its loader, shown as Send is pressed
     /// and never written down: a writing's preparation can wait seconds on
@@ -4440,6 +4447,7 @@ final class NativeAgentChatModel: ObservableObject {
         removedAt = nil
         currentTurn = nil
         stepsRowIDs = [:]
+        replyRows = [:]
         // The waiting messages were written to **this** conversation, and
         // it is being put away. Sending them into its replacement would be
         // answering a question nobody asked here; keeping them while the
@@ -5004,6 +5012,8 @@ final class NativeAgentChatModel: ObservableObject {
         if let loadingMessageID {
             messages.removeAll { $0.id == loadingMessageID }
         }
+        endingRow = loadingMessageID
+        defer { endingRow = nil }
         loadingMessageID = nil
         // A steer the provider took as the turn ended, before its taking
         // reached the chat: said in the turn now, before its reply.
@@ -5249,6 +5259,10 @@ final class NativeAgentChatModel: ObservableObject {
         let id = UUID()
         let date = Date()
         if runLaunch != nil { addedThisRun.insert(id) }
+        if let row = endingRow {
+            replyRows[id] = row
+            endingRow = nil
+        }
         messages.append(NativeAgentChatMessage(
             id: id,
             content: .reply(markdown),
@@ -6046,7 +6060,7 @@ struct NativeAgentChatView: View {
     /// The conversation, and after it the message being prepared, if one is.
     private var shownContents: LampChatContents {
         LampChatContents(
-            messages: model.messages, pending: model.sendingPlaceholder,
+            messages: model.messages, pending: model.sendingPlaceholder, replyRows: model.replyRows,
             conversation: model.conversationID, isReplying: model.isRunning, sent: messagesSent
         )
     }

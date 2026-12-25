@@ -29,9 +29,12 @@ final class ChatPaneHost {
         wrap: (NativeAgentChatView, URL) -> AnyView = { chat, _ in AnyView(chat.identityShownByHost()) }
     ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("chat-pane-\(UUID().uuidString)", isDirectory: true)
-        workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
+        workspace = root.appendingPathComponent("AgentWorkspaces/Writing/\(root.lastPathComponent)", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         try AgentChatTranscriptStore.save(transcript, providerID: AIProviderCLI.codex.rawValue, in: workspace)
+        // Named, as the app names it: a chat busy in a folder no one can name
+        // counts as every writing's, for the suites running beside this one.
+        WritingActivity.identify(workspace, as: root.lastPathComponent)
         NativeAgentChatView.connectionForTesting = .connected
         model = KeptAgentChats.model(provider: .codex, workspace: workspace, mode: .writing)
         model.isAIFeaturesOn = { true }

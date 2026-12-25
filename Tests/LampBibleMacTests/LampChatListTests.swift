@@ -139,7 +139,24 @@ struct LampChatListTests {
         #expect(pane.stands("Newest") == (reply.isLong ? .top : .end), "\(pane.state)")
     }
 
-    enum Place: String, CaseIterable { case earlierReply, earlierReplyWithSteps }
+    @Test func aReaderWhoGoesToTheEndOfALongReplyFollowsItToItsLastLine() async throws {
+        let pane = try Pane(Pane.conversation(turns: 10))
+        defer { pane.close() }
+        try await pane.open()
+        let half = Pane.longReply.count / 2
+        try await arrive(String(Pane.longReply.prefix(half)), in: pane)
+        #expect(pane.stands("Newest.") == .top)
+        pane.readerMoves(to: pane.list.places.layout.end)
+        await pane.pass(2)
+        #expect(pane.stands("Newest.") == .end, "\(pane.state)")
+        try await more(String(Pane.longReply.dropFirst(half)), in: pane) {
+            #expect(pane.stands("Newest.") == .end, "\(pane.state)")
+        }
+        try await pane.finishes(Pane.longReply)
+        #expect(pane.stands("Newest.") == .end, "\(pane.state)")
+    }
+
+    enum Place: String, CaseIterable { case earlierReply, inTheReply, earlierReplyWithSteps, inTheReplyWithSteps }
 
     /// What a reader has scrolled up to, in an earlier reply or part-way up
     /// the one arriving, stays exactly where it is.
@@ -164,9 +181,68 @@ struct LampChatListTests {
         #expect(near(pane.topInWindow(words), top), "\(pane.state)")
     }
 
+    /// The row is the list's own: the conversation, its transcript and the
+    /// phone know the finished reply by the id it is saved under.
+    @Test func aFinishedReplyKeepsItsRowUnderTheIdItIsSavedWith() async throws {
+        let pane = try Pane(Pane.conversation(turns: 2))
+        defer { pane.close() }
+        try await pane.open()
+        try await arrive("Newest. A short reply.", pieces: 2, in: pane)
+        let arriving = try #require(pane.model.messages.last), row = try #require(pane.list.rows.last)
+        #expect(row.id == arriving.id)
+        try await pane.finishes("Newest. A short reply.")
+        let finished = try #require(pane.model.messages.last), shown = try #require(pane.list.rows.last)
+        #expect(finished.id != arriving.id && finished.text == "Newest. A short reply.")
+        #expect(shown.id == row.id && shown.cell.turn == finished.id)
+        let saved = AgentChatTranscriptStore.load(providerID: AIProviderCLI.codex.rawValue, in: pane.workspace)
+        #expect(saved.events?.last { $0.role == .assistant }?.id == finished.id)
+    }
+
+    @Test func aWheelIsTheReaders() async throws {
+        let pane = try Pane(Pane.conversation(turns: 10))
+        defer { pane.close() }
+        try await pane.open()
+        try await arrive(Pane.longReply, in: pane)
+        let from = pane.offset
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 100, wheel2: 0, wheel3: 0))
+        pane.list.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+        await pane.scrolled { pane.offset <= from - 100 }
+        #expect(near(pane.offset, from - 100), "\(pane.state)")
+        let top = pane.topInWindow("Newest.")
+        try await pane.finishes(Pane.longReply)
+        #expect(near(pane.topInWindow("Newest."), top), "\(pane.state)")
+    }
+
+    /// The strip of waiting messages takes room above the chat, and the first
+    /// line goes with the chat's top. Sent when the reply ends, the message
+    /// leaves a reader who has scrolled away where they are.
+    @Test func aMessageThatWaitedLeavesAReaderWhoHasScrolledAway() async throws {
+        let pane = try Pane(Pane.conversation(turns: 10))
+        defer { pane.close() }
+        try await pane.open()
+        try await arrive(Pane.longReply, in: pane)
+        let first = pane.reply("Newest."), inWindow = try #require(pane.topInWindow("Newest."))
+        #expect(pane.model.enqueue("And the next one") != nil)
+        await pane.pass(3)
+        #expect(near(pane.reply("Newest.")?.minY, first?.minY), "\(pane.state)")
+        #expect(try #require(pane.topInWindow("Newest.")) > inWindow + 20)
+        pane.readerMoves(to: pane.offset + 600)
+        await pane.pass(2)
+        let row = pane.list.follower.place
+        try await pane.finishes(Pane.longReply, thenRuns: true)
+        await pane.pass(3)
+        #expect(pane.list.rows.last?.cell.content == .waiting)
+        guard case .held(let was, _) = row, case .held(let now, _) = pane.list.follower.place else {
+            Issue.record("\(pane.state)")
+            return
+        }
+        #expect(was == now)
+        #expect(pane.stands("Newest.") == .partWay, "\(pane.state)")
+    }
+
     /// As a writing's window hosts the chat, its header holds Stop alone, and
     /// stands there only while there is a reply to stop.
-    @Test(arguments: [true])
+    @Test(.serialized, arguments: [true, false])
     func aHeaderThatGoesAsTheReplyFinishesMovesNothing(following: Bool) async throws {
         let pane = try Pane(Pane.conversation(turns: 10), wrap: { chat, _ in
             AnyView(VStack(spacing: 0) {
@@ -238,7 +314,6 @@ struct LampChatListTests {
             }
             arriving.append(pieces)
         }
-        print("CHAT WORK opening 40 and 600 rows \(opening), each piece \(arriving)")
         #expect(opening[0].rows == LampChatScrollView.page)
         #expect(opening[0].rows == opening[1].rows && opening[0].drawn == opening[1].drawn && opening[0].measured == opening[1].measured)
         #expect(arriving[0] == arriving[1])
