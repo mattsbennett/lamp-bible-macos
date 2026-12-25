@@ -598,6 +598,40 @@ extension LibrarySyncControllerPassTests {
         #expect(relaunched.destinationLockNotice == nil)
     }
 
+    /// A look finds nothing only on the server, and a pass offloads a source
+    /// before the look has ended. The lock is that offload's, whether or not
+    /// there was one before.
+    @Test(arguments: [false, true])
+    func anOffloadDuringALookKeepsItsLock(wasLocked: Bool) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        if wasLocked {
+            let lock = OffloadLock(source: SyncHarness.source, account: "user:\(SyncHarness.username)")
+            harness.defaults.set(try JSONEncoder().encode(lock), forKey: "sync.offloadLock")
+        }
+        let looks = Counter()
+        await LibrarySyncController.$afterReadingRemovals.withValue({
+            guard looks.next() == 1 else { return }
+            #expect(controller.serverSourceInventory?.isConfirmedEmpty == true)
+            #expect(await controller.sync(library: harness.library))
+            #expect(!harness.isHere("history.pdf") && !controller.isOffloading)
+        }) {
+            await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        }
+        #expect(looks.next() == 3, "the pass took a look of its own")
+        #expect(controller.destinationIsLocked && controller.sourcesOnlyOnTheServer.count == 1)
+        controller.endpoint = "https://lamp.invalid/elsewhere/"
+        #expect(controller.endpoint == SyncHarness.endpoint)
+
+        // And a later look releases it once the source is back.
+        try await WorkspaceContextFileStore.fetchSource(relativePath: "history.pdf", in: harness.workspace)
+        try #require(await controller.sync(library: harness.library))
+        #expect(harness.isHere("history.pdf") && !controller.destinationIsLocked)
+    }
+
     enum Waiting: CaseIterable, Sendable {
         /// Handed over by an older store that synced there.
         case named

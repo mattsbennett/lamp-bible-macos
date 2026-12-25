@@ -521,13 +521,20 @@ final class LibrarySyncController: ObservableObject {
 
     /// Engages the lock before an offload deletes anything.
     private func willOffload(to server: OffloadServer) {
+        offloadsBegun &+= 1
         if offloadLock == nil {
             offloadLock = OffloadLock(source: server.source, account: server.account)
         }
     }
 
+    /// So a look at what is only on the server can tell it is out of date.
+    private var offloadsBegun = 0
+
+    /// Runs once the queue of removals has been read, for a test to act there.
+    @TaskLocal static var afterReadingRemovals: (@MainActor @Sendable () async -> Void)?
+
     func refreshSourcesOnlyOnTheServer(library: LampLibrary) async {
-        let root = library.rootURL
+        let root = library.rootURL, begun = offloadsBegun
         let inventory = await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: root)
         if !inventory.isComplete {
             Self.log.error("Could not identify every source held only on the server")
@@ -550,8 +557,11 @@ final class LibrarySyncController: ObservableObject {
             removalsQueued = true
             if !removalQueueReadFailed { removalQueueReadFailed = true }
         }
+        await Self.afterReadingRemovals?()
         if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
-            if offloadLock != nil { offloadLock = nil }
+            // Offloads can have begun and ended since the look, whose answer
+            // is not of them. Theirs ends with a look of its own.
+            if offloadLock != nil, offloadsBegun == begun { offloadLock = nil }
         } else if offloadLock == nil, inventory.hasOutstandingActs,
                   let destination = currentSource ?? (endpoint.isEmpty ? nil : source(for: .webDAV)) {
             // Off keeps the WebDAV address. Use it only to recover a missing
