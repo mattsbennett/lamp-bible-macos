@@ -536,8 +536,14 @@ final class LibrarySyncController: ObservableObject {
         // A queue that can't be read may hold a source's removal, so it keeps the lock.
         let removalsQueued: Bool
         do {
-            removalsQueued = try LampSyncRemovedModules.read(fromLibraryAt: root, fileManager: fileManager)
-                .removedAt.keys.contains { LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil }
+            // Read with no lock too, to say so where it can't be. One waiting
+            // only for another server would hold the lock for good.
+            let waiting = try await library.removalsWaiting(
+                at: offloadLock?.source ?? "", account: offloadLock?.account, fileManager: fileManager
+            )
+            removalsQueued = offloadLock != nil && waiting.keys.contains {
+                LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil
+            }
             if removalQueueReadFailed { removalQueueReadFailed = false }
         } catch {
             Self.log.error("Could not read the queue of removals: \(error.localizedDescription, privacy: .public)")

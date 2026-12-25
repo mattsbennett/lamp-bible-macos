@@ -598,6 +598,54 @@ extension LibrarySyncControllerPassTests {
         #expect(relaunched.destinationLockNotice == nil)
     }
 
+    enum Waiting: CaseIterable, Sendable {
+        /// Handed over by an older store that synced there.
+        case named
+        /// Removed here, and the file records say that server had it.
+        case removed
+        /// For this address, by a name with no account where there have been
+        /// two: it can act for neither.
+        case neverActs
+    }
+
+    /// Synced with another server before this one, which never heard that a
+    /// source was removed. It is not asked about here.
+    @Test(arguments: Waiting.allCases)
+    func aRemovalWaitingForAnotherServerDoesNotHoldTheLock(waiting: Waiting) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        try #require(await controller.sync(library: harness.library))
+        try #require(!harness.isHere("history.pdf") && controller.destinationIsLocked)
+        let left = "Workspaces/Writing/\(harness.workspace.lastPathComponent)/Context/left.pdf"
+        let other = "https://lamp.invalid/elsewhere/"
+        let elsewhere = LampSyncFileRecords.webDAVSource(try #require(URL(string: other)))
+        let root = harness.library.rootURL
+        switch waiting {
+        case .named:
+            try LampSyncRemovedModules.update(inLibraryAt: root) { $0.record(left, at: 1, for: elsewhere) }
+        case .removed:
+            var records = LampSyncFileRecords.load(fromLibraryAt: root)
+            records.recordInstall(left, in: elsewhere, revision: "1", digest: "a")
+            try records.save(toLibraryAt: root)
+            try LampSyncRemovedModules.update(inLibraryAt: root) { $0.record(left, at: 1) }
+        case .neverActs:
+            let here = LampSyncFileRecords.webDAVSource(try #require(URL(string: SyncHarness.endpoint)))
+            try await harness.library.mergePersonalDeletionLedger(.init(), lastSyncedAt: here, account: "user:another")
+            try LampSyncRemovedModules.update(inLibraryAt: root) { $0.record(left, at: 1, for: here) }
+        }
+
+        try await WorkspaceContextFileStore.fetchSource(relativePath: "history.pdf", in: harness.workspace)
+        try #require(await controller.sync(library: harness.library))
+        try #require(harness.isHere("history.pdf"))
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: harness.library.rootURL).removedAt == [left: 1])
+        #expect(!controller.destinationIsLocked && controller.destinationLockNotice == nil)
+        controller.endpoint = other
+        #expect(controller.endpoint == other)
+    }
+
     enum ServerInventory: String, CaseIterable, Sendable {
         case offloaded, wanted, markedWorkspace, malformedKey, unreadableLedger, ordinarySource, empty
     }
