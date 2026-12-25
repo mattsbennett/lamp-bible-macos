@@ -787,25 +787,22 @@ struct LibrarySyncControllerPassTests {
         // Mended here, but no pass has finished to say so.
         try await saveWriting("lent", "Lent", "No picture", in: harness)
         struct Down: Error {}
-        harness.server.onRequest { _ in throw Down() }
+        harness.server.onRequest { request in
+            if request.method == .list, request.path == "Notes" { throw Down() }
+        }
         #expect(await controller.sync(library: harness.library) == false)
         #expect(controller.waitingWritings == waiting, "failed")
 
         var pass: Task<Bool, Never>?
-        var whileSyncing: [String]?
-        harness.server.onRequest { _ in
-            await MainActor.run {
-                whileSyncing = controller.waitingWritings
-                pass?.cancel()
-            }
-        }
+        harness.server.onRequest { _ in await MainActor.run { pass?.cancel() } }
         pass = Task { await controller.sync(library: harness.library) }
         #expect(await pass?.value == false)
-        #expect(whileSyncing == waiting)
         #expect(controller.waitingWritings == waiting, "cancelled")
 
-        harness.server.onRequest(nil)
+        var whileSyncing: [String]?
+        harness.duringThePass { whileSyncing = controller.waitingWritings }
         #expect(await controller.sync(library: harness.library))
+        #expect(whileSyncing == waiting)
         #expect(controller.waitingWritings.isEmpty)
     }
 
@@ -823,6 +820,15 @@ struct LibrarySyncControllerPassTests {
         // Turned off while a pass runs, which then finishes.
         controller.provider = .webDAV
         harness.duringThePass { controller.provider = .off }
+        #expect(await controller.sync(library: harness.library))
+        #expect(controller.waitingWritings.isEmpty)
+
+        // Turned off before it begins, as the server's layout is checked.
+        controller.provider = .webDAV
+        let requests = Counter()
+        harness.server.onRequest { _ in
+            if requests.next() == 1 { await MainActor.run { controller.provider = .off } }
+        }
         #expect(await controller.sync(library: harness.library))
         #expect(controller.waitingWritings.isEmpty)
     }
