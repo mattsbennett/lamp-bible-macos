@@ -100,6 +100,8 @@ final class ChatPaneHost {
                        processes: found.split(separator: UInt8(ascii: "\n")).count)
     }
 
+    nonisolated static var isADisplayAwake: Bool { CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
+
     // MARK: Waiting
 
     /// One turn of the run loop and one layout: what SwiftUI and AppKit put
@@ -223,13 +225,14 @@ final class ChatPaneHost {
 
     // MARK: Sending
 
-    /// Types a message into the field and presses Return.
+    /// Types a message into the field and presses Return, with nothing let in
+    /// between: SwiftUI's fields share one editor, and a suite beside this one
+    /// that goes to a field of its own takes it from this one.
     func send(_ text: String) async throws {
         let field = try #require(views.compactMap { $0 as? NSTextField }.last { !$0.isDescendant(of: list) })
         #expect(window.makeFirstResponder(field))
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-        await pass()
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
     }
 

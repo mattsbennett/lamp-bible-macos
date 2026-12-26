@@ -8,7 +8,8 @@ import Testing
 
 /// The real pane, off screen, on any display or none: where the chat stands
 /// after Send, as a reply arrives and as its turn ends, judged by the window,
-/// which is what the reader sees.
+/// which is what the reader sees. Only a wheel's scroll needs a display that
+/// is awake, as AppKit eases it.
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(5)), .leavesNoChatRunning)
 struct LampChatListTests {
@@ -298,7 +299,8 @@ struct LampChatListTests {
         #expect(saved.events?.last { $0.role == .assistant }?.id == finished.id)
     }
 
-    @Test func aWheelIsTheReaders() async throws {
+    @Test(.enabled(if: Pane.isADisplayAwake, "AppKit eases a wheel's scroll only while a display is awake"))
+    func aWheelIsTheReaders() async throws {
         let pane = try Pane(Pane.conversation(turns: 10))
         defer { pane.close() }
         try await pane.open()
@@ -318,7 +320,7 @@ struct LampChatListTests {
     /// Every move there is but a trackpad's, each reported by AppKit in its
     /// own way: a wheel's notch as a scroll that begins and ends, and a key,
     /// a selection dragged past the top or a row brought into view as none.
-    @Test(.serialized, arguments: Nudge.allCases)
+    @Test(.serialized, arguments: Nudge.allCases.filter { $0 != .notch || Pane.isADisplayAwake })
     func aReaderWhoMovesUpFromTheEndIsLeftThere(_ nudge: Nudge) async throws {
         let pane = try Pane(Pane.conversation(turns: 10) { "Reply \($0). \(Pane.paragraph(3))" })
         defer { pane.close() }
