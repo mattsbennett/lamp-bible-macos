@@ -842,8 +842,17 @@ struct LampWindowRegistryTests {
         let pane = StudyPaneState(defaults: temporary.defaults, scrollDefaults: temporary.defaults)
         #expect(await drawn { firstHost.pane = pane } == 0)
         #expect(await drawn { secondHost.place = .writing } == 0)
-        // Nor any other setting the app writes.
-        #expect(await drawn { temporary.defaults.set(1, forKey: "lamp.unrelated") } == 0)
+        // Nor any other setting the app writes, once SwiftUI has worked out
+        // the list's fields. It does so in the background, and until then
+        // compares the list's bytes, those between the fields included, and
+        // can draw it again where no field has changed.
+        var writes = 0, redraws = 1
+        while redraws != 0, writes < 500 {
+            writes += 1
+            redraws = await drawn { temporary.defaults.set(writes, forKey: "lamp.unrelated") }
+            if redraws != 0 { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(redraws == 0, "still drawn again at write \(writes)")
         #expect(marked() == ["Reader"])
         #expect(await drawn { firstHost.place = .search } == 1)
         #expect(marked() == ["Search"])
