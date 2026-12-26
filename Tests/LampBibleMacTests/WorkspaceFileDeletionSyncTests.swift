@@ -249,7 +249,8 @@ struct WorkspaceFileDeletionSyncTests {
                 )
             }
         }
-        #expect(WorkspaceFileLedger.load(in: workspace).presentSince.isEmpty)
+        // The pane dates what it attaches. An import leaves that to the pass.
+        #expect(WorkspaceFileLedger.load(in: workspace).presentSince == (mode == "import" ? [:] : [key: deletion + 1]))
         var portable: Data?
         for (from, to) in [(macs.a, macs.b), (macs.b, macs.a), (macs.a, macs.b)] {
             let archive = try await macs.sync(from: from, to: to)
