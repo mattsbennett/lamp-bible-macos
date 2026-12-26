@@ -612,7 +612,7 @@ extension DeletedWritingFoldersTests {
         let said = report.deleted.map(report.status)
         #expect(said[0] == ["30 of 30 days counted. Nothing is removed yet."])
         #expect(said[1] == ["30 of 30 days counted.", "Kept for now. This Mac has also used home.example.org "
-            + "for sync recently, and this folder’s 30 days there aren’t over."])
+            + "for sync, and this folder’s 30 days there aren’t over."])
         #expect(said[2] == ["12 of 30 days counted. It could go on \(Report.date(date.addingTimeInterval(18 * 86_400))) at the earliest."])
         #expect(Report.serverOnly(report.deleted[2]) == "Only on the server: Map.pdf and Commentary notes.pdf")
         #expect(Report.serverOnly(report.deleted[0]) == nil)

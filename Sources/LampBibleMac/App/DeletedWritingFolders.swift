@@ -202,7 +202,7 @@ struct DeletedWritingFolders {
         }
         guard let servers else { return [line] }
         // Days counted, not a date, and a pass that failed counts as use.
-        return [line, "Kept for now. This Mac has also used \(servers) for sync recently, "
+        return [line, "Kept for now. This Mac has also used \(servers) for sync, "
             + "and this folder’s 30 days there aren’t over."]
     }
 
