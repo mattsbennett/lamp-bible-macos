@@ -204,6 +204,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Run inside the steer's gate, its checks passed and its claim not yet
     /// made; a test tries to press Stop here.
     var steerClaimingForTesting: (@Sendable () -> Void)?
+    /// Run once a Stop has been put to an agent by its own protocol.
+    var stopAskedForTesting: (@Sendable () -> Void)?
     #endif
     /// Held by a steer while it decides and claims its write, and by Stop
     /// while it records itself: a Stop either comes first, and the steer is
@@ -211,6 +213,17 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// interrupted. Never held across the write itself, so Stop on the main
     /// thread never waits on a pipe.
     private let steerGate = NSLock()
+    /// Runs a stop's next step once its grace, in seconds, is over. A test
+    /// holds the steps, and says itself when each grace has run out.
+    private let afterGrace: @Sendable (Double, @escaping @Sendable () -> Void) -> Void
+
+    init(
+        afterGrace: @escaping @Sendable (Double, @escaping @Sendable () -> Void) -> Void = { seconds, step in
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: step)
+        }
+    ) {
+        self.afterGrace = afterGrace
+    }
 
     /// How long a run may say nothing before Lamp stops it. A provider in
     /// trouble — retrying an overloaded API, or held at a usage limit — can
@@ -314,12 +327,20 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         cancelled = true
         let process = activeProcess
         let askToStop = acpCancel
+        #if DEBUG
+        let asked = stopAskedForTesting
+        #endif
         lock.unlock()
         steerGate.unlock()
         if let askToStop {
             // Off the caller's thread: it writes to the agent's input, and a
             // Stop pressed on the main thread must never wait on a pipe.
-            DispatchQueue.global(qos: .userInitiated).async { askToStop() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                askToStop()
+                #if DEBUG
+                asked?()
+                #endif
+            }
         } else if let process {
             // Whether or not the provider itself is still running: a child
             // it left can be, holding the output open or editing files.
@@ -357,7 +378,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             }
             interrupting = process
             lock.unlock()
-            DispatchQueue.global().asyncAfter(deadline: .now() + Self.acpCancelGraceSeconds) {
+            afterGrace(Self.acpCancelGraceSeconds) {
                 self.terminate(process)
             }
             return
@@ -376,7 +397,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         if process.terminate() { stopping = process }
         lock.unlock()
         let members = members(of: process)
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.stopGraceSeconds) {
+        afterGrace(Self.stopGraceSeconds) {
             // Whether or not the provider has exited: a child that ignored
             // the ask and holds the output open would otherwise keep the run
             // from ever ending. Once the run has released the process, this
@@ -716,7 +737,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     // Armed before any write, which can block on a full pipe
                     // if the agent has stopped reading: the answers to what
                     // waits on the card, then the cancel.
-                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.acpCancelGraceSeconds) {
+                    self?.afterGrace(Self.acpCancelGraceSeconds) {
                         self?.stop(process)
                     }
                     declineAll()
@@ -1307,7 +1328,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 stateLock.unlock()
                 if let toInterrupt, first {
                     // Armed before any write, which can block on a full pipe.
-                    DispatchQueue.global().asyncAfter(deadline: .now() + Self.acpCancelGraceSeconds) {
+                    self?.afterGrace(Self.acpCancelGraceSeconds) {
                         self?.stop(process)
                     }
                     declineAll()

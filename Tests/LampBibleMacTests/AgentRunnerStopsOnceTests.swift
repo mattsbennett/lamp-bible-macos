@@ -9,6 +9,57 @@ import LampBibleMacSupport
 /// save the session before the process is stopped; a second ask must not cut
 /// that short.
 struct AgentRunnerStopsOnceTests {
+    /// The graces a runner's stops have started, held until the test says
+    /// that one has run out: on a busy machine a provider can take longer
+    /// than a grace to do what the test waits for.
+    private final class HeldGraces: @unchecked Sendable {
+        private let lock = NSLock()
+        private var steps: [(seconds: Double, step: @Sendable () -> Void)] = []
+        private var isOver = false
+
+        /// Each grace started, in seconds, in order.
+        var started: [Double] { lock.withLock { steps.map(\.seconds) } }
+
+        func runner() -> AgentCLIProcessRunner {
+            AgentCLIProcessRunner(afterGrace: { [self] seconds, step in
+                let runsNow = lock.withLock {
+                    steps.append((seconds, step))
+                    return isOver
+                }
+                if runsNow { step() }
+            })
+        }
+
+        func runOut(_ index: Int) { lock.withLock { steps[index].step }() }
+
+        /// Lets every grace run out, and any started later at once, so a
+        /// test that fails halfway still ends its process.
+        func end() {
+            let left = lock.withLock {
+                isOver = true
+                return steps
+            }
+            left.forEach { $0.step() }
+        }
+    }
+
+    private static let cancelGrace = AgentCLIProcessRunner.acpCancelGraceSeconds
+    private static let stopGrace = AgentCLIProcessRunner.stopGraceSeconds
+
+    /// Waits for what a process or a run does. Counted in looks rather than
+    /// seconds, so a slow machine gets longer; what never comes fails here,
+    /// by the line that waited for it.
+    private func wait(until isDone: () -> Bool, at line: SourceLocation = #_sourceLocation) async throws {
+        var left = 6_000
+        while left > 0, !isDone() {
+            left -= 1
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(isDone(), "It never came", sourceLocation: line)
+    }
+
+    private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+
     private struct Fake: Sendable {
         let folder: URL
         var script: URL { folder.appendingPathComponent("codex") }
@@ -45,15 +96,18 @@ struct AgentRunnerStopsOnceTests {
     @Test func aRunAlreadyStoppingIsNotStoppedAgain() async throws {
         let fake = try fake()
         defer { try? FileManager.default.removeItem(at: fake.folder) }
-        let runner = AgentCLIProcessRunner()
+        let graces = HeldGraces()
+        let runner = graces.runner()
+        let asks = Locked(0)
+        runner.stopAskedForTesting = { asks.mutate { $0 += 1 } }
         // The runner reads the server's lines in order, handing each on
         // before it acts on it: by the time it hands on `turn/started`, it
         // has taken the turn's id from the `turn/start` reply before it.
         // So the first Stop below finds a turn to interrupt, however busy
         // the machine, rather than the path for a turn not yet named.
-        let turnKnown = Locked(false)
-        let run = Task.detached {
-            await runner.runCodexAppServer(
+        let turnKnown = Locked(false), ended = Locked(false)
+        Task.detached {
+            _ = await runner.runCodexAppServer(
                 helperTurn: UUID(),
                 executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
                 threadID: nil, model: nil, effort: nil, prompt: "Go on", answerSeconds: 30,
@@ -62,24 +116,33 @@ struct AgentRunnerStopsOnceTests {
                 },
                 onApprovals: { _ in }
             )
+            ended.mutate { $0 = true }
         }
-        for _ in 0..<600 where !turnKnown.value {
-            try await Task.sleep(for: .milliseconds(50))
+        defer {
+            runner.cancel()
+            graces.end()
         }
-        try #require(turnKnown.value)
+        try await wait { turnKnown.value }
 
         // Stop, then Stop again: the person, then a Terminal launch.
         runner.cancel()
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait { asks.value == 1 }
         runner.cancel()
-        try await Task.sleep(for: .milliseconds(800))
-        // Inside the grace: interrupted once, and the process left alone.
-        #expect(fake.sent.components(separatedBy: #""method":"turn/interrupt""#).count - 1 == 1)
+        try await wait { asks.value == 2 }
+        // Interrupted, and left alone for its grace: a stop would have
+        // started a grace of its own, to the SIGKILL.
+        #expect(graces.started == [Self.cancelGrace])
+        try await wait { fake.sent.contains(#""method":"turn/interrupt""#) }
         #expect(!fake.wasTermed)
 
         // The grace still ends in a stop: the path is whole.
-        _ = await run.value
-        #expect(fake.wasTermed)
+        graces.runOut(0)
+        #expect(graces.started == [Self.cancelGrace, Self.stopGrace])
+        try await wait { fake.wasTermed }
+        graces.runOut(1)
+        try await wait { ended.value }
+        // Interrupted once.
+        #expect(fake.sent.components(separatedBy: #""method":"turn/interrupt""#).count - 1 == 1)
     }
 
     /// A Stop between a run's last check and its process starting has
@@ -99,7 +162,8 @@ struct AgentRunnerStopsOnceTests {
             "-c", #"trap 'touch "$1"' TERM; touch "$2"; while :; do sleep 0.05; done"#,
             "sh", termed.path, ready.path,
         ]
-        let runner = AgentCLIProcessRunner()
+        let graces = HeldGraces()
+        let runner = graces.runner()
         // The Stop that lands before the start: nothing to signal yet.
         runner.stop(process)
         try process.run()
@@ -108,15 +172,10 @@ struct AgentRunnerStopsOnceTests {
             _ = process.waitUntilExit(within: 2)
             process.release()
         }
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await wait { FileManager.default.fileExists(atPath: ready.path) }
         // The check after the start: the real ask to stop.
         runner.stop(process)
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: termed.path) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(FileManager.default.fileExists(atPath: termed.path))
+        try await wait { FileManager.default.fileExists(atPath: termed.path) }
     }
 
     /// An OpenCode run is interrupted first, as Ctrl-C would, so OpenCode
@@ -143,23 +202,31 @@ struct AgentRunnerStopsOnceTests {
             "while :; do sleep 0.05; done",
         ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let runner = AgentCLIProcessRunner()
-        let started = Locked(false)
-        let run = Task.detached {
-            await runner.run(
+        let graces = HeldGraces()
+        let runner = graces.runner()
+        let started = Locked(false), ended = Locked(false)
+        Task.detached {
+            _ = await runner.run(
                 executableName: script.path,
                 arguments: openCode ? ["run", "--format", "json", "--", "Go on"] : ["-p", "--", "Go on"],
                 workingDirectory: folder,
                 onLine: { line in if line.contains("started") { started.mutate { $0 = true } } }
             )
+            ended.mutate { $0 = true }
         }
-        for _ in 0..<200 where !started.value {
-            try await Task.sleep(for: .milliseconds(25))
+        defer {
+            runner.cancel()
+            graces.end()
         }
-        try #require(started.value)
+        try await wait { started.value }
         runner.cancel()
-        _ = await run.value
-        let sent = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        if openCode {
+            #expect(graces.started == [Self.cancelGrace])
+            try await wait { text(log) == "INT\n" }
+            graces.runOut(0)
+        }
+        try await wait { ended.value }
+        let sent = text(log).split(separator: "\n").map(String.init)
         #expect(sent == (openCode ? ["INT", "TERM"] : ["TERM"]))
     }
 
@@ -180,22 +247,25 @@ struct AgentRunnerStopsOnceTests {
             "while :; do sleep 0.05; done",
         ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let runner = AgentCLIProcessRunner()
-        let started = Locked(false)
-        let run = Task.detached {
-            await runner.run(
+        let graces = HeldGraces()
+        let runner = graces.runner()
+        let started = Locked(false), ended = Locked(false)
+        Task.detached {
+            _ = await runner.run(
                 executableName: script.path, arguments: ["run", "--format", "json"], workingDirectory: folder,
                 onLine: { line in if line.contains("started") { started.mutate { $0 = true } } }
             )
+            ended.mutate { $0 = true }
         }
-        for _ in 0..<200 where !started.value {
-            try await Task.sleep(for: .milliseconds(25))
+        defer {
+            runner.cancel()
+            graces.end()
         }
-        try #require(started.value)
+        try await wait { started.value }
         runner.cancel()
-        _ = await run.value
-        let sent = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
-        #expect(sent == ["INT"])
+        try await wait { ended.value }
+        #expect(text(log) == "INT\n")
+        #expect(graces.started == [Self.cancelGrace])
     }
 
     @Test func theInterruptIsOpenCodesRunAlone() {
@@ -248,7 +318,8 @@ struct AgentRunnerStopsOnceTests {
             "-c", #"trap 'echo INT >> "$1"' INT; trap 'echo TERM >> "$1"; exit 0' TERM; touch "$2"; while :; do sleep 0.05; done"#,
             "sh", log.path, ready.path,
         ]
-        let runner = AgentCLIProcessRunner()
+        let graces = HeldGraces()
+        let runner = graces.runner()
         runner.adopt(process, interruptsFirst: true)
         // The Stop that lands before the start: nothing to signal yet.
         runner.stop(process)
@@ -258,21 +329,15 @@ struct AgentRunnerStopsOnceTests {
             _ = process.waitUntilExit(within: 2)
             process.release()
         }
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        // Nothing comes of the first Stop: no SIGTERM, and no SIGKILL once
-        // the stop's grace is out.
-        try await Task.sleep(for: .seconds(AgentCLIProcessRunner.stopGraceSeconds + 0.5))
-        #expect(!process.waitUntilExit(within: 0))
-        #expect(!FileManager.default.fileExists(atPath: log.path))
+        // Nothing comes of the first Stop: no signal, and no grace that
+        // would end in one.
+        #expect(graces.started.isEmpty)
+        try await wait { FileManager.default.fileExists(atPath: ready.path) }
         runner.stop(process)
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: log.path) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait { !text(log).isEmpty }
         // The interrupt, and not yet the stop, which waits out its grace.
-        #expect((try? String(contentsOf: log, encoding: .utf8)) == "INT\n")
+        #expect(text(log) == "INT\n")
+        #expect(graces.started == [Self.cancelGrace])
     }
 
     /// A version read from one OpenCode is not taken for another's when the
