@@ -6177,8 +6177,9 @@ struct NativeAgentChatView: View {
         // Shown at once, while the prompt is prepared; see `sendingPlaceholder`.
         let placeholder = model.showSending(prompt)
         // One that waited its turn and goes by itself leaves a reader who
-        // has scrolled away where they are.
-        if queued == nil { messagesSent += 1 }
+        // has scrolled away where they are, as does one that isn't shown,
+        // since another window's is on its way.
+        if queued == nil, placeholder != nil { messagesSent += 1 }
         // Started now, and on the main actor until it first waits, so the
         // reader's place is read at Send and not after a navigation.
         Task { [workspaceFolder, preparePrompt] in
@@ -6835,7 +6836,22 @@ struct NativeAgentChatView: View {
         return notices
     }
 
+    private var stopButton: some View {
+        Button("Stop", systemImage: "stop.fill") { model.cancel() }
+            .controlSize(.small)
+            .fixedSize()
+    }
+
     private var chatHeader: some View {
+        // Stop's height is kept when there is nothing to stop, so that the
+        // chat under this row does not move as a reply finishes.
+        ZStack(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) {
+            stopButton.hidden().padding(.horizontal, 14).padding(.vertical, 6)
+            chatHeaderRow
+        }
+    }
+
+    private var chatHeaderRow: some View {
         ChatHeaderRow(notices: hostShowsNotices ? [] : headerNotices, activity: model.isRunning ? model.activity : nil) {
             // The reader's pane names its provider in its own menu just
             // above; said again here it read as a second header.
@@ -6868,15 +6884,7 @@ struct NativeAgentChatView: View {
                     .buttonStyle(.lampProminent)
                     .controlSize(.small)
             }
-            // Its height is kept when there is nothing to stop, so that the
-            // chat under this row does not move as a reply finishes.
-            Button("Stop", systemImage: "stop.fill") { model.cancel() }
-                .controlSize(.small)
-                .fixedSize()
-                .frame(width: model.isRunning ? nil : 0)
-                .opacity(model.isRunning ? 1 : 0)
-                .disabled(!model.isRunning)
-                .accessibilityHidden(!model.isRunning)
+            if model.isRunning { stopButton }
             // What Always Allow kept for this writing, to see and take back:
             // Lamp keeps it, out of Claude's own permission settings.
             if !savedPermissions.isEmpty {

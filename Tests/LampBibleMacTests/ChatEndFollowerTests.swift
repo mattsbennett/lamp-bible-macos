@@ -73,7 +73,7 @@ struct ChatEndFollowerTests {
         // Not by a turn that begins without them, only by a message of theirs.
         follower.turnBegan()
         #expect(follower.offset(in: before, from: 1200) == 1200)
-        follower.messageSent()
+        follower.follow()
         #expect(follower.offset(in: before, from: 1200) == 2050 - Follower.aboveAReply)
     }
 
@@ -100,7 +100,7 @@ struct ChatEndFollowerTests {
         // The person's own message, from the same place.
         follower = Follower()
         follower.stood(at: top, in: long)
-        follower.messageSent()
+        follower.follow()
         follower.turnBegan()
         #expect(follower.offset(in: after(3000), from: top) == after(3000).end)
 
@@ -119,13 +119,96 @@ struct ChatEndFollowerTests {
         #expect(follower.offset(in: long, from: 0) == top)
     }
 
-    @Test func aRowThatHasGoneLeavesTheViewWhereItIs() {
+    /// A row that has gone hands over to the nearest one still there, where
+    /// the reader last saw it.
+    @Test func aRowThatHasGoneHandsOverToTheNearestStillThere() {
+        let below = UUID(), rows: [(UUID, CGFloat)] = [(earlier, 2000), (question, 50), (below, 700), (reply, 3000)]
+        func held(at offset: CGFloat) -> Follower {
+            var follower = Follower()
+            follower.readerMoved(to: offset, in: layout(rows))
+            return follower
+        }
+        var follower = held(at: 2010)
+        #expect(follower.place == .held(row: question, below: -10))
+        follower.rowsChanged(to: layout(rows))
+        #expect(follower.place == .held(row: question, below: -10))
+        // The one below before the one above.
+        let without = layout(rows.filter { $0.0 != question })
+        follower.rowsChanged(to: without)
+        #expect(follower.place == .held(row: below, below: 40))
+        #expect(follower.offset(in: without, from: 2010) == 1960)
+        // With nothing left below them, they are at the end.
+        follower = held(at: 2010)
+        let all = layout([(earlier, 2000)])
+        follower.rowsChanged(to: all)
+        #expect(follower.place == .following)
+        #expect(follower.offset(in: all, from: 2010) == all.end)
+    }
+
+    /// One notch of a wheel, a key or a selection dragged past the edge.
+    @Test func aMoveUpLeavesTheEndAtOnceHoweverSmall() {
+        let list = layout([(earlier, 2000), (reply, 300)]), longer = layout([(earlier, 2000), (reply, 320)])
+        for scroll in [nil, Follower.Scroll.wheel] {
+            var follower = Follower()
+            follower.stood(at: list.end, in: list)
+            scroll.map { follower.scrollBegan(with: $0) }
+            follower.readerMoved(to: list.end - 1, in: list)
+            if scroll != nil { follower.scrollEnded(at: list.end - 1, in: list) }
+            #expect(follower.offset(in: longer, from: list.end - 1) == list.end - 1)
+            // Nor does the turn of a message that waited bring them back.
+            follower.turnBegan()
+            #expect(follower.offset(in: longer, from: list.end - 1) == list.end - 1)
+            // A move down that comes near the end does.
+            follower.readerMoved(to: list.end - 0.5, in: list)
+            #expect(follower.offset(in: longer, from: list.end - 0.5) == longer.end)
+        }
+    }
+
+    /// Past the end, the view springs back up to it, and is still there.
+    @Test func springingBackToTheEndIsNotLeavingIt() {
+        let list = layout([(earlier, 2000), (reply, 300)]), longer = layout([(earlier, 2000), (reply, 320)])
         var follower = Follower()
-        follower.readerMoved(to: 1200, in: layout([(earlier, 2000), (reply, 3000)]))
-        let without = layout([(question, 50), (reply, 3000)])
-        #expect(follower.offset(in: without, from: 1200) == 1200)
-        // But never past the end.
-        #expect(follower.offset(in: layout([(question, 700)]), from: 1200) == 160)
+        follower.scrollBegan(with: .trackpad)
+        follower.readerMoved(to: list.end + 40, in: list)
+        follower.scrollEnded(at: list.end + 40, in: list)
+        for past in [20, 5, 0] as [CGFloat] { follower.readerMoved(to: list.end + past, in: list) }
+        #expect(follower.offset(in: longer, from: list.end) == longer.end)
+        follower.readerMoved(to: list.end - 1, in: list)
+        #expect(follower.offset(in: longer, from: list.end - 1) == list.end - 1)
+    }
+
+    /// Whichever way the fingers went.
+    @Test func aTrackpadsScrollThatRestsNearTheEndIsAtIt() {
+        let list = layout([(earlier, 2000), (reply, 300)]), longer = layout([(earlier, 2000), (reply, 320)])
+        for (up, isAtTheEnd) in [(24, true), (25, false)] as [(CGFloat, Bool)] {
+            var follower = Follower()
+            follower.stood(at: list.end, in: list)
+            follower.scrollBegan(with: .trackpad)
+            follower.readerMoved(to: list.end - up, in: list)
+            #expect(follower.offset(in: longer, from: list.end - up) == list.end - up)
+            follower.scrollEnded(at: list.end - up, in: list)
+            #expect(follower.offset(in: longer, from: list.end - up) == (isAtTheEnd ? longer.end : list.end - up))
+        }
+    }
+
+    /// A message the person sends ends their scroll, whatever it has left to
+    /// run; the next one they begin is theirs again.
+    @Test func aSendWinsOverAScrollStillRunning() {
+        let list = layout([(earlier, 2000), (question, 50)])
+        for scroll in [Follower.Scroll.trackpad, .wheel] {
+            var follower = Follower()
+            follower.scrollBegan(with: scroll)
+            follower.readerMoved(to: 900, in: list)
+            follower.follow()
+            follower.turnBegan()
+            follower.readerMoved(to: 860, in: list)
+            #expect(follower.offset(in: list, from: 860) == list.end)
+            follower.scrollEnded(at: 860, in: list)
+            #expect(follower.offset(in: list, from: 860) == list.end)
+            follower.scrollBegan(with: scroll)
+            follower.readerMoved(to: 900, in: list)
+            #expect(follower.offset(in: list, from: 900) == 900)
+        }
     }
 
     /// Nothing is written over a scroll, so an overscroll springs back by
@@ -133,13 +216,13 @@ struct ChatEndFollowerTests {
     @Test func aScrollIsTheReaders() {
         var follower = Follower()
         let list = layout([(earlier, 2000), (question, 50)])
-        follower.scrollBegan()
+        follower.scrollBegan(with: .trackpad)
         follower.readerMoved(to: list.end + 40, in: list)
         #expect(follower.offset(in: list, from: list.end + 40) == list.end + 40)
         follower.readerMoved(to: -30, in: list)
         #expect(follower.offset(in: list, from: -30) == -30)
         #expect(follower.offset(in: layout([(UUID(), 300), (earlier, 2000), (question, 50)]), from: -30) == 270)
-        follower.scrollEnded()
+        follower.scrollEnded(at: -30, in: list)
         #expect(follower.offset(in: list, from: -30) == 0)
     }
 

@@ -10,7 +10,7 @@ import Testing
 /// after Send, as a reply arrives and as its turn ends, judged by the window,
 /// which is what the reader sees.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(5)))
+@Suite(.serialized, .timeLimit(.minutes(5)), .leavesNoChatRunning)
 struct LampChatListTests {
     private typealias Pane = ChatPaneHost
 
@@ -86,6 +86,106 @@ struct LampChatListTests {
         try await pane.wait(for: "the message to go back") { pane.model.sendingPlaceholder.isEmpty }
     }
 
+    /// A trackpad's scroll runs on after the fingers leave it, and Return is
+    /// quicker.
+    @Test func aSendWinsOverAScrollStillRunning() async throws {
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        let pane = try Pane(Pane.conversation(turns: 10), prepare: { _ in
+            for await _ in gate { break }
+            throw CancellationError()
+        })
+        defer { pane.close() }
+        try await pane.open()
+        pane.trackpad(NSScrollView.willStartLiveScrollNotification)
+        pane.readerMoves(to: pane.offset - 600)
+        await pane.pass()
+        try await pane.send("Tighten this paragraph")
+        func dotsAreInView() throws {
+            let dots = try #require(pane.row { $0 == .waiting }, "\(pane.state)")
+            #expect(dots.minY > 0 && dots.maxY <= pane.shownHeight, "\(pane.state)")
+        }
+        for _ in 0..<4 {
+            pane.readerMoves(to: pane.offset - 40)
+            await pane.pass()
+            try dotsAreInView()
+        }
+        pane.trackpad(NSScrollView.didEndLiveScrollNotification)
+        await pane.pass(2)
+        try dotsAreInView()
+        open.finish()
+        try await pane.wait(for: "the message to go back") { pane.model.sendingPlaceholder.isEmpty }
+    }
+
+    /// Two windows on one chat: a message sent while the other's is still on
+    /// its way isn't shown, and moves nothing.
+    @Test func aMessageThatIsNotShownMovesNothing() async throws {
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        let pane = try Pane(Pane.conversation(turns: 10), prepare: { _ in
+            for await _ in gate { break }
+            throw CancellationError()
+        })
+        defer { pane.close() }
+        try await pane.open()
+        let other = try #require(pane.model.showSending("From another window"))
+        await pane.pass(2)
+        pane.readerMoves(to: pane.offset - 1500)
+        await pane.pass(2)
+        let was = pane.offset
+        try await pane.send("Tighten this paragraph")
+        await pane.pass(3)
+        #expect(pane.offset == was, "\(pane.state)")
+        pane.model.clearSending(other)
+        await pane.pass(3)
+        #expect(pane.offset == was, "\(pane.state)")
+        open.finish()
+        await pane.pass(3)
+    }
+
+    /// Another conversation is shown from its own end, with none of the last
+    /// one's rows, its turn or the reader's place in it.
+    @Test func anotherConversationOpensAtItsEnd() async throws {
+        let actions = ChatMessageActions(), date = Date(timeIntervalSince1970: 1_760_000_000)
+        func contents(_ count: Int) -> LampChatContents {
+            LampChatContents(messages: (0..<count).map {
+                NativeAgentChatMessage(id: UUID(), content: $0 % 2 == 0 ? .person("Question \($0)?") : .reply("Reply \($0). \(Pane.paragraph(4))"),
+                                       isSender: $0 % 2 == 0, date: date)
+            }, conversation: UUID())
+        }
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func list(_ contents: LampChatContents) -> LampChatList<some View> {
+            LampChatList(contents: contents, cell: {
+                ChatMessageCell(turn: $0.id, content: $0.content, text: $0.text, actions: actions)
+            }) { Color.clear.frame(height: 40) }
+        }
+        let host = NSHostingView(rootView: list(contents(80)))
+        window.contentView = host
+        window.showOffScreen()
+        func pass() async {
+            for _ in 0..<5 {
+                await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        await pass()
+        func scrollView(_ view: NSView) -> LampChatScrollView? {
+            view as? LampChatScrollView ?? view.subviews.lazy.compactMap(scrollView).first
+        }
+        let scroll = try #require(scrollView(host)), opening = scroll.rows.count
+        for _ in 0..<12 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY - 400))
+            await pass()
+        }
+        #expect(scroll.rows.count > 2 * opening)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        host.rootView = list(contents(80))
+        await pass()
+        #expect(scroll.rows.count == opening)
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
+    }
+
     // MARK: Opening
 
     @Test func aChatOpensAtItsLastRepliesFirstLineOrAtItsEnd() async throws {
@@ -106,8 +206,8 @@ struct LampChatListTests {
         // By the view's own limits too, so a scroll there springs back to it.
         let clip = one.list.contentView
         for y in [one.offset, 0] {
-            let asked = NSRect(origin: NSPoint(x: 0, y: y), size: clip.bounds.size)
-            #expect(near(clip.constrainBoundsRect(asked).minY, one.offset), "\(y)")
+            let asked = NSRect(origin: NSPoint(x: 0, y: y - one.offset + clip.bounds.minY), size: clip.bounds.size)
+            #expect(near(clip.constrainBoundsRect(asked).minY, clip.bounds.minY), "\(y)")
         }
     }
 
@@ -211,6 +311,55 @@ struct LampChatListTests {
         let top = pane.topInWindow("Newest.")
         try await pane.finishes(Pane.longReply)
         #expect(near(pane.topInWindow("Newest."), top), "\(pane.state)")
+    }
+
+    enum Nudge: CaseIterable { case notch, upArrow, pageUp, selection, voiceOver }
+
+    /// Every move there is but a trackpad's, each reported by AppKit in its
+    /// own way: a wheel's notch as a scroll that begins and ends, and a key,
+    /// a selection dragged past the top or a row brought into view as none.
+    @Test(.serialized, arguments: Nudge.allCases)
+    func aReaderWhoMovesUpFromTheEndIsLeftThere(_ nudge: Nudge) async throws {
+        let pane = try Pane(Pane.conversation(turns: 10) { "Reply \($0). \(Pane.paragraph(3))" })
+        defer { pane.close() }
+        try await pane.open()
+        try await arrive("Newest. Yes.", pieces: 1, in: pane)
+        #expect(pane.stands("Newest.") == .end)
+        let from = pane.offset
+        #expect(pane.window.makeFirstResponder(pane.prose.first { $0.string.contains("Reply 9.") }))
+        switch nudge {
+        case .notch:
+            let notch = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+            var ends = NotificationCenter.default.notifications(named: NSScrollView.didEndLiveScrollNotification, object: pane.list)
+                .map { _ in () }.makeAsyncIterator()
+            pane.list.scrollWheel(with: try #require(NSEvent(cgEvent: notch)))
+            await ends.next()
+        case .upArrow: try pane.press(126, NSUpArrowFunctionKey)
+        case .pageUp: try pane.press(116, NSPageUpFunctionKey)
+        case .selection:
+            let above = pane.list.convert(NSPoint(x: 100, y: pane.list.isFlipped ? -10 : pane.list.bounds.height + 10), to: nil)
+            let drag = try #require(NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: above, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: pane.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            #expect(pane.prose.first { $0.string.contains("Reply 9.") }?.autoscroll(with: drag) == true)
+        case .voiceOver:
+            // What it asks of the view that holds the row it has come to.
+            let row = try #require(pane.prose.first { $0.string.contains("Reply 5.") })
+            row.scrollToVisible(row.bounds)
+        }
+        var last = CGFloat.nan
+        for _ in 0..<400 where last != pane.offset || pane.offset == from {
+            last = pane.offset
+            await pane.pass(3)
+        }
+        #expect(pane.offset < from && (![.notch, .upArrow].contains(nudge) || pane.offset > from - 24), "\(from), \(pane.state)")
+        let top = try #require(pane.topInWindow("Reply 9."))
+        let rest = " " + Pane.paragraph(6).trimmingCharacters(in: .whitespaces)
+        try await more(rest, in: pane) {
+            #expect(near(pane.topInWindow("Reply 9."), top), "\(pane.state)")
+        }
+        try await pane.finishes("Newest. Yes." + rest)
+        #expect(near(pane.topInWindow("Reply 9."), top), "\(pane.state)")
     }
 
     /// The strip of waiting messages takes room above the chat, and the first
@@ -319,7 +468,7 @@ struct LampChatListTests {
             view as? LampChatScrollView ?? view.subviews.lazy.compactMap(scrollView).first
         }
         let scroll = try #require(scrollView(host))
-        func top() -> CGFloat? { scroll.places.layout.rows[arriving].map { $0.minY - scroll.contentView.bounds.minY } }
+        func top() -> CGFloat? { scroll.places.layout.rows[arriving].map { $0.minY - scroll.offset } }
         let was = top()
         host.rootView = list(LampChatContents(
             messages: before + [message(.steps(["Command"])), message(.reply(words), id: finished),
@@ -331,7 +480,7 @@ struct LampChatListTests {
         if isLong {
             #expect(near(was, ChatEndFollower.aboveAReply) && near(top(), was))
         } else {
-            #expect(near(scroll.contentView.bounds.minY, scroll.places.layout.end))
+            #expect(near(scroll.offset, scroll.places.layout.end))
         }
     }
 
@@ -469,6 +618,194 @@ struct LampChatListTests {
         #expect(pane.offset >= 2 * pane.list.contentView.bounds.height)
     }
 
+    /// The words at the top of the view, and where they stand.
+    private func inView(_ pane: Pane) throws -> (words: String, y: CGFloat) {
+        var first: (words: String, y: CGFloat)?
+        for view in pane.prose {
+            let words = String(view.string.prefix { $0 != "." }) + "."
+            guard let y = pane.reply(words)?.minY, y >= 0, y < first?.y ?? pane.shownHeight else { continue }
+            first = (words, y)
+        }
+        return try #require(first, "\(pane.state)")
+    }
+
+    /// An undo takes the row the reader is at, and all below it. They are at
+    /// the end of what is left, with no more of it built than they were near.
+    @Test func undoingTheTurnAReaderIsAtLeavesThemWhereItWas() async throws {
+        let pane = try Pane(Pane.conversation(turns: 300) { "Reply \($0)." })
+        defer { pane.close() }
+        try await pane.open()
+        for _ in 0..<6 {
+            pane.readerMoves(to: pane.offset - 500)
+            await pane.pass(2)
+        }
+        guard case .held(let row, _) = pane.list.follower.place else { Issue.record("\(pane.state)"); return }
+        let at = try #require(pane.model.messages.firstIndex { $0.id == row })
+        let turn = pane.model.messages[...at].last { $0.isSender }, before = pane.model.messages[..<at].last { !$0.isSender }
+        let question = try #require(turn), left = try #require(before)
+        let rows = pane.list.rows.count, read = pane.list.places.messagesReadForTesting
+        #expect(pane.model.revert(turns: pane.model.turnsUndoneBy(question.id)))
+        await pane.pass(3)
+        #expect(pane.model.messages.count > 400 && pane.model.messages.last?.id == left.id)
+        #expect(pane.list.rows.count <= rows, "\(rows) before, \(pane.state)")
+        #expect(pane.list.places.messagesReadForTesting - read < 1000)
+        let words = try #require(left.text)
+        #expect(pane.stands(words) == .end && pane.list.follower.place == .following, "\(pane.state)")
+    }
+
+    /// Scrolled up from the end in a list just past the height at which more
+    /// is built: one page comes in, and the words stay under the fingers.
+    @Test func aScrollBegunNearTheEndBuildsOnePageAndMovesNothingElse() async throws {
+        let pane = try Pane(Pane.conversation(turns: 300) { "Reply \($0)." })
+        defer { pane.close() }
+        try await pane.open()
+        // A pane so tall that the view is 12 points from needing more rows.
+        let clip = pane.list.contentView
+        let spare = pane.offset - 2 * clip.bounds.height
+        #expect(spare >= 0)
+        pane.window.setContentSize(NSSize(width: 420, height: pane.window.contentView!.bounds.height + ((spare - 12) / 3).rounded(.down)))
+        await pane.pass(3)
+        let rows = pane.list.rows.count, near2 = pane.offset - 2 * clip.bounds.height
+        #expect(near2 > 0 && near2 < 24, "\(near2), \(pane.state)")
+        pane.trackpad(NSScrollView.willStartLiveScrollNotification)
+        var (words, y) = try inView(pane)
+        for step in [6, 14, 3, 200, 300, 400] as [CGFloat] {
+            pane.readerMoves(to: pane.offset - step)
+            await pane.pass(2)
+            #expect(near(pane.reply(words)?.minY, y + step), "\(step): \(words) from \(y), \(pane.state)")
+            (words, y) = try inView(pane)
+            if step == 14 { #expect(pane.list.rows.count == rows + LampChatScrollView.page, "\(rows), \(pane.state)") }
+        }
+        #expect(pane.list.rows.count <= rows + 3 * LampChatScrollView.page, "\(rows), \(pane.state)")
+        pane.trackpad(NSScrollView.didEndLiveScrollNotification)
+        await pane.pass(2)
+        #expect(near(pane.reply(words)?.minY, y), "\(pane.state)")
+        // And one that rests near the end is at it.
+        pane.trackpad(NSScrollView.willStartLiveScrollNotification)
+        pane.readerMoves(to: pane.list.places.layout.end - 20)
+        await pane.pass()
+        #expect(near(pane.offset, pane.list.places.layout.end - 20))
+        pane.trackpad(NSScrollView.didEndLiveScrollNotification)
+        await pane.pass(2)
+        #expect(near(pane.offset, pane.list.places.layout.end), "\(pane.state)")
+    }
+
+    /// An animated scroll, as Page Up is in a window on screen, writes the
+    /// places it set out with whatever Lamp does meanwhile. Rows that come in
+    /// above it take nothing from its way.
+    @Test func rowsComeInAboveAnAnimatedScrollWithoutMovingIt() async throws {
+        let pane = try Pane(Pane.conversation(turns: 300) { "Reply \($0)." })
+        defer { pane.close() }
+        try await pane.open()
+        pane.readerMoves(to: pane.offset - 200)
+        await pane.pass(2)
+        let rows = pane.list.rows.count, clip = pane.list.contentView
+        for page in 0..<3 {
+            let (words, y) = try inView(pane)
+            // Its places are the view's own, worked out as it begins.
+            let start = clip.bounds.minY
+            for frame in 1...10 {
+                clip.scroll(to: NSPoint(x: 0, y: start - 40 * CGFloat(frame)))
+                await pane.pass()
+            }
+            #expect(near(pane.reply(words)?.minY, y + 400), "\(page): \(words) from \(y), \(pane.state)")
+        }
+        #expect(pane.list.rows.count > rows && pane.list.rows.count <= rows + 3 * LampChatScrollView.page, "\(rows), \(pane.state)")
+    }
+
+    // MARK: What stands round it
+
+    /// The strips, the attachment and the field's own margins have no ground:
+    /// under them is what is there with no message near.
+    @Test(.serialized, arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func nothingBeingReadShowsThroughWhatIsOverTheField(appearance: NSAppearance.Name) async throws {
+        let pane = try Pane.withEveryStrip(appearance)
+        defer { pane.close() }
+        try await pane.open()
+        await pane.pass(5)
+        #expect(pane.model.handOffToShow != nil && pane.model.fullAccessStrip(settingOn: pane.model.isFullAccessOn) != nil)
+        #expect(pane.stands("Reply 9.") == .top)
+        let content = try #require(pane.window.contentView)
+        let field = content.convert(NSPoint(x: 0, y: pane.list.contentView.bounds.minY + pane.shownHeight + 8), from: pane.list.contentView)
+        let height = content.isFlipped ? content.bounds.height - field.y : field.y
+        #expect(height > 140, "\(height)")
+        func overTheField() throws -> [NSColor?] {
+            let picture = try pane.picture(), scale = CGFloat(picture.pixelsHigh) / content.bounds.height
+            return stride(from: picture.pixelsHigh - Int(height * scale), to: picture.pixelsHigh, by: 2).flatMap { y in
+                stride(from: 0, to: picture.pixelsWide, by: 3).map { picture.colorAt(x: $0, y: y) }
+            }
+        }
+        let underAReply = try overTheField()
+        pane.readerMoves(to: pane.list.places.layout.end)
+        await pane.pass(3)
+        #expect(pane.stands("Reply 9.") == .end)
+        #expect(try overTheField() == underAReply)
+        // Nor is it there to be clicked.
+        for y in stride(from: 4, to: height - 1, by: 12) {
+            let hit = content.hitTest(content.convert(NSPoint(x: 5, y: content.isFlipped ? content.bounds.height - y : y), to: content.superview))
+            #expect(hit?.isDescendant(of: pane.list) != true, "\(y) up")
+        }
+    }
+
+    /// The header's buttons stand side by side with nothing between them,
+    /// and Connect takes a press over all of its width.
+    @Test func theHeaderAtRestLeavesNoRoomForStop() async throws {
+        let pane = try Pane(Pane.conversation(turns: 2), wrap: { chat, _ in
+            NativeAgentChatView.connectionForTesting = .notConnected
+            return AnyView(chat.identityShownByHost())
+        })
+        defer { pane.close() }
+        try await pane.open()
+        await pane.pass(5)
+        let height = try #require(pane.window.contentView).bounds.height, middle: CGFloat = 16
+        // Connect is the one filled button there, and the next is an icon.
+        let picture = try pane.picture(), scale = CGFloat(picture.pixelsHigh) / height
+        func shade(_ x: Int, _ y: CGFloat) -> NSColor? { picture.colorAt(x: x, y: Int(y * scale))?.usingColorSpace(.deviceRGB) }
+        func isDrawn(_ x: Int) -> Bool {
+            stride(from: middle - 8, to: middle + 8, by: 1).contains { y in
+                guard let color = shade(x, y), let ground = shade(4, 3) else { return false }
+                return abs(color.brightnessComponent - ground.brightnessComponent) > 0.1
+            }
+        }
+        let filled = (0..<picture.pixelsWide).filter { (shade($0, middle)?.saturationComponent ?? 0) > 0.3 }
+        let first = try #require(filled.first), last = try #require(filled.last)
+        let icon = (last + 8..<picture.pixelsWide).first(where: isDrawn)
+        let next = try #require(icon)
+        let left = CGFloat(first) / scale, right = CGFloat(last) / scale
+        #expect(right - left > 50 && CGFloat(next) / scale - right < 14, "\(left) to \(right), then \(CGFloat(next) / scale)")
+        func press(_ x: CGFloat) async throws -> Bool {
+            func mouse(_ type: NSEvent.EventType, _ at: NSPoint) throws {
+                pane.window.sendEvent(try #require(NSEvent.mouseEvent(
+                    with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: pane.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            }
+            let resting = try pane.picture().tiffRepresentation
+            try mouse(.leftMouseDown, NSPoint(x: x, y: height - middle))
+            await pane.pass(3)
+            let pressed = try pane.picture().tiffRepresentation
+            // Let go elsewhere, which does nothing.
+            try mouse(.leftMouseDragged, NSPoint(x: 210, y: 300))
+            try mouse(.leftMouseUp, NSPoint(x: 210, y: 300))
+            await pane.pass(3)
+            return pressed != resting
+        }
+        #expect(try await press(left + 5))
+        #expect(try await press(right - 5))
+    }
+
+    /// What the suite's own trait looks for, seen to be there first.
+    @Test func aPaneThatClosesLeavesNothingRunning() async throws {
+        let pane = try Pane(Pane.conversation(turns: 2))
+        try await pane.open()
+        #expect(try pane.running() == Pane.Running())
+        try await arrive("Newest.", pieces: 1, in: pane)
+        #expect(pane.model.enqueue("And the next one") != nil)
+        let running = try pane.running()
+        #expect(running.turn && running.turnsInHand == 1 && running.processes > 0, "\(running)")
+        pane.close()
+        #expect(try await pane.ended() == Pane.Running())
+    }
+
     // MARK: The cells
 
     /// Each kind of row, where and how large it is at 420 points wide.
@@ -564,13 +901,12 @@ struct LampChatListTests {
         ]
         let pane = try Pane(
             AgentChatTranscript(conversationID: UUID(), startedAt: date, messages: AgentChatTranscript.messages(from: events), events: events),
-            fork: { _ in }
-        ) { chat, workspace in
+            fork: { _ in }, wrap: { chat, workspace in
             AnyView(chat.identityShownByHost()
                 .environment(\.writingChatDocuments, WritingChatDocuments(workspace: workspace, tabs: ["draft.md": "Main Prose"]))
                 .environment(\.writingChatPlaceOpener, opener)
                 .environment(\.openURL, OpenURLAction { opened.append($0); return .handled }))
-        }
+        })
         defer { pane.close() }
         try await pane.open()
         let prose = try #require(pane.prose.first)
@@ -594,7 +930,7 @@ struct LampChatListTests {
 
         // Beside the question's words, in its bubble.
         let question = try #require(pane.row { $0 == .person("A question for the menu") })
-        let edge = pane.list.contentView.convert(NSPoint(x: question.maxX - 14 - 5, y: question.midY + pane.offset), to: nil)
+        let edge = pane.list.contentView.convert(NSPoint(x: question.maxX - 14 - 5, y: question.midY + pane.list.contentView.bounds.minY), to: nil)
         let press = try #require(NSEvent.mouseEvent(
             with: .rightMouseDown, location: edge, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: pane.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
@@ -611,13 +947,8 @@ struct LampChatListTests {
         try await pane.open()
         func press(_ code: UInt16, _ character: Int, from words: String) async throws -> (CGFloat, CGFloat) {
             #expect(pane.window.makeFirstResponder(pane.prose.first { $0.string.contains(words) }))
-            let key = String(try #require(UnicodeScalar(character))), before = pane.offset
-            let row = try #require(pane.reply(words))
-            pane.window.sendEvent(try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: .function, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: pane.window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
-                isARepeat: false, keyCode: code
-            )))
+            let before = pane.offset, row = try #require(pane.reply(words))
+            try pane.press(code, character)
             var last = CGFloat.nan
             // Each scroll runs on for some turns of the run loop.
             for _ in 0..<400 where last != pane.offset || pane.offset == before {

@@ -40,7 +40,34 @@ struct ChatEndFollower: Equatable {
         var end: CGFloat { height + inset - viewport }
         /// The furthest up.
         var top: CGFloat { min(0, end) }
+
+        /// Whether the end is below a view at `offset`, by more than AppKit
+        /// rounds a place to the pixel.
+        func isAboveTheEnd(_ offset: CGFloat) -> Bool { offset < end - 0.25 }
+
+        /// The first row in view from `offset` down.
+        func firstRow(from offset: CGFloat) -> UUID? {
+            order.first { rows[$0].map { $0.maxY > offset } ?? false } ?? order.last
+        }
+
+        /// `row`, or the nearest to it that is still there in `next`: the one
+        /// below before the one above.
+        func nearest(to row: UUID, stillIn next: Layout) -> UUID? {
+            if next.rows[row] != nil { return row }
+            guard let index = order.firstIndex(of: row) else { return nil }
+            for step in 1..<max(2, order.count) {
+                for near in [index + step, index - step] where order.indices.contains(near) {
+                    if rows[order[near]] != nil, next.rows[order[near]] != nil { return order[near] }
+                }
+            }
+            return nil
+        }
     }
+
+    /// What the reader scrolls with. A trackpad's scroll is one move from
+    /// the fingers' touch until it has come to rest, momentum included; each
+    /// notch of a wheel is a move of its own.
+    enum Scroll { case trackpad, wheel }
 
     /// How near the end counts as being at it.
     static let nearTheEnd: CGFloat = 24
@@ -49,20 +76,21 @@ struct ChatEndFollower: Equatable {
     static let aboveAReply: CGFloat = 14
 
     private(set) var place = Place.following
-    /// Set from the start of a trackpad's scroll until it has come to rest.
-    private(set) var readerIsScrolling = false
+    private var scroll: Scroll?
+    /// Set where Lamp takes the reader to the chat's end during a scroll,
+    /// whose remaining moves are then not theirs.
+    private(set) var isOverruled = false
+    private var readerIsScrolling: Bool { scroll == .trackpad && !isOverruled }
     /// Left above the newest reply just now: more than `aboveAReply` once the
     /// chat has gained room at its top as a turn ended.
     private(set) var roomAbove = Self.aboveAReply
-    /// Set by a message the person sends until its turn has begun.
-    private var hasSent = false
     /// The list as the reader last saw it, and where the view stood on it.
+    /// None once they are taken to the end, until it is laid out again.
     private var seen: Sight?
 
     private struct Sight: Equatable {
         var offset: CGFloat
         var layout: Layout
-        var showsTheEnd: Bool { offset >= layout.end - ChatEndFollower.nearTheEnd }
     }
 
     /// What became of a turn since the list was last laid out.
@@ -70,17 +98,14 @@ struct ChatEndFollower: Equatable {
 
     // MARK: What happens
 
-    /// The chat opened.
+    /// The chat opened, or the person sent a message, which brings them to
+    /// the chat's end from wherever they were, a scroll still running or not,
+    /// and along with the turn it begins.
     mutating func follow() {
         place = .following
         roomAbove = Self.aboveAReply
-    }
-
-    /// The person sent a message, which brings them to the chat's end from
-    /// wherever they were, and along with the turn it begins.
-    mutating func messageSent() {
-        follow()
-        hasSent = true
+        seen = nil
+        isOverruled = scroll != nil
     }
 
     /// The conversation has a new reply to wait for. Where the person did not
@@ -91,9 +116,10 @@ struct ChatEndFollower: Equatable {
     /// in the same update, with rows of its own not laid out yet.
     mutating func turnBegan() {
         roomAbove = Self.aboveAReply
-        defer { hasSent = false }
-        guard !hasSent, let seen, !seen.showsTheEnd else { return place = .following }
-        if case .held = place { return }
+        guard let seen else { return place = .following }
+        // One who moved up from the end, however little, has left it.
+        if case .held = place, seen.layout.isAboveTheEnd(seen.offset) { return }
+        guard seen.offset < seen.layout.end - Self.nearTheEnd else { return place = .following }
         // By the reply they are reading, though a sliver of the row above it
         // is in view: a steps row may come in between the two.
         if let reply = seen.layout.newestReply, let frame = seen.layout.rows[reply], frame.maxY > seen.offset {
@@ -108,18 +134,48 @@ struct ChatEndFollower: Equatable {
         seen = Sight(offset: offset, layout: layout)
     }
 
-    /// The reader moved the view to `offset`.
-    mutating func readerMoved(to offset: CGFloat, in layout: Layout) {
-        roomAbove = Self.aboveAReply
-        hasSent = false
-        stood(at: offset, in: layout)
-        let near = layout.end - Self.nearTheEnd
-        guard offset >= near else { return hold(at: offset, in: layout) }
-        place = followed(in: layout) >= near ? .following : .atTheEnd
+    /// The list is laid out anew. A reader held at a row that has gone is
+    /// held at the nearest one still there, where they last saw it, or is at
+    /// the end where that is now all there is below.
+    mutating func rowsChanged(to layout: Layout) {
+        guard case .held(let row, _) = place, layout.rows[row] == nil, let seen,
+              let near = seen.layout.nearest(to: row, stillIn: layout),
+              let was = seen.layout.rows[near], let frame = layout.rows[near] else { return }
+        place = .held(row: near, below: was.minY - seen.offset)
+        if frame.minY - was.minY + seen.offset >= layout.end - Self.nearTheEnd { stayAtTheEnd(of: layout) }
     }
 
-    mutating func scrollBegan() { readerIsScrolling = true }
-    mutating func scrollEnded() { readerIsScrolling = false }
+    /// The reader moved the view to `offset`. A move up leaves the end at
+    /// once, however small, or the next words to arrive would undo it. One
+    /// that only springs back to the end from past it doesn't.
+    mutating func readerMoved(to offset: CGFloat, in layout: Layout) {
+        guard !isOverruled else { return }
+        let isUp = layout.isAboveTheEnd(offset) && seen.map { offset < $0.offset - 0.25 } ?? false
+        roomAbove = Self.aboveAReply
+        stood(at: offset, in: layout)
+        if isUp || offset < layout.end - Self.nearTheEnd {
+            hold(at: offset, in: layout)
+        } else {
+            stayAtTheEnd(of: layout)
+        }
+    }
+
+    private mutating func stayAtTheEnd(of layout: Layout) {
+        place = followed(in: layout) >= layout.end - Self.nearTheEnd ? .following : .atTheEnd
+    }
+
+    mutating func scrollBegan(with scroll: Scroll) {
+        self.scroll = scroll
+        isOverruled = false
+    }
+
+    /// The scroll came to rest at `offset`. A trackpad's counts by where that
+    /// is, whichever way it came: fingers seldom stop at the very end.
+    mutating func scrollEnded(at offset: CGFloat, in layout: Layout) {
+        if scroll == .trackpad { readerMoved(to: offset, in: layout) }
+        scroll = nil
+        isOverruled = false
+    }
 
     /// The view's top went `distance` points up the window, with its bottom
     /// where it was: a header above the chat came or went. As a turn begins
@@ -140,7 +196,7 @@ struct ChatEndFollower: Equatable {
     // MARK: Where the view goes
 
     /// Where the view is to stand, which is where it is (`offset`) while the
-    /// reader is moving it, or once the row they were at has gone.
+    /// reader is moving it.
     func offset(in layout: Layout, from offset: CGFloat) -> CGFloat {
         switch place {
         case .following, .atTheEnd:
@@ -161,10 +217,7 @@ struct ChatEndFollower: Equatable {
 
     /// By the first row in view, whose place outlives what comes in above it.
     private mutating func hold(at offset: CGFloat, in layout: Layout) {
-        for id in layout.order {
-            guard let frame = layout.rows[id], frame.maxY > offset else { continue }
-            place = .held(row: id, below: frame.minY - offset)
-            return
-        }
+        guard let row = layout.firstRow(from: offset), let frame = layout.rows[row] else { return }
+        place = .held(row: row, below: frame.minY - offset)
     }
 }

@@ -25,8 +25,9 @@ final class ChatPaneHost {
     init(
         _ transcript: AgentChatTranscript, height: CGFloat = 640, appearance: NSAppearance.Name = .aqua,
         prepare: @escaping (String) async throws -> NativeAgentChatView.PreparedPrompt = { ($0, nil) },
-        fork: ((UUID) -> Void)? = nil,
-        wrap: (NativeAgentChatView, URL) -> AnyView = { chat, _ in AnyView(chat.identityShownByHost()) }
+        fork: ((UUID) -> Void)? = nil, attachment: ChatAttachment? = nil,
+        setUp: @MainActor (NativeAgentChatModel, URL) throws -> Void = { _, _ in },
+        wrap: @MainActor (NativeAgentChatView, URL) -> AnyView = { chat, _ in AnyView(chat.identityShownByHost()) }
     ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("chat-pane-\(UUID().uuidString)", isDirectory: true)
         workspace = root.appendingPathComponent("AgentWorkspaces/Writing/\(root.lastPathComponent)", isDirectory: true)
@@ -38,6 +39,7 @@ final class ChatPaneHost {
         NativeAgentChatView.connectionForTesting = .connected
         model = KeptAgentChats.model(provider: .codex, workspace: workspace, mode: .writing)
         model.isAIFeaturesOn = { true }
+        try setUp(model, root)
         var changed: AsyncStream<Void>.Continuation!
         changes = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { changed = $0 }
         watching = model.objectWillChange.sink { [changed] in changed!.yield() }
@@ -46,6 +48,7 @@ final class ChatPaneHost {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: appearance)
         let chat = NativeAgentChatView(provider: .codex, workspace: workspace, preparePrompt: prepare, forkFromTurn: fork)
+            .attachment(attachment, dismiss: nil)
         window.contentView = NSHostingView(rootView: wrap(chat, workspace)
             .frame(width: 420).frame(maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor)))
@@ -53,12 +56,48 @@ final class ChatPaneHost {
         window.showOffScreen()
     }
 
+    /// Closes the window and stops the chat's turn. The turn's own end comes
+    /// after, and `ended()` waits for it: `LeavesNoChatRunning` does, for each
+    /// pane a test closed.
     func close() {
+        for waiting in model.queued { model.removeQueued(waiting.id) }
+        model.cancel()
         try? lines?.close()
         window.close()
-        KeptAgentChats.drop(model)
         NativeAgentChatView.connectionForTesting = nil
+        Self.closed.append(self)
+    }
+
+    fileprivate static var closed: [ChatPaneHost] = []
+
+    /// Waits for the last turn to end, and says what is left running.
+    func ended() async throws -> Running {
+        try await wait(for: "the turn to stop") { !model.isRunning }
+        for _ in 0..<200 where KeptAgentChats.turnsInHand(in: workspace) > 0 { await pass() }
+        let left = try running()
+        KeptAgentChats.drop(model)
         try? FileManager.default.removeItem(at: root)
+        return left
+    }
+
+    /// What this chat has running. A turn is running until the thread that
+    /// reads its Codex has returned.
+    struct Running: Equatable {
+        var turn = false
+        var turnsInHand = 0
+        var processes = 0
+    }
+
+    func running() throws -> Running {
+        let look = Process(), output = Pipe()
+        look.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        look.arguments = ["-f", root.lastPathComponent]
+        look.standardOutput = output
+        try look.run()
+        let found = output.fileHandleForReading.readDataToEndOfFile()
+        look.waitUntilExit()
+        return Running(turn: model.isRunning, turnsInHand: KeptAgentChats.turnsInHand(in: workspace),
+                       processes: found.split(separator: UInt8(ascii: "\n")).count)
     }
 
     // MARK: Waiting
@@ -106,7 +145,7 @@ final class ChatPaneHost {
     var views: [NSView] { all(window.contentView!) }
     var list: LampChatScrollView { views.lazy.compactMap { $0 as? LampChatScrollView }.first! }
     var prose: [ProseTextView] { all(list.documentView!).compactMap { $0 as? ProseTextView } }
-    var offset: CGFloat { list.contentView.bounds.origin.y }
+    var offset: CGFloat { list.offset }
     /// The part of the list over the message field.
     var shownHeight: CGFloat { list.contentView.bounds.height - list.contentInsets.bottom }
 
@@ -114,7 +153,7 @@ final class ChatPaneHost {
     /// `shownHeight` the top of the message field.
     func reply(_ words: String) -> NSRect? {
         guard let view = prose.first(where: { $0.string.contains(words) }) else { return nil }
-        return view.convert(view.bounds, to: list.contentView).offsetBy(dx: 0, dy: -offset)
+        return view.convert(view.bounds, to: list.contentView).offsetBy(dx: 0, dy: -list.contentView.bounds.minY)
     }
 
     /// How far below the window's top the reply holding `words` begins, which
@@ -146,8 +185,31 @@ final class ChatPaneHost {
 
     /// Scrolls as a reader does: a move that is not Lamp's.
     func readerMoves(to y: CGFloat) {
-        list.contentView.scroll(to: NSPoint(x: 0, y: y))
+        list.contentView.scroll(to: NSPoint(x: 0, y: y - offset + list.contentView.bounds.minY))
         list.reflectScrolledClipView(list.contentView)
+    }
+
+    /// What AppKit says of a trackpad's scroll as it begins, and once it has
+    /// come to rest.
+    func trackpad(_ name: Notification.Name) {
+        NotificationCenter.default.post(name: name, object: list)
+    }
+
+    /// Presses a key that has no character of its own.
+    func press(_ code: UInt16, _ character: Int) throws {
+        let key = String(try #require(UnicodeScalar(character)))
+        window.sendEvent(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .function, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+            isARepeat: false, keyCode: code
+        )))
+    }
+
+    /// The window's contents, as drawn.
+    func picture() throws -> NSBitmapImageRep {
+        let view = try #require(window.contentView), picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        return picture
     }
 
     /// Waits for a scroll that AppKit carries on with by itself to be where
@@ -195,6 +257,8 @@ final class ChatPaneHost {
         ] + tool + [
             #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
             "while IFS= read -r line; do printf '%s\\n' \"$line\"; [ \"${line#*turn/completed}\" = \"$line\" ] || break; done < '\(pipe.path)'",
+            // The test let go of its end with the turn still open.
+            "[ \"${line#*turn/completed}\" = \"$line\" ] && exit 1",
             "while read -r l; do :; done; exit 0",
         ]).joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -248,6 +312,23 @@ final class ChatPaneHost {
         return AgentChatTranscript(conversationID: UUID(), startedAt: date, messages: messages)
     }
 
+    /// A long reply, with all that can stand over the message field.
+    static func withEveryStrip(_ appearance: NSAppearance.Name) throws -> ChatPaneHost {
+        try ChatPaneHost(
+            conversation(turns: 10), height: 760, appearance: appearance,
+            attachment: ChatAttachment(place: "Main Prose", text: "And it came to pass in the days when the judges judged"),
+            setUp: { model, root in
+                let support = root.appendingPathComponent("support", isDirectory: true)
+                try LampWritingHandOffs.leave(
+                    .init(text: "The writer wants the second paragraph tightened.", fromWritingFolder: "asking-folder", leftAt: Date()),
+                    forWorkspaceFolder: try #require(model.handOffFolder), inApplicationSupport: support)
+                model.writingOpensSupportURL = support
+                model.load()
+                let key = try #require(model.chatGrantKey)
+                #expect(model.turnOnFullAccess(askedFor: key))
+            })
+    }
+
     /// Every kind of row a transcript can hold.
     static func everyKind() -> AgentChatTranscript {
         typealias Event = AgentChatTranscript.Event
@@ -273,4 +354,34 @@ final class ChatPaneHost {
         add(three, Event.said, role: .assistant, text: "Reply 2. \(paragraph(2))")
         return AgentChatTranscript(conversationID: UUID(), startedAt: date, messages: AgentChatTranscript.messages(from: events), events: events)
     }
+}
+
+/// No test here leaves a process, a turn or a thread behind for the suites
+/// that run beside it: what each pane it closed had running is counted.
+struct LeavesNoChatRunning: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(
+        for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
+    ) async throws {
+        guard testCase != nil else { return try await function() }
+        var failure: (any Error)?
+        do { try await function() } catch { failure = error }
+        for pane in await ChatPaneHost.takeClosed() {
+            let left = try await pane.ended()
+            #expect(left == ChatPaneHost.Running())
+        }
+        if let failure { throw failure }
+    }
+}
+
+extension ChatPaneHost {
+    fileprivate static func takeClosed() -> [ChatPaneHost] {
+        defer { closed = [] }
+        return closed
+    }
+}
+
+extension Trait where Self == LeavesNoChatRunning {
+    static var leavesNoChatRunning: Self { .init() }
 }

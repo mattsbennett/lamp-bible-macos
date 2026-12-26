@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// A chat's messages, with the message field over their foot.
+/// A chat's messages, with the message field under them.
 ///
 /// The rows built are the conversation's last few, and more as the reader
 /// nears the top of them. All of them are laid out, so the list knows its
@@ -12,19 +12,27 @@ import SwiftUI
 struct LampChatList<Field: View>: View {
     var contents: LampChatContents
     let cell: (NativeAgentChatMessage) -> ChatMessageCell
+    /// The message field, and what stands over it. None of it has a ground
+    /// of its own, so the messages end above it: a long reply would be read
+    /// through it.
     @ViewBuilder let field: () -> Field
-    @State private var fieldHeight: CGFloat = 0
 
     /// Between the last row and the field.
     private static var overTheField: CGFloat { 8 }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            LampChatScroll(contents: contents, inset: fieldHeight + Self.overTheField, cell: cell)
-                // Read before the field over it, as they stand.
-                .accessibilitySortPriority(1)
+        VStack(spacing: 0) {
+            LampChatScroll(contents: contents, inset: Self.overTheField, cell: cell)
+                // A line that runs on below fades out there, in the room the
+                // last row leaves.
+                .mask {
+                    VStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.overTheField)
+                    }
+                }
             field()
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
         }
     }
 }
@@ -191,6 +199,10 @@ final class LampChatScrollView: NSScrollView {
     /// what became of a turn since.
     private var topInWindow: CGFloat?
     private var turnChange: ChatEndFollower.TurnChange?
+    /// The rows as last laid out, which is where the list stands by.
+    private var laid = ChatEndFollower.Layout()
+    /// Whether the reader last scrolled with a wheel, in notches.
+    private var isWheel = false
     private var isPlacing = false
     private var isSettling = false
     private var observers: [NSObjectProtocol] = []
@@ -213,10 +225,12 @@ final class LampChatScrollView: NSScrollView {
         }
         contentView.postsBoundsChangedNotifications = true
         observe(NSView.boundsDidChangeNotification, of: contentView) { $0.viewMoved() }
-        observe(NSScrollView.willStartLiveScrollNotification, of: self) { $0.follower.scrollBegan() }
+        observe(NSScrollView.willStartLiveScrollNotification, of: self) {
+            $0.follower.scrollBegan(with: $0.isWheel ? .wheel : .trackpad)
+        }
         observe(NSScrollView.didEndLiveScrollNotification, of: self) {
-            $0.follower.scrollEnded()
-            $0.viewMoved()
+            $0.measureTheView()
+            $0.follower.scrollEnded(at: $0.offset, in: $0.places.layout)
             $0.needsLayout = true
         }
     }
@@ -242,13 +256,16 @@ final class LampChatScrollView: NSScrollView {
         contents = next
         self.cell = cell
         self.content = content
-        if before.isReplying != next.isReplying { turnChange = next.isReplying ? .began : .ended }
-        if before.sent != next.sent { follower.messageSent() }
-        keepTheWindow()
-        if before.conversation != next.conversation {
-            follower.follow()
-            built = page(of: next.count)
+        let isAnother = before.conversation != next.conversation
+        if isAnother {
+            rows = []
+            built = 0
+            awaited = nil
         }
+        if before.isReplying != next.isReplying { turnChange = next.isReplying ? .began : .ended }
+        if isAnother || before.sent != next.sent { follower.follow() }
+        keepTheWindow()
+        if isAnother { turnChange = nil }
         if contentInsets.bottom != inset {
             placing { contentInsets = NSEdgeInsets(top: contentInsets.top, left: 0, bottom: inset, right: 0) }
         }
@@ -318,6 +335,20 @@ final class LampChatScrollView: NSScrollView {
 
     // MARK: Where it stands
 
+    /// How far down the list the view stands.
+    var offset: CGFloat { contentView.bounds.minY - host.frame.minY }
+
+    /// AppKit tells of a wheel's notches as it does of a trackpad's scroll,
+    /// and only the event says which it is.
+    override func scrollWheel(with event: NSEvent) {
+        isWheel = event.phase.isEmpty && event.momentumPhase.isEmpty
+        super.scrollWheel(with: event)
+    }
+
+    /// As it is without the override above, which changes nothing of how a
+    /// scroll is carried out.
+    override class var isCompatibleWithResponsiveScrolling: Bool { true }
+
     private func placing(_ work: () -> Void) {
         let was = isPlacing
         isPlacing = true
@@ -341,12 +372,15 @@ final class LampChatScrollView: NSScrollView {
         defer { isSettling = false }
         layRows()
         followTheTop()
-        defer { follower.stood(at: contentView.bounds.origin.y, in: places.layout) }
+        follower.rowsChanged(to: places.layout)
+        defer { follower.stood(at: offset, in: places.layout) }
+        // Ends, since each page built puts the view that much further down
+        // the list.
         while true {
-            let y = contentView.bounds.origin.y, target = follower.offset(in: places.layout, from: y)
-            if abs(y - target) > 0.25 {
+            let target = follower.offset(in: places.layout, from: offset)
+            if abs(offset - target) > 0.25 {
                 placing {
-                    contentView.scroll(to: NSPoint(x: 0, y: target))
+                    contentView.scroll(to: NSPoint(x: 0, y: target + host.frame.minY))
                     reflectScrolledClipView(contentView)
                 }
             }
@@ -357,13 +391,25 @@ final class LampChatScrollView: NSScrollView {
         }
     }
 
+    /// Rows that come or go above what is on screen move the list in the
+    /// view, and never the view on the list: a scroll that AppKit is carrying
+    /// out, a trackpad's or an animated Page Up, goes on writing the places
+    /// it set out with.
     private func layRows() {
         placing {
             let width = contentView.bounds.width
             if host.frame.width != width { host.setFrameSize(NSSize(width: width, height: max(1, host.frame.height))) }
             host.layoutSubtreeIfNeeded()
-            if host.frame.height != places.layout.height {
-                host.setFrameSize(NSSize(width: width, height: places.layout.height))
+            let layout = places.layout
+            var frame = host.frame
+            frame.size.height = layout.height
+            if let row = laid.firstRow(from: offset), let kept = laid.nearest(to: row, stillIn: layout),
+               let was = laid.rows[kept], let now = layout.rows[kept] {
+                frame.origin.y -= now.minY - was.minY
+            }
+            laid = layout
+            if host.frame != frame {
+                host.frame = frame
                 host.layoutSubtreeIfNeeded()
             }
         }
@@ -391,14 +437,15 @@ final class LampChatScrollView: NSScrollView {
     /// Whether the view is within two of its heights of the top of the rows
     /// built, with more to build above them.
     private var needsMoreRows: Bool {
-        built < contents.count && contentView.bounds.origin.y < 2 * contentView.bounds.height
+        built < contents.count && offset < 2 * contentView.bounds.height
     }
 
-    /// The view moved. Where Lamp did not move it, the reader did.
+    /// The view moved. Where Lamp did not move it, the reader did, unless
+    /// it is what is left of a scroll that a message they sent has ended.
     private func viewMoved() {
         guard !isPlacing else { return }
         measureTheView()
-        follower.readerMoved(to: contentView.bounds.origin.y, in: places.layout)
-        if needsMoreRows { needsLayout = true }
+        follower.readerMoved(to: offset, in: places.layout)
+        if needsMoreRows || follower.isOverruled { needsLayout = true }
     }
 }
