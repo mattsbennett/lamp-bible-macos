@@ -1092,18 +1092,21 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    /// Imports a Bible, then the modules opened meanwhile. The task ends
+    /// once those are in too; nil while something else is being imported.
+    @discardableResult
     func importTranslation(
         _ pending: PendingTranslationImport,
         name: String,
         abbreviation: String,
         language: String
-    ) {
-        guard !isImporting else { return }
+    ) -> Task<Void, Never>? {
+        guard !isImporting else { return nil }
         let destination = LampTranslationImporter.destination(abbreviation: abbreviation, installed: modules)
         let translation = pending.translation
         isImporting = true
         errorMessage = nil
-        Task {
+        return Task {
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("lamp-translation-import-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -1129,7 +1132,7 @@ final class LibraryModel: ObservableObject {
                 errorMessage = error.localizedDescription
             }
             isImporting = false
-            installWaitingModules(after: errorMessage)
+            await installWaitingModules(after: errorMessage)?.value
         }
     }
 

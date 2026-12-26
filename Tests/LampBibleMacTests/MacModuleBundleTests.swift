@@ -155,19 +155,20 @@ struct MacModuleBundleTests {
     }
 
     /// A module opened while a Bible is being imported waits for it.
-    @Test(.timeLimit(.minutes(1))) func aModuleOpenedDuringABibleImportIsInstalledAfterIt() async throws {
+    @Test func aModuleOpenedDuringABibleImportIsInstalledAfterIt() async throws {
         try await withLibrary { model, root in
             let module = try ModuleMediaFixture.translation(id: "Waited", in: root)
             let usfm = root.appendingPathComponent("43-JHN.usfm")
             try Data("\\id JHN\n\\h John\n\\c 1\n\\p\n\\v 1 In the beginning was the Word\n".utf8).write(to: usfm)
             let translation = try LampTranslationImporter().read(usfm)
-            model.importTranslation(
+            let importing = try #require(model.importTranslation(
                 PendingTranslationImport(sourceName: "43-JHN.usfm", translation: translation),
                 name: "Mine", abbreviation: "MINE", language: "en"
-            )
+            ))
             #expect(model.isImporting)
             #expect(model.install([module], temporaryDirectory: root) == nil)
-            for await message in model.$moduleInstallMessage.values where message != nil { break }
+            // Its end is the end of the install that waited for it too.
+            await importing.value
             #expect(model.moduleInstallMessage?.contains("Waited") == true)
             #expect(model.translationImportMessage != nil)
             #expect(model.errorMessage == nil)
