@@ -71,24 +71,41 @@ struct DeletedWritingFolders {
     let checked: Date
     let deleted: [Inventory.Folder]
     let unrecorded: [Inventory.Folder]
+    /// Deleted here, but this server never had the writing from this Mac, so
+    /// the deletion counts for nothing at it.
+    let setAside: [Inventory.Folder]
     let problems: [String]
     let days: [String: Int64]
+    private let earliest: [String: Date]
+    private let elsewhere: [String: String]
 
     let retryAfterPass: Bool
     private let untitled: [String: String]
 
-    var isVisible: Bool { !deleted.isEmpty || !unrecorded.isEmpty || !problems.isEmpty }
-    var needsDailyCheck: Bool {
-        !problems.isEmpty || retryAfterPass || deleted.contains { (days[$0.name] ?? 0) < 31 }
-    }
+    var isVisible: Bool { !deleted.isEmpty || !unrecorded.isEmpty || !setAside.isEmpty || !problems.isEmpty }
+    /// Also once every count is over: only a check made that day can say that
+    /// a folder could go, and an owner can have come back since the last.
+    var needsDailyCheck: Bool { !problems.isEmpty || retryAfterPass || !deleted.isEmpty }
 
     init(checked: Date, inventory: Inventory.Report, gate: Gate.Result?,
-         inStep: [String] = [], names: [LampExactID: String] = [:]) {
+         inStep: [String] = [], names: [LampExactID: String] = [:], source: String? = nil) {
         self.checked = checked
-        deleted = inventory.folders.filter { $0.kind == .leftover }
-        unrecorded = inventory.folders.filter { $0.kind == .unrecorded }
+        // The longest deleted first, which is about the order they could go in.
+        func inOrder(_ folders: [Inventory.Folder]) -> [Inventory.Folder] {
+            folders.sorted { one, other in
+                let (first, second) = (one.deletedAt ?? .distantPast, other.deletedAt ?? .distantPast)
+                return first == second ? one.name < other.name : first < second
+            }
+        }
+        deleted = inOrder(inventory.folders.filter { $0.kind == .leftover })
+        unrecorded = inventory.folders.filter { $0.kind == .unrecorded && $0.deletedAt == nil }
+        setAside = inOrder(inventory.folders.filter { $0.kind == .unrecorded && $0.deletedAt != nil })
         days = gate?.days ?? [:]
-        let keys = (deleted + unrecorded).filter { $0.title == nil }.map(\.name).sorted()
+        earliest = gate?.earliest ?? [:]
+        elsewhere = (gate?.waitingElsewhere ?? [:]).mapValues { servers in
+            servers.map { Self.name(of: $0, from: source) }.formatted(.list(type: .and))
+        }
+        let keys = (deleted + setAside + unrecorded).filter { $0.title == nil }.map(\.name).sorted()
         untitled = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($0.element, "Writing folder \($0.offset + 1)") })
 
         let unknown = inventory.folders.contains { $0.kind == .unknown }
@@ -156,6 +173,41 @@ struct DeletedWritingFolders {
         // The first midnight can follow the first check by less than a second.
         let whole = max(1, min(31, count)) - 1
         return "\(whole) of 30 days counted."
+    }
+
+    /// A server as a person knows it: its address, or the folder it is.
+    static func name(of server: Gate.Server, from source: String?) -> String {
+        let parts = server.source.split(separator: ":", maxSplits: 1).map(String.init)
+        let place = parts.count == 2 ? parts[1] : server.source
+        let name = parts.first == "folder"
+            ? "the folder “\((place as NSString).lastPathComponent)”"
+            : URL(string: place)?.host(percentEncoded: false) ?? "another server"
+        return source.map { LampExactID.same($0, server.source) } == true ? "another account on \(name)" : name
+    }
+
+    static func date(_ date: Date) -> String { date.formatted(date: .long, time: .omitted) }
+
+    /// How far a deleted writing's folder is, and what still keeps it.
+    func status(_ folder: Inventory.Folder) -> [String] {
+        var line = Self.progress(days[folder.name], incomplete: !problems.isEmpty)
+        let servers = elsewhere[folder.name]
+        if let earliest = earliest[folder.name] {
+            line += " It could go on \(Self.date(earliest)) at the earliest."
+        } else if servers == nil, days[folder.name] == 31 {
+            line += " Nothing is removed yet."
+        }
+        guard let servers else { return [line] }
+        return [line, "Kept for now. This Mac also synced it with \(servers) in the last 30 days, "
+            + "and its 30 days there aren’t over."]
+    }
+
+    /// The sources only the server has, by name while there are few.
+    static func serverOnly(_ folder: Inventory.Folder) -> String? {
+        guard !folder.serverOnly.isEmpty else { return nil }
+        var names = Array(folder.serverOnly.prefix(5))
+        let more = folder.serverOnly.count - names.count
+        if more > 0 { names.append("\(more) more") }
+        return "Only on the server: " + names.formatted(.list(type: .and))
     }
 
     static func lines(_ folder: Inventory.Folder) -> [String] {
@@ -232,7 +284,7 @@ struct DeletedWritingSection: View {
     var body: some View {
         if report.isVisible {
             Section("Writing folders") {
-                Text("Nothing is removed yet. Figures are from the last check on \(report.checked.formatted(date: .long, time: .shortened)).")
+                Text("Lamp keeps the sources, chats and saved versions of a deleted writing. Nothing is removed yet. These figures are from the last check, on \(report.checked.formatted(date: .long, time: .shortened)).")
                     .foregroundStyle(.secondary)
                 if !report.problems.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -244,6 +296,10 @@ struct DeletedWritingSection: View {
                 if !report.deleted.isEmpty {
                     Text("Deleted writings").font(.headline)
                     rows(report.deleted)
+                }
+                if !report.setAside.isEmpty {
+                    Text("These writings were deleted before this server had them from this Mac. The deletion doesn’t count here, so Lamp leaves their folders alone.")
+                    rows(report.setAside)
                 }
                 if !report.unrecorded.isEmpty {
                     Text("Lamp has no record of a deletion for these folders. It leaves them alone.")
@@ -257,13 +313,11 @@ struct DeletedWritingSection: View {
         ForEach(folders, id: \.name) { folder in
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: report.title(folder)).fontWeight(.medium)
+                if let date = folder.deletedAt { Text("Deleted on \(DeletedWritingFolders.date(date))") }
                 ForEach(DeletedWritingFolders.lines(folder), id: \.self) { Text(verbatim: $0) }
-                if !folder.serverOnly.isEmpty {
-                    Text("Only on the server: \(folder.serverOnly.joined(separator: ", "))")
-                }
+                if let names = DeletedWritingFolders.serverOnly(folder) { Text(verbatim: names) }
                 if folder.kind == .leftover {
-                    Text(DeletedWritingFolders.progress(report.days[folder.name], incomplete: !report.problems.isEmpty))
-                        .foregroundStyle(.secondary)
+                    ForEach(report.status(folder), id: \.self) { Text(verbatim: $0).foregroundStyle(.secondary) }
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

@@ -715,8 +715,8 @@ public enum LampMCPToolCatalog {
             until the writer turns it on. Pass as `based_on` the draft you \
             read: the write is refused, not merged, if the writer or another \
             agent has changed it since, so read the writing again and \
-            reconcile. Lamp takes the draft in when that writing's agent \
-            workspace is next opened.
+            reconcile. A deleted writing's draft can't be written. Lamp takes \
+            the draft in when that writing's agent workspace is next opened.
             """,
             inputSchema: .object([
                 "type": .string("object"),

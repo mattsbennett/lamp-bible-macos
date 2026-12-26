@@ -816,13 +816,14 @@ public actor LampMCPToolHandler {
         // read must stop the write too.
         let libraryRevision = try await library.heldWritingRevision(writingID)
 
-        let note = try LampWritingWrite.writeDraft(
+        let note = try await LampWritingWrite.writeDraft(
             libraryRootURL: root,
             applicationSupportURL: applicationSupportURL,
             writingID: writingID,
             draft: draft,
             basedOn: basedOn,
-            libraryRevision: libraryRevision
+            libraryRevision: libraryRevision,
+            isDeleted: libraryRevision == nil ? library.isWritingDeleted(writingID) : false
         )
         return try result(WritingWriteOutcome(
             writingID: writingID,

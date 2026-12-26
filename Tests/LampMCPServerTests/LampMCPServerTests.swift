@@ -532,6 +532,37 @@ struct LampMCPClientCompatibilityTests {
         )
     }
 
+    /// Its workspace waits to be cleared up, and Lamp would never open it to
+    /// take the draft in.
+    @Test(arguments: [false, true])
+    func awriteToADeletedWritingIsRefused(inModule: Bool) async throws {
+        let fixture = try await writingFixture(allowsWriting: true, inModule: inModule)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        func write() async throws {
+            _ = try await handler(fixture).call(name: "write_writing_draft", arguments: [
+                "writing_id": .string(fixture.writingID),
+                "draft": .string("rewritten"),
+                "based_on": .string(fixture.content),
+            ])
+        }
+        if let module = fixture.module {
+            _ = try await fixture.library.deleteEditableModuleWriting(moduleID: module.id, id: fixture.writingID)
+        } else {
+            _ = try await fixture.library.deletePersonalDevotional(id: fixture.writingID)
+        }
+        await #expect(throws: LampWritingWrite.WriteError.writingDeleted) { try await write() }
+        let root = fixture.root.appendingPathComponent("Library", isDirectory: true)
+        #expect(try LampWritingWorkspace.readDraft(libraryRootURL: root, writingID: fixture.writingID) == fixture.content)
+        #expect(LampWritingWrite.WriteError.writingDeleted.localizedDescription.contains("deleted"))
+        // Stored again, it can be written to.
+        _ = try await fixture.library.savePersonalDevotional(LampDevotional(
+            id: fixture.writingID, moduleID: "personal-devotionals", moduleName: "My Writing",
+            title: "Living Hope", content: fixture.content
+        ))
+        try await write()
+        #expect(try LampWritingWorkspace.readDraft(libraryRootURL: root, writingID: fixture.writingID) == "rewritten")
+    }
+
     /// The check this test exists for: the writer edited in Lamp's own editor,
     /// which never touches `draft.md`. The draft on disk still matches what the
     /// agent read, so only the library has moved — and the write must be

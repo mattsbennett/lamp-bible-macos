@@ -2606,7 +2606,7 @@ extension LibrarySyncController {
             }
             let report = DeletedWritingFolders(
                 checked: checkTime(), inventory: inventory, gate: result.workspaceGate,
-                inStep: result.broughtDown + result.outcome.alreadyInStep, names: names
+                inStep: result.broughtDown + result.outcome.alreadyInStep, names: names, source: source
             )
             // Keep the grant separate from the pending attempt. Even a
             // download without a revision, repeated on every pass, can

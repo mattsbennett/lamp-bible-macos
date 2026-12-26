@@ -510,8 +510,9 @@ extension DeletedWritingFoldersTests {
         let list = Report(checked: date, inventory: contents, gate: .init(days: days))
         try #require(list.deleted.count == 3)
         #expect(list.needsDailyCheck)
+        // Only the check of a day can say that a folder could go that day.
         let finished = Report(checked: date, inventory: contents, gate: .init(days: days.mapValues { _ in 31 }))
-        #expect(finished.isVisible && !finished.needsDailyCheck)
+        #expect(finished.isVisible && finished.needsDailyCheck)
         #expect(Report(checked: date, inventory: contents, gate: .init()).needsDailyCheck)
         let first = try #require(list.deleted.first)
         #expect(first.title == "The road to Emmaus")
@@ -536,11 +537,95 @@ extension DeletedWritingFoldersTests {
             trouble.logTotals(log)
         }
         if let path = ProcessInfo.processInfo.environment["LAMP_WRITING_CAPTURES"] {
-            for (name, report) in [("list", list), ("incomplete", gap), ("unrecorded", stray)] {
+            let held = try await self.contents()
+            let samples = [("list", list), ("incomplete", gap), ("unrecorded", stray), ("few", sample(few: true, holding: held)),
+                           ("many", sample(few: false, holding: held)), ("none", Report(checked: date, inventory: .init(folders: [], gaps: []), gate: .init()))]
+            for (name, report) in samples {
                 if let only = ProcessInfo.processInfo.environment["LAMP_WRITING_CAPTURE_ONLY"], name != only { continue }
                 try capture(report, name: name, at: URL(fileURLWithPath: path, isDirectory: true))
             }
         }
+    }
+
+    /// What three folders hold, read as a pass reads them.
+    private func contents() async throws -> [Inventory.Contents] {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        for (id, sources, versions) in [("one", 3, 6), ("two", 14, 41), ("three", 1, 1)] {
+            let files = (1...sources).map { ("context/\($0).pdf", 640_000 * $0) } + [(".lamp/native-chat-gpt.json", 48_000)]
+                + (1...versions).map { (".lamp/revisions/\($0).json", 9_000) }
+            for (path, size) in files {
+                let file = h.workspace(id).appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(count: size).write(to: file)
+            }
+        }
+        let found = try await h.library.workspaceInventory.report(
+            library: h.library, source: SyncHarness.source, manifest: .init(), fileManager: .default).folders
+        return ["one", "two", "three"].compactMap { id in
+            found.first { $0.name == h.workspace(id).lastPathComponent }?.disk
+        }
+    }
+
+    private func folder(
+        _ name: String, _ title: String?, _ kind: Inventory.Kind = .leftover, deleted: Date? = nil,
+        holding contents: Inventory.Contents = .init(), serverOnly: [String] = []
+    ) -> Inventory.Folder {
+        .init(name: name, kind: kind, title: title, disk: contents, manifest: contents, serverOnly: serverOnly,
+              offloaded: [], deletedAt: deleted)
+    }
+
+    /// Every kind of row there is, or as many as a long-used library can have.
+    private func sample(few: Bool, holding contents: [Inventory.Contents] = [.init(), .init(), .init()]) -> Report {
+        func ago(_ days: Double) -> Date { date.addingTimeInterval(-days * 86_400) }
+        var folders = [
+            folder("a", "The road to Emmaus", deleted: ago(41), holding: contents[0]),
+            folder("bb", "A quiet morning", deleted: ago(33), holding: contents[1]),
+            folder("ccc", "Living hope", deleted: ago(12), holding: contents[0], serverOnly: ["Map.pdf", "Commentary notes.pdf"]),
+            folder("dddd", nil, deleted: ago(1), holding: contents[2]),
+            folder("eeeee", "Psalm 23", .unrecorded, deleted: ago(200), holding: contents[2]),
+            folder("ffffff", "An older draft", .unrecorded, holding: contents[1]),
+        ]
+        var days: [String: Int64] = ["a": 31, "bb": 31, "ccc": 13, "dddd": 1]
+        var earliest = ["ccc": ago(-18), "dddd": ago(-30)]
+        if !few {
+            for n in 1...24 {
+                let name = "more-\(n)"
+                folders.append(folder(name, "Study \(n)", deleted: ago(Double(n)), holding: contents[n % 3]))
+                (days[name], earliest[name]) = (Int64(n), ago(Double(n - 31)))
+            }
+        }
+        let there = Gate.Server(source: "webdav:https://home.example.org/dav/Lamp", account: "user:a")
+        return Report(checked: date, inventory: .init(folders: folders, gaps: []),
+                      gate: .init(days: days, waitingElsewhere: ["bb": [there]], earliest: earliest))
+    }
+
+    @Test func eachDeletedFolderSaysWhereItIs() throws {
+        let report = sample(few: true)
+        #expect(report.deleted.map(\.name) == ["a", "bb", "ccc", "dddd"], "The longest deleted first")
+        #expect(report.setAside.map(\.name) == ["eeeee"] && report.unrecorded.map(\.name) == ["ffffff"])
+        let said = report.deleted.map(report.status)
+        #expect(said[0] == ["30 of 30 days counted. Nothing is removed yet."])
+        #expect(said[1] == ["30 of 30 days counted.", "Kept for now. This Mac also synced it with home.example.org "
+            + "in the last 30 days, and its 30 days there aren’t over."])
+        #expect(said[2] == ["12 of 30 days counted. It could go on \(Report.date(date.addingTimeInterval(18 * 86_400))) at the earliest."])
+        #expect(Report.serverOnly(report.deleted[2]) == "Only on the server: Map.pdf and Commentary notes.pdf")
+        #expect(Report.serverOnly(report.deleted[0]) == nil)
+        let long = folder("long", nil, serverOnly: (1...8).map { "\($0).pdf" })
+        #expect(Report.serverOnly(long)?.hasSuffix("and 3 more") == true)
+        // One set aside alone still shows, and asks for no daily check.
+        let alone = Report(checked: date, inventory: .init(folders: report.setAside, gaps: []), gate: .init())
+        #expect(alone.isVisible && !alone.needsDailyCheck)
+    }
+
+    @Test func serversAreNamedAsAPersonKnowsThem() {
+        func name(_ source: String, from here: String? = nil) -> String {
+            Report.name(of: .init(source: source, account: "user:a"), from: here)
+        }
+        #expect(name("webdav:https://home.example.org:5006/dav/Lamp") == "home.example.org")
+        #expect(name("webdav:https://home.example.org/", from: "webdav:https://home.example.org/") == "another account on home.example.org")
+        #expect(name("folder:/Volumes/Study/Lamp Sync", from: "webdav:https://home.example.org/") == "the folder “Lamp Sync”")
+        #expect(name("webdav:") == "another server")
     }
 
     private func capture(_ report: Report, name: String, at directory: URL) throws {
@@ -549,7 +634,7 @@ extension DeletedWritingFoldersTests {
             let dark = scheme == .dark
             let form = Form { DeletedWritingSection(report: report) }
                 .formStyle(.grouped).environment(\.colorScheme, scheme)
-                .frame(width: 640, height: name == "incomplete" ? 390 : 560)
+                .frame(width: 640, height: ["incomplete": 460, "few": 1_180, "many": 4_300, "none": 160][name] ?? 640)
             let host = NSHostingView(rootView: form)
             let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
                                   styleMask: [.borderless], backing: .buffered, defer: false)

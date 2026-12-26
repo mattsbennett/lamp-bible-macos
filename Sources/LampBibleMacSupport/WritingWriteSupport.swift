@@ -35,12 +35,19 @@ public enum LampWritingWrite {
     }
 
     public enum WriteError: Error, LocalizedError, Equatable {
+        case writingDeleted
         case noWorkspace(String)
         case draftMovedOnDisk
         case writingChangedInLamp
 
         public var errorDescription: String? {
             switch self {
+            case .writingDeleted:
+                return """
+                This writing was deleted in Lamp, so its draft can't be \
+                changed. Nothing was written. Ask the writer before starting \
+                a new writing with this text.
+                """
             case .noWorkspace(let id):
                 return """
                 The writing \(id) has no agent workspace, so there is nowhere \
@@ -86,7 +93,9 @@ public enum LampWritingWrite {
     /// `LampAgentLibrary.heldWritingRevision` fingerprints the whole
     /// stored body, including text past the agent’s read limit. A denied
     /// read stops the write before it gets here. Nil means the writing
-    /// exists only in the workspace.
+    /// exists only in the workspace. Where that is because it was deleted
+    /// (`isDeleted`), its folder only waits to be cleared up, and nothing
+    /// would ever take the draft in.
     @discardableResult
     public static func writeDraft(
         libraryRootURL: URL,
@@ -95,8 +104,10 @@ public enum LampWritingWrite {
         draft: String,
         basedOn: String,
         libraryRevision: String?,
+        isDeleted: Bool = false,
         now: Date = Date()
     ) throws -> Note {
+        guard libraryRevision != nil || !isDeleted else { throw WriteError.writingDeleted }
         guard LampWritingWorkspace.exists(
             libraryRootURL: libraryRootURL, writingID: writingID
         ) else {
