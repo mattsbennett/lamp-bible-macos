@@ -14,32 +14,46 @@ struct AgentRunnerStopsOnceTests {
     /// than a grace to do what the test waits for.
     private final class HeldGraces: @unchecked Sendable {
         private let lock = NSLock()
-        private var steps: [(seconds: Double, step: @Sendable () -> Void)] = []
+        private var seconds: [Double] = []
+        /// What each grace does when it runs out, taken as it does: a step
+        /// holds its runner, which holds these graces.
+        private var steps: [(@Sendable () -> Void)?] = []
         private var isOver = false
 
         /// Each grace started, in seconds, in order.
-        var started: [Double] { lock.withLock { steps.map(\.seconds) } }
+        var started: [Double] { lock.withLock { seconds } }
 
         func runner() -> AgentCLIProcessRunner {
-            AgentCLIProcessRunner(afterGrace: { [self] seconds, step in
+            AgentCLIProcessRunner(afterGrace: { [self] grace, step in
                 let runsNow = lock.withLock {
-                    steps.append((seconds, step))
+                    seconds.append(grace)
+                    steps.append(isOver ? nil : step)
                     return isOver
                 }
                 if runsNow { step() }
             })
         }
 
-        func runOut(_ index: Int) { lock.withLock { steps[index].step }() }
+        /// Fails the test if that grace never started, or has run out.
+        func runOut(_ index: Int, at line: SourceLocation = #_sourceLocation) throws {
+            let left = lock.withLock { () -> (@Sendable () -> Void)? in
+                guard steps.indices.contains(index) else { return nil }
+                defer { steps[index] = nil }
+                return steps[index]
+            }
+            let step = try #require(left, "No grace \(index) is running", sourceLocation: line)
+            step()
+        }
 
-        /// Lets every grace run out, and any started later at once, so a
-        /// test that fails halfway still ends its process.
+        /// Lets every grace still running run out, and any started later at
+        /// once, so a test that fails halfway still ends its process.
         func end() {
             let left = lock.withLock {
                 isOver = true
-                return steps
+                defer { steps = steps.map { _ in nil } }
+                return steps.compactMap { $0 }
             }
-            left.forEach { $0.step() }
+            left.forEach { $0() }
         }
     }
 
@@ -136,10 +150,10 @@ struct AgentRunnerStopsOnceTests {
         #expect(!fake.wasTermed)
 
         // The grace still ends in a stop: the path is whole.
-        graces.runOut(0)
+        try graces.runOut(0)
         #expect(graces.started == [Self.cancelGrace, Self.stopGrace])
         try await wait { fake.wasTermed }
-        graces.runOut(1)
+        try graces.runOut(1)
         try await wait { ended.value }
         // Interrupted once.
         #expect(fake.sent.components(separatedBy: #""method":"turn/interrupt""#).count - 1 == 1)
@@ -168,6 +182,7 @@ struct AgentRunnerStopsOnceTests {
         runner.stop(process)
         try process.run()
         defer {
+            graces.end()
             process.signalGroup(SIGKILL)
             _ = process.waitUntilExit(within: 2)
             process.release()
@@ -223,7 +238,7 @@ struct AgentRunnerStopsOnceTests {
         if openCode {
             #expect(graces.started == [Self.cancelGrace])
             try await wait { text(log) == "INT\n" }
-            graces.runOut(0)
+            try graces.runOut(0)
         }
         try await wait { ended.value }
         let sent = text(log).split(separator: "\n").map(String.init)
@@ -325,6 +340,7 @@ struct AgentRunnerStopsOnceTests {
         runner.stop(process)
         try process.run()
         defer {
+            graces.end()
             process.signalGroup(SIGKILL)
             _ = process.waitUntilExit(within: 2)
             process.release()
