@@ -308,7 +308,7 @@ struct DesignTemplateTests {
         }
     }
 
-    /// The matrix in three tests, so they run in processes side by side
+    /// The matrix in three tests, so they can run in processes side by side
     /// (`Scripts/lampsuite`): every drawing waits on the main thread, and a
     /// process has one. Each template at its defaults in every built-in
     /// theme and both shapes, the themes in two pieces; and in Vespers,

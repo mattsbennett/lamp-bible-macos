@@ -68,8 +68,10 @@ specific to the Mac.
   thread of its own, and keeps every test that encodes video in one shard:
   encodes run beside each other once panicked this Mac. Its exit status
   covers every shard; it prints each shard's `Test run with` lines and a
-  failed shard's issues. A suite split across shards is named in its plan,
-  so a test renamed there runs in the last shard until the plan follows.
+  failed shard's issues. Its plan names the suites of every shard but the
+  last, and one renamed fails the run until the plan follows. A few tests
+  that fail beside the others are run again alone, and a run they then pass
+  names them in lines that start `lampsuite: FLAKY:`: report those.
 - Tests never touch the owner's real `~/Library/Application Support`. Many
   Mac APIs default to it, so pass a temporary directory, or nil, for every
   `applicationSupportURL` and `agentApplicationSupportURL` parameter.
