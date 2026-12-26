@@ -680,7 +680,7 @@ struct LampChatListTests {
         pane.trackpad(NSScrollView.didEndLiveScrollNotification)
         await pane.pass(2)
         #expect(near(pane.reply(words)?.minY, y), "\(pane.state)")
-        // And one that rests near the end is at it.
+        // And one that comes down to rest near the end is at it.
         pane.trackpad(NSScrollView.willStartLiveScrollNotification)
         pane.readerMoves(to: pane.list.places.layout.end - 20)
         await pane.pass()
@@ -688,6 +688,190 @@ struct LampChatListTests {
         pane.trackpad(NSScrollView.didEndLiveScrollNotification)
         await pane.pass(2)
         #expect(near(pane.offset, pane.list.places.layout.end), "\(pane.state)")
+        // One that goes up from there, and no further than that, has left it.
+        pane.trackpad(NSScrollView.willStartLiveScrollNotification)
+        pane.readerMoves(to: pane.offset - 20)
+        await pane.pass()
+        pane.trackpad(NSScrollView.didEndLiveScrollNotification)
+        await pane.pass(2)
+        #expect(near(pane.offset, pane.list.places.layout.end - 20), "\(pane.state)")
+    }
+
+    /// The list alone, off screen, with messages of the test's own.
+    @MainActor
+    private final class ListHost {
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let arriving = StreamingAgentMessage(markdown: "Newest.")
+        private let actions = ChatMessageActions()
+        private(set) var messages: [NativeAgentChatMessage]
+        private let conversation = UUID()
+        private var sent = 0
+        private(set) var scroll: LampChatScrollView!
+
+        init(turns: Int) {
+            func message(_ content: NativeAgentChatContent, sent: Bool) -> NativeAgentChatMessage {
+                NativeAgentChatMessage(id: UUID(), content: content, isSender: sent, date: Date(timeIntervalSince1970: 1_760_000_000))
+            }
+            messages = (0..<turns).flatMap { [message(.person("Question \($0)?"), sent: true), message(.reply("Reply \($0). \(Pane.paragraph(2))"), sent: false)] }
+            messages += [message(.person("The last?"), sent: true), message(.arriving(arriving), sent: false)]
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: list)
+            window.showOffScreen()
+        }
+
+        private var list: LampChatList<Color> {
+            LampChatList(contents: LampChatContents(messages: messages, conversation: conversation, isReplying: true, sent: sent), cell: { [actions] in
+                ChatMessageCell(turn: $0.id, content: $0.content, text: $0.text, actions: actions)
+            }) { Color.clear }
+        }
+
+        func keep(first count: Int) {
+            messages = Array(messages.prefix(count))
+            show()
+        }
+
+        func send() {
+            sent += 1
+            show()
+        }
+
+        private func show() {
+            (window.contentView as! NSHostingView<LampChatList<Color>>).rootView = list
+        }
+
+        func pass() async {
+            for _ in 0..<5 {
+                await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
+            func find(_ view: NSView) -> LampChatScrollView? { view as? LampChatScrollView ?? view.subviews.lazy.compactMap(find).first }
+            scroll = window.contentView.flatMap(find) ?? scroll
+        }
+
+        func moves(by step: CGFloat) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY + step))
+        }
+    }
+
+    /// Words SwiftUI has laid out, and the list not yet: the reader's move is
+    /// judged on the list they moved over.
+    @Test func aMoveIsJudgedByTheListItWasMadeOn() async throws {
+        let host = ListHost(turns: 10)
+        defer { host.window.close() }
+        await host.pass()
+        host.moves(by: -40)
+        await host.pass()
+        let scroll = try #require(host.scroll), end = scroll.places.layout.end
+        #expect(near(scroll.offset, end - 40))
+        host.arriving.markdown += " " + Pane.paragraph(3)
+        // With no turn of the run loop, in which the list would settle.
+        scroll.documentView?.layoutSubtreeIfNeeded()
+        #expect(scroll.places.layout.end > end + 24 && near(scroll.offset, end - 40))
+        host.moves(by: 40)
+        await host.pass()
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
+    }
+
+    /// Lamp writes nothing over a live scroll, so one whose end is never
+    /// heard would leave the chat where it is.
+    @Test func aScrollEndsWhereTheChatLeavesItsWindow() async throws {
+        let host = ListHost(turns: 10)
+        defer { host.window.close() }
+        await host.pass()
+        let scroll = try #require(host.scroll), place = try #require(scroll.superview)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        scroll.removeFromSuperview()
+        place.addSubview(scroll)
+        host.arriving.markdown += " " + Pane.paragraph(3)
+        await host.pass()
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
+    }
+
+    /// A scroll begun as the one a message ended leaves off, before the list
+    /// is laid out again, is over the chat's end, and the reader's. So is one
+    /// begun without word of the other's end.
+    @Test(arguments: [true, false])
+    func aScrollBegunBeforeTheChatIsPlacedIsTheReaders(otherIsHeardToEnd: Bool) async throws {
+        let host = ListHost(turns: 10)
+        defer { host.window.close() }
+        await host.pass()
+        let scroll = try #require(host.scroll), end = scroll.offset
+        func post(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: scroll) }
+        post(NSScrollView.willStartLiveScrollNotification)
+        host.moves(by: -300)
+        await host.pass()
+        #expect(near(scroll.offset, end - 300))
+        host.send()
+        await host.pass()
+        #expect(near(scroll.offset, end))
+        host.moves(by: -200)
+        if otherIsHeardToEnd { post(NSScrollView.didEndLiveScrollNotification) }
+        post(NSScrollView.willStartLiveScrollNotification)
+        #expect(near(scroll.offset, end))
+        host.moves(by: -50)
+        await host.pass()
+        post(NSScrollView.didEndLiveScrollNotification)
+        await host.pass()
+        #expect(near(scroll.offset, end - 50), "\(scroll.offset) of \(end), \(scroll.follower.place)")
+    }
+
+    /// Down at the end already, as words come in.
+    @Test func aSwipeDownAtTheEndIsNotLeavingIt() async throws {
+        let host = ListHost(turns: 10)
+        defer { host.window.close() }
+        await host.pass()
+        let scroll = try #require(host.scroll), end = scroll.offset
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        host.moves(by: 5)
+        host.arriving.markdown += " " + Pane.paragraph(3)
+        await host.pass()
+        #expect(scroll.places.layout.end > end + 5 + ChatEndFollower.nearTheEnd && scroll.offset < end + 6)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        await host.pass()
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
+    }
+
+    /// Down from further up to the end of a reply still coming, by a scroll
+    /// that rests only after more of it has.
+    @Test func aScrollDownToTheEndStaysThereAsWordsCome() async throws {
+        let host = ListHost(turns: 10)
+        defer { host.window.close() }
+        await host.pass()
+        host.moves(by: -300)
+        await host.pass()
+        let scroll = try #require(host.scroll), end = scroll.places.layout.end
+        #expect(near(scroll.offset, end - 300))
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        host.moves(by: 300)
+        for drift in [-5, -10] as [CGFloat] {
+            host.arriving.markdown += " " + Pane.paragraph(3)
+            await host.pass()
+            host.moves(by: drift)
+        }
+        await host.pass()
+        #expect(near(scroll.offset, end - 15) && scroll.places.layout.end > end + 2 * ChatEndFollower.nearTheEnd)
+        // The view is placed at once, with no layout to wait for.
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
+        host.arriving.markdown += " " + Pane.paragraph(3)
+        await host.pass()
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
+    }
+
+    /// Another window's undo, of a turn older than any built here.
+    @Test func aReaderWithNoRowLeftGoesToTheEnd() async throws {
+        let host = ListHost(turns: 60)
+        defer { host.window.close() }
+        await host.pass()
+        host.moves(by: -300)
+        await host.pass()
+        let scroll = try #require(host.scroll)
+        #expect(!scroll.follower.place.isAttached)
+        host.keep(first: 40)
+        await host.pass()
+        #expect(scroll.follower.place == .following)
+        #expect(near(scroll.offset, scroll.places.layout.end), "\(scroll.offset) of \(scroll.places.layout.end), \(scroll.follower.place)")
     }
 
     /// An animated scroll, as Page Up is in a window on screen, writes the

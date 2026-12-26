@@ -201,8 +201,6 @@ final class LampChatScrollView: NSScrollView {
     private var turnChange: ChatEndFollower.TurnChange?
     /// The rows as last laid out, which is where the list stands by.
     private var laid = ChatEndFollower.Layout()
-    /// Whether the reader last scrolled with a wheel, in notches.
-    private var isWheel = false
     private var isPlacing = false
     private var isSettling = false
     private var observers: [NSObjectProtocol] = []
@@ -225,14 +223,8 @@ final class LampChatScrollView: NSScrollView {
         }
         contentView.postsBoundsChangedNotifications = true
         observe(NSView.boundsDidChangeNotification, of: contentView) { $0.viewMoved() }
-        observe(NSScrollView.willStartLiveScrollNotification, of: self) {
-            $0.follower.scrollBegan(with: $0.isWheel ? .wheel : .trackpad)
-        }
-        observe(NSScrollView.didEndLiveScrollNotification, of: self) {
-            $0.measureTheView()
-            $0.follower.scrollEnded(at: $0.offset, in: $0.places.layout)
-            $0.needsLayout = true
-        }
+        observe(NSScrollView.willStartLiveScrollNotification, of: self) { $0.scrollBegan() }
+        observe(NSScrollView.didEndLiveScrollNotification, of: self) { $0.scrollEnded() }
     }
 
     required init?(coder: NSCoder) { fatalError("LampChatScrollView is made in code") }
@@ -338,17 +330,6 @@ final class LampChatScrollView: NSScrollView {
     /// How far down the list the view stands.
     var offset: CGFloat { contentView.bounds.minY - host.frame.minY }
 
-    /// AppKit tells of a wheel's notches as it does of a trackpad's scroll,
-    /// and only the event says which it is.
-    override func scrollWheel(with event: NSEvent) {
-        isWheel = event.phase.isEmpty && event.momentumPhase.isEmpty
-        super.scrollWheel(with: event)
-    }
-
-    /// As it is without the override above, which changes nothing of how a
-    /// scroll is carried out.
-    override class var isCompatibleWithResponsiveScrolling: Bool { true }
-
     private func placing(_ work: () -> Void) {
         let was = isPlacing
         isPlacing = true
@@ -373,18 +354,17 @@ final class LampChatScrollView: NSScrollView {
         layRows()
         followTheTop()
         follower.rowsChanged(to: places.layout)
-        defer { follower.stood(at: offset, in: places.layout) }
         // Ends, since each page built puts the view that much further down
         // the list.
         while true {
             let target = follower.offset(in: places.layout, from: offset)
-            if abs(offset - target) > 0.25 {
+            if abs(offset - target) > ChatEndFollower.rounding {
                 placing {
                     contentView.scroll(to: NSPoint(x: 0, y: target + host.frame.minY))
                     reflectScrolledClipView(contentView)
                 }
             }
-            guard needsMoreRows else { return }
+            guard needsMoreRows else { return follower.stood(at: offset, in: places.layout) }
             built = min(contents.count, built + Self.page)
             build()
             layRows()
@@ -444,8 +424,37 @@ final class LampChatScrollView: NSScrollView {
     /// it is what is left of a scroll that a message they sent has ended.
     private func viewMoved() {
         guard !isPlacing else { return }
-        measureTheView()
-        follower.readerMoved(to: offset, in: places.layout)
+        follower.readerMoved(to: offset, in: laidUnderTheView)
         if needsMoreRows || follower.isOverruled { needsLayout = true }
+    }
+
+    /// What the scroll before has left Lamp to place, it places first: it
+    /// writes nothing over a scroll.
+    private func scrollBegan() {
+        scrollEnded()
+        follower.scrollBegan()
+    }
+
+    private func scrollEnded() {
+        follower.scrollEnded(in: laidUnderTheView)
+        settle()
+    }
+
+    /// The list the view stands on, which SwiftUI may since have laid out
+    /// anew in `places`.
+    private var laidUnderTheView: ChatEndFollower.Layout {
+        var layout = laid
+        layout.viewport = contentView.bounds.height
+        layout.inset = contentInsets.bottom
+        return layout
+    }
+
+    /// A scroll can't run on out of the window, and Lamp waits for the end of
+    /// one before it moves the view.
+    override func viewWillMove(toWindow window: NSWindow?) {
+        super.viewWillMove(toWindow: window)
+        guard window !== self.window else { return }
+        follower.scrollEnded(in: laidUnderTheView)
+        needsLayout = true
     }
 }
