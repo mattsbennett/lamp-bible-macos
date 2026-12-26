@@ -563,6 +563,31 @@ struct LampMCPClientCompatibilityTests {
         #expect(try LampWritingWorkspace.readDraft(libraryRootURL: root, writingID: fixture.writingID) == "rewritten")
     }
 
+    /// "Deleted" alone would be wrong of a writing that search still finds.
+    @Test func awriteToADeletedWritingLeftInAModuleSaysWhereItIs() async throws {
+        let fixture = try await writingFixture(allowsWriting: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let file = fixture.root.appendingPathComponent("study.lamp")
+        try LampPersonalWritingFile.archive(
+            [LampDevotional(id: fixture.writingID, moduleID: "study", moduleName: "Study",
+                            title: "Living Hope", content: fixture.content)],
+            moduleID: "study", name: "Study"
+        ).write(to: file)
+        _ = try await fixture.library.install(from: file)
+        _ = try await fixture.library.deletePersonalDevotional(id: fixture.writingID)
+        await #expect(throws: LampWritingWrite.WriteError.writingOnlyInstalled) {
+            _ = try await handler(fixture).call(name: "write_writing_draft", arguments: [
+                "writing_id": .string(fixture.writingID),
+                "draft": .string("rewritten"),
+                "based_on": .string(fixture.content),
+            ])
+        }
+        #expect(LampWritingWrite.WriteError.writingOnlyInstalled.localizedDescription.contains("installed module"))
+        #expect(try LampWritingWorkspace.readDraft(
+            libraryRootURL: fixture.root.appendingPathComponent("Library", isDirectory: true),
+            writingID: fixture.writingID) == fixture.content)
+    }
+
     /// The check this test exists for: the writer edited in Lamp's own editor,
     /// which never touches `draft.md`. The draft on disk still matches what the
     /// agent read, so only the library has moved — and the write must be

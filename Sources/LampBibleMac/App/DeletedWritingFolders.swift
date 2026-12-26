@@ -71,8 +71,8 @@ struct DeletedWritingFolders {
     let checked: Date
     let deleted: [Inventory.Folder]
     let unrecorded: [Inventory.Folder]
-    /// Deleted here, but this server never had the writing from this Mac, so
-    /// the deletion counts for nothing at it.
+    /// Deleted, but not as far as this server goes: it never had the writing
+    /// from this Mac, or another server gave the deletion.
     let setAside: [Inventory.Folder]
     let problems: [String]
     let days: [String: Int64]
@@ -103,11 +103,15 @@ struct DeletedWritingFolders {
         days = gate?.days ?? [:]
         earliest = gate?.earliest ?? [:]
         elsewhere = (gate?.waitingElsewhere ?? [:]).mapValues { servers in
-            servers.map { Self.name(of: $0, from: source) }.formatted(.list(type: .and))
+            // Two accounts at one address are one place to a person.
+            var seen = Set<String>()
+            return servers.map { Self.name(of: $0, from: source) }.filter { seen.insert($0).inserted }
+                .formatted(.list(type: .and))
         }
         let keys = (deleted + setAside + unrecorded).filter { $0.title == nil }.map(\.name).sorted()
         untitled = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($0.element, "Writing folder \($0.offset + 1)") })
 
+        let titles = Dictionary(inventory.folders.compactMap { folder in folder.title.map { (folder.name, $0) } }) { one, _ in one }
         let unknown = inventory.folders.contains { $0.kind == .unknown }
         var messages = inventory.gaps.compactMap { gap -> String? in
             switch gap {
@@ -144,7 +148,7 @@ struct DeletedWritingFolders {
                 }
             default: break
             }
-            if let message = Self.problem(gap, names: names) { messages.append(message) }
+            if let message = Self.problem(gap, names: names, titles: titles) { messages.append(message) }
         }
         if gate == nil && !deleted.isEmpty { messages.append("Lamp couldn’t check the day counts.") }
         var seen = Set<String>()
@@ -197,8 +201,9 @@ struct DeletedWritingFolders {
             line += " Nothing is removed yet."
         }
         guard let servers else { return [line] }
-        return [line, "Kept for now. This Mac also synced it with \(servers) in the last 30 days, "
-            + "and its 30 days there aren’t over."]
+        // Days counted, not a date, and a pass that failed counts as use.
+        return [line, "Kept for now. This Mac has also used \(servers) for sync recently, "
+            + "and this folder’s 30 days there aren’t over."]
     }
 
     /// The sources only the server has, by name while there are few.
@@ -247,12 +252,16 @@ struct DeletedWritingFolders {
             paths.map { "Lamp couldn’t read \(installed($0, names))." }
                 .filter { seen.insert($0).inserted }
                 .joined(separator: " ")
-        case .folders(let names): "Lamp couldn’t read or identify these folders: \(names.joined(separator: ", "))."
+        // None has a title to show, and its name on disk says nothing to a person.
+        case .folders(let names):
+            "Lamp couldn’t read or identify \(names.count == 1 ? "a writing folder" : "\(names.count) writing folders")."
         }
     }
 
-    static func problem(_ gap: Gate.Gap, names: [LampExactID: String] = [:]) -> String? {
-        switch gap {
+    /// `titles` are those of the folders that could be read, by folder name.
+    static func problem(_ gap: Gate.Gap, names: [LampExactID: String] = [:], titles: [String: String] = [:]) -> String? {
+        func folder(_ name: String) -> String { titles[name].map { "the folder of “\($0)”" } ?? "a writing folder" }
+        return switch gap {
         case .account: "Lamp couldn’t identify the sync account."
         case .lock: "The library was busy. Lamp couldn’t check which writings are in use."
         case .userDatabase: "Lamp couldn’t read this Mac’s library."
@@ -271,8 +280,8 @@ struct DeletedWritingFolders {
         case .revision(let name), .missingModule(let name):
             "This Mac doesn’t have the server’s version of “\(module(name, names))” yet."
         case .noDeletionsYet, .noRecordsYet: nil
-        case .ambiguous(let name): "More than one writing matches the folder “\(name)”."
-        case .folder(let name): "Lamp couldn’t read the folder “\(name)”."
+        case .ambiguous(let name): "More than one writing matches \(folder(name))."
+        case .folder(let name): "Lamp couldn’t read \(folder(name))."
         case .unrecorded: nil
         }
     }
@@ -298,7 +307,7 @@ struct DeletedWritingSection: View {
                     rows(report.deleted)
                 }
                 if !report.setAside.isEmpty {
-                    Text("These writings were deleted before this server had them from this Mac. The deletion doesn’t count here, so Lamp leaves their folders alone.")
+                    Text("These writings were deleted, but the deletion doesn’t count at this server, so Lamp leaves their folders alone.")
                     rows(report.setAside)
                 }
                 if !report.unrecorded.isEmpty {

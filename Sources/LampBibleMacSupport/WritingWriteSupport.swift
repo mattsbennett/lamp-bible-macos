@@ -36,6 +36,8 @@ public enum LampWritingWrite {
 
     public enum WriteError: Error, LocalizedError, Equatable {
         case writingDeleted
+        /// Deleted here, with the ID still in an installed module.
+        case writingOnlyInstalled
         case noWorkspace(String)
         case draftMovedOnDisk
         case writingChangedInLamp
@@ -47,6 +49,13 @@ public enum LampWritingWrite {
                 This writing was deleted in Lamp, so its draft can't be \
                 changed. Nothing was written. Ask the writer before starting \
                 a new writing with this text.
+                """
+            case .writingOnlyInstalled:
+                return """
+                This writing's own copy was deleted in Lamp. The one that is \
+                left is in an installed module, which can't be changed. \
+                Nothing was written. Ask the writer before starting a new \
+                writing with this text.
                 """
             case .noWorkspace(let id):
                 return """

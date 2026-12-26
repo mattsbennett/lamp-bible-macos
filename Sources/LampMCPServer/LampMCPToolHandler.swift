@@ -815,15 +815,19 @@ public actor LampMCPToolHandler {
         // Only a workspace-only draft has no library revision. A refused
         // read must stop the write too.
         let libraryRevision = try await library.heldWritingRevision(writingID)
+        let isDeleted = libraryRevision == nil ? try await library.isWritingDeleted(writingID) : false
+        if isDeleted, try await library.isInstalledWriting(writingID) {
+            throw LampWritingWrite.WriteError.writingOnlyInstalled
+        }
 
-        let note = try await LampWritingWrite.writeDraft(
+        let note = try LampWritingWrite.writeDraft(
             libraryRootURL: root,
             applicationSupportURL: applicationSupportURL,
             writingID: writingID,
             draft: draft,
             basedOn: basedOn,
             libraryRevision: libraryRevision,
-            isDeleted: libraryRevision == nil ? library.isWritingDeleted(writingID) : false
+            isDeleted: isDeleted
         )
         return try result(WritingWriteOutcome(
             writingID: writingID,

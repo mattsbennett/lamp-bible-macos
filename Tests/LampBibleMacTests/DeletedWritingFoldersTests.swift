@@ -455,16 +455,21 @@ struct DeletedWritingFoldersTests {
             (.writings, "writings on this Mac"), (.moves, "being moved"), (.localLedger, "Mac’s record"),
             (.database("A"), "read an installed module"), (.archive("B"), "saved copy of an installed module"),
             (.revision("C"), "server’s version of “C”"), (.missingModule("D"), "server’s version of “D”"),
-            (.ambiguous("E"), "one writing matches the folder “E”"), (.folder("F"), "read the folder “F”")
+            (.ambiguous("e-1f"), "one writing matches a writing folder."), (.folder("f-2e"), "read a writing folder.")
         ]
         for (gap, phrase) in checks { #expect(Report.problem(gap)?.contains(phrase) == true) }
         #expect(Report.problem(Gate.Gap.unrecorded("G")) == nil)
         let gaps: [(Inventory.Report.Gap, String)] = [
             (.deletions, "server’s record"), (.workspaces, "writing folders"), (.writings, "pending moves"),
             (.moduleList, "installed modules"), (.installs(["A", "B"]), "read an installed module"),
-            (.folders(["X", "Y"]), "folders: X, Y")
+            (.folders(["x-3d"]), "identify a writing folder."), (.folders(["x-3d", "y-4c"]), "identify 2 writing folders.")
         ]
         for (gap, phrase) in gaps { #expect(Report.problem(gap).contains(phrase)) }
+        // One that has a title goes by it.
+        let titled = Report(checked: date, inventory: .init(folders: [folder("f-2e", "Living hope")], gaps: []),
+                            gate: .init(gaps: [.folder("f-2e"), .ambiguous("f-2e")]))
+        #expect(titled.problems == ["Lamp couldn’t read the folder of “Living hope”.",
+                                    "More than one writing matches the folder of “Living hope”."])
     }
 }
 
@@ -606,8 +611,8 @@ extension DeletedWritingFoldersTests {
         #expect(report.setAside.map(\.name) == ["eeeee"] && report.unrecorded.map(\.name) == ["ffffff"])
         let said = report.deleted.map(report.status)
         #expect(said[0] == ["30 of 30 days counted. Nothing is removed yet."])
-        #expect(said[1] == ["30 of 30 days counted.", "Kept for now. This Mac also synced it with home.example.org "
-            + "in the last 30 days, and its 30 days there aren’t over."])
+        #expect(said[1] == ["30 of 30 days counted.", "Kept for now. This Mac has also used home.example.org "
+            + "for sync recently, and this folder’s 30 days there aren’t over."])
         #expect(said[2] == ["12 of 30 days counted. It could go on \(Report.date(date.addingTimeInterval(18 * 86_400))) at the earliest."])
         #expect(Report.serverOnly(report.deleted[2]) == "Only on the server: Map.pdf and Commentary notes.pdf")
         #expect(Report.serverOnly(report.deleted[0]) == nil)
@@ -626,6 +631,12 @@ extension DeletedWritingFoldersTests {
         #expect(name("webdav:https://home.example.org/", from: "webdav:https://home.example.org/") == "another account on home.example.org")
         #expect(name("folder:/Volumes/Study/Lamp Sync", from: "webdav:https://home.example.org/") == "the folder “Lamp Sync”")
         #expect(name("webdav:") == "another server")
+        // Reached with and without an account, it is one place.
+        let one = folder("one", "Living hope")
+        let there = ["", "user:a"].map { Gate.Server(source: "webdav:https://home.example.org/", account: $0) }
+        let report = Report(checked: date, inventory: .init(folders: [one], gaps: []),
+                            gate: .init(days: ["one": 31], waitingElsewhere: ["one": there]))
+        #expect(report.status(one).last?.contains("has also used home.example.org for sync") == true)
     }
 
     private func capture(_ report: Report, name: String, at directory: URL) throws {
