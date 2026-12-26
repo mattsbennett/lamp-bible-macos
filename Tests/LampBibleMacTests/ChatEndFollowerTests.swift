@@ -160,6 +160,12 @@ struct ChatEndFollowerTests {
         #expect(follower.place == .following)
         #expect(follower.offset(in: others, from: 2010) == others.end)
         #expect(follower.fromTheEnd == 0)
+        // Where a long reply is what is left, its first line isn't the end.
+        let waiting = layout([(earlier, 2000), (question, 50)])
+        follower = self.reader(at: 1000, in: waiting)
+        follower.rowsChanged(to: layout([(UUID(), 4000), (reply, 3000)]))
+        #expect(follower.place == .following)
+        #expect(follower.fromTheEnd == nil)
     }
 
     /// Steps outside a live scroll, from where the reader stood to where the
@@ -347,7 +353,7 @@ struct ChatEndFollowerTests {
     /// its first line, as it is to anyone following, but not once they have
     /// gone below that line.
     @Test(arguments: [
-        (300, [], true), (300, [5], true), (300, [-3, 4], true), (300, [400], false), (300, [-3, 403], false), (300, [690], false),
+        (300, [], true), (300, [5], true), (300, [-3], true), (300, [-3, 4], true), (300, [400], false), (300, [-3, 403], false), (300, [690], false),
         (3000, [], false), (3000, [5], false),
     ] as [(CGFloat, [CGFloat], Bool)])
     func aScrollKeepsThePlaceItHadAtTheEnd(reply height: CGFloat, then steps: [CGFloat], isFollowing: Bool) {
@@ -392,6 +398,21 @@ struct ChatEndFollowerTests {
         rested.scrollEnded(in: grown)
         rested.turnBegan()
         #expect(rested.place == .following)
+    }
+
+    /// However few steps it took to come down there.
+    @Test(arguments: [[2018], [1990, 2018]] as [[CGFloat]])
+    func aDriftIsForgivenAfterAScrollDownFromAFirstLine(steps: [CGFloat]) {
+        let list = layout([(earlier, 2000), (reply, 560)]), top = 2000 - Follower.aboveAReply
+        #expect(list.end == 2020 && !list.isNearTheEnd(top))
+        var follower = reader(at: top, in: list, held: false)
+        #expect(follower.place == .following)
+        follower.scrollBegan()
+        for step in steps { follower.readerMoved(to: step, in: list) }
+        follower.readerMoved(to: 2010, in: list)
+        #expect(!follower.place.isAttached)
+        follower.scrollEnded(in: list)
+        #expect(follower.place == .atTheEnd)
     }
 
     /// From the first line of a long reply, which is followed but is not the

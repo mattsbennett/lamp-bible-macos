@@ -163,7 +163,8 @@ struct ChatEndFollower: Equatable {
         guard let seen, let near = seen.layout.nearest(to: row, stillIn: layout),
               let was = seen.layout.rows[near], let frame = layout.rows[near] else {
             place = .following
-            (roomAbove, fromTheEnd) = (Self.aboveAReply, 0)
+            roomAbove = Self.aboveAReply
+            fromTheEnd = layout.isNearTheEnd(followed(in: layout)) ? 0 : nil
             return
         }
         place = .held(row: near, below: was.minY - seen.offset)
@@ -180,14 +181,14 @@ struct ChatEndFollower: Equatable {
         let hasTheEnd = below.map { $0 >= -Self.rounding } ?? false
         self.seen = Sight(offset: offset, layout: layout)
         if isDown, layout.isNearTheEnd(offset) {
-            if isScrolling, !place.isAttached, below == nil { cameDown = true }
+            if isScrolling, below == nil { cameDown = true }
             attach(in: layout)
             fromTheEnd = max(0, offset - layout.end)
         } else if isDown, hasTheEnd {
             // The words that came may have a first line for them to go on to,
             // but not one they have gone below.
             if !place.isAttached { place = .following }
-            if followed(in: layout) < offset - Self.rounding { place = .atTheEnd }
+            if hasPassedTheFirstLine(at: offset, in: layout) { place = .atTheEnd }
             fromTheEnd = 0
         } else if !isDown, place.isAttached, hasTheEnd || !layout.isAboveTheEnd(offset) {
             // A spring back from past the end.
@@ -216,7 +217,13 @@ struct ChatEndFollower: Equatable {
             // once Lamp has placed it.
             (seen, fromTheEnd) = (nil, nil)
         } else if !place.isAttached {
-            if cameDown, fromTheEnd != nil { attach(in: layout) } else { fromTheEnd = nil }
+            if cameDown, fromTheEnd != nil, let seen {
+                roomAbove = Self.aboveAReply
+                place = hasPassedTheFirstLine(at: seen.offset, in: layout) ? .atTheEnd : .following
+                fromTheEnd = 0
+            } else {
+                fromTheEnd = nil
+            }
         }
         (isScrolling, isOverruled, cameDown) = (false, false, false)
     }
@@ -252,6 +259,11 @@ struct ChatEndFollower: Equatable {
             let target = frame.minY - below
             return readerIsScrolling ? target : min(layout.end, max(layout.top, target))
         }
+    }
+
+    /// Whether following the chat would take a reader at `offset` back up.
+    private func hasPassedTheFirstLine(at offset: CGFloat, in layout: Layout) -> Bool {
+        followed(in: layout) < offset - Self.rounding
     }
 
     private func followed(in layout: Layout) -> CGFloat {

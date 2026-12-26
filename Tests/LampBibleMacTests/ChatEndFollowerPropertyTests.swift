@@ -182,7 +182,7 @@ struct ChatEndFollowerPropertyTests {
         var checked: [String: Int] = [:]
         for seed in 1...UInt64(runs) {
             var random = Seeded(state: seed), pane = Pane(using: &random), past: [Event] = []
-            // Whether this scroll has brought a held reader to the end from
+            // Whether this scroll has brought the reader to the end from
             // further up, and what a reader who left it sees since.
             var broughtDown = false, isLeft = false, left: (row: UUID, below: CGFloat)?, failure: String?
             func holds(_ property: String, _ isSo: Bool) {
@@ -290,7 +290,7 @@ struct ChatEndFollowerPropertyTests {
                 }
                 switch event {
                 case .begin: broughtDown = false
-                case .step, .springBack: if pane.isLive, wasHeld, !isHeld, was.fromTheEnd == nil { broughtDown = true }
+                case .step, .springBack: if pane.isLive, moved > 0, was.fromTheEnd == nil, now.fromTheEnd != nil { broughtDown = true }
                 default: break
                 }
                 if let failure {
