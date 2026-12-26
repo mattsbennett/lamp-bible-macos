@@ -129,10 +129,20 @@ public enum WritingImportWorkspaceFiles {
         case .document:
             return try addDocument(file, digest: digest, writingID: writingID, workspace: workspace)
         case .source:
-            guard WorkspaceFileLedger.loadIfReadable(in: workspace) != nil else {
+            guard var ledger = WorkspaceFileLedger.loadIfReadable(in: workspace) else {
                 throw WorkspaceFileLedger.UnreadableLedger()
             }
-            return try addSource(file, digest: digest, workspace: workspace, libraryRootURL: libraryRootURL)
+            let added = try addSource(file, digest: digest, workspace: workspace, libraryRootURL: libraryRootURL)
+            if case .added(let path) = added {
+                // Dated as the pane dates what it attaches: a source shares
+                // its file with others of the same bytes, whose date can be
+                // older than a removal of this name. The source is in its
+                // place by now, so a date that can't be saved is left to sync
+                // rather than have the undo know nothing of the file.
+                ledger.noteAttached(at: path)
+                try? ledger.save(in: workspace)
+            }
+            return added
         }
     }
 
