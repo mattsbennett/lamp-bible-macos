@@ -1058,14 +1058,17 @@ final class LibrarySyncController: ObservableObject {
     /// elsewhere: another folder, address or account.
     private var destination = 0
 
-    /// The pass or the Move's upload now running, to stop as sync is pointed
-    /// elsewhere.
+    /// What now asks something of the server for the pass, the Move or the
+    /// offloads, to stop as sync is pointed elsewhere.
     private var stopSending: (() -> Void)?
 
     /// Runs `work` while sync points at `destination`, and cancels it as it is
     /// pointed elsewhere. The control that does so waits for nothing: what is
     /// already under way is let go in its own time, and until then the gate
     /// keeps the next pass out.
+    ///
+    /// Everything that holds the gate asks the server through here: outside
+    /// it, one that never answers would hold sync up wherever it points next.
     private func sending<T>(to destination: Int, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
         try checkStillPointed(at: destination)
         let running = Task { @MainActor in UncheckedResult(value: try await work()) }
@@ -1189,12 +1192,13 @@ final class LibrarySyncController: ObservableObject {
             return
         }
         guard let observation = offloadObservation() else { return }
+        let destination = self.destination
         isOffloading = true
         defer { isOffloading = false }
         // One allowance for the whole run, requested and swept alike.
         offloadReadBudget = WorkspaceContextFileStore.readBackPerRun
         do {
-            try await withConnection { connection in
+            try await sending(to: destination) { try await self.withConnection { connection in
                 // The connection is made again from the settings; it must be
                 // the one the look was at.
                 guard connection.source == observation.source,
@@ -1207,9 +1211,9 @@ final class LibrarySyncController: ObservableObject {
                         try await store.store.read(path: path, into: destination) != nil
                     }
                 )
-                await offloadRequestedSources(library: library, observation: observation, server: server)
-                await offloadInactiveSources(library: library, observation: observation, server: server)
-            }
+                await self.offloadRequestedSources(library: library, observation: observation, server: server)
+                await self.offloadInactiveSources(library: library, observation: observation, server: server)
+            } }
         } catch {
             Self.log.error("Offloads skipped: the server could not be reached as the pass reached it: \(error.localizedDescription, privacy: .public)")
         }
@@ -1294,6 +1298,7 @@ final class LibrarySyncController: ObservableObject {
         library: LampLibrary, observation: ServerObservation, server: OffloadServer
     ) async {
         let root = library.rootURL
+        let destination = self.destination
         var offloaded = 0
         var waitsForAListing = false
         var hadRequests = false
@@ -1349,6 +1354,9 @@ final class LibrarySyncController: ObservableObject {
             } catch {
                 Self.log.error("A requested offload failed: \(error.localizedDescription, privacy: .public)")
             }
+            // Stopped by being pointed elsewhere: the server just left said
+            // nothing of what wasn't asked, and nothing is said of it now.
+            guard destination == self.destination else { return }
             // Said in the pane that asked — this workspace's — and in Sync
             // settings.
             let key = workspace.standardizedFileURL.path
@@ -1499,6 +1507,7 @@ final class LibrarySyncController: ObservableObject {
         guard now.timeIntervalSince(lastOffloadSweepAt) > Self.offloadSweepInterval
         else { return 0 }
         lastOffloadSweepAt = now
+        let destination = self.destination
 
         let libraryRoot = library.rootURL
         let writings: [(id: String, modified: Date)]
@@ -1578,9 +1587,11 @@ final class LibrarySyncController: ObservableObject {
         }
         if offloaded > 0 {
             Self.log.info("Offload sweep put \(offloaded, privacy: .public) source(s) back on the server")
-            statusMessage = offloaded == 1
-                ? "1 source put back on the server."
-                : "\(offloaded) sources put back on the server."
+            if destination == self.destination {
+                statusMessage = offloaded == 1
+                    ? "1 source put back on the server."
+                    : "\(offloaded) sources put back on the server."
+            }
         }
         return offloaded
     }
@@ -2318,7 +2329,7 @@ extension LibrarySyncController {
             // Whichever provider this library is on. The folder keeps its
             // security scope for as long as its store is alive, which is
             // until this move and the pass after it have finished.
-            let store: any LampSyncRemoteStore
+            let made: any LampSyncRemoteStore
             let source: String
             var account = ""
             let generation = destinationGeneration
@@ -2337,14 +2348,14 @@ extension LibrarySyncController {
                 account = SyncAccount.identity(username: username, password: storedPassword)
                 let credentials = account.isEmpty
                     ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
-                store = makeWebDAVStore(url, credentials)
+                made = makeWebDAVStore(url, credentials)
                 source = LampSyncFileRecords.webDAVSource(url)
                 preferenceSource = "webdav:\(url.absoluteString)"
                 keepsTheArchive = true
             case .folder:
                 let folder = try resolveFolderURL()
                 if folder.startAccessingSecurityScopedResource() { folderScope = folder }
-                store = makeFolderStore(folder)
+                made = makeFolderStore(folder)
                 source = LampSyncFileRecords.folderSource(folder)
                 preferenceSource = "folder:\(folder.standardizedFileURL.path)"
             case .off:
@@ -2355,15 +2366,16 @@ extension LibrarySyncController {
             // As every pass is: sync locked to the server sources went to is
             // not moved anywhere else, nor as anyone else.
             try admitPass(at: source, as: account)
+            let store = try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
 
             switch offer {
             case .migrate:
                 statusMessage = "Reading the library one more time…"
                 let body = keepsTheArchive ? LampSyncScratchFile.url() : nil
                 defer { if let body { try? fileManager.removeItem(at: body) } }
-                let archive = try await archiveToMove(
-                    from: store, importedRevision: imported, keepingBodyAt: body
-                )
+                let archive = try await sending(to: destination) {
+                    try await self.archiveToMove(from: store, importedRevision: imported, keepingBodyAt: body)
+                }
                 try checkStillPointed(at: destination)
 
                 // Named before anything is written, so the reason is legible
@@ -2381,9 +2393,9 @@ extension LibrarySyncController {
                 }
                 try checkStillPointed(at: destination)
                 statusMessage = "Moving the library…"
-                _ = try await LampSyncLibraryMigration.migrate(
-                    in: store, imported: archive, revision: imported
-                )
+                _ = try await sending(to: destination) {
+                    try await LampSyncLibraryMigration.migrate(in: store, imported: archive, revision: imported)
+                }
             case .join:
                 // Only another device kept this library, and its files are
                 // already one per module: the Mac's migration refuses it, as
@@ -2392,7 +2404,9 @@ extension LibrarySyncController {
                 // the archive as read; the pass below adopts the files. A
                 // library the Mac kept is refused here too, writing nothing.
                 statusMessage = "Joining the library…"
-                _ = try await LampSyncSettingsStore.migratePhoneLibrary(in: store)
+                _ = try await sending(to: destination) {
+                    try await LampSyncSettingsStore.migratePhoneLibrary(in: store)
+                }
             }
 
             moveOffer = nil
@@ -2504,9 +2518,13 @@ extension LibrarySyncController {
     /// designs is what made the differences between them hard to see, and
     /// because a library half in each is the one state nobody can reason
     /// about.
+    ///
+    /// Reading the layout can write: a library in the last format is moved to
+    /// this one by whoever reads it. So the whole of it asks through
+    /// `sending`, of a folder that has to be there if it ever was.
     private func sync(
         library: LampLibrary,
-        store: any LampSyncRemoteStore,
+        store made: any LampSyncRemoteStore,
         source: String,
         account: String,
         preferenceSource: String,
@@ -2514,8 +2532,11 @@ extension LibrarySyncController {
     ) async throws {
         let generation = destinationGeneration
         let destination = self.destination
-        var hasMoved = false
-        if case .perFile = try await LampSyncLibraryLayout.of(store) { hasMoved = true }
+        let store = try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
+        func layoutIsPerFile() async throws -> Bool {
+            if case .perFile = try await LampSyncLibraryLayout.of(store) { true } else { false }
+        }
+        var hasMoved = try await sending(to: destination) { try await layoutIsPerFile() }
         var judged: (offer: LampSyncMoveOffer, revision: String?)?
         if !hasMoved {
             // Still the old shape. Whose library it is is decided once per
@@ -2525,19 +2546,23 @@ extension LibrarySyncController {
             // one was — and always where nothing is there, a folder's tree,
             // whose judging is a listing. Otherwise an offer refused there
             // stayed on offer for ever.
-            let revision = (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
+            let revision = try await sending(to: destination) {
+                (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
+            }
             try checkStillPointed(at: destination)
             if moveOffer == nil || revision == nil || judgedArchiveRevision != .some(revision) {
                 statusMessage = "Reading the library…"
                 // Core's judgement, from the archive's start or the folder's
                 // listing, as Join's claim judges it. A folder judged as if
                 // its tree were an archive read a phone's notes as the Mac's.
-                switch try await LampSyncSettingsStore.earlierLibrary(in: store) {
+                switch try await sending(to: destination, {
+                    try await LampSyncSettingsStore.earlierLibrary(in: store)
+                }) {
                 case .phone: judged = (.join, revision)
                 case .mac: judged = (.migrate, revision)
                 // Another device moved the library since the layout was read.
                 case nil:
-                    if case .perFile = try await LampSyncLibraryLayout.of(store) { hasMoved = true }
+                    hasMoved = try await sending(to: destination) { try await layoutIsPerFile() }
                 }
             }
         }

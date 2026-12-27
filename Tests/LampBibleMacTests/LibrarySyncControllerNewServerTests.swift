@@ -1,7 +1,8 @@
 import Foundation
 import LampBibleMacSupport
 import LampCore
-import LampModuleKit
+@testable import LampModuleKit
+import os
 import Testing
 @testable import LampBibleMac
 
@@ -125,23 +126,38 @@ extension LibrarySyncControllerPassTests {
         #expect(controller.offloadObservation() == nil)
     }
 
+    /// A server that never answers, until the test's time is up: a pass that
+    /// waits for it fails the test and doesn't hold up the rest.
+    private final class Silence: Sendable {
+        private let isOver = OSAllocatedUnfairLock(initialState: false)
+
+        /// Until it's cancelled, as a request is.
+        func hold() async throws {
+            while !isOver.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+        }
+
+        func outlasted<T: Sendable>(by task: Task<T, Never>) async -> T {
+            await withTaskCancellationHandler { await task.value } onCancel: { isOver.withLock { $0 = true } }
+        }
+    }
+
     /// The control answers at once, though the server being left never does.
-    @Test func aServerThatNeverAnswersHoldsUpNoControl() async throws {
+    @Test(.timeLimit(.minutes(1))) func aServerThatNeverAnswersHoldsUpNoControl() async throws {
         let harness = try await harnessWithWorkToSend()
         defer { harness.tearDown() }
         let controller = harness.controller!
+        let silence = Silence()
         let (asked, ask) = AsyncStream.makeStream(of: Void.self)
         harness.server.onRequest { request in
             guard request.method == .put else { return }
             ask.yield()
-            // Until it's cancelled, as a request is.
-            try await Task.sleep(for: .seconds(86_400))
+            try await silence.hold()
         }
         let pass = Task { await controller.sync(library: harness.library) }
         for await _ in asked { break }
         controller.provider = .off
         #expect(controller.provider == .off)
-        #expect(await !pass.value)
+        #expect(await !silence.outlasted(by: pass))
         #expect(!controller.isPassRunning)
     }
 
@@ -161,6 +177,144 @@ extension LibrarySyncControllerPassTests {
         #expect(controller.errorMessage == nil)
         #expect(controller.statusMessage == nil || new == .anonymous && controller.statusMessage == "WebDAV password saved.")
         #expect(controller.reachedLibrary)
+    }
+
+    // MARK: Before the pass
+
+    enum Work: CaseIterable {
+        /// A pass at a library in the last format, which reading its layout
+        /// moves to this one.
+        case layout
+        /// A pass at one from before that, whose keeper is looked up.
+        case offer
+        case move, join
+
+        /// Whether the last request, the bundle that moves the library, is let
+        /// finish once begun.
+        var finishesItsBundle: Bool { self == .move || self == .join }
+    }
+
+    /// The server's library. An archive's bytes, which name the copy the Move
+    /// keeps, are different each time it's written.
+    private func library(for work: Work) throws -> Data {
+        switch work {
+        case .layout:
+            try LampSyncSettingsBundle(userSettings: Data("phone settings".utf8)).encoded(version: LampSyncSettingsBundle.formatThree)
+        case .offer, .move: try Self.macArchive().compressedData()
+        case .join: try Self.phoneArchive().compressedData()
+        }
+    }
+
+    private func prepared(_ work: Work, holding old: Data) async throws -> SyncHarness {
+        let harness = try SyncHarness()
+        harness.server.put(old, at: LampSyncSettingsStore.path)
+        harness.server.put(
+            Data("png".utf8), at: LampSyncFolderLayout.FormatThree.writingMediaDirectory + "/personal-devotionals/w/a.png"
+        )
+        if work.finishesItsBundle {
+            _ = await harness.controller.sync(library: harness.library)
+            try #require(harness.controller.moveOffer == (work == .move ? .migrate : .join))
+        }
+        return harness
+    }
+
+    private func start(_ work: Work, _ harness: SyncHarness) async -> Bool {
+        guard work.finishesItsBundle else { return await harness.controller.sync(library: harness.library) }
+        let moved = await harness.controller.move(library: harness.library)
+        await harness.controller.passAfterMove?.value
+        return moved
+    }
+
+    /// The requests `work` makes before the pass itself, in order.
+    private func requests(of work: Work, holding old: Data) async throws -> [FakeWebDAVServer.Request] {
+        let harness = try await prepared(work, holding: old)
+        defer { harness.tearDown() }
+        let before = harness.server.requests.count
+        _ = await start(work, harness)
+        let all = Array(harness.server.requests.dropFirst(before))
+        let bundle = FakeWebDAVServer.Request(method: .put, path: LampSyncSettingsStore.path)
+        guard work != .offer else { return all }
+        return Array(all[...(try #require(all.firstIndex(of: bundle)))])
+    }
+
+    /// Pointed elsewhere at each request in turn: it's the last, whatever it
+    /// was, and the server's bundle is as it was, unless that was on its way.
+    @Test(arguments: Work.allCases)
+    func nothingMoreIsAskedOfTheServerJustLeft(_ work: Work) async throws {
+        let old = try library(for: work)
+        let requests = try await requests(of: work, holding: old)
+        #expect(requests.count > 3, "\(requests)")
+        for (index, last) in requests.enumerated() {
+            let harness = try await prepared(work, holding: old)
+            defer { harness.tearDown() }
+            let controller = harness.controller!
+            let before = harness.server.requests.count
+            let count = Counter()
+            harness.server.onRequest { _ in
+                guard count.next() == index + 1 else { return }
+                await MainActor.run { controller.endpoint = "https://elsewhere.invalid/dav/" }
+            }
+            #expect(await !start(work, harness))
+
+            #expect(Array(harness.server.requests.dropFirst(before)) == Array(requests[...index]))
+            let isMoved = harness.server.data(at: LampSyncSettingsStore.path) != old
+            #expect(isMoved == (work.finishesItsBundle && index == requests.count - 1), "\(last)")
+            #expect(controller.errorMessage == nil)
+            #expect(controller.statusMessage == nil)
+            #expect(controller.moveOffer == nil)
+            #expect(!controller.isPassRunning)
+        }
+    }
+
+    /// The gate is let go though the server being left never answers, whatever
+    /// it was asked, so the next one can be synced with. Only the bundle that
+    /// moves a library is waited for.
+    @Test(.timeLimit(.minutes(1)), arguments: Work.allCases)
+    func aServerThatNeverAnswersIsLetGo(_ work: Work) async throws {
+        let old = try library(for: work)
+        let requests = try await requests(of: work, holding: old)
+        for index in requests.indices.dropLast(work.finishesItsBundle ? 1 : 0) where !Task.isCancelled {
+            let harness = try await prepared(work, holding: old)
+            defer { harness.tearDown() }
+            let silence = Silence(), count = Counter()
+            let (asked, ask) = AsyncStream.makeStream(of: Void.self)
+            harness.server.onRequest { _ in
+                guard count.next() == index + 1 else { return }
+                ask.yield()
+                try await silence.hold()
+            }
+            let running = Task { await start(work, harness) }
+            for await _ in asked { break }
+            harness.controller.provider = .off
+            #expect(await !silence.outlasted(by: running))
+            #expect(!harness.controller.isPassRunning)
+        }
+    }
+
+    /// As it reads a source back before letting this Mac's copy go. Sync can
+    /// only be turned off then: where it points is locked.
+    @Test(.timeLimit(.minutes(1)))
+    func aServerThatNeverAnswersAnOffloadIsLetGo() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        try await harness.sourceOnTheServer("a.pdf", "bytes of a")
+        try await harness.request("a.pdf")
+        let silence = Silence()
+        let (asked, ask) = AsyncStream.makeStream(of: Void.self)
+        harness.server.onRequest { request in
+            guard request.isAReadBack else { return }
+            ask.yield()
+            try await silence.hold()
+        }
+        let pass = Task { await controller.sync(library: harness.library) }
+        for await _ in asked { break }
+        controller.provider = .off
+        _ = await silence.outlasted(by: pass)
+        #expect(!controller.isPassRunning)
+        #expect(harness.isHere("a.pdf"))
+        #expect(harness.refusal() == nil, "nothing was refused")
+        #expect(controller.statusMessage == nil)
     }
 
     /// Its answer comes once sync points at another, which it says nothing of.
@@ -188,24 +342,29 @@ extension LibrarySyncControllerPassTests {
         #expect(controller.errorMessage == nil)
     }
 
-    /// The Move sends the old library to be kept, then the new one.
-    @Test func aMoveStopsWhereSyncIsPointedElsewhere() async throws {
+    // MARK: The sync folder
+
+    /// Gone for good, its folder isn't made in its place. Made again by hand
+    /// where it was, and chosen again, it's sent the library.
+    @Test func aFolderMadeAgainByHandIsSentTheLibrary() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
         let controller = harness.controller!
-        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
-        _ = await controller.sync(library: harness.library)
-        try #require(controller.moveOffer == .migrate)
-        let old = harness.server.data(at: LampSyncSettingsStore.path)
-        harness.server.onRequest { request in
-            guard request.method == .put else { return }
-            await MainActor.run { controller.endpoint = "https://elsewhere.invalid/dav/" }
-        }
-        #expect(await !controller.move(library: harness.library))
-        await controller.passAfterMove?.value
-        #expect(harness.server.writes.count == 1, "the old library's copy alone")
-        #expect(harness.server.data(at: LampSyncSettingsStore.path) == old)
-        #expect(controller.errorMessage == nil)
-        #expect(controller.statusMessage == nil)
+        let folder = harness.root.appendingPathComponent("Sync folder", isDirectory: true)
+        try point(harness, at: .folder)
+        try await harness.library.setPersonalVerseNote(reference: 43_003_016, content: "So loved")
+        try #require(await controller.sync(library: harness.library), "\(controller.errorMessage ?? "")")
+        let notes = folder.appendingPathComponent("Notes/notes.lamp")
+        try #require(FileManager.default.fileExists(atPath: notes.path))
+
+        try FileManager.default.removeItem(at: folder)
+        #expect(await !controller.sync(library: harness.library))
+        #expect(controller.errorMessage != nil)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+
+        try point(harness, at: .folder)
+        #expect(await controller.sync(library: harness.library), "\(controller.errorMessage ?? "")")
+        #expect(FileManager.default.fileExists(atPath: notes.path))
+        #expect(try await harness.library.verseNotes(reference: 43_003_016).map(\.content) == ["So loved"])
     }
 }
