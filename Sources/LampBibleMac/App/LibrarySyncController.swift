@@ -427,6 +427,12 @@ final class LibrarySyncController: ObservableObject {
         self.passwords = passwords
         self.makeWebDAVStore = makeWebDAVStore
         self.makeFolderStore = makeFolderStore
+        // Once, before anything can change the address.
+        if defaults.object(forKey: Self.unnamedPasswordServerKey) == nil {
+            defaults.set(
+                Self.server(at: defaults.string(forKey: "sync.webdav.endpoint") ?? "") ?? "",
+                forKey: Self.unnamedPasswordServerKey)
+        }
         // Decided once, here: on for a library this Mac has synced before.
         _ = WorkspaceFilesSync.resolve(
             in: defaults, hasCompletedAPass: defaults.object(forKey: "sync.lastCompleted") != nil
@@ -680,39 +686,39 @@ final class LibrarySyncController: ObservableObject {
     var endpoint: String {
         get { defaults.string(forKey: "sync.webdav.endpoint") ?? "" }
         set {
-            guard newValue == endpoint
-                || mayPointSync(at: URL(string: newValue).map(LampSyncFileRecords.webDAVSource))
-            else { objectWillChange.send(); return }
-            if !LampExactID.same(newValue, endpoint) { forgetDestination() }
-            // A password kept before Lamp noted whose it was is the last
-            // address's, and that address is about to be gone.
-            if defaults.string(forKey: Self.passwordServerKey) == nil,
-               let left = Self.server(at: endpoint), left != Self.server(at: newValue) {
-                defaults.set(left, forKey: Self.passwordServerKey)
+            let source = URL(string: newValue).map(LampSyncFileRecords.webDAVSource)
+            // Nowhere is allowed only for turning sync off, which keeps the address.
+            guard newValue == endpoint || (source != nil || !destinationIsLocked) && mayPointSync(at: source) else {
+                if source == nil { sayWhyTheDestinationIsLocked() }
+                objectWillChange.send()
+                return
             }
+            if !LampExactID.same(newValue, endpoint) { forgetDestination() }
             defaults.set(newValue, forKey: "sync.webdav.endpoint")
         }
     }
 
-    /// The server the kept password was typed for, as `server(at:)` names it.
-    /// Absent until the address first leaves a server or a password is saved.
-    private static let passwordServerKey = "sync.webdav.passwordServer"
+    /// The server a password kept by an earlier version is for, since its
+    /// keychain item doesn't say: the one sync pointed at when this version
+    /// was first opened, "" where that was none. Written once and never
+    /// changed. A password saved since names its own.
+    private static let unnamedPasswordServerKey = "sync.webdav.unnamedPasswordServer"
 
     /// The server at an address: its scheme, host and port. A password goes
     /// to no other, so an address mistyped, or changed from https to http,
     /// can't send it somewhere it was never meant for. The folder may differ.
     private static func server(at address: String) -> String? {
         guard let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
               let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
         return "\(scheme)://\(host):\(port)"
     }
 
-    /// Whether the kept password, if there is one, is for the server sync
-    /// points at now.
-    private var passwordIsForThisServer: Bool {
-        guard let kept = defaults.string(forKey: Self.passwordServerKey) else { return true }
-        return kept == Self.server(at: endpoint)
+    /// Whether a kept password that names `server` is for the one at `address`.
+    private func isPassword(for server: String?, theOneAt address: String) -> Bool {
+        guard let here = Self.server(at: address) else { return false }
+        return (server ?? defaults.string(forKey: Self.unnamedPasswordServerKey)) == here
     }
 
     /// The password to send to the server sync points at, "" for none, and
@@ -721,7 +727,7 @@ final class LibrarySyncController: ObservableObject {
     /// Settings shows none set, so the server is reached without signing in.
     private func passwordForThisServer() throws -> String {
         let kept = try passwords.read()
-        guard !kept.isEmpty, !passwordIsForThisServer else { return kept }
+        guard !kept.password.isEmpty, !isPassword(for: kept.server, theOneAt: endpoint) else { return kept.password }
         guard username.isEmpty else {
             throw LibrarySyncError.passwordIsForAnotherServer(URL(string: endpoint)?.host() ?? endpoint)
         }
@@ -731,15 +737,20 @@ final class LibrarySyncController: ObservableObject {
     /// The same, for comparing accounts: "" where it can't be read or is
     /// another server's.
     private var keptPasswordForThisServer: String {
-        passwordIsForThisServer ? passwords.peek() ?? "" : ""
+        guard let kept = passwords.peek(), isPassword(for: kept.server, theOneAt: endpoint) else { return "" }
+        return kept.password
     }
 
-    /// What the empty password field says: dots for a password that will be
-    /// used, and that one is needed where the kept one is another server's.
+    /// What the empty password field says of the address and username shown
+    /// above it: dots for a password that will be used, and that one is
+    /// needed where the kept one is another server's.
     var passwordPrompt: String {
-        if passwordIsStored == false { return "Not set" }
-        if passwordIsForThisServer { return "••••••••" }
-        return username.isEmpty ? "Not set" : "Needed for this server"
+        switch storedPassword {
+        case .notSet: return "Not set"
+        case .kept(let server) where !isPassword(for: server, theOneAt: typedEndpoint ?? endpoint):
+            return (typedUsername ?? username).isEmpty ? "Not set" : "Needed for this server"
+        case .kept, nil: return "••••••••"
+        }
     }
 
     var username: String {
@@ -845,15 +856,20 @@ final class LibrarySyncController: ObservableObject {
         defaults.removeObject(forKey: "sync.webdav.endpoint")
         defaults.removeObject(forKey: "sync.webdav.username")
         defaults.removeObject(forKey: "sync.folderBookmark")
-        try? passwords.set("")
-        defaults.removeObject(forKey: Self.passwordServerKey)
-        errorMessage = nil
+        do {
+            try passwords.set("", nil)
+            passwordWasStored(.notSet)
+            errorMessage = nil
+        } catch {
+            errorMessage = LampSyncErrorText.sentence(for: error)
+        }
         objectWillChange.send()
     }
 
     /// Whether a WebDAV password is kept, for Settings to say; nil until the
     /// keychain answers, or when it will not. Only a plain no reads "Not set".
-    @Published private(set) var passwordIsStored: Bool?
+    var passwordIsStored: Bool? { storedPassword.map { $0 != .notSet } }
+    @Published private var storedPassword: SyncPasswords.Stored?
     /// Counts what changes that answer — a save, a newer ask — so an answer
     /// that arrives after one of them is dropped (Codex review).
     private var passwordAsks = 0
@@ -862,14 +878,14 @@ final class LibrarySyncController: ObservableObject {
     func askWhetherPasswordIsStored() async {
         passwordAsks += 1
         let ask = passwordAsks, passwords = passwords
-        let stored = await Task.detached(priority: .userInitiated) { passwords.isStored() }.value
+        let stored = await Task.detached(priority: .userInitiated) { passwords.stored() }.value
         guard ask == passwordAsks else { return }
-        passwordIsStored = stored
+        storedPassword = stored
     }
 
-    private func passwordWasStored(_ stored: Bool) {
+    private func passwordWasStored(_ stored: SyncPasswords.Stored) {
         passwordAsks += 1
-        passwordIsStored = stored
+        storedPassword = stored
     }
 
     /// Keeps the password, then puts the address and account typed beside it
@@ -878,6 +894,13 @@ final class LibrarySyncController: ObservableObject {
     /// the two, and a pass reads all three together.
     func updateWebDAVPassword(_ password: String) -> Bool {
         let address = typedEndpoint ?? endpoint, account = typedUsername ?? username
+        // A password names its server, so one is kept only beside an address
+        // that has one.
+        let server = Self.server(at: address)
+        guard password.isEmpty || server != nil else {
+            errorMessage = LampSyncErrorText.sentence(for: LibrarySyncError.invalidWebDAVURL)
+            return false
+        }
         // A first password with no username turns anonymous requests into
         // signed-in ones, and clearing the last one turns them back: another
         // account, as far as the offloads are concerned. A new password for
@@ -895,13 +918,10 @@ final class LibrarySyncController: ObservableObject {
             }
         }
         do {
-            try passwords.set(password)
-            // The address typed beside it is the one it is for. With none
-            // yet, it is for the first one given.
-            defaults.set(password.isEmpty ? nil : Self.server(at: address), forKey: Self.passwordServerKey)
+            try passwords.set(password, server)
             if account.isEmpty && password.isEmpty != current.isEmpty { forgetDestination() }
             putTypedDetailsInPlace()
-            passwordWasStored(!password.isEmpty)
+            passwordWasStored(password.isEmpty ? .notSet : .kept(server: server))
             errorMessage = nil
             statusMessage = "WebDAV password saved."
             return true
@@ -3036,23 +3056,36 @@ private enum AutomaticSyncError: Error {
 /// owner's stored password — and `LibrarySyncController.init` takes this with
 /// no default, so leaving it out does not compile.
 struct SyncPasswords: Sendable {
+    /// A password and the server it was typed for (`server(at:)`), kept and
+    /// read together so that neither can be mistaken for another's. Nil for
+    /// one kept before Lamp noted servers.
+    struct Kept: Equatable, Sendable {
+        var password: String
+        var server: String?
+    }
+
+    enum Stored: Equatable, Sendable {
+        case notSet
+        case kept(server: String?)
+    }
+
     /// The stored password, "" where none is, throwing where one may be stored
     /// and could not be read.
-    var read: @Sendable () throws -> String
+    var read: @Sendable () throws -> Kept
     /// The stored password, nil where none is or it could not be read.
-    var peek: @Sendable () -> String?
-    /// Stores a password; "" removes it.
-    var set: @Sendable (String) throws -> Void
-    /// Whether one is stored, asked without reading it: false only when there
-    /// is none, nil when the keychain will not say. Call it away from the
-    /// main actor.
-    var isStored: @Sendable () -> Bool?
+    var peek: @Sendable () -> Kept?
+    /// Stores a password for a server, both or neither; "" removes it.
+    var set: @Sendable (String, String?) throws -> Void
+    /// Whether one is stored and for which server, asked without reading it:
+    /// `notSet` only when there is none, nil when the keychain will not say.
+    /// Call it away from the main actor.
+    var stored: @Sendable () -> Stored?
 
     static let keychain = SyncPasswords(
         read: { try SyncSecretStore.readPassword() },
         peek: { SyncSecretStore.password },
-        set: { try SyncSecretStore.setPassword($0) },
-        isStored: { SyncSecretStore.passwordIsStored }
+        set: { try SyncSecretStore.setPassword($0, for: $1) },
+        stored: { SyncSecretStore.stored }
     )
 }
 
@@ -3065,69 +3098,90 @@ private enum SyncSecretStore {
     /// keychain nor wait on one. Reading the password itself could do both,
     /// and a refused read looked the same as no password (Codex review).
     /// Nil when the keychain will not say, locked or refused.
-    static var passwordIsStored: Bool? {
+    static var stored: SyncPasswords.Stored? {
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecUseAuthenticationContext as String: context,
         ]
-        switch SecItemCopyMatching(query as CFDictionary, nil) {
-        case errSecSuccess: return true
-        case errSecItemNotFound: return false
+        var result: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess: return .kept(server: server(of: result))
+        case errSecItemNotFound: return .notSet
         default: return nil
         }
     }
 
-    static var password: String? {
+    /// The server the item names. Kept in the item, so that a password and
+    /// whose it is are written in one step.
+    private static func server(of item: CFTypeRef?) -> String? {
+        ((item as? [String: Any])?[kSecAttrGeneric as String] as? Data)
+            .flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    private static func kept(_ item: CFTypeRef?) -> SyncPasswords.Kept? {
+        guard let data = (item as? [String: Any])?[kSecValueData as String] as? Data,
+              let password = String(data: data, encoding: .utf8) else { return nil }
+        return SyncPasswords.Kept(password: password, server: server(of: item))
+    }
+
+    static var password: SyncPasswords.Kept? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
+            kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return kept(result)
     }
 
     /// The stored password, "" where none is stored, and an error where one
     /// may be stored but could not be read — a locked keychain, a denied
     /// prompt. `password` answers nil for both.
-    static func readPassword() throws -> String {
+    static func readPassword() throws -> SyncPasswords.Kept {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
+            kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return "" }
-        guard status == errSecSuccess, let data = result as? Data,
-              let password = String(data: data, encoding: .utf8)
+        if status == errSecItemNotFound { return SyncPasswords.Kept(password: "", server: nil) }
+        guard status == errSecSuccess, let kept = kept(result)
         else { throw LibrarySyncError.passwordNotRead(status) }
-        return password
+        return kept
     }
 
-    static func setPassword(_ password: String) throws {
+    static func setPassword(_ password: String, for server: String?) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         guard !password.isEmpty else {
-            SecItemDelete(query as CFDictionary)
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw LibrarySyncError.passwordNotRemoved(status)
+            }
             return
         }
         // In place, so that the last password stays where the new one can't be stored.
-        let value = [kSecValueData as String: Data(password.utf8)]
+        let value = [
+            kSecValueData as String: Data(password.utf8),
+            kSecAttrGeneric as String: Data((server ?? "").utf8),
+        ]
         var status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
         if status == errSecItemNotFound {
             status = SecItemAdd(query.merging(value) { $1 } as CFDictionary, nil)

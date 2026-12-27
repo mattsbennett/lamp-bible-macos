@@ -61,6 +61,8 @@ public enum LibrarySyncError: LocalizedError {
     case invalidWebDAVURL
     /// The keychain refused to hold the WebDAV password.
     case passwordNotStored(OSStatus)
+    /// The keychain refused to let the WebDAV password go.
+    case passwordNotRemoved(OSStatus)
     /// A password may be stored and could not be read.
     case passwordNotRead(OSStatus)
     /// The stored password was typed for another server than this host.
@@ -85,6 +87,12 @@ public enum LibrarySyncError: LocalizedError {
             Your password could not be saved to the keychain\
             \(SecCopyErrorMessageString(status, nil).map { " (\($0))" } ?? " (error \(status))").
             Sync is otherwise set up; unlock your login keychain and enter it again.
+            """
+        case .passwordNotRemoved(let status):
+            """
+            Your password couldn't be removed from the keychain\
+            \(SecCopyErrorMessageString(status, nil).map { " (\($0))" } ?? " (error \(status))"). \
+            Unlock your login keychain and forget the sync details again.
             """
         case .passwordNotRead(let status):
             """

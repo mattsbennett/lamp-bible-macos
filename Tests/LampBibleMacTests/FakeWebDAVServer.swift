@@ -277,6 +277,7 @@ struct KeychainLocked: Error {}
 final class FakeSyncPasswords: @unchecked Sendable {
     private let lock = NSLock()
     private var _password: String?
+    private var _server: String?
     private var _unreadable = false
     private var _refusesToStore = false
     private var _reads = 0
@@ -287,6 +288,12 @@ final class FakeSyncPasswords: @unchecked Sendable {
     var password: String? {
         get { lock.withLock { _password } }
         set { lock.withLock { _password = newValue } }
+    }
+
+    /// The server the password names, nil for one an earlier version kept.
+    var server: String? {
+        get { lock.withLock { _server } }
+        set { lock.withLock { _server = newValue } }
     }
 
     /// A keychain that is locked or refused: `read` throws, `peek` is nil.
@@ -310,18 +317,21 @@ final class FakeSyncPasswords: @unchecked Sendable {
                 try lock.withLock {
                     _reads += 1
                     if _unreadable { throw KeychainLocked() }
-                    return _password ?? ""
+                    return SyncPasswords.Kept(password: _password ?? "", server: _server)
                 }
             },
-            peek: { [self] in lock.withLock { _unreadable ? nil : _password } },
-            set: { [self] password in
+            peek: { [self] in lock.withLock { _unreadable ? nil : _password.map { .init(password: $0, server: _server) } } },
+            set: { [self] password, server in
                 try lock.withLock {
                     if _refusesToStore { throw KeychainLocked() }
                     _writes.append(password)
                     _password = password.isEmpty ? nil : password
+                    _server = password.isEmpty ? nil : server
                 }
             },
-            isStored: { [self] in lock.withLock { _unreadable ? nil : _password != nil } }
+            stored: { [self] in
+                lock.withLock { _unreadable ? nil : _password == nil ? .notSet : .kept(server: _server) }
+            }
         )
     }
 }
