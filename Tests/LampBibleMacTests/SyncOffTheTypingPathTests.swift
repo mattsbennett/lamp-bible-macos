@@ -38,13 +38,14 @@ struct SyncOffTheTypingPathTests {
         let pass = try corePass()
         // The pass uses `readIfPresent` because only a readable history can
         // establish a new path, and a missing one isn't a failure to read.
-        // The controller uses `load`.
+        // So does the question whether a sync folder has to be there already,
+        // which a client asks before its pass. The controller uses `load`.
         let reads = [controller, pass].flatMap { source in
             ["LampSyncFileRecords.load(", "LampSyncFileRecords.readIfAvailable(", "LampSyncFileRecords.readIfPresent("].flatMap {
                 source.components(separatedBy: $0).dropLast()
             }
         }
-        #expect(reads.count == 2, "the records are read \(reads.count) times")
+        #expect(reads.count == 3, "the records are read \(reads.count) times")
         for before in reads {
             #expect(before.suffix(120).contains("Task.detached {"), "a read of the records is on the main thread")
         }
