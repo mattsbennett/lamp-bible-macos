@@ -330,7 +330,7 @@ extension LibrarySyncControllerPassTests {
             guard calls.next() == 1 else { return }
             await MainActor.run { h.controller.username = "other" }
         }
-        try #require(await h.controller.sync(library: h.library))
+        #expect(await !h.controller.sync(library: h.library), "stopped")
         #expect(h.controller.username == "other")
         #expect(h.controller.writingFolders == nil)
     }
@@ -903,11 +903,9 @@ extension LibrarySyncControllerPassTests {
         try #require(await c.sync(library: h.library))
         let first = try #require(c.writingFolders)
         c.checkTime = { Date(timeIntervalSince1970: 101 * 86_400) }
-        let cancelled = Task {
-            let committed = await c.sync(library: h.library)
-            return committed && Task.isCancelled
-        }
-        try #require(await cancelled.value)
+        // The pass's own task, cancelled once the pass has committed.
+        try #require(await c.sync(library: h.library))
+        try #require(files.visits.next() > 2)
         #expect(c.writingFolders?.checked == first.checked)
         #expect(c.writingFolders?.deleted == first.deleted)
         #expect(c.writingFolders?.problems.isEmpty == true)

@@ -15,7 +15,8 @@ import LampModuleKit
 ///   `LampSyncError.remoteChanged`, as the real client does;
 /// - a listing is one level deep, with the folder's own entry left out and
 ///   each entry's path carrying a share prefix, as a Synology's does;
-/// - a folder exists while anything is under it.
+/// - a folder exists while anything is under it;
+/// - a request whose task is cancelled fails, and changes nothing.
 ///
 /// It also records every connection made to it, with the credentials it
 /// was made with, and every request, and runs a test's hook before each one.
@@ -138,11 +139,15 @@ final class FakeWebDAVServer: @unchecked Sendable {
     }
 
     private func perform<T>(_ request: Request, _ body: () throws -> T) async throws -> T {
+        // As URLSession treats a cancelled task: a new request is never sent,
+        // and one under way ends.
+        if Task.isCancelled { throw URLError(.cancelled) }
         let hook = lock.withLock {
             _requests.append(request)
             return _hook
         }
         try await hook?(request)
+        if Task.isCancelled { throw URLError(.cancelled) }
         return try lock.withLock(body)
     }
 

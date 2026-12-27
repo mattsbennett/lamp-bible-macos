@@ -638,7 +638,8 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
-            forgetDestination()
+            // Choosing a folder sets this again, for a folder that may be another.
+            if newValue != provider || newValue == .folder { forgetDestination() }
             defaults.set(newValue.rawValue, forKey: "sync.provider")
             objectWillChange.send()
         }
@@ -1054,11 +1055,42 @@ final class LibrarySyncController: ObservableObject {
     /// elsewhere: another folder, address or account.
     private var destination = 0
 
-    /// Forgets what was learnt of the destination sync pointed at. Its
-    /// library waiting for the Move says nothing of the next one's, and what
-    /// was sent there is still to be sent here.
+    /// The pass or the Move's upload now running, to stop as sync is pointed
+    /// elsewhere.
+    private var stopSending: (() -> Void)?
+
+    /// Runs `work` while sync points at `destination`, and cancels it as it is
+    /// pointed elsewhere. The control that does so waits for nothing: what is
+    /// already under way is let go in its own time, and until then the gate
+    /// keeps the next pass out.
+    private func sending<T>(to destination: Int, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+        try checkStillPointed(at: destination)
+        let running = Task { @MainActor in UncheckedResult(value: try await work()) }
+        stopSending = { running.cancel() }
+        defer { stopSending = nil }
+        return try await withTaskCancellationHandler {
+            try await running.value.value
+        } onCancel: {
+            running.cancel()
+        }
+    }
+
+    /// Made and read on the main actor.
+    private struct UncheckedResult<T>: @unchecked Sendable { let value: T }
+
+    private func checkStillPointed(at destination: Int) throws {
+        guard destination == self.destination else { throw CancellationError() }
+    }
+
+    /// Forgets what was learnt of the destination sync pointed at, and stops
+    /// what is going there. Its library waiting for the Move says nothing of
+    /// the next one's, and what was sent there is still to be sent here.
     private func forgetDestination() {
         destination &+= 1
+        stopSending?()
+        // What the running pass was saying it did there.
+        if isSyncing { statusMessage = nil }
+        missingFiles = [:]
         lastPublishedWork = nil
         moveOffer = nil
         judgedArchiveRevision = nil
@@ -2019,6 +2051,7 @@ final class LibrarySyncController: ObservableObject {
     private func runSyncPass(library: LampLibrary, keepsError: Bool) async -> Bool {
         guard !isSyncing else { return false }
         isSyncing = true
+        let destination = self.destination
         Self.log.notice("Sync pass started (\(self.provider.rawValue, privacy: .public))")
         let keptError = keepsError ? errorMessage : nil
         if !keepsError { errorMessage = nil }
@@ -2071,9 +2104,12 @@ final class LibrarySyncController: ObservableObject {
             }
         } catch {
             Self.log.error("Sync pass failed: \(String(describing: error), privacy: .public)")
-            reachedLibrary = false
-            errorMessage = LampSyncErrorText.sentence(for: error)
-            statusMessage = nil
+            // Stopped by being pointed elsewhere, it says nothing of there.
+            if destination == self.destination {
+                reachedLibrary = false
+                errorMessage = LampSyncErrorText.sentence(for: error)
+                statusMessage = nil
+            }
             isSyncing = false
             await refreshConflicts(library: library)
             return false
@@ -2264,6 +2300,7 @@ extension LibrarySyncController {
             releasePassGate()
         }
 
+        let destination = self.destination
         // Set once the library has moved and only its first pass is left.
         var firstPass: (work: LocalWork?, destination: Int)?
         let workspace = fileManager.temporaryDirectory
@@ -2279,7 +2316,6 @@ extension LibrarySyncController {
             let source: String
             var account = ""
             let generation = destinationGeneration
-            let destination = self.destination
             let preferenceSource: String
             var folderScope: URL?
             // On WebDAV the first bundle is written where the archive is, so
@@ -2322,6 +2358,7 @@ extension LibrarySyncController {
                 let archive = try await archiveToMove(
                     from: store, importedRevision: imported, keepingBodyAt: body
                 )
+                try checkStillPointed(at: destination)
 
                 // Named before anything is written, so the reason is legible
                 // rather than a refusal halfway through.
@@ -2334,8 +2371,9 @@ extension LibrarySyncController {
 
                 if let body {
                     statusMessage = "Keeping the old library on the server…"
-                    try await keepOldLibrary(at: body, in: store)
+                    try await sending(to: destination) { try await self.keepOldLibrary(at: body, in: store) }
                 }
+                try checkStillPointed(at: destination)
                 statusMessage = "Moving the library…"
                 _ = try await LampSyncLibraryMigration.migrate(
                     in: store, imported: archive, revision: imported
@@ -2353,7 +2391,7 @@ extension LibrarySyncController {
 
             moveOffer = nil
             judgedArchiveRevision = nil
-            statusMessage = "Moved. Checking every file once…"
+            if destination == self.destination { statusMessage = "Moved. Checking every file once…" }
             let work = await localWork(library: library)
             firstPass = (work, destination)
             try await runBundlePass(
@@ -2374,7 +2412,7 @@ extension LibrarySyncController {
                 quietTheRemoteCheck()
             }
             print("[LibrarySync] move failed: \(error)")
-            errorMessage = LampSyncErrorText.sentence(for: error)
+            if destination == self.destination { errorMessage = LampSyncErrorText.sentence(for: error) }
             return false
         }
     }
@@ -2482,6 +2520,7 @@ extension LibrarySyncController {
             // whose judging is a listing. Otherwise an offer refused there
             // stayed on offer for ever.
             let revision = (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
+            try checkStillPointed(at: destination)
             if moveOffer == nil || revision == nil || judgedArchiveRevision != .some(revision) {
                 statusMessage = "Reading the library…"
                 // Core's judgement, from the archive's start or the folder's
@@ -2535,6 +2574,7 @@ extension LibrarySyncController {
         preferenceSource: String,
         workspace: URL
     ) async throws {
+        try checkStillPointed(at: destination)
         // Read here, where every pass — an ordinary one, or the one a Move or
         // Join runs — starts: read earlier, a change made before accepting
         // a Move would not reach the pass that followed it.
@@ -2578,7 +2618,7 @@ extension LibrarySyncController {
         )
         let result: LampSyncLibraryPass.Result
         do {
-            result = try await pass.run()
+            result = try await sending(to: destination) { try await pass.run() }
         } catch {
             await recoverAdoption(before, library: library)
             // Folds and rescues can commit before a later transfer fails.
@@ -2626,7 +2666,7 @@ extension LibrarySyncController {
             }
         }
         if !result.rescued.isEmpty { await readRescueNotices(library: library) }
-        if let merge = result.preferences {
+        if let merge = result.preferences, destination == self.destination {
             reportDisputedPreferences(merge)
         }
         // What the other device knew about where its books were left. Taken
@@ -2648,12 +2688,13 @@ extension LibrarySyncController {
         if defaults.object(forKey: "sync.lastCompleted") == nil {
             defaults.set(Date(), forKey: "sync.lastCompleted")
         }
-        missingFiles = result.outcome.missing
-        reachedLibrary = true
-        if destination == self.destination {
+        let isStillPointed = destination == self.destination
+        if isStillPointed {
+            missingFiles = result.outcome.missing
+            reachedLibrary = true
             waitingWritings = LampWritingPictureFault.waitingLines(result.heldWritings)
         }
-        report(result, before: before)
+        report(result, before: before, saying: isStillPointed)
     }
 
 
@@ -2661,8 +2702,9 @@ extension LibrarySyncController {
     ///
     /// A gap is not a failure: the pass carried everything else, and saying
     /// nothing would leave someone believing a file is on the server when it
-    /// is not.
-    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot) {
+    /// is not. Where sync has been pointed elsewhere since, only what changed
+    /// in this library is taken in, and nothing is said of the server.
+    private func report(_ result: LampSyncLibraryPass.Result, before: AdoptionSnapshot, saying: Bool) {
         let outcome = result.outcome
         let gaps = result.gaps
         let skippedHighlightSets = result.skippedHighlightSets
@@ -2717,10 +2759,12 @@ extension LibrarySyncController {
                 "waiting on the server for: \(skippedHighlightSets.joined(separator: ", "))"
             )
         }
-        let failures = Self.newestFirst(outcome.failures, after: failures)
-        if failures != self.failures { self.failures = failures }
-        if !failures.isEmpty { parts.append(Self.summary(of: failures)) }
-        statusMessage = parts.joined(separator: " — ")
+        if saying {
+            let failures = Self.newestFirst(outcome.failures, after: failures)
+            if failures != self.failures { self.failures = failures }
+            if !failures.isEmpty { parts.append(Self.summary(of: failures)) }
+            statusMessage = parts.joined(separator: " — ")
+        }
         // Said in the log rather than the status line: it is a fault in the
         // app, not something the reader did or can mend, and it means this
         // pass fetched a file it had fetched before. The phone did it to

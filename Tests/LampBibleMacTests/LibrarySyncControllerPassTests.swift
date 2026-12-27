@@ -1102,10 +1102,10 @@ struct LibrarySyncControllerPassTests {
         controller.provider = .off
         #expect(controller.waitingWritings.isEmpty)
 
-        // Turned off while a pass runs, which then finishes.
+        // Turned off while a pass runs, which then stops.
         controller.provider = .webDAV
         harness.duringThePass { controller.provider = .off }
-        #expect(await controller.sync(library: harness.library))
+        #expect(await !controller.sync(library: harness.library))
         #expect(controller.waitingWritings.isEmpty)
 
         // Turned off before it begins, as the server's layout is checked.
@@ -1114,7 +1114,7 @@ struct LibrarySyncControllerPassTests {
         harness.server.onRequest { _ in
             if requests.next() == 1 { await MainActor.run { controller.provider = .off } }
         }
-        #expect(await controller.sync(library: harness.library))
+        #expect(await !controller.sync(library: harness.library))
         #expect(controller.waitingWritings.isEmpty)
     }
 
