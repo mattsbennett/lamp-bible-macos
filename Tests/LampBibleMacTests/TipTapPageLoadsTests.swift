@@ -319,6 +319,18 @@ extension TipTapReviewMarksPageTests {
         return try #require(opened.page(showing: words))
     }
 
+    /// The page names both schemes, or its scroll bar is white in dark mode.
+    /// Asked again once the bundle has set its own background, which writes
+    /// the host's style over.
+    @Test(.timeLimit(.minutes(1))) func aLoadedPageStillNamesBothColourSchemes() async throws {
+        let opened = try await OpenedWriting(text)
+        let page = try await shown(text, in: opened)
+        let scheme = "getComputedStyle(document.documentElement).colorScheme"
+        #expect(await evaluate(page, scheme) as? String == "light dark")
+        #expect(await evaluate(page, "window.editorAPI.setBackgroundColor('transparent'); \(scheme)") as? String == "light dark")
+        try await close(opened)
+    }
+
     /// A copy saved on another device replaces what the page showed, and Undo
     /// does not bring that back over it. What the writer does next is theirs
     /// to undo, in the Markdown view too.

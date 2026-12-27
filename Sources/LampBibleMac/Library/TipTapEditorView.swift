@@ -2084,6 +2084,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             style.id = id;
             (document.head || document.documentElement).appendChild(style);
           }
+          // Without a scheme WebKit draws a white scroll bar in dark mode, where
+          // macOS always shows scroll bars. Set on the element, as the
+          // bundle's own `setBackgroundColor` writes the style above again.
+          document.documentElement.style.colorScheme = 'light dark';
           style.textContent =
             'body, body.dark { --bg-color: \(cssColor) !important; }';
         })();
