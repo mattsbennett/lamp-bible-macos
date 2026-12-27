@@ -592,7 +592,7 @@ extension LibrarySyncControllerPassTests {
         harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
         harness.server.onRequest { request in
             guard request.method == .prefixGet else { return }
-            await MainActor.run { harness.controller.endpoint = "https://elsewhere.invalid/dav/" }
+            await MainActor.run { harness.signIn(at: "https://elsewhere.invalid/dav/") }
         }
         #expect(await !harness.controller.sync(library: harness.library))
         #expect(harness.controller.moveOffer == nil)
@@ -606,7 +606,7 @@ extension LibrarySyncControllerPassTests {
         defer { harness.tearDown() }
         try await outage.write("So loved")
         let elsewhere = "https://elsewhere.invalid/dav/"
-        harness.duringThePass { harness.controller.endpoint = elsewhere }
+        harness.duringThePass { harness.signIn(at: elsewhere) }
         #expect(await outage.passes { await outage.pollLocal() } == 1)
         let before = harness.server.connections.count
         #expect(await outage.passes { await outage.pollLocal() } == 1)
@@ -627,7 +627,7 @@ extension LibrarySyncControllerPassTests {
         outage.server(refusesProbes ? .refusesProbes : .well)
         func poll() async { if refusesProbes { await outage.pollRemote() } else { await outage.pollLocal() } }
         #expect(await outage.passes { await poll() } == 0, "the same destination")
-        harness.controller.endpoint = "https://elsewhere.invalid/dav/"
+        harness.signIn(at: "https://elsewhere.invalid/dav/")
         #expect(await outage.passes { await poll() } == 1)
         #expect(harness.controller.errorMessage == nil)
     }
@@ -985,6 +985,7 @@ extension LibrarySyncControllerPassTests {
         let typed = harness.server.connections.count
         controller.useTypedDetails()
         #expect(controller.typedEndpoint == nil && controller.typedUsername == nil)
+        #expect(controller.updateWebDAVPassword(SyncHarness.password))
         // With nothing new to send, and nothing owed.
         #expect(await outage.passes(polls: 3) == 1)
         #expect(reached(harness, since: typed) == ["other https://elsewhere.invalid/dav"])

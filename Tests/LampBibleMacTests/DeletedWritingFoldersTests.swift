@@ -250,7 +250,7 @@ extension LibrarySyncControllerPassTests {
             let c = relaunched(h, server: server)
             c.checkTime = { Date(timeIntervalSince1970: 100 * 86_400) }
             c.username = user
-            c.endpoint = address
+            h.signIn(at: address, on: c)
             try #require(await c.sync(library: h.library))
             #expect(try days("gone", h, c) == nil)
             let next = relaunched(h, server: server)
@@ -959,6 +959,7 @@ extension LibrarySyncControllerPassTests {
                     #expect(c.failures == [] && c.statusMessage?.contains("Trash") != true)
                 }
                 if leaves == .provider { c.provider = .webDAV }
+                if leaves == .address { #expect(c.updateWebDAVPassword(SyncHarness.password)) }
                 #expect(await c.sync(library: h.library))
                 #expect(c.failures == [])
             }

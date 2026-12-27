@@ -63,6 +63,8 @@ public enum LibrarySyncError: LocalizedError {
     case passwordNotStored(OSStatus)
     /// A password may be stored and could not be read.
     case passwordNotRead(OSStatus)
+    /// The stored password was typed for another server than this host.
+    case passwordIsForAnotherServer(String)
     /// Sources are only on the server, reached another way than this.
     case offloadsHeldElsewhere
     case missingRemoteRevision(String)
@@ -89,6 +91,12 @@ public enum LibrarySyncError: LocalizedError {
             Your WebDAV password couldn't be read from the keychain\
             \(SecCopyErrorMessageString(status, nil).map { " (\($0))" } ?? " (error \(status))").
             Lamp didn't sync rather than connect without it. Unlock your login keychain and try again.
+            """
+        case .passwordIsForAnotherServer(let host):
+            """
+            The sync address now points at a different server, so Lamp didn't send \
+            it your saved password. Check the address, then enter the password for \
+            \(host) in Sync settings.
             """
         case .offloadsHeldElsewhere:
             """

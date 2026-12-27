@@ -63,6 +63,14 @@ final class SyncHarness {
         )
     }
 
+    /// Points sync at another address with the password typed again for it,
+    /// as a reader does: the saved one goes to no other server.
+    func signIn(at address: String, on other: LibrarySyncController? = nil) {
+        let controller = other ?? controller!
+        controller.typedEndpoint = address
+        #expect(controller.updateWebDAVPassword(Self.password))
+    }
+
     /// As a pass leaves a file it sent or took: the server and this Mac have
     /// shared it, so a deletion there is of the one here.
     func noteShared(_ path: String) throws {

@@ -645,7 +645,7 @@ struct WebDAVDetailFields: View {
                 SecureField(
                     "Password",
                     text: $syncController.typedPassword,
-                    prompt: Text(syncController.passwordIsStored == false ? "Not set" : "••••••••")
+                    prompt: Text(syncController.passwordPrompt)
                 )
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
@@ -654,7 +654,7 @@ struct WebDAVDetailFields: View {
                 .onSubmit(save)
                 .help(syncController.passwordIsStored == false
                     ? "The WebDAV password, kept in Keychain"
-                    : "Saved in Keychain. Type a new password to replace it.")
+                    : "Kept in Keychain, and sent only to the server it was typed for. Type a new password to replace it.")
                 if !syncController.typedPassword.isEmpty {
                     // Small, so the row keeps its height as the button comes
                     // and goes.
