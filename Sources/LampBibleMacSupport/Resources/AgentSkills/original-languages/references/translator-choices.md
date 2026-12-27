@@ -51,6 +51,23 @@ settled from it.
 less than it does, to make a sentence read. Often marked in a translation's own
 footnotes, which `read_study_material` will show.
 
+**When translations differ over which animal, plant or made thing a word names**,
+or the question turns on the identification, such as which animal a Hebrew word
+names, read the entry in the UBS handbook the library holds for it: `ubs_fauna`
+(Animals in the Bible), `ubs_flora` (Plants and Trees in the Bible) or
+`ubs_realia` (Human-made Things in the Bible). `search_dictionary`
+matches an entry's English names; `search_library` with `kinds: ["dictionary"]`
+and the handbook's id in `module_ids` finds other words in its text. Open the
+matching `key` or `entryKey` with `read_dictionary_article`, passing `next` as
+`from` until it is absent, and check each part for `wasTruncated`: the entry for
+Song 2:1, Tulip (6.1.5), gives its preferred identification at the end of a long
+paragraph. Name the
+handbook and the entry's title. Its identification is its authors' judgement, never
+scriptural evidence: attribute it, give the uncertainty it gives, and keep it apart
+from the lexical range. Lamp's editions reword a few notes: those on Azazel and the
+snake in Animals in the Bible, and on the furnace and the chain in Human-made
+Things. Quote a note Lamp reworded as Lamp's edition.
+
 ## Four questions to ask of any divergence
 
 1. **Is the text the same?** Read the available original. Report a demonstrated

@@ -37,6 +37,216 @@ struct OriginalLanguagesPromptTests {
         let solaScriptura = try LampBundledSkills.read(name: "sola-scriptura")
         #expect(solaScriptura.contains("a standard scholarly\nlexicon the reader has installed comes before the bundled ones"))
     }
+
+    /// Every skill file as a run of words, so a phrase is found across its
+    /// line breaks.
+    private func words(_ text: String) -> String {
+        text.replacingOccurrences(of: "*", with: "")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The owner's ranking of 2026-12-26 puts Louw–Nida first for a Greek
+    /// word's meaning, so no skill file may still send an agent to Abbott-Smith
+    /// as the Greek default.
+    @Test func noSkillFileStillMakesAbbottSmithTheGreekDefault() throws {
+        let catalog = try #require(LampBundledSkills.catalogURL)
+        let files = try #require(FileManager.default.enumerator(at: catalog, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "md" }
+        #expect(!files.isEmpty)
+        for file in files {
+            let text = words(try String(contentsOf: file, encoding: .utf8))
+            for phrase in ["`tbesg` for Greek", "for Greek `tbesg`", #""module_ids": ["tbesg"]"#] {
+                #expect(!text.contains(phrase), "\(file.lastPathComponent) still makes tbesg the Greek default: \(phrase)")
+            }
+        }
+    }
+
+    /// Louw–Nida first, Abbott-Smith beside it, both ahead of Strong's; a
+    /// reader's standard lexicon above them all; the verses Louw–Nida files
+    /// under a meaning are its editors' reading; and its wording is Lamp's
+    /// adapted edition.
+    @Test func louwNidaComesFirstAndItsFilingsAreTheEditorsReading() throws {
+        let skill = words(try LampBundledSkills.read(name: "original-languages"))
+        #expect(skill.contains("A lexicon's range is not a sense selected for a sentence"))
+        #expect(skill.contains("outranks anything bundled"))
+        #expect(skill.contains(
+            "For Greek, `ubs_greek` (Louw–Nida, in Lamp's adapted edition, New Testament only) comes first for "
+                + "meaning and range, with `tbesg` (Abbott-Smith, 1922) beside it for usage history and Septuagint "
+                + "and classical background; both come ahead of `strongs_greek`."
+        ))
+        #expect(skill.contains("For Hebrew, `bdb` (1906) comes ahead of `strongs_hebrew`."))
+        #expect(skill.contains("Name the lexicon you used."))
+        #expect(skill.contains(
+            "A verse Louw–Nida files under a meaning is the editors' reading, not the sense established for that sentence."
+        ))
+        #expect(skill.contains("[references/lexicons.md](references/lexicons.md)"))
+
+        let lexicons = words(try LampBundledSkills.read(name: "original-languages", file: "references/lexicons.md"))
+        #expect(lexicons.contains("outranks every lexicon below"))
+        #expect(lexicons.contains("is the editors' reading of the verse, not the sense established for that sentence"))
+        #expect(lexicons.contains("a capped list can't show that a verse is unfiled"))
+        #expect(lexicons.contains("covers the New Testament only"))
+        #expect(lexicons.contains(
+            "Lamp reworded or removed the few places where the dictionary presented trinitarian doctrine or "
+                + "eternal punishment as a word's meaning."
+        ))
+        #expect(lexicons.contains("quote it as Lamp's adapted edition"))
+        #expect(lexicons.contains(#"πνεῦμα 12.18: "a title for the third person of the Trinity""#))
+
+        let solaScriptura = words(try LampBundledSkills.read(name: "sola-scriptura"))
+        #expect(solaScriptura.contains(
+            "for Greek, `ubs_greek` (Louw–Nida, Lamp's adapted edition) for meaning and range, with `tbesg` "
+                + "(Abbott-Smith, 1922) beside it"
+        ))
+    }
+
+    /// The safeguards from the review of 2026-12-26: a key one lexicon lacks
+    /// is searched by the word, a filing names a verse and not an occurrence,
+    /// `tbesg` entries keep their own sources, and an agent that loads only
+    /// `sola-scriptura` still gets Louw–Nida's limits.
+    @Test func lexiconSafeguardsReachEveryAgentThatReadsALexicon() throws {
+        let skill = words(try LampBundledSkills.read(name: "original-languages"))
+        #expect(skill.contains(
+            "Read [references/lexicons.md](references/lexicons.md) whenever a word's meaning or range bears on the answer."
+        ))
+        #expect(skill.contains(
+            "Check each returned headword against the occurrence's dictionary form: a key can lead to another word. "
+                + "Where a lexicon returns nothing or another word, use `search_dictionary` with the dictionary form "
+                + "and that lexicon's `module_ids`, and reconcile the entries before quoting a range. Keep the "
+                + "occurrence's own key for counts."
+        ))
+        #expect(skill.contains(
+            "In every job, a doctrinal claim cited, shared or suggested, including one the reader brings to a parsing "
+                + "question, such as whether γέεννα implies eternal punishment, is measured against Bible Teaching and "
+                + "settled from the passages"
+        ))
+        #expect(skill.contains(
+            "Where the dictionary form lists several, as `ἄρρην, ἄρσην` (G730) does, compare and search each separately."
+        ))
+        #expect(skill.contains("give the date, where known, when a claim leans on the entry"))
+
+        let lexicons = words(try LampBundledSkills.read(name: "original-languages", file: "references/lexicons.md"))
+        #expect(lexicons.contains("Check each headword that comes back against the occurrence's dictionary form"))
+        #expect(lexicons.contains("both lexicons give G3700 as ὀπτάνομαι"))
+        #expect(lexicons.contains("Reconcile the entries, and say which you quote, before giving a range."))
+        #expect(lexicons.contains("Keep the occurrence's own key for `analyze_strongs`"))
+        #expect(lexicons.contains("but any of them can be missing"))
+        #expect(lexicons.contains("Ignore a placeholder such as \"NO DATA YET\""))
+        #expect(lexicons.contains("Where an entry gives no usable range, use the next-ranked lexical evidence and say so."))
+        #expect(lexicons.contains("Reconcile each lexicon you asked for separately."))
+        #expect(lexicons.contains(
+            "Split the forms, compare the headwords with each, and search each form separately."
+        ))
+        #expect(lexicons.contains("Their total is the key's, not the word's."))
+        #expect(lexicons.contains(
+            "give a word's total only once you have checked which keys and dictionary forms it covers"
+        ))
+        #expect(lexicons.contains("A filing names a verse, not an occurrence."))
+        #expect(lexicons.contains("nor that the editors read one occurrence two ways"))
+        #expect(lexicons.contains("`references` is absent for one of two reasons"))
+        #expect(lexicons.contains("the output can't say whether they are filed"))
+        #expect(lexicons.contains("Attribute each entry to the source it names"))
+        #expect(lexicons.contains("so don't claim to have checked it"))
+
+        let example = words(try LampBundledSkills.read(name: "original-languages", file: "references/worked-example.md"))
+        #expect(example.contains("A filing names the verse, not the occurrence."))
+        #expect(example.contains("Louw–Nida (`ubs_greek`, 2023, Lamp's adapted edition)"))
+        let septuagint = words(try LampBundledSkills.read(name: "original-languages", file: "references/septuagint.md"))
+        #expect(septuagint.contains(
+            "Attribute each note to the source its entry names at its end, or to TBESG where it names none"
+        ))
+
+        let audit = words(try LampBundledSkills.read(name: "original-languages", file: "references/auditing-writing.md"))
+        #expect(audit.contains(
+            "A language audit may leave the other scriptural checks undone, but not the doctrine check the skill "
+                + "requires in every job."
+        ))
+        #expect(audit.contains("as [doctrinal-claims.md](doctrinal-claims.md) says"))
+        #expect(audit.contains("Report this as a scriptural assessment in its own section, apart from the language verdicts"))
+
+        let solaScriptura = words(try LampBundledSkills.read(name: "sola-scriptura"))
+        #expect(solaScriptura.contains(
+            "Louw–Nida covers the New Testament only. A verse it files under a meaning is its editors' reading; a "
+                + "filing names a verse, not an occurrence, and a missing or capped (`referencesOmitted`) list doesn't "
+                + "show a verse is unfiled."
+        ))
+        #expect(solaScriptura.contains(
+            "`tbesg` is mostly Abbott-Smith, partly Middle Liddell, for usage history and Septuagint and classical "
+                + "background; attribute each entry to the source it names, or to TBESG. Name the lexicon you used."
+        ))
+        #expect(solaScriptura.contains(
+            "Reconcile each lexicon you asked for separately: a combined lookup can answer from one alone"
+        ))
+        #expect(solaScriptura.contains(
+            "Check each returned headword against the occurrence's dictionary form from `read_passage` with "
+                + "`include_annotations: true`; where it differs or nothing comes back, `search_dictionary` by that "
+                + "form with that lexicon's `module_ids`, each form separately where it lists several "
+                + "(`ἄρρην, ἄρσην`). Keep the occurrence's key for counts, and call its total the key's, not the word's."
+        ))
+    }
+
+    /// `sola-scriptura` can be turned off on its own, so `original-languages`
+    /// carries its own steps for reading Bible Teaching and its own rule for
+    /// quoting a handbook note Lamp reworded, and routes identification
+    /// questions to the handbooks.
+    @Test func originalLanguagesStandsAloneForDoctrineAndHandbooks() throws {
+        let skill = words(try LampBundledSkills.read(name: "original-languages"))
+        #expect(skill.contains("follow [references/doctrinal-claims.md](references/doctrinal-claims.md)"))
+        #expect(skill.contains("or which animal, plant or made thing a word names, read [references/translator-choices.md]"))
+
+        let doctrine = words(try LampBundledSkills.read(name: "original-languages", file: "references/doctrinal-claims.md"))
+        #expect(doctrine.contains("whether or not `sola-scriptura` is on"))
+        #expect(doctrine.contains("That includes one the reader brings, even to a parsing question"))
+        #expect(doctrine.contains("doesn't start a fresh check of every claim it makes in passing"))
+        #expect(doctrine.contains("\"eternal punishment\" is in the body of Hell, not a headword"))
+        #expect(doctrine.contains("passing `next` as `from` until `next` is absent"))
+        #expect(doctrine.contains("leave the comparison unverified where the missing text matters"))
+        #expect(doctrine.contains(
+            "\"Bible Teaching says\" is never the reason, agreement with it is not support, and a difference from it is "
+                + "not by itself a finding."
+        ))
+        #expect(doctrine.contains("If `list_modules` doesn't show `bible_teaching`, skip this"))
+
+        let choices = words(try LampBundledSkills.read(name: "original-languages", file: "references/translator-choices.md"))
+        #expect(choices.contains("such as which animal a Hebrew word names"))
+        #expect(choices.contains(
+            "Open the matching `key` or `entryKey` with `read_dictionary_article`, passing `next` as `from` until it "
+                + "is absent, and check each part for `wasTruncated`"
+        ))
+        #expect(choices.contains("Quote a note Lamp reworded as Lamp's edition."))
+        #expect(!choices.contains("as `sola-scriptura`'s background-sources.md says"))
+    }
+
+    /// The bundled Greek `LXX` is tagged by Lamp's own program, unchecked,
+    /// and English `Brenton` is not; no skill file may call the Greek untagged.
+    @Test func theSeptuagintsTaggingIsCheckedNotAssumed() throws {
+        let files = [
+            ("original-languages", "SKILL.md"), ("original-languages", "references/septuagint.md"),
+            ("sola-scriptura", "SKILL.md"), ("sola-scriptura", "references/septuagint.md"),
+        ]
+        for (name, file) in files {
+            let text = words(try LampBundledSkills.read(name: name, file: file))
+            for stale in ["no Strong's tagging", "Neither has Strong's tagging", "remains untagged",
+                          "which stays untagged", "are untagged", "gives each word a Strong's key",
+                          "carries Strong's keys, dictionary forms and parses"] {
+                #expect(!text.contains(stale), "\(name) \(file): \(stale)")
+            }
+            #expect(text.contains("`tagsStrongs`"), "\(name) \(file) sends the agent to list_modules")
+        }
+        let septuagint = words(try LampBundledSkills.read(name: "original-languages", file: "references/septuagint.md"))
+        #expect(septuagint.contains(
+            "Lamp's own program assigned `LXX`'s keys, dictionary forms and parses, and no one has checked them by hand. "
+                + "A claim that turns on a single `LXX` tag or parse rests on that assignment: say so"
+        ))
+        #expect(septuagint.contains("`analyze_strongs` and a `strongs_key` search reach it. `Brenton` is not marked"))
+        #expect(septuagint.contains("gives most words a Strong's key and a dictionary form, and most of those a parse"))
+        #expect(septuagint.contains("A proper name may carry a Hebrew number with no parse"))
+        #expect(septuagint.contains("Check the word's own annotation before claiming its parse or counting it."))
+        let solaSeptuagint = words(try LampBundledSkills.read(name: "sola-scriptura", file: "references/septuagint.md"))
+        #expect(solaSeptuagint.contains("A point that turns on one `LXX` tag or parse rests on that assignment: say so"))
+        #expect(solaSeptuagint.contains("a proper name may carry a Hebrew number"))
+        #expect(solaSeptuagint.contains("check the word's own annotation before claiming a parse or counting"))
+    }
 }
 
 /// Exact delivery parity, not phrase matching: changing any instruction or

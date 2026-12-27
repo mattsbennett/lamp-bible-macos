@@ -56,29 +56,43 @@ suggesting a translation policy, and mark that suggestion as an inference.
 
 `list_modules` showed no lexicon beyond the bundled set, so the range comes from
 the best of what ships; had the library held BDAG, it would come from there.
-`lookup_dictionary_keys` on G4561:
+`lookup_dictionary_keys` with `{"keys": ["G4561"], "module_ids": ["ubs_greek",
+"tbesg"]}` returns an entry from each. Louw–Nida (`ubs_greek`, 2023, Lamp's
+adapted edition) gives eleven meanings. Two bear on this verse, and both list Romans 8:3
+in their `references`:
 
-- TBESG (Abbott-Smith, 1922), sense 3(b): "in ethical sense, esp. in Pauline Epp.,
-  of the flesh as the seat and vehicle of sinful desires", citing Rom.7:25 and
-  Rom.8:4-9. It also notes the word is "in LXX chiefly for בָּשָׂר".
-- Strong's Greek Dictionary: *carnal(-ly, + -ly minded), flesh(-ly)*
+- 26.7 (Psychological Faculties), "human nature; human aspects; natural; human":
+  "the psychological aspect of human nature which contrasts with the spiritual
+  nature …". Its 39 filed verses include Romans 8:3–9, 12 and 13.
+- 58.10 (Nature, Class, Example; Nature, Character), "human nature; physical
+  nature of people": "human nature, particularly in reference to the physical
+  aspect of human life". Its 14 include Romans 1:3, 8:3 and 9:5.
 
-The full entry gives a sense near the one "sinful man" paraphrases, attested in
-the verses just after. It does not place 8:3 itself, and it does not say whether
-"man" keeps what "flesh" carries there; that is the contextual argument still to
-make. Strong's rendering list is
-not independent lexical proof. If the available entry does not support the needed
-step, report that limit rather than declaring both alternatives inside the range
-from a gloss.
+A filing names the verse, not the occurrence. Romans 8:3 has σάρξ three times
+(διὰ τῆς σαρκός, σαρκὸς ἁμαρτίας, ἐν τῇ σαρκί), and this example is about the
+second. The two filings can't show which occurrence each is for, nor that the
+editors read σαρκὸς ἁμαρτίας two ways.
+
+Abbott-Smith (`tbesg`, 1922), sense 3(b): "in ethical sense, esp. in Pauline Epp.,
+of the flesh as the seat and vehicle of sinful desires", citing Rom.7:25 and
+Rom.8:4-9. It also notes the word is "in LXX chiefly for בָּשָׂר".
+
+The filings are the editors' reading of the verse, and they leave the question
+open rather than settling it. Abbott-Smith's sense 3(b) is near the one
+"sinful man" paraphrases, attested in the verses just after, but it does not
+place 8:3 itself. Neither lexicon says whether "man" keeps what "flesh" carries
+there; that is the contextual argument still to make. If the available entries do
+not support the needed step, report that limit rather than declaring both
+alternatives inside the range from a gloss.
 
 ## What the report says
 
 The Greek phrase includes σαρκὸς ἁμαρτίας; σαρκὸς is tagged as the genitive singular
 of σάρξ. Name the English translations compared and quote their different wording.
 The recorded counts show different rendering distributions, but do not settle the
-sense or construal here. The cited lexical sense does not by itself settle the
-fairness of "sinful man". Identify the contextual argument still needed instead
-of making the original sound more decisive than the retrieved data.
+sense or construal here. Neither the cited senses nor Louw–Nida's filing of the
+verse settles the fairness of "sinful man". Identify the contextual argument still
+needed instead of making the original sound more decisive than the retrieved data.
 
 This example leaves that judgement open because the evidence stops here, not
 because the skill forbids a supported judgement when the necessary contextual

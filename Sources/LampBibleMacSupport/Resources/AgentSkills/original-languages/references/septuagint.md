@@ -1,9 +1,22 @@
 # Comparing the Septuagint
 
-`LXX` is Brenton's Greek OT and `Brenton` his English rendering. Both are bundled
-candidates, subject to the module inventory. They have no Strong's tagging or
-morphology: neither `analyze_strongs` nor a `strongs_key` search reaches them.
-Compare their words by reading the corresponding passages, not by inventing keys.
+`LXX` is the Greek Old Testament printed with Brenton's translation, and `Brenton`
+his English rendering of it. Both are bundled candidates, subject to the module
+inventory. Check `tagsStrongs` in `list_modules` for each rather than assuming
+either way. In the bundled set `LXX` is marked: `read_passage` with
+`include_annotations: true` gives most words a Strong's key and a dictionary form,
+and most of those a parse, and `analyze_strongs` and a `strongs_key` search reach
+it. `Brenton` is not marked, and neither reaches it; compare its words by reading
+the passages.
+
+Lamp's own program assigned `LXX`'s keys, dictionary forms and parses, and no one
+has checked them by hand. A claim that turns on a single `LXX` tag or parse rests
+on that assignment: say so, and check it against the Greek word and a lexicon
+where you can. Coverage has gaps: at Genesis 2:8 Ἐδὲμ has no annotation and
+ἀνατολάς a key without a parse. A proper name may carry a Hebrew number with no
+parse, as Ἰάφεθ (H3315) does at Genesis 5:32, so a Greek key misses it. Check the
+word's own annotation before claiming its parse or counting it. Counts in `LXX`
+are counts of that tagging.
 
 Their Greek is evidence of an early rendering of Hebrew, not a lexicon range or a
 second independent witness to the Hebrew assertion. Comparing `TAHOT`, `LXX` and an
@@ -27,15 +40,16 @@ inventing a Strong's number. A `stem` describes the lexicon's note, not a parsin
 retrieved from a particular Hebrew verse. A dictionary link alone establishes
 neither word alignment nor which homograph a passage uses.
 
-This is Abbott-Smith's summary of Septuagint usage (1922), not a count of the
-bundled `LXX`, which stays untagged. Attribute it to him, and read an actual pair of
-passages before resting a claim on the correspondence. Keys above G5624 are
-STEPBible's extended numbers, not a guarantee that a word occurs only in the
+Such a note summarises Septuagint usage; it is not a count of the bundled `LXX`,
+which `analyze_strongs` gives where `LXX` is tagged. The σάρξ note is
+Abbott-Smith's (1922). Attribute each note to the source its entry names at its
+end, or to TBESG where it names none, and read an actual pair of passages before
+resting a claim on the correspondence. Keys above G5624 are STEPBible's extended numbers, not a guarantee that a word occurs only in the
 Septuagint or Apocrypha. `TAGNT` also uses some, such as G6001 at Matthew 13:48.
 Check the passage's actual annotations before choosing a key for counts or search.
 An extended entry is reachable by exact key or by lemma with `search_dictionary`;
 its presence in the lexicon does not establish that a permitted text tags it.
-`LXX` itself remains untagged: a `TAGNT` count is not a Septuagint count.
+A `TAGNT` count is not a Septuagint count: ask for `LXX` by name.
 
 ## Check references before comparing
 

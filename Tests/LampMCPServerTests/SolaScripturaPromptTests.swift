@@ -59,6 +59,20 @@ struct SolaScripturaGuardrailTests {
         #expect(text.contains("the writing uses them, or a specific unattributed framing needs tracing"))
     }
 
+    /// Lamp's search needs every unquoted word and finds a quoted phrase
+    /// whole, and an empty search is scoped to what was searched.
+    @Test func aSearchIsDescribedAsLampRunsItAndAnEmptyOneIsScoped() throws {
+        let text = try instructions("references/inherited-vocabulary.md")
+        #expect(text.contains("Every unquoted word must match"))
+        #expect(text.contains("quote a phrase (`\"federal headship\"`) to find it whole"))
+        #expect(!text.contains("returns everything containing any of them"))
+        #expect(text.contains(
+            "An empty result shows only that the wording you searched is not in the translations you searched"
+        ))
+        #expect(!text.contains("What the empty result establishes is that the phrase is a summary"))
+        #expect(text.contains("an empty result is not found in those, not absent from scripture"))
+    }
+
     @Test func libraryCoverageIsALimitNotEvidenceForAReading() throws {
         let text = try instructions()
         #expect(text.contains("What the library holds or fails to hold says nothing about a reading's merit"))
@@ -166,6 +180,73 @@ struct SolaScripturaProphecyTests {
         #expect(text.contains("So it stands for that quality, not for one fixed thing."))
         #expect(text.contains("Treat an entry like a cross-reference link"))
         #expect(text.contains("Its facts are history, an external premise to name."))
+    }
+}
+
+/// The owner's rules of 2026-12-26 for Lamp's Bible dictionaries: a doctrinal
+/// claim is measured against Bible Teaching and settled from the passages, and
+/// a background source is named when cited and never scriptural evidence.
+struct SolaScripturaDictionaryRuleTests {
+    private func instructions(_ file: String = "SKILL.md", skill: String = "sola-scriptura") throws -> String {
+        try LampBundledSkills.read(name: skill, file: file)
+            .replacingOccurrences(of: "*", with: "")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    @Test func aDoctrinalClaimIsMeasuredAgainstBibleTeachingAndSettledFromThePassages() throws {
+        let text = try instructions()
+        #expect(text.contains(
+            "read the matching article whenever a doctrinal claim is cited, shared or suggested, including one "
+                + "you are about to make and each one in a writing you audit"
+        ))
+        #expect(text.contains("Where claim and article differ, say so and settle it from the passages, read for yourself."))
+        #expect(text.contains("Agreement with it is not support."))
+        #expect(text.contains("Follow [references/bible-teaching.md](references/bible-teaching.md)"))
+
+        let teaching = try instructions("references/bible-teaching.md")
+        #expect(teaching.contains("This applies whatever the reader's tradition."))
+        #expect(teaching.contains("one in a source you are reading, and one you are about to make"))
+        #expect(teaching.contains("the article is a check on a claim about it, not the frame for reading it"))
+        #expect(teaching.contains("If `list_modules` doesn't show `bible_teaching`, skip it, and never describe an article from memory."))
+        #expect(teaching.contains(#"`search_library` with `kinds: ["dictionary"]` and the same `module_ids` finds words in the body"#))
+        #expect(teaching.contains("Agreement with Bible Teaching is not support."))
+        #expect(teaching.contains("settle it from the passages"))
+        #expect(teaching.contains(#""Bible Teaching says" is never the final reason"#))
+        #expect(teaching.contains("A difference is not by itself a finding."))
+
+        #expect(teaching.contains("passing `next` as `from` until `next` is absent"))
+        #expect(teaching.contains("Report any part that came back truncated."))
+        #expect(teaching.contains("Reuse an article already read in this task"))
+        #expect(teaching.contains("doesn't start a fresh check of every claim it makes in passing"))
+
+        let audit = try instructions("references/auditing-writing.md")
+        #expect(audit.contains("read the matching article for each doctrinal claim and measure the claim against it"))
+        let falsePositives = try instructions("references/false-positives.md")
+        #expect(falsePositives.contains(
+            "is not a finding for that reason, and one that agrees with it is not cleared"
+        ))
+    }
+
+    @Test func backgroundSourcesAreNamedWhenCitedAndNeverScripturalEvidence() throws {
+        let text = try instructions()
+        #expect(text.contains("Bible dictionaries and handbooks are background, named when cited and never scriptural evidence"))
+        #expect(text.contains("[references/background-sources.md](references/background-sources.md)"))
+        #expect(text.contains("`search_dictionary` matches their headwords only"))
+        #expect(text.contains("Where an identification or background bears on the question, start from the Open Bible Dictionary"))
+
+        let background = try instructions("references/background-sources.md")
+        #expect(background.contains("Name the source and the entry when you cite one."))
+        #expect(background.contains("They are never scriptural evidence"))
+        #expect(background.contains("cite its edition note with it"))
+        #expect(background.contains("is the authors' judgement: attribute it"))
+
+        #expect(background.contains("Quote those notes as Lamp's edition."))
+
+        let choices = try instructions("references/translator-choices.md", skill: "original-languages")
+        #expect(choices.contains("Its identification is its authors' judgement, never scriptural evidence: attribute it"))
+        #expect(choices.contains("Name the handbook and the entry's title."))
+        #expect(choices.contains("Quote a note Lamp reworded as Lamp's edition"))
+        #expect(choices.contains("or the question turns on the identification"))
     }
 }
 

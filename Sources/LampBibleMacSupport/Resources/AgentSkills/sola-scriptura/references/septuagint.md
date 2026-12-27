@@ -2,7 +2,13 @@
 
 Read this before citing `LXX` or `Brenton`. Both are bundled candidates, but
 `list_modules` decides availability and permission. `LXX` is Brenton's Greek OT;
-`Brenton` is his English of that Greek. Neither has Strong's tagging.
+`Brenton` is his English of that Greek. `list_modules` says whether each is tagged
+(`tagsStrongs`). In the bundled set `LXX` gives most words a Strong's key and a
+dictionary form, and most of those a parse, assigned by Lamp's own program and not
+checked by hand; `Brenton` carries none. Some `LXX` words have no annotation, and
+a proper name may carry a Hebrew number (Ἰάφεθ, H3315, at Genesis 5:32): check
+the word's own annotation before claiming a parse or counting. A point that turns on one `LXX` tag or parse rests on that
+assignment: say so, and check it against the Greek where you can.
 
 They show a Greek rendering of the Hebrew, not a second independent scriptural
 witness to it or a lexicon definition. A claim dependent on that rendering must

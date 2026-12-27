@@ -158,6 +158,35 @@ struct ImportSkillFormatTests {
         #expect(writing.tags == ["Matthew", "readiness"])
     }
 
+    /// A dictionary link in the reference's form imports whether or not its
+    /// entry exists, as the reference warns, so the agent has to copy the ids
+    /// from a tool's result; one naming no module is no link Lamp can open.
+    @Test func adictionaryLinkIsCheckedForItsShapeOnlyAsTheReferenceWarns() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        for (name, link, rejected) in [
+            ("documented", "lampbible://dictionary?module=bible_teaching&entry=trinity", false),
+            ("missing", "lampbible://dictionary?module=no_such_dictionary&entry=no-such-entry", false),
+            ("moduleless", "lampbible://dictionary?entry=trinity", true),
+        ] {
+            let file = root.appendingPathComponent("\(name).md")
+            try "---\ntitle: \"\(name)\"\n---\n\nSee [the article](\(link)).".write(
+                to: file, atomically: true, encoding: .utf8
+            )
+            let plan = try await library.planWritingImport(LampWritingImport.files(at: file))
+            let item = try #require(plan.items.first)
+            #expect((item.action == .rejected) == rejected, "\(name): \(item.errors)")
+            #expect(item.errors.isEmpty != rejected, "\(name): \(item.errors)")
+            if !rejected { #expect(item.warnings.isEmpty, "\(name): \(item.warnings)") }
+        }
+        let format = try reference()
+        #expect(format.contains("`[Trinity](lampbible://dictionary?module=bible_teaching&entry=trinity)`"))
+        #expect(format.contains("Lamp checks only the link's shape"))
+        #expect(format.contains("a `lampbible://` link has a malformed or unrecognized route"))
+        #expect(!format.contains("is not a link Lamp can open"))
+    }
+
     /// A series written on the `series:` line itself is dropped, which is the
     /// trap the reference now warns about: `series` is a known key, so nothing
     /// is reported, and the writing simply arrives with no series at all.

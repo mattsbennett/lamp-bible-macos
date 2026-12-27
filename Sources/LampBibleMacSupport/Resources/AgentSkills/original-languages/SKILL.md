@@ -20,6 +20,10 @@ interpretation; translators' rendering counts are neither.
   draft. In a writing workspace it is `draft.md` unless another is named; in chat,
   answer in chat rather than promising a file you cannot write.
 
+In every job, a doctrinal claim cited, shared or suggested, including one the
+reader brings to a parsing question, such as whether γέεννα implies eternal
+punishment, is measured against Bible Teaching and settled from the passages: follow [references/doctrinal-claims.md](references/doctrinal-claims.md).
+
 ## Which modules to use
 
 The modules named below are Lamp's bundled defaults. A library can hold others.
@@ -40,9 +44,14 @@ The modules named below are Lamp's bundled defaults. A library can hold others.
 - **For a lexicon, use the best one the library holds.** A standard scholarly
   lexicon the reader has installed (BDAG or LSJ for Greek, HALOT or DCH for
   Hebrew, or one of that class) outranks anything bundled: use it and name it.
-  Otherwise use the best of what ships: for Greek `tbesg` (Abbott-Smith's full
-  entries, 1922) ahead of `strongs_greek`; for Hebrew `bdb` (1906) ahead of
-  `strongs_hebrew`. These are the best of the bundled set, not the best there is.
+  Otherwise use the best of what ships. For Greek, `ubs_greek` (Louw–Nida, in
+  Lamp's adapted edition, New Testament only) comes first for meaning and range,
+  with `tbesg` (Abbott-Smith, 1922) beside it for usage history and Septuagint and
+  classical background; both come ahead of `strongs_greek`. For Hebrew, `bdb`
+  (1906) comes ahead of `strongs_hebrew`. Name the lexicon you used.
+  These are the best of the bundled set, not the best there is.
+  Read [references/lexicons.md](references/lexicons.md) whenever a word's meaning
+  or range bears on the answer.
 - **Rank by what you can identify.** `list_modules` gives an id, name and
   language, and nothing about edition. Treat a module as a standard lexicon only
   when its name identifies a work you know. For any other, neither prefer nor
@@ -73,16 +82,23 @@ The modules named below are Lamp's bundled defaults. A library can hold others.
    single-word text match, to identify the tag for the word under discussion.
 3. For a word the answer turns on, take parsing from that occurrence and quote a
    named lexicon for the range: `lookup_dictionary_keys`, for example
-   `{"keys": ["G4561"], "module_ids": ["tbesg"]}`. Use the best lexicon the library
-   holds, as **Which modules to use** ranks them: a standard lexicon the reader has
-   installed, and otherwise `bdb` for Hebrew and `tbesg` for Greek, whose fuller
-   definitions and usage citations outweigh a short gloss. If only a brief gloss is
-   available, state that limit.
+   `{"keys": ["G4561"], "module_ids": ["ubs_greek", "tbesg"]}`, from the best lexicon
+   the library holds, as **Which modules to use** ranks them. Check each returned
+   headword against the occurrence's dictionary form: a key can lead to another
+   word. Where a lexicon returns nothing or another word, use `search_dictionary`
+   with the dictionary form and that lexicon's `module_ids`, and reconcile the
+   entries before quoting a range. Keep the occurrence's own key for counts.
+   Where the dictionary form lists several, as `ἄρρην, ἄρσην` (G730) does,
+   compare and search each separately.
+   Definitions and usage outweigh a short gloss; if only a gloss is available,
+   state that limit. A verse Louw–Nida files under a meaning is the editors'
+   reading, not the sense established for that sentence.
    When using `bdb`, ask with the Strong's key. Its entries keep BDB's own numbers, so each
    comes back with `mappedFrom` listing the keys you asked that lead to it. One
    key often leads to more than one entry, such as two words spelled alike:
    choose by the passage and say which. `tbesg` is mostly Abbott-Smith (1922),
-   and BDB is from 1906; give the date when a claim leans on the entry.
+   and BDB is from 1906; give the date, where known, when a claim leans on the
+   entry.
    `strongs_hebrew` and `strongs_greek` are also bundled, but their glosses index
    renderings and must not stand in for a semantic argument.
 4. For a rendering-dependent claim, compare the installed English translations
@@ -108,8 +124,8 @@ The modules named below are Lamp's bundled defaults. A library can hold others.
    parsing question or read unrelated lexicon entries to make an answer look fuller.
 
 For morphology-dependent claims read [references/morphology.md](references/morphology.md).
-For a substantive translation comparison read
-[references/translator-choices.md](references/translator-choices.md).
+For a substantive translation comparison, or which animal, plant or made thing a
+word names, read [references/translator-choices.md](references/translator-choices.md).
 
 ## Research limits that change the answer
 
@@ -127,10 +143,12 @@ For a substantive translation comparison read
   module under the same id, carrying no codes at all, or no `KJV` — `list_modules`
   says which. Hebrew/Aramaic morphemes can be joined with `/`; the decoded parsing
   belongs to the morpheme aligned with the key, not necessarily the content word.
-- **The Septuagint is a translation.** `LXX` and Brenton's English `Brenton` are
-  untagged and differently numbered. Before comparing their passages or using a
-  lexicon's `septuagintHebrew` correspondence, read
-  [references/septuagint.md](references/septuagint.md). They are not extra tagged
+- **The Septuagint is a translation.** Greek `LXX` and Brenton's English `Brenton`
+  are numbered differently from the Hebrew. Where `list_modules` marks `LXX`
+  `tagsStrongs`, Lamp's own program assigned its keys and parses and no one has
+  checked them by hand; `Brenton` is untagged. Before comparing their passages,
+  counting in `LXX`, or using a lexicon's `septuagintHebrew` correspondence, read
+  [references/septuagint.md](references/septuagint.md). They are not extra
   witnesses to the Hebrew or automatic same-reference comparisons.
 - **Searches are bounded.** `search_library` accepts `strongs_key` without a text
   query, for example `{"strongs_key": "G4561", "kinds": ["translation"],

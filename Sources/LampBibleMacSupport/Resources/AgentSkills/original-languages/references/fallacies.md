@@ -16,14 +16,16 @@ assembly. Hebrew roots invite this especially, because the system is so visible.
 Strong's glosses are a 19th-century index of how the KJV rendered words, not a lexicon.
 `strongs_greek` on σάρξ answers "carnal(-ly, + -ly minded), flesh(-ly)" — a list of KJV
 renderings, not a semantic range. Read a lexicon for range: the one selected
-under the entrypoint's module rule, or else the bundled `bdb` for Hebrew and
-`tbesg` for Greek. And name whichever you used, because they differ.
+under the entrypoint's module rule, or else the bundled `bdb` for Hebrew, and for
+Greek `ubs_greek` with `tbesg` beside it ([lexicons.md](lexicons.md)). And name
+whichever you used, because they differ.
 
 ## Illegitimate totality transfer
 
 Collecting every sense a word has anywhere and pouring them all into one verse. A word
 in a sentence carries one sense. The range tells you what was available; the sentence
-chose.
+chose. A lexicon that files this verse under one meaning has not chosen for it
+either: that is the editors' reading, to attribute and then test from the context.
 
 **Test:** would the sentence still work if only this sense were available?
 

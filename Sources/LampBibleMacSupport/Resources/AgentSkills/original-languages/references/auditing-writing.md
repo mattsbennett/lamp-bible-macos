@@ -37,3 +37,10 @@ Include claims that check out without pretending they are findings. Close with
 unverified claims and research limits. A non-language proof-text issue belongs
 with `sola-scriptura`: either actually perform that check or name it as work not
 done, rather than claiming an automatic handoff.
+
+## Doctrinal claims and Bible Teaching
+
+A language audit may leave the other scriptural checks undone, but not the
+doctrine check the skill requires in every job. Do it for each doctrinal claim in
+the writing, as [doctrinal-claims.md](doctrinal-claims.md) says. Report this as a
+scriptural assessment in its own section, apart from the language verdicts above.

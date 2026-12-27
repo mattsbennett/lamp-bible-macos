@@ -56,7 +56,9 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
    the frame. The bundled `tske` and `crossrefs` are classified as commentary
    modules; use their reference lists freely to locate candidate passages. Their
    headings and explanatory prose remain the compiler's interpretation, not
-   scriptural evidence.
+   scriptural evidence. Bible dictionaries and handbooks are background, named when
+   cited and never scriptural evidence: see
+   [references/background-sources.md](references/background-sources.md).
 3. **Separate observation, inference and attribution.** Show the further premise
    needed to move from a quotation to the claim. An alternative reading is not
    refuted because it differs from a familiar one. Where a claim is established,
@@ -83,6 +85,12 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
    inferred, and it never overturns a plain statement. For prophecy — its
    fulfilment, the order of its events, or its symbols — also read
    [references/prophecy.md](references/prophecy.md).
+8. **Measure doctrine against Bible Teaching; settle it from the passages.** Where
+   `list_modules` shows `bible_teaching`, read the matching article whenever a
+   doctrinal claim is cited, shared or suggested, including one you are about to
+   make and each one in a writing you audit. Where claim and article differ, say
+   so and settle it from the passages, read for yourself. Agreement with it is not
+   support. Follow [references/bible-teaching.md](references/bible-teaching.md).
 
 ## Research without unnecessary work
 
@@ -107,9 +115,11 @@ compatible translations, not an entire library by default.
   `YLT` are bundled; use `KJV` too where `list_modules` shows it. Keep the
   appropriate original (`TAHOT` for OT, `TAGNT` for NT) separate from incompatible book coverage. An unsupported book
   aborts a combined request: retry only the compatible modules, not the bad batch.
-- `LXX` and `Brenton` use different numbering and have no Strong's tagging. Before
-  using either, read [references/septuagint.md](references/septuagint.md); do not
-  add them to a same-reference comparison without checking the correspondence.
+- `LXX` and `Brenton` use different numbering. Where `list_modules` marks `LXX`
+  `tagsStrongs`, Lamp's program assigned its tags unchecked; `Brenton` has none.
+  Before using either, read [references/septuagint.md](references/septuagint.md);
+  do not add them to a same-reference comparison without checking the
+  correspondence.
 - Cross-references: `read_commentary` with `module_ids: ["tske"]` or
   `["crossrefs"]`, both bundled indexes. Use them, beside the translations and
   originals, to find the passages a verse is linked to — including ones that may
@@ -121,12 +131,31 @@ compatible translations, not an entire library by default.
   20, subject to the reader's cap), not proof of absence or complete inventories.
   Use alternate wording and narrower module/book ranges when relevant.
 - `lookup_dictionary_keys` retrieves exact keys. Without a standard lexicon of
-  the reader's, prefer `bdb` for Hebrew and `tbesg` for Greek semantic range: from
-  1906 and 1922, the best of the bundled set, not the best there is. When using
-  `bdb`, ask with the Strong's key: each entry lists the keys that led to it in
-  `mappedFrom`, and one key can lead to several. Strong's glosses and
+  the reader's, prefer `bdb` (1906) for Hebrew; for Greek, `ubs_greek` (Louw–Nida,
+  Lamp's adapted edition) for meaning and range, with `tbesg` (Abbott-Smith, 1922)
+  beside it: the best of the bundled set, not the best there is. Louw–Nida covers
+  the New Testament only. A verse it files under a meaning is its editors' reading;
+  a filing names a verse, not an occurrence, and a missing or capped
+  (`referencesOmitted`) list doesn't show a verse is unfiled. `tbesg` is mostly
+  Abbott-Smith, partly Middle Liddell, for usage history and Septuagint and
+  classical background; attribute each entry to the source it names, or to TBESG.
+  Name the lexicon you used. Reconcile each lexicon you asked for separately: a
+  combined lookup can answer from one alone (G681 returns only `tbesg`). Check each
+  returned headword against the occurrence's dictionary form from `read_passage`
+  with `include_annotations: true`; where it differs or nothing comes back,
+  `search_dictionary` by that form with that lexicon's `module_ids`, each form
+  separately where it lists several (`ἄρρην, ἄρσην`). Keep the occurrence's key
+  for counts, and call its total the key's, not the word's. When using `bdb`, ask with the Strong's key: each entry lists the
+  keys that led to it in `mappedFrom`, and one key can lead to several. Strong's glosses and
   `analyze_strongs` rendering counts describe tagging/rendering, not the sense in
   this sentence.
+- Bible dictionaries (`bible_teaching`, `open_bible_dictionary`) and the UBS
+  handbooks (`ubs_fauna`, `ubs_flora`, `ubs_realia`): `search_dictionary` matches
+  their headwords only; find a word in an article with `search_library`,
+  `kinds: ["dictionary"]` and that module's id in `module_ids`, or lexicons crowd
+  out the hits. Where an identification or background bears on the question, start
+  from the Open Bible Dictionary and the handbooks for objects, places, people and
+  customs.
 - For a `search_library` hit with `entryKey` or an entry with `hasArticle`, call
   `read_dictionary_article` with `module_id` and `key`, passing `next` as `from`
   to continue.

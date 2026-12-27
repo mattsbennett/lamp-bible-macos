@@ -92,6 +92,7 @@ Write it as Markdown, as Lamp's editors do:
 - Underline, which Markdown has no syntax for, as `<u>underlined words</u>`. Lamp's editor also writes `<s>`, `<em>` and `<strong>` where `~~`, `*` and `**` would not read back (a style ending inside a word, beside punctuation); these style tags are the only HTML Lamp does not warn about. Prefer the Markdown marks where they work.
 - Footnotes: a marker `[^label]` in the text, and its definition `[^label]: …` at the end, under a `---` line. A label is any word without spaces; Lamp numbers them 1, 2, 3 in reading order. Every marker needs a definition.
 - Scripture links: `[Matthew 24:36](lampbible://verse/40024036)`, and for a range `lampbible://verse/40024036/40024044`. The number is book, chapter and verse: book as in the 66-book order (Genesis 01, Matthew 40), then three digits of chapter and three of verse. Plain references in the prose are fine left as they are; add links only where they help, and only to the verses the prose names.
+- Dictionary links: `[Trinity](lampbible://dictionary?module=bible_teaching&entry=trinity)` opens that entry of that dictionary. Copy the module id and the entry key from a Lamp tool's result (a `search_dictionary` result's `key`, a `search_library` hit's `entryKey`), never from a title, and percent-encode any character other than letters, digits, `-`, `.`, `_` and `~`. Lamp checks only the link's shape: a link to an entry or a dictionary that does not exist imports without a word, and does not open.
 - Ordinary web links: `[text](https://example.org/page)`.
 - A link to another file of the same import, such as one to `handout.md`, opens that writing in Lamp.
 
@@ -106,7 +107,8 @@ What does not come through:
 A file is **rejected** (not imported) when:
 - its `id` uses characters outside the rule, or another file in the bundle has the same `id`;
 - it has no text;
-- a `lampbible://` link names a verse that is not in the Bible, or is not a link Lamp can open;
+- a `lampbible://` link has a malformed or unrecognized route, such as a dictionary link with no `module`;
+- a `lampbible://` link names a verse that is not in the Bible;
 - a picture or recording it links to is not in the folder.
 
 A deck is rejected when it is not a valid Lamp deck, when a picture it names is not in the `Assets` beside it, or when its writing is rejected.

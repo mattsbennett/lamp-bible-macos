@@ -10,9 +10,10 @@ while sounding like the text.
 `kinds: ["translation"]`, over whichever translations the reader has.
 
 A phrase that returns nothing is not thereby wrong. A summary word can stand for
-something the texts say at length without ever using that word. What the empty
-result establishes is that the phrase is a summary — and a summary must be
-defended from texts rather than used as one.
+something the texts say at length without ever using that word. An empty result
+shows only that the wording you searched is not in the translations you searched:
+try other wording before calling the phrase a summary, and say what you checked.
+A summary must be defended from texts rather than used as one.
 
 **Does the claim survive a change of translation?** Compare the relevant installed
 English translations with compatible coverage and numbering. Bundled candidates
@@ -32,9 +33,10 @@ whatever books the reader has — `list_modules` says which, and many readers wi
 none, in which case this test is simply unavailable and the finding stays at
 *imported* without a named source.
 
-Search a distinctive phrase, not a common one: the index matches on words rather than
-on the phrase, so a term built from ordinary words returns everything containing any of
-them. Three or four uncommon words together are what finds a source. When a phrase turns up almost verbatim in one of the
+Search a distinctive phrase, not a common one. Every unquoted word must match, each
+where a word starts but anywhere in the text, so ordinary words find every passage
+holding them all; quote a phrase (`"federal headship"`) to find it whole. Three or
+four uncommon words together are what finds a source. When a phrase turns up almost verbatim in one of the
 reader's books, name it — that converts an opinion into a citation, and it is the most
 useful thing this file enables. It does not make the book an authority; see the
 one-authority rule in `SKILL.md`, which the reader's own books get no exception from.
@@ -112,7 +114,9 @@ Two things to keep straight, because this test is easy to run badly:
   from every translation the reader has, or present in one translation's English and
   absent from the rest, or present in all of them in a different sense from the one
   the claim needs — three different findings with three different remedies.
-  `search_library` over the reader's translations tells you which. Your sense of
+  `search_library` over the reader's translations tells you which, for the
+  wording and translations you searched: an empty result is *not found in those*,
+  not *absent from scripture*. Your sense of
   which words sound extrabiblical does not, and two terms that feel equally
   technical routinely come back one in the text and one nowhere in it.
 - **A word scripture does not use is not an error.** It is a summary, and a summary
