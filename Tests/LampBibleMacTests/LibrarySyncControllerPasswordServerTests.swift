@@ -69,7 +69,7 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.passwords.writes.isEmpty)
     }
 
-    @Test(arguments: ["https://lamp.invalid/other/", "https://Lamp.Invalid:443/dav/"])
+    @Test(arguments: ["https://lamp.invalid/other/", "HTTPS://Lamp.Invalid:443/dav/"])
     func anotherFolderOnTheServerKeepsThePassword(_ address: String) async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
@@ -116,7 +116,7 @@ extension LibrarySyncControllerPassTests {
         #expect(await passwordsSent(harness, by: relaunched(harness)) == [])
     }
 
-    @Test(arguments: ["elsewhere.invalid/dav/", "", "ftp://elsewhere.invalid/"])
+    @Test(arguments: ["elsewhere.invalid/dav/", "", "ftp://elsewhere.invalid/", "https://elsewhere.invalid:65536/"])
     func aPasswordIsNotKeptBesideAnAddressWithNoServer(_ address: String) async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
@@ -186,5 +186,71 @@ extension LibrarySyncControllerPassTests {
             source: SyncHarness.source, account: "user:" + SyncHarness.username)), forKey: "sync.offloadLock")
         controller.endpoint = address
         #expect(controller.endpoint == SyncHarness.endpoint && controller.errorMessage != nil)
+    }
+
+    /// Another copy of Lamp shares these settings, and can change the address
+    /// while this one waits for the keychain.
+    @Test func thePasswordIsJudgedByTheAddressItIsSentTo() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        nonisolated(unsafe) let defaults = harness.defaults
+        harness.defaults.set(true, forKey: "sync.automatic")
+        harness.controller.remoteCheckQuiet = 0
+        for probing in [false, true] {
+            harness.controller.endpoint = Self.elsewhere
+            harness.passwords.onRead = { defaults.set(SyncHarness.endpoint, forKey: "sync.webdav.endpoint") }
+            if probing {
+                _ = await harness.controller.syncRemoteChangesIfAny(library: harness.library)
+            } else {
+                _ = await harness.controller.sync(library: harness.library)
+            }
+            harness.passwords.onRead = nil
+        }
+        let elsewhere = harness.server.connections.filter { $0.url.absoluteString == Self.elsewhere }
+        #expect(elsewhere.allSatisfy { $0.password == nil })
+    }
+
+    /// The keychain refuses a password for one server, and the reader goes
+    /// back to the last with it still in its field.
+    @Test func aPasswordNotSavedForOneServerIsNotSavedForAnother() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        controller.typedEndpoint = Self.elsewhere
+        controller.typedPassword = "theirs"
+        harness.passwords.refusesToStore = true
+        #expect(!controller.saveTypedDetails())
+        harness.passwords.refusesToStore = false
+        controller.typedEndpoint = SyncHarness.endpoint
+        controller.finishTypedDetails()
+        #expect(harness.passwords.writes.isEmpty && controller.typedPassword.isEmpty)
+        #expect(await passwordsSent(harness) == [SyncHarness.password])
+        // Saved again for the server it was typed for, or typed again, it is.
+        for typesItAgain in [false, true] {
+            controller.typedEndpoint = Self.elsewhere
+            controller.typedPassword = "theirs"
+            harness.passwords.refusesToStore = true
+            #expect(!controller.saveTypedDetails())
+            harness.passwords.refusesToStore = false
+            if typesItAgain {
+                controller.typedEndpoint = SyncHarness.endpoint
+                controller.typedPassword = "mine"
+            }
+            #expect(controller.saveTypedDetails())
+            #expect(await passwordsSent(harness) == [typesItAgain ? "mine" : "theirs"])
+        }
+    }
+
+    /// The keychain can hold a second item, from a restored one.
+    @Test func afterForgettingAnUnnamedPasswordHasNoServer() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        harness.controller.forgetSyncDetails()
+        harness.passwords.password = "another"
+        let controller = relaunched(harness)
+        controller.username = SyncHarness.username
+        controller.endpoint = SyncHarness.endpoint
+        controller.provider = .webDAV
+        #expect(await passwordsSent(harness, by: controller) == [])
     }
 }

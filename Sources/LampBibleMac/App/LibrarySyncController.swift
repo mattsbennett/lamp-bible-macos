@@ -700,8 +700,8 @@ final class LibrarySyncController: ObservableObject {
 
     /// The server a password kept by an earlier version is for, since its
     /// keychain item doesn't say: the one sync pointed at when this version
-    /// was first opened, "" where that was none. Written once and never
-    /// changed. A password saved since names its own.
+    /// was first opened, "" where that was none or the details have been
+    /// forgotten since. A password saved since names its own.
     private static let unnamedPasswordServerKey = "sync.webdav.unnamedPasswordServer"
 
     /// The server at an address: its scheme, host and port. A password goes
@@ -712,6 +712,7 @@ final class LibrarySyncController: ObservableObject {
               ["http", "https"].contains(scheme),
               let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
+        guard (1...65_535).contains(port) else { return nil }
         return "\(scheme)://\(host):\(port)"
     }
 
@@ -725,13 +726,29 @@ final class LibrarySyncController: ObservableObject {
     /// what every connection is made with. One typed for another server is
     /// asked for again. With no username there is nobody to ask it of, and
     /// Settings shows none set, so the server is reached without signing in.
-    private func passwordForThisServer() throws -> String {
+    ///
+    /// `address` is the one the connection is made to, read before this: the
+    /// keychain can take a while, and another copy of Lamp can change the
+    /// address meanwhile.
+    private func passwordToSend(to address: String, as username: String) throws -> String {
         let kept = try passwords.read()
-        guard !kept.password.isEmpty, !isPassword(for: kept.server, theOneAt: endpoint) else { return kept.password }
+        guard !kept.password.isEmpty, !isPassword(for: kept.server, theOneAt: address) else { return kept.password }
         guard username.isEmpty else {
-            throw LibrarySyncError.passwordIsForAnotherServer(URL(string: endpoint)?.host() ?? endpoint)
+            throw LibrarySyncError.passwordIsForAnotherServer(URL(string: address)?.host() ?? address)
         }
         return ""
+    }
+
+    /// Where sync points on WebDAV and what to sign in with, all of one moment.
+    private func webDAVConnection() throws -> (url: URL, account: String, credentials: LampWebDAVCredentials?) {
+        let address = endpoint, username = username
+        guard let url = URL(string: address), Self.server(at: address) != nil else {
+            throw LibrarySyncError.invalidWebDAVURL
+        }
+        // Unreadable is not none: see `withConnection`.
+        let password = try passwordToSend(to: address, as: username)
+        let account = SyncAccount.identity(username: username, password: password)
+        return (url, account, account.isEmpty ? nil : LampWebDAVCredentials(username: username, password: password))
     }
 
     /// The same, for comparing accounts: "" where it can't be read or is
@@ -778,7 +795,12 @@ final class LibrarySyncController: ObservableObject {
     /// can be a valid one, and a pass to it would fill the wrong folder.
     @Published var typedEndpoint: String?
     @Published var typedUsername: String?
-    @Published var typedPassword = ""
+    @Published var typedPassword = "" {
+        didSet { if typedPassword != oldValue { passwordNotKeptFor = nil } }
+    }
+    /// The server the password still in its field was to be saved for when
+    /// the keychain refused it. It isn't saved for another after that.
+    private var passwordNotKeptFor: String?
 
     /// Points sync at what was typed, once the reader has left the fields.
     /// A typed password holds the rest back until it is saved, since the one
@@ -810,6 +832,10 @@ final class LibrarySyncController: ObservableObject {
     @discardableResult
     func saveTypedDetails() -> Bool {
         if typedPassword.isEmpty {
+            return putTypedDetailsInPlace()
+        }
+        if let passwordNotKeptFor, passwordNotKeptFor != Self.server(at: typedEndpoint ?? endpoint) {
+            typedPassword = ""
             return putTypedDetailsInPlace()
         }
         guard updateWebDAVPassword(typedPassword) else { return false }
@@ -858,6 +884,8 @@ final class LibrarySyncController: ObservableObject {
         defaults.removeObject(forKey: "sync.folderBookmark")
         do {
             try passwords.set("", nil)
+            // Forgotten too, so another copy the keychain may hold has no server.
+            defaults.set("", forKey: Self.unnamedPasswordServerKey)
             passwordWasStored(.notSet)
             errorMessage = nil
         } catch {
@@ -928,6 +956,7 @@ final class LibrarySyncController: ObservableObject {
         } catch {
             print("[LibrarySync] move failed: \(error)")
             errorMessage = LampSyncErrorText.sentence(for: error)
+            if password == typedPassword { passwordNotKeptFor = server }
             return false
         }
     }
@@ -1543,7 +1572,7 @@ final class LibrarySyncController: ObservableObject {
               observation.answers(
                   for: source,
                   account: provider == .webDAV
-                      ? (try? passwordForThisServer())
+                      ? (try? passwordToSend(to: endpoint, as: username))
                           .map { SyncAccount.identity(username: username, password: $0) } ?? "\u{0}unreadable"
                       : "",
                   now: now
@@ -1565,7 +1594,7 @@ final class LibrarySyncController: ObservableObject {
               currentSource == observation.source
         else { return false }
         let account = provider == .webDAV
-            ? (try? passwordForThisServer()).map { SyncAccount.identity(username: username, password: $0) }
+            ? (try? passwordToSend(to: endpoint, as: username)).map { SyncAccount.identity(username: username, password: $0) }
             : ""
         return account == observation.account
     }
@@ -1946,13 +1975,7 @@ final class LibrarySyncController: ObservableObject {
                 account: ""
             ))
         case .webDAV:
-            guard let url = URL(string: endpoint), url.scheme?.hasPrefix("http") == true else {
-                throw LibrarySyncError.invalidWebDAVURL
-            }
-            let storedPassword = try passwordForThisServer()
-            let account = SyncAccount.identity(username: username, password: storedPassword)
-            let credentials = account.isEmpty
-                ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
+            let (url, account, credentials) = try webDAVConnection()
             return try await body(Connection(
                 store: makeWebDAVStore(url, credentials),
                 source: LampSyncFileRecords.webDAVSource(url),
@@ -2210,17 +2233,10 @@ final class LibrarySyncController: ObservableObject {
                 )
 
             case .webDAV:
-                guard let url = URL(string: endpoint), url.scheme?.hasPrefix("http") == true else {
-                    throw LibrarySyncError.invalidWebDAVURL
-                }
-                // Unreadable is not none: see `withConnection`.
-                let storedPassword = try passwordForThisServer()
                 // The account this store is built with, read once, here — and
                 // what the pass's look at the server is labelled with.
-                let account = SyncAccount.identity(username: username, password: storedPassword)
+                let (url, account, credentials) = try webDAVConnection()
                 try admitPass(at: LampSyncFileRecords.webDAVSource(url), as: account)
-                let credentials = account.isEmpty
-                    ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
                 try await sync(
                     library: library,
                     store: makeWebDAVStore(url, credentials),
@@ -2450,14 +2466,8 @@ extension LibrarySyncController {
             var keepsTheArchive = false
             switch provider {
             case .webDAV:
-                guard let url = URL(string: endpoint) else {
-                    throw LibrarySyncError.invalidWebDAVURL
-                }
-                // Unreadable is not none: see `withConnection`.
-                let storedPassword = try passwordForThisServer()
-                account = SyncAccount.identity(username: username, password: storedPassword)
-                let credentials = account.isEmpty
-                    ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
+                let (url, signedInAs, credentials) = try webDAVConnection()
+                account = signedInAs
                 made = makeWebDAVStore(url, credentials)
                 source = LampSyncFileRecords.webDAVSource(url)
                 preferenceSource = "webdav:\(url.absoluteString)"

@@ -278,6 +278,7 @@ final class FakeSyncPasswords: @unchecked Sendable {
     private let lock = NSLock()
     private var _password: String?
     private var _server: String?
+    private var _onRead: (@Sendable () -> Void)?
     private var _unreadable = false
     private var _refusesToStore = false
     private var _reads = 0
@@ -294,6 +295,12 @@ final class FakeSyncPasswords: @unchecked Sendable {
     var server: String? {
         get { lock.withLock { _server } }
         set { lock.withLock { _server = newValue } }
+    }
+
+    /// Runs as the password is read, before it is given.
+    var onRead: (@Sendable () -> Void)? {
+        get { lock.withLock { _onRead } }
+        set { lock.withLock { _onRead = newValue } }
     }
 
     /// A keychain that is locked or refused: `read` throws, `peek` is nil.
@@ -314,7 +321,8 @@ final class FakeSyncPasswords: @unchecked Sendable {
     var seam: SyncPasswords {
         SyncPasswords(
             read: { [self] in
-                try lock.withLock {
+                onRead?()
+                return try lock.withLock {
                     _reads += 1
                     if _unreadable { throw KeychainLocked() }
                     return SyncPasswords.Kept(password: _password ?? "", server: _server)
