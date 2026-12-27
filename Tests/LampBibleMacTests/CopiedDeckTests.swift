@@ -35,6 +35,7 @@ struct CopiedDeckTests {
         }
         try #require(try await open(id))
         try #require(try await !open(id))
+        try h.noteShared("Writing/talks.lamp")
         let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
         h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
         for _ in 0..<3 { try #require(await h.controller.sync(library: h.library)) }

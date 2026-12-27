@@ -670,6 +670,7 @@ struct WritingDocumentSaveTests {
         try #require(editor.claim(id))
         defer { editor.release(id) }
         _ = try await h.attach("Letter.txt", "A source", to: id)
+        try h.noteShared("Writing/talks.lamp")
         let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
         h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
         try #require(await h.controller.sync(library: h.library))

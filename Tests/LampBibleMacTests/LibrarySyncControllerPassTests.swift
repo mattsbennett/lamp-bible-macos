@@ -63,6 +63,14 @@ final class SyncHarness {
         )
     }
 
+    /// As a pass leaves a file it sent or took: the server and this Mac have
+    /// shared it, so a deletion there is of the one here.
+    func noteShared(_ path: String) throws {
+        var records = LampSyncFileRecords.load(fromLibraryAt: root)
+        records.recordInstall(path, in: Self.source, revision: "\"shared\"", digest: nil)
+        try records.save(toLibraryAt: root)
+    }
+
     /// Runs `change` on the main actor as the `n`th source read-back starts,
     /// before the server answers it.
     func onReadBack(_ n: Int, _ change: @escaping @MainActor @Sendable () async -> Void) {
@@ -195,6 +203,7 @@ struct LibrarySyncControllerPassTests {
         try #require(editor.claim(id))
         let documents = LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: h.root))
         try documents.write(Data("Opening".utf8), writingID: id, name: "Outline.md", replacing: nil)
+        try h.noteShared("Writing/talks.lamp")
         let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
         h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
         try #require(await h.controller.sync(library: h.library))
@@ -272,6 +281,7 @@ struct LibrarySyncControllerPassTests {
         WritingActivity.identify(h.workspace(id), as: id)
         KeptAgentChats.beginTurn(in: h.workspace(id))
         defer { KeptAgentChats.endTurn(in: h.workspace(id)) }
+        try h.noteShared("Writing/talks.lamp")
         let manifest = try LampSyncLibraryManifest().removing("Writing/talks.lamp", at: 30_000, revision: nil)
         h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
         try #require(await h.controller.sync(library: h.library))
@@ -321,6 +331,7 @@ struct LibrarySyncControllerPassTests {
             try await library.setPersonalVerseNote(reference: verse, content: "Earlier")
             try await library.setPersonalVerseNote(reference: verse, moduleID: "study", content: "Later")
         }
+        try h.noteShared("Notes/study.lamp")
         let manifest = try LampSyncLibraryManifest()
             .removing("Notes/study.lamp", at: 30_000, revision: nil)
         h.server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncFolderLayout.bundlePath)
