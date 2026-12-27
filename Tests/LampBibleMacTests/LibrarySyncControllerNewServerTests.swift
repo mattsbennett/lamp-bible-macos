@@ -19,7 +19,7 @@ extension LibrarySyncControllerPassTests {
         case .address: controller.endpoint = "https://elsewhere.invalid/dav/"
         case .account: controller.username = "other"
         case .anonymous:
-            controller.username = ""
+            #expect(controller.username.isEmpty, "the password alone changes the account")
             #expect(controller.updateWebDAVPassword(""))
         case .folder:
             let folder = harness.root.appendingPathComponent("Sync folder", isDirectory: true)
@@ -34,9 +34,11 @@ extension LibrarySyncControllerPassTests {
         }
     }
 
+    private func username(for new: NewServer) -> String { new == .anonymous ? "" : SyncHarness.username }
+
     /// A pass that has synced once, with two sources now to send.
-    private func harnessWithWorkToSend() async throws -> SyncHarness {
-        let harness = try SyncHarness()
+    private func harnessWithWorkToSend(username: String = SyncHarness.username) async throws -> SyncHarness {
+        let harness = try SyncHarness(username: username)
         try #require(await harness.controller.sync(library: harness.library))
         for name in ["a.pdf", "b.pdf"] { try await harness.attach(name, "bytes of \(name)") }
         return harness
@@ -44,7 +46,7 @@ extension LibrarySyncControllerPassTests {
 
     @Test(arguments: NewServer.allCases)
     func aPassSendsNothingMoreToTheServerJustLeft(_ new: NewServer) async throws {
-        let harness = try await harnessWithWorkToSend()
+        let harness = try await harnessWithWorkToSend(username: username(for: new))
         defer { harness.tearDown() }
         var sentBefore = -1
         harness.duringThePass {
