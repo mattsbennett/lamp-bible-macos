@@ -147,4 +147,81 @@ struct StudyLanguageEvidenceTests {
         #expect(counted.map { $0["translationID"]?.stringValue } == ["TAGGED"])
         #expect(counted.first?["occurrences"]?.intValue == 1)
     }
+
+    /// One key gives one entry from each Greek lexicon. Louw–Nida's meanings
+    /// each carry the verses filed under them, with their number and domain,
+    /// so a verse filed under the second meaning is listed there alone;
+    /// Abbott-Smith, whose text cites every verse it files, lists none.
+    @Test func eachMeaningCarriesTheVersesFiledUnderIt() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-study-filed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        // A meaning filing 250 verses (Psalms 1:1 onward, six to a chapter)
+        // shows 200 of them and counts the 50 left out.
+        let many = (0..<250).map { #"{"sv":\#(19_000_000 + (1 + $0 / 6) * 1000 + 1 + $0 % 6)}"# }
+            .joined(separator: ",")
+        try await install(#"""
+            {"meta":{"schemaVersion":"2.0","id":"ubs_greek","type":"dictionary",
+                     "name":"Louw-Nida fixture","language":"el","keyType":"strongs-greek"},
+             "entries":[{"key":"G4561","lemma":"σάρξ","senses":[
+               {"id":1,"gloss":"flesh","louwNida":"8.63",
+                "domain":"Body, Body Parts, and Body Products","subdomain":"Parts of the Body",
+                "definition":{"text":"As in Rev 19:18.","annotations":[
+                  {"type":"scripture","start":6,"end":15,"text":"Rev 19:18","data":{"sv":66019018}}]},
+                "references":[{"sv":42024039},{"sv":66019018}]},
+               {"id":2,"gloss":"body","louwNida":"8.4",
+                "domain":"Body, Body Parts, and Body Products","subdomain":"Body",
+                "references":[{"sv":45012001}]}]},
+              {"key":"G3588","lemma":"ὁ","senses":[
+               {"id":1,"gloss":"the","louwNida":"92.24","domain":"Discourse Referentials",
+                "references":[\#(many)]}]}]}
+            """#, id: "ubs_greek", root: root, library: library)
+        try await install(#"""
+            {"meta":{"schemaVersion":"2.0","id":"tbesg","type":"dictionary",
+                     "name":"Abbott-Smith fixture","language":"el","keyType":"strongs-greek"},
+             "entries":[{"key":"G4561","lemma":"σάρξ","senses":[{"id":1,"gloss":"flesh",
+               "definition":{"text":"flesh: Luk.24:39","annotations":[
+                 {"type":"scripture","start":7,"end":16,"text":"Luk.24:39","data":{"sv":42024039}}]},
+               "references":[{"sv":42024039}]}]}]}
+            """#, id: "tbesg", root: root, library: library)
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(library: library), applicationSupportURL: nil
+        )
+
+        let entries = try await rows("lookup_dictionary_keys", ["keys": .array([.string("G4561")])], handler: handler)
+        #expect(entries.compactMap { $0["moduleID"]?.stringValue }.sorted() == ["tbesg", "ubs_greek"])
+
+        let louwNida = try #require(entries.first { $0["moduleID"]?.stringValue == "ubs_greek" }?["senses"]?.arrayValue)
+            .compactMap(\.objectValue)
+        #expect(louwNida.count == 2)
+        func filed(_ sense: [String: Value]?) -> [String]? {
+            sense?["references"]?.arrayValue?.compactMap(\.stringValue)
+        }
+        #expect(filed(louwNida.first) == ["Luke 24:39", "Revelation 19:18"])
+        #expect(filed(louwNida.last) == ["Romans 12:1"])
+        #expect(louwNida.first?["louwNida"]?.stringValue == "8.63")
+        #expect(louwNida.last?["louwNida"]?.stringValue == "8.4")
+        #expect(louwNida.last?["domain"]?.stringValue == "Body, Body Parts, and Body Products")
+        #expect(louwNida.last?["subdomain"]?.stringValue == "Body")
+        #expect(louwNida.allSatisfy { $0["referencesOmitted"] == nil })
+
+        let article = try await rows(
+            "lookup_dictionary_keys",
+            ["keys": .array([.string("G3588")]), "module_ids": .array([.string("ubs_greek")])],
+            handler: handler
+        )
+        let capped = try #require(article.first?["senses"]?.arrayValue?.first?.objectValue)
+        #expect(filed(capped)?.count == 200)
+        #expect(filed(capped)?.first?.hasSuffix(" 1:1") == true)
+        #expect(capped["referencesOmitted"]?.intValue == 50)
+
+        let abbottSmith = try #require(
+            entries.first { $0["moduleID"]?.stringValue == "tbesg" }?["senses"]?.arrayValue?.first?.objectValue
+        )
+        for key in ["references", "referencesOmitted", "louwNida", "domain", "subdomain"] {
+            #expect(abbottSmith[key] == nil, "\(key)")
+        }
+    }
 }

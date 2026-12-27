@@ -81,7 +81,13 @@ public enum LampMCPToolCatalog {
         ),
         tool(
             "search_dictionary",
-            "Search permitted Bible dictionaries and lexicons by word, lemma, transliteration, or definition.",
+            """
+            Search permitted Bible dictionaries and lexicons by key, headword, lemma, \
+            transliteration, or the text of a sense. It never searches an entry's article, so an \
+            article-only entry, as most Bible dictionaries' are, matches by its headword here: \
+            search article text with search_library, kinds ["dictionary"] and the module_ids \
+            of the dictionaries wanted.
+            """,
             properties: [
                 "query": string("Word or phrase to find."),
                 "module_ids": arrayOfStrings("Optional dictionary module IDs."),
@@ -94,7 +100,9 @@ public enum LampMCPToolCatalog {
             """
             Look up exact Strong's or lexicon keys such as G3056 or H7225. A Strong's \
             Hebrew key also returns the BDB entries it maps to, each listing in mappedFrom \
-            the keys asked that lead to it.
+            the keys asked that lead to it. A sense's references are the verses the lexicon \
+            files under that meaning, its editors' reading, at most 200 with referencesOmitted \
+            counting the rest, and absent where none are filed or the sense's own text cites them all.
             """,
             properties: [
                 "keys": arrayOfStrings("One or more exact dictionary keys."),
