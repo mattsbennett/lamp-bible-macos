@@ -834,10 +834,6 @@ final class LibrarySyncController: ObservableObject {
         if typedPassword.isEmpty {
             return putTypedDetailsInPlace()
         }
-        if let passwordNotKeptFor, passwordNotKeptFor != Self.server(at: typedEndpoint ?? endpoint) {
-            typedPassword = ""
-            return putTypedDetailsInPlace()
-        }
         guard updateWebDAVPassword(typedPassword) else { return false }
         typedPassword = ""
         return true
@@ -927,6 +923,14 @@ final class LibrarySyncController: ObservableObject {
         let server = Self.server(at: address)
         guard password.isEmpty || server != nil else {
             errorMessage = LampSyncErrorText.sentence(for: LibrarySyncError.invalidWebDAVURL)
+            return false
+        }
+        // Refused for one server, it isn't taken for another. Said, and not
+        // gone on without, since it was in its field.
+        if let server, let passwordNotKeptFor, password == typedPassword, passwordNotKeptFor != server {
+            typedPassword = ""
+            errorMessage = LampSyncErrorText.sentence(
+                for: LibrarySyncError.passwordIsForAnotherServer(URL(string: address)?.host() ?? address))
             return false
         }
         // A first password with no username turns anonymous requests into
@@ -1596,7 +1600,9 @@ final class LibrarySyncController: ObservableObject {
         let account = provider == .webDAV
             ? (try? passwordToSend(to: endpoint, as: username)).map { SyncAccount.identity(username: username, password: $0) }
             : ""
-        return account == observation.account
+        // The keychain can take a while, and a source is removed on this
+        // answer, so where sync points is asked again after it.
+        return account == observation.account && currentSource == observation.source
     }
 
     /// Forgets this Mac's offloads of sources the server no longer holds.

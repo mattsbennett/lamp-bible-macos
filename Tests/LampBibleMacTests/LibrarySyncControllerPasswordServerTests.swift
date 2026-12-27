@@ -253,4 +253,32 @@ extension LibrarySyncControllerPassTests {
         controller.provider = .webDAV
         #expect(await passwordsSent(harness, by: controller) == [])
     }
+    /// A source is removed here on this answer.
+    @Test func aLookIsOverWhereTheAddressChangesAsThePasswordIsRead() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        try #require(await controller.sync(library: harness.library))
+        let look = try #require(controller.offloadObservation())
+        #expect(controller.isStillTheLook(look))
+        nonisolated(unsafe) let defaults = harness.defaults
+        harness.passwords.onRead = { defaults.set("https://lamp.invalid/other/", forKey: "sync.webdav.endpoint") }
+        #expect(!controller.isStillTheLook(look))
+    }
+
+    /// Sync Now stops rather than going on without the password it was shown.
+    @Test func syncNowDoesNotGoOnWithoutARefusedPassword() async throws {
+        let harness = try SyncHarness(username: "", password: nil)
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        harness.passwords.refusesToStore = true
+        controller.typedPassword = "theirs"
+        #expect(!controller.saveTypedDetails())
+        controller.typedEndpoint = Self.elsewhere
+        #expect(!controller.saveTypedDetails())
+        #expect(controller.errorMessage?.contains("elsewhere.invalid") == true)
+        #expect(controller.typedPassword.isEmpty && controller.endpoint == SyncHarness.endpoint)
+        #expect(controller.saveTypedDetails(), "with the field now empty, the reader can go on")
+        #expect(controller.endpoint == Self.elsewhere)
+    }
 }
