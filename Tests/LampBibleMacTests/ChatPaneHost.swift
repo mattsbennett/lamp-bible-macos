@@ -70,6 +70,12 @@ final class ChatPaneHost {
 
     fileprivate static var closed: [ChatPaneHost] = []
 
+    /// Its window goes with it. Let go on another thread, the window was
+    /// destroyed while the main one drew in it, and the process aborted.
+    deinit {
+        if !Thread.isMainThread { Issue.record("a chat's window was let go off the main thread") }
+    }
+
     /// Waits for the last turn to end, and says what is left running.
     func ended() async throws -> Running {
         try await wait(for: "the turn to stop") { !model.isRunning }
@@ -370,18 +376,20 @@ struct LeavesNoChatRunning: SuiteTrait, TestTrait, TestScoping {
         guard testCase != nil else { return try await function() }
         var failure: (any Error)?
         do { try await function() } catch { failure = error }
-        for pane in await ChatPaneHost.takeClosed() {
-            let left = try await pane.ended()
-            #expect(left == ChatPaneHost.Running())
-        }
+        try await ChatPaneHost.endClosed()
         if let failure { throw failure }
     }
 }
 
 extension ChatPaneHost {
-    fileprivate static func takeClosed() -> [ChatPaneHost] {
-        defer { closed = [] }
-        return closed
+    /// On the main actor throughout, so that each pane goes there too.
+    fileprivate static func endClosed() async throws {
+        let panes = closed
+        closed = []
+        for pane in panes {
+            let left = try await pane.ended()
+            #expect(left == Running())
+        }
     }
 }
 
