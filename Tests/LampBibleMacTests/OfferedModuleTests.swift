@@ -520,11 +520,11 @@ struct OfferedModuleTests {
                 if state == "downloading" {
                     while download.state != .downloading(0.4) { await Task.yield() }
                 }
-                for dark in [false, true] {
+                for (dark, width) in [(false, 760), (true, 760), (false, 340)] {
                     try await EditableModuleListsTests().capture(
                         BiblesView(shelf: shelf, download: download, startDownload: { _ in }, open: { _, _ in }),
-                        size: CGSize(width: 760, height: 330), dark: dark,
-                        to: output.appendingPathComponent("offer-\(state)\(dark ? "-dark" : "").png"))
+                        size: CGSize(width: width, height: 420), dark: dark,
+                        to: output.appendingPathComponent("offer-\(state)-\(width)\(dark ? "-dark" : "").png"))
                 }
                 holding.finish()
                 await task?.value

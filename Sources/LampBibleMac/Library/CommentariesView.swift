@@ -52,17 +52,13 @@ struct CommentariesView: View {
     var body: some View {
         ModuleShelf(place: .commentaries, isEmpty: shelf.sections.isEmpty, emptyTitle: "No Commentaries",
                     emptyMessage: "Add a commentary or show a hidden one in Modules.") {
-            ForEach(shelf.sections) { section in
-                ModuleShelfHeading(title: section.title)
-                ForEach(section.rows) { row in
-                    Divider()
-                    Button { open(row, .passage) } label: {
-                        ModuleShelfRow(abbreviation: row.abbreviation ?? row.moduleID,
-                                       name: row.name, coverage: row.coverageLine)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu { menu(for: row) }
+            ModuleShelfSections(sections: shelf.sections, title: \.title, rows: \.rows) { row, position in
+                Button { open(row, .passage) } label: {
+                    OpenModuleCard(moduleID: row.moduleID, abbreviation: row.abbreviation,
+                                    name: row.name, coverage: row.coverageLine, position: position)
                 }
+                .buttonStyle(.plain)
+                .contextMenu { menu(for: row) }
             }
         }
     }

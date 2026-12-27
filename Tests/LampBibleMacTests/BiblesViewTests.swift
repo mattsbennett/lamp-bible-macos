@@ -177,10 +177,27 @@ struct BiblesViewTests {
         for dark in [false, true] {
             let view = BiblesView(
                 shelf: shelf, download: OfferedModuleDownload(), startDownload: { _ in }, open: { _, _ in })
-            let height = 70 * rows.count + 60 * shelf.sections.count + 48
-            try await EditableModuleListsTests().capture(
-                view, size: CGSize(width: 760, height: height), dark: dark,
-                to: output.appendingPathComponent(dark ? "bibles-dark.png" : "bibles.png"))
+            for width in [340, 760, 1_180] {
+                let height = 92 * rows.count + 60 * shelf.sections.count + 48
+                try await EditableModuleListsTests().capture(
+                    view, size: CGSize(width: width, height: height), dark: dark,
+                    to: output.appendingPathComponent("bibles-\(width)\(dark ? "-dark" : "").png"))
+            }
         }
     }
+
+    /// The bindings run on from one section to the next: begun again in each,
+    /// a page of one-Bible languages was a column of the same cover.
+    @Test func cardsArePlacedAcrossThePageNotTheSection() {
+        struct Part: Identifiable { let id: String; let rows: [Int] }
+        let shelf = ModuleShelfSections(
+            sections: [Part(id: "a", rows: [1, 2, 3]), Part(id: "b", rows: [4]), Part(id: "c", rows: [5, 6])],
+            title: \.id, rows: { $0.rows.map(Row.init) }
+        ) { _, _ in EmptyView() }
+        #expect(shelf.placed.map(\.section.id) == ["a", "b", "c"])
+        #expect(shelf.placed.map { $0.rows.map(\.row.id) } == [[1, 2, 3], [4], [5, 6]])
+        #expect(shelf.placed.map { $0.rows.map(\.position) } == [[0, 1, 2], [3], [4, 5]])
+    }
+
+    private struct Row: Identifiable { let id: Int }
 }
