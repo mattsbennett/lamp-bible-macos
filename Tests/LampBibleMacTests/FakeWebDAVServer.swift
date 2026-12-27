@@ -66,6 +66,7 @@ final class FakeWebDAVServer: @unchecked Sendable {
     private var _connections: [Connection] = []
     private var _requests: [Request] = []
     private var _hook: (@Sendable (Request) async throws -> Void)?
+    private var _storeHook: (@Sendable () -> Void)?
 
     /// The share prefix a listing's paths carry.
     static let sharePrefix = "/dav/"
@@ -92,6 +93,11 @@ final class FakeWebDAVServer: @unchecked Sendable {
         lock.withLock { _hook = hook }
     }
 
+    /// Runs whenever the controller makes a store for this server.
+    func onStore(_ hook: (@Sendable () -> Void)?) {
+        lock.withLock { _storeHook = hook }
+    }
+
     /// The store a connection to `url` with `credentials` gets: the one the
     /// controller's `makeWebDAVStore` hands out.
     func store(at url: URL, credentials: LampWebDAVCredentials?) -> any LampSyncRemoteStore {
@@ -100,6 +106,7 @@ final class FakeWebDAVServer: @unchecked Sendable {
                 url: url, username: credentials?.username, password: credentials?.password
             ))
         }
+        lock.withLock { _storeHook }?()
         return Store(server: self)
     }
 

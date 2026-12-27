@@ -287,6 +287,77 @@ extension LibrarySyncControllerPassTests {
         }
     }
 
+    /// Points sync elsewhere as soon as the pass or move next waits.
+    private final class Leaving: @unchecked Sendable {
+        @MainActor var controller: LibrarySyncController?
+        func next() {
+            Task { @MainActor in
+                controller?.provider = .off
+                controller = nil
+            }
+        }
+    }
+
+    /// Pointed elsewhere as the folder is looked for: none is made there.
+    @Test func noFolderIsMadeWhereSyncJustLeft() async throws {
+        let leaving = Leaving()
+        let harness = try SyncHarness(makeFolderStore: {
+            try? FileManager.default.removeItem(at: $0)
+            leaving.next()
+            return LampSyncDirectoryStore(root: $0)
+        })
+        defer { harness.tearDown() }
+        try point(harness, at: .folder)
+        leaving.controller = harness.controller
+        #expect(await !harness.controller.sync(library: harness.library))
+        #expect(leaving.controller == nil)
+        #expect(!FileManager.default.fileExists(atPath: harness.root.appendingPathComponent("Sync folder").path))
+        #expect(harness.controller.statusMessage == nil)
+        #expect(harness.controller.errorMessage == nil)
+    }
+
+    /// Nor does a move say what it was about to do there.
+    @Test func aMoveCalledOffAsItsFolderIsFoundSaysNothing() async throws {
+        let leaving = Leaving()
+        let harness = try SyncHarness(makeFolderStore: {
+            leaving.next()
+            return LampSyncDirectoryStore(root: $0)
+        })
+        defer { harness.tearDown() }
+        try point(harness, at: .folder)
+        // As a phone's earlier sync left it.
+        let folder = harness.root.appendingPathComponent("Sync folder", isDirectory: true)
+        for path in ["Notes/notes.lamp", "UserData/user-settings.db"] {
+            let file = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("theirs".utf8).write(to: file)
+        }
+        #expect(await !harness.controller.sync(library: harness.library))
+        try #require(harness.controller.moveOffer == .join)
+
+        leaving.controller = harness.controller
+        #expect(await !start(.join, harness))
+        #expect(leaving.controller == nil)
+        #expect(harness.controller.statusMessage == nil)
+        #expect(harness.controller.errorMessage == nil)
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(LampSyncSettingsStore.path).path))
+    }
+
+    /// Nor on a server, where there is no folder to look for.
+    @Test(arguments: [Work.move, .join])
+    func aMoveCalledOffAtItsStartSaysNothing(_ work: Work) async throws {
+        let harness = try await prepared(work, holding: library(for: work))
+        defer { harness.tearDown() }
+        let leaving = Leaving(), before = harness.server.requests.count
+        leaving.controller = harness.controller
+        harness.server.onStore { leaving.next() }
+        #expect(await !start(work, harness))
+        #expect(leaving.controller == nil)
+        #expect(harness.controller.statusMessage == nil)
+        #expect(harness.controller.errorMessage == nil)
+        #expect(harness.server.requests.count == before)
+    }
+
     /// The gate is let go though the server being left never answers, whatever
     /// it was asked, so the next one can be synced with. Only the bundle that
     /// moves a library is waited for.

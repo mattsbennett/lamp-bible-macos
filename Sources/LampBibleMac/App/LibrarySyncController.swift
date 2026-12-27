@@ -2366,7 +2366,10 @@ extension LibrarySyncController {
             // As every pass is: sync locked to the server sources went to is
             // not moved anywhere else, nor as anyone else.
             try admitPass(at: source, as: account)
-            let store = try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
+            let store = try await sending(to: destination) {
+                try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
+            }
+            try checkStillPointed(at: destination)
 
             switch offer {
             case .migrate:
@@ -2532,7 +2535,9 @@ extension LibrarySyncController {
     ) async throws {
         let generation = destinationGeneration
         let destination = self.destination
-        let store = try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
+        let store = try await sending(to: destination) {
+            try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
+        }
         func layoutIsPerFile() async throws -> Bool {
             if case .perFile = try await LampSyncLibraryLayout.of(store) { true } else { false }
         }
