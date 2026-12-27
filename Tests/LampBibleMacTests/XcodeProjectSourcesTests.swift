@@ -274,7 +274,38 @@ struct XcodeProjectSourcesTests {
         }
     }
 
-    /// The app's version never changes, so the only way to tell one installed
+    /// The hardened runtime, which notarization needs, refuses the microphone
+    /// to an app without this entitlement, whatever its Info.plist asks.
+    /// Writing records audio.
+    @Test func theAppMayUseTheMicrophoneItAsksFor() throws {
+        func plist(_ path: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: repositoryRoot.appendingPathComponent(path))
+            return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        }
+        #expect(try plist("Resources/Info.plist")["NSMicrophoneUsageDescription"] as? String
+                == "Record audio for your writing.")
+        let project = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Lamp Bible.xcodeproj/project.pbxproj"), encoding: .utf8
+        )
+        // Debug's and Release's.
+        #expect(project.components(separatedBy: "CODE_SIGN_ENTITLEMENTS = Resources/LampBible.entitlements;").count == 3)
+        #expect(try plist("Resources/LampBible.entitlements")["com.apple.security.device.audio-input"] as? Bool == true)
+    }
+
+    /// Sparkle offers a release by its build number, and the helper ships in the
+    /// app. Every copy from before the first release is build 1.
+    @Test func everyTargetHasOneBuildNumber() throws {
+        let project = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Lamp Bible.xcodeproj/project.pbxproj"), encoding: .utf8
+        )
+        let numbers = project.split(separator: "\n").filter { $0.contains("CURRENT_PROJECT_VERSION = ") }
+            .compactMap { Int($0.filter(\.isNumber)) }
+        #expect(numbers.count == 4)
+        #expect(numbers.allSatisfy { $0 > 1 })
+        #expect(Set(numbers).count == 1)
+    }
+
+    /// The app's version changes only with a release, so the only way to tell one installed
     /// copy from another is the commits its build wrote into its Info.plist.
     /// The phase has to belong to the app target, after the helper is embedded,
     /// or a shipped app is back to needing a note beside it.

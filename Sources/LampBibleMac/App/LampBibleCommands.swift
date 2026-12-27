@@ -256,6 +256,11 @@ struct LampBibleCommands: Commands {
                     NSWorkspace.shared.open(readme)
                 }
             }
+            Divider()
+            Menu("Report a Problem") {
+                Button("By Email…") { ProblemReport().email.map { _ = NSWorkspace.shared.open($0) } }
+                Button("On GitHub…") { ProblemReport().issue.map { _ = NSWorkspace.shared.open($0) } }
+            }
         }
 
         CommandGroup(after: .windowSize) {

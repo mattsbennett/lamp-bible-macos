@@ -408,6 +408,7 @@ struct LampMenuBarTests {
             "go.passage", "go.anything", "passage.allTranslations", "study.choosePin",
             "writing.share", "writing.export", "writing.history", "writing.newFile", "writing.trashFile",
             "writing.openOtherFile", "writing.restoreWording",
+            "help.report.email", "help.report.issue",
         ])
     }
 

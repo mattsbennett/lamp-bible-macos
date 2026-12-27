@@ -27,7 +27,7 @@
     <key>SUPublicEDKey</key>
     <string>t9jFgpCbBbga5JtxyeVZiWpjs8ntm7y0MqMJSDN1IOI=</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Record audio for your personal devotionals.</string>
+    <string>Record audio for your writing.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Lamp Bible connects to your iPhone or iPad nearby, over your network or directly: to turn presentation slides, and, if you turn it on in Settings, to read and continue your reader chats from a paired device.</string>
     <key>NSBonjourServices</key>

@@ -1350,9 +1350,10 @@ struct LampMeasureTests {
             "Edit › Emoji & Symbols: hidden, and takes ⌥⌘E", "Help › Toggle Sidebar: hidden, and takes ⌥⌘S",
         ])
 
-        let rows = try submenu("Help", of: bar).items.map { LampMeasure.MenuRow($0).fields }
-        #expect(rows.map { $0["hidden"] as? Bool } == [false, false, true, true])
-        #expect(rows.map { $0["takes key"] as? Bool } == [true, true, true, false])
+        // The last row of Help's own, and the two hidden after it.
+        let rows = try submenu("Help", of: bar).items.suffix(3).map { LampMeasure.MenuRow($0).fields }
+        #expect(rows.map { $0["hidden"] as? Bool } == [false, true, true])
+        #expect(rows.map { $0["takes key"] as? Bool } == [true, true, false])
         #expect(LampMeasure.MenuRow(.separator()).fields["hidden"] as? Bool == false)
     }
 

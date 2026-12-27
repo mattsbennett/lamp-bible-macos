@@ -1153,6 +1153,12 @@ private extension LampMenuBar {
             item("help.keyboardShortcuts", "Keyboard Shortcuts"),
             item("help.notices", "Third-Party Notices"),
         ],
+        [
+            item("help.report", "Report a Problem", kind: .submenu, items: [
+                item("help.report.email", "By Email…"),
+                item("help.report.issue", "On GitHub…"),
+            ]),
+        ],
     ]
 
     // MARK: - Making rows

@@ -150,7 +150,7 @@ app target's last build phase: this repository's commit, the `lamp-bible-core` c
 against, and the SHA-256 of the bundled modules archive. A commit ending in `-modified` means its
 checkout had uncommitted changes, so the build cannot be made again from the commit alone; a
 release should show neither. The same three keys identify any local build, including an install
-to `~/Applications`, since the version itself is the same in every build.
+to `~/Applications`, since the version itself changes only with a release.
 
 ### 4. Notarize and staple the app
 
