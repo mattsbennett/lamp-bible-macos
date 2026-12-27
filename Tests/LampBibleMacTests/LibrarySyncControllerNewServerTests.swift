@@ -145,6 +145,49 @@ extension LibrarySyncControllerPassTests {
         #expect(!controller.isPassRunning)
     }
 
+    /// What a pass said of the server just left, with nothing running: what it
+    /// did there, or why it couldn't.
+    @Test(arguments: NewServer.allCases, [false, true])
+    func theNextServerStartsWithNothingSaid(_ new: NewServer, afterAFailure: Bool) async throws {
+        let harness = try await harnessWithWorkToSend(username: username(for: new))
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        if afterAFailure { harness.server.onRequest { _ in throw URLError(.cannotConnectToHost) } }
+        #expect(await controller.sync(library: harness.library) == !afterAFailure)
+        try #require(afterAFailure ? controller.errorMessage != nil : controller.statusMessage != nil)
+        #expect(controller.reachedLibrary == !afterAFailure)
+
+        try point(harness, at: new)
+        #expect(controller.errorMessage == nil)
+        #expect(controller.statusMessage == nil || new == .anonymous && controller.statusMessage == "WebDAV password saved.")
+        #expect(controller.reachedLibrary)
+    }
+
+    /// Its answer comes once sync points at another, which it says nothing of.
+    @Test func aLateProbeSaysNothingOfTheNextServer() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        harness.defaults.set(true, forKey: "sync.automatic")
+        controller.folderProbeSpacing = 0
+        controller.remoteCheckQuiet = 0
+        try #require(await controller.sync(library: harness.library))
+        // The first look after a pass only notes the bundle's revision.
+        _ = await controller.syncRemoteChangesIfAny(library: harness.library)
+        let count = Counter()
+        harness.server.onRequest { request in
+            guard request.method == .list else { return }
+            if count.next() == 1 {
+                await MainActor.run { controller.endpoint = "https://elsewhere.invalid/dav/" }
+            }
+            throw URLError(.cannotConnectToHost)
+        }
+        _ = await controller.syncRemoteChangesIfAny(library: harness.library)
+        try #require(count.next() > 1)
+        #expect(controller.reachedLibrary)
+        #expect(controller.errorMessage == nil)
+    }
+
     /// The Move sends the old library to be kept, then the new one.
     @Test func aMoveStopsWhereSyncIsPointedElsewhere() async throws {
         let harness = try SyncHarness()

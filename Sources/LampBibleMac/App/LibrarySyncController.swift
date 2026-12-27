@@ -705,7 +705,10 @@ final class LibrarySyncController: ObservableObject {
         if account != nil { typedUsername = nil }
         if let address { endpoint = address }
         if let account { username = account }
-        return LampExactID.same(address ?? endpoint, endpoint) && LampExactID.same(account ?? username, username)
+        let isAddressKept = LampExactID.same(address ?? endpoint, endpoint)
+        // An account taken after it clears what was said of the address.
+        if !isAddressKept { sayWhyTheDestinationIsLocked() }
+        return isAddressKept && LampExactID.same(account ?? username, username)
     }
 
     /// Saves a typed password with the details beside it, or uses those alone
@@ -1088,8 +1091,9 @@ final class LibrarySyncController: ObservableObject {
     private func forgetDestination() {
         destination &+= 1
         stopSending?()
-        // What the running pass was saying it did there.
-        if isSyncing { statusMessage = nil }
+        statusMessage = nil
+        errorMessage = nil
+        reachedLibrary = true
         missingFiles = [:]
         lastPublishedWork = nil
         moveOffer = nil
@@ -1855,6 +1859,7 @@ final class LibrarySyncController: ObservableObject {
         guard hasPassed(folderProbeSpacing, since: listingProbedAt) else { return false }
         listingProbedAt = checkTime()
         let root = library.rootURL
+        let destination = self.destination
         let reportedMissing = missingFiles
         // A struct rather than an optional listing, because `try?` flattens a
         // nested optional: a probe that threw and a probe that found nothing
@@ -1878,6 +1883,7 @@ final class LibrarySyncController: ObservableObject {
                 listing: listing, recorded: recorded, lookAgain: lookAgain
             ))
         }
+        guard destination == self.destination else { return false }
         guard let probe else {
             // A probe that throws has not reached the library. Marks from an
             // earlier pass must stop being stated as fact: the reader is
