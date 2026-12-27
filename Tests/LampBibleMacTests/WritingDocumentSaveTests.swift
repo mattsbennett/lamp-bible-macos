@@ -639,12 +639,24 @@ struct WritingDocumentSaveTests {
         #expect(try documents.documents(writingID: id).map(\.text) == ["Edited"])
     }
 
+    #if DEBUG
+    /// When the library takes down a document saved beside a rescued writing,
+    /// and whose save it is.
+    enum RescuedSave: CaseIterable {
+        case recordedFirst, stillKept, stillKeptForAnotherEditor, writtenSince
+
+        /// Another editor's save still kept is a use of the old writing's
+        /// files, so the recovery leaves them for the next pass.
+        var goesWithTheRecovery: Bool { self == .recordedFirst || self == .stillKept }
+    }
+
     /// A sync rescued the writing while its editor was open, and the editor
     /// then goes on with a copy under another ID. A document saved beside the
     /// old one, that the library was too busy to hear of, goes to that copy:
-    /// with its other files, or by the next pass if it was written since.
-    @Test(arguments: [false, true])
-    func aSaveStillToBeRecordedFollowsTheRescuedWriting(writtenSince: Bool) async throws {
+    /// with its other files, or by the next pass if another editor's save was
+    /// still kept or it was written since.
+    @Test(arguments: RescuedSave.allCases)
+    func aSaveStillToBeRecordedFollowsTheRescuedWriting(_ order: RescuedSave) async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
         let id = UUID().uuidString, editor = WritingEditorClaim()
@@ -664,8 +676,12 @@ struct WritingDocumentSaveTests {
         try #require(try await h.library.heldWriting(id: id) == nil)
 
         let documents = LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: h.root))
-        let saves = UnrecordedDocumentSaves.shared
+        let saves = UnrecordedDocumentSaves()
         defer { saves.forget([id]) }
+        let (opened, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        saves.testBeforeTry = { for await _ in opened {} }
+        let saver = order == .stillKeptForAnotherEditor ? WritingEditorClaim() : editor
         var configuration = Configuration()
         configuration.allowsUnsafeTransactions = true
         let other = try DatabaseQueue(
@@ -678,10 +694,15 @@ struct WritingDocumentSaveTests {
                 Data("Edited".utf8), writingID: id, name: "outline.md", replacing: nil,
                 savedBy: .person(besideWriting: id, in: h.library)))
             guard case .notRecorded = outcome else { Issue.record("busy"); return nil }
-            return saves.take(outcome, for: id, writes: LampPendingWrites()) { putBacks += 1 }
+            return saves.take(outcome, for: id, editor: saver.token, writes: LampPendingWrites()) { putBacks += 1 }
         }
 
-        let early = writtenSince ? nil : try save()
+        let early = order == .writtenSince ? nil : try save()
+        if order == .recordedFirst {
+            gate.finish()
+            await early?.value
+        }
+        #expect(saves.writingIDs.contains(id) == (order == .stillKept || order == .stillKeptForAnotherEditor))
         var recovery: LampWritingRecovery?
         _ = try await model.saveHeldWriting(
             talk("After"), heldAt: original.lastModified, editor: editor,
@@ -689,15 +710,16 @@ struct WritingDocumentSaveTests {
         let new = try #require(recovery?.writing.id)
         defer { editor.release(new) }
         try #require(new != id)
-        let late = writtenSince ? try save() : nil
+        let late = order == .writtenSince ? try save() : nil
+        #expect(try documents.documents(writingID: id).map(\.text) == (order.goesWithTheRecovery ? [] : ["Edited"]))
+        #expect(try documents.documents(writingID: new).map(\.text) == (order.goesWithTheRecovery ? ["Edited"] : []))
         editor.release(id)
+        gate.finish()
         await early?.value
         await late?.value
-        await saves.retrySoon(id)?.value
         #expect(!saves.writingIDs.contains(id))
-        // Before the recovery, a retry may have been in time to ask for it.
-        if writtenSince { #expect(putBacks == 1) }
-        #expect(try documents.documents(writingID: id).map(\.text) == (writtenSince ? ["Edited"] : []))
+        // Nothing is asked for a document that has gone to the copy.
+        #expect(putBacks == (order == .stillKept ? 0 : 1))
         for _ in 0..<2 { try #require(await h.controller.sync(library: h.library)) }
         #expect(try documents.documents(writingID: id).isEmpty)
         #expect(try documents.documents(writingID: new).map(\.text) == ["Edited"])
@@ -705,6 +727,7 @@ struct WritingDocumentSaveTests {
         #expect(try h.library.sweepRows().awaiting.isEmpty)
         #expect(try String(contentsOf: h.contextFile("Letter.txt", in: new), encoding: .utf8) == "A source")
     }
+    #endif
 
     private func deck(of editor: Editor, id: String? = nil) throws -> URL {
         var deck = LampPresentationDeck(title: "Altar", slides: [
