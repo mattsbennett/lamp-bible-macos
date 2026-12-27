@@ -179,6 +179,27 @@ extension LibrarySyncControllerPassTests {
         #expect(controller.reachedLibrary)
     }
 
+    /// The locked server's account is taken back, and what is said of the
+    /// address refused beside it stays.
+    @Test func anAddressRefusedIsSaidThoughItsAccountIsTaken() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = harness.controller!
+        try await harness.sourceOnTheServer("a.pdf", "bytes of a")
+        try await harness.request("a.pdf")
+        _ = await controller.sync(library: harness.library)
+        try #require(controller.destinationIsLocked)
+        harness.defaults.set("other", forKey: "sync.webdav.username")
+
+        controller.typedEndpoint = "https://elsewhere.invalid/dav/"
+        controller.typedUsername = SyncHarness.username
+        controller.useTypedDetails()
+
+        #expect(controller.endpoint == SyncHarness.endpoint)
+        #expect(controller.username == SyncHarness.username)
+        #expect(controller.errorMessage != nil)
+    }
+
     // MARK: Before the pass
 
     enum Work: CaseIterable {
