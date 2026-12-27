@@ -790,7 +790,7 @@ struct DevotionalsView: View {
     private var aloudWordsPerMinute = LampReadingMode.aloud.defaultWordsPerMinute
     @AppStorage("writing.sortOrder") private var sortOrderRawValue = WritingSortOrder.titleAscending.rawValue
     @AppStorage("writing.groupBy") private var groupByRawValue = WritingGroupBy.none.rawValue
-    @State private var devotionalPendingDeletion: LampDevotional?
+    @State private var pendingDeletion = PendingDeletion()
     /// Find in the preview. The preview cannot be written to, so the bar it
     /// puts up offers Find and no Replace.
     @State private var previewFind = WritingFindController()
@@ -1135,17 +1135,15 @@ struct DevotionalsView: View {
         .confirmationDialog(
             "Delete this writing?",
             isPresented: Binding(
-                get: { devotionalPendingDeletion != nil },
-                set: { if !$0 { devotionalPendingDeletion = nil } }
+                get: { pendingDeletion.writing != nil },
+                set: { if !$0 { pendingDeletion = .init() } }
             ),
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                guard let devotional = devotionalPendingDeletion else { return }
-                delete(devotional)
-            }
-            Button("Cancel", role: .cancel) { devotionalPendingDeletion = nil }
-        } message: {
+            titleVisibility: .visible,
+            presenting: pendingDeletion.writing
+        ) { devotional in
+            Button("Delete", role: .destructive) { delete(devotional) }
+            Button("Cancel", role: .cancel) { pendingDeletion = .init() }
+        } message: { _ in
             Text(deletionWarning)
         }
         .onChange(of: opening.frame, initial: true) { _, frame in
@@ -1672,7 +1670,7 @@ struct DevotionalsView: View {
                     exportAction(devotional)
                     Divider()
                     Button("Delete", systemImage: "trash", role: .destructive) {
-                        devotionalPendingDeletion = devotional
+                        askToDelete(devotional)
                     }
                 }
             }
@@ -1813,7 +1811,7 @@ struct DevotionalsView: View {
                     exportAction(devotional)
                     Divider()
                     Button("Delete", systemImage: "trash", role: .destructive) {
-                        devotionalPendingDeletion = devotional
+                        askToDelete(devotional)
                     }
                 }
             }
@@ -2426,7 +2424,7 @@ struct DevotionalsView: View {
                 exportAction(devotional)
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) {
-                    devotionalPendingDeletion = devotional
+                    askToDelete(devotional)
                 }
             }
             .disabled(covered)
@@ -2524,15 +2522,55 @@ struct DevotionalsView: View {
     /// work — one of this library's is 74 slides — and a writing's decks now
     /// go when it does. A confirmation that does not say so is an ambush.
     private var deletionWarning: String {
+        Self.deletionWarning(
+            decks: pendingDeletion.writing.flatMap { presentationDecksByDevotionalID[$0.id] } ?? [],
+            files: pendingDeletion.files)
+    }
+
+    /// The writing the question on screen is about, and its files.
+    struct PendingDeletion {
+        private(set) var writing: LampDevotional?
+        private(set) var files = WritingFilesToDelete()
+
+        /// Another asked about meanwhile doesn't take its place: the person
+        /// would confirm one question and delete the writing of another.
+        mutating func ask(about writing: LampDevotional, files: WritingFilesToDelete) {
+            guard self.writing == nil else { return }
+            (self.writing, self.files) = (writing, files)
+        }
+    }
+
+    /// What will become of the files a deleted writing leaves.
+    struct WritingFilesToDelete {
+        /// Whether this Mac will move them to the Trash. Of the server's
+        /// copies nothing is said but where there is no other.
+        var clearsUp = false
+        /// Sources with no copy here, or nil where that couldn't be read.
+        /// Where this Mac clears up, one that was asked back isn't among them:
+        /// nothing is moved before it is here.
+        var sourcesAway: Int? = 0
+    }
+
+    /// Asked first, since the question can't change once it is on screen.
+    private func askToDelete(_ devotional: LampDevotional) {
+        let root = model.library.rootURL
+        let clearsUp = model.installController?.movesDeletedWritingsToTheTrash == true
+            && LampSyncIdentityTrust.trustsIdentity(ofVolumeAt: root)
+        Task {
+            let away = await LampWorkspaceSources.countOnlyOnTheServer(
+                ofWriting: devotional.id, askedBackToo: !clearsUp, inLibraryAt: root)
+            pendingDeletion.ask(about: devotional, files: .init(clearsUp: clearsUp, sourcesAway: away))
+        }
+    }
+
+    static func deletionWarning(decks: [LampPresentationDeck], files: WritingFilesToDelete) -> String {
         // Not "from this Mac": deleting records a tombstone, which is how
         // the deletion reaches the other devices rather than the writing
         // coming back on the next sync.
         let writing = "This deletes the writing from your library — from this Mac, and from your "
-            + "other devices the next time they sync. Installed module entries are never modified."
-        guard let pending = devotionalPendingDeletion,
-              let decks = presentationDecksByDevotionalID[pending.id],
-              !decks.isEmpty
-        else { return writing }
+            + "other devices the next time they sync. Installed module entries are never modified.\n\n"
+            + fate(of: files)
+        guard !decks.isEmpty else { return writing }
         let named = decks
             .map { "\u{201C}\($0.title)\u{201D} (\($0.slides.count) slides)" }
             .joined(separator: ", ")
@@ -2542,8 +2580,27 @@ struct DevotionalsView: View {
         return "\(writing)\n\n\(lead): \(named)."
     }
 
+    private static func fate(of files: WritingFilesToDelete) -> String {
+        let own = "Its sources, chats and saved versions stay", count = files.sourcesAway
+        if files.clearsUp {
+            let away = switch count {
+            case nil: " Some of its sources may be only on the server. Those stay there."
+            case 0?: ""
+            case 1?: " 1 of its sources is only on the server. That stays there."
+            case let count?: " \(count) of its sources are only on the server. Those stay there."
+            }
+            return "\(own) for 30 days. Then this Mac moves them to the Trash.\(away)"
+        }
+        return switch count {
+        case nil: "\(own) on this Mac. Some of its sources may be only on the server. Those stay there."
+        case 0?: "\(own) on this Mac."
+        case 1?: "\(own) on this Mac, but for 1 source that is only on the server. That stays there."
+        case let count?: "\(own) on this Mac, but for \(count) sources that are only on the server. Those stay there."
+        }
+    }
+
     private func delete(_ devotional: LampDevotional) {
-        devotionalPendingDeletion = nil
+        pendingDeletion = .init()
         Task {
             do {
                 try await model.deletePersonalDevotional(id: devotional.id, moduleID: devotional.moduleID)

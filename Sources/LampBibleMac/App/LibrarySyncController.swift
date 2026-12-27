@@ -387,8 +387,29 @@ final class LibrarySyncController: ObservableObject {
     /// How a sync folder's store is made, for the same.
     private let makeFolderStore: (URL) -> any LampSyncRemoteStore
 
+    /// Puts a deleted writing's folder in the Trash. Without one the folder
+    /// stays.
+    private let trash: LampSyncWorkspaceGate.Trash?
+
+    nonisolated static let systemTrash: LampSyncWorkspaceGate.Trash = { try moveToTrash($0) }
+
+    /// To the Trash of the disk the folder is on. Apple doesn't say what
+    /// `trashItem` does on a disk without one, so it isn't asked there. A disk
+    /// nothing was ever thrown away on has its Trash made, as `trashItem` would:
+    /// without `create` it answers like one that can't have any.
+    nonisolated static func moveToTrash(_ folder: URL, files: FileManager = .default) throws {
+        do {
+            _ = try files.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: folder, create: true)
+        } catch let error as CocoaError where error.code == .featureUnsupported {
+            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedFailureReasonErrorKey: "Its disk has no Trash."])
+        }
+        try files.trashItem(at: folder, resultingItemURL: nil)
+    }
+
     /// `passwords` has no default, so nothing can reach the keychain by
-    /// leaving it out: the app passes `.keychain`, a test its own.
+    /// leaving it out: the app passes `.keychain`, a test its own. Nothing
+    /// reaches the Trash by leaving out `trash` either: the app passes
+    /// `systemTrash`.
     init(
         defaults: UserDefaults = .standard,
         fileManager: FileManager = .default,
@@ -396,8 +417,10 @@ final class LibrarySyncController: ObservableObject {
         makeWebDAVStore: @escaping (URL, LampWebDAVCredentials?) -> any LampSyncRemoteStore = {
             LampWebDAVClient(baseURL: $0, credentials: $1)
         },
-        makeFolderStore: @escaping (URL) -> any LampSyncRemoteStore = { LampSyncDirectoryStore(root: $0) }
+        makeFolderStore: @escaping (URL) -> any LampSyncRemoteStore = { LampSyncDirectoryStore(root: $0) },
+        trash: LampSyncWorkspaceGate.Trash? = nil
     ) {
+        self.trash = trash
         self.defaults = defaults
         madeEditableIDs = defaults.stringArray(forKey: Self.noticeKey) ?? []
         self.fileManager = fileManager
@@ -426,11 +449,15 @@ final class LibrarySyncController: ObservableObject {
                 objectWillChange.send()
                 return
             }
-            forgetFolderReport()
+            forgetUnmovedFolders()
             defaults.set(newValue, forKey: WorkspaceFilesSync.key)
             objectWillChange.send()
         }
     }
+
+    /// Whether the days a deleted writing's folder waits are counted here at
+    /// all: a pass counts them, and only while it syncs these files.
+    var movesDeletedWritingsToTheTrash: Bool { trash != nil && provider != .off && syncsWorkspaceFiles }
 
     /// Publish known members and completeness together. Until the first
     /// refresh, a saved lock alone cannot tell us why it is held.
@@ -1029,7 +1056,10 @@ final class LibrarySyncController: ObservableObject {
     // Only this device needs the next probe. Never persist the names in the report.
     var checkTime: () -> Date = { Date() }
     var passLog: LampSyncLog = LibrarySyncController.coreLog
-    @Published private(set) var writingFolders: DeletedWritingFolders?
+    /// What to say of each deleted writing's folder that couldn't go to the
+    /// Trash, by its name. Said until the next day's check tries again, or the
+    /// folder is no leftover here.
+    private var unmovedFolders: [String: String] = [:]
     /// What Settings says of the writings waiting to sync, as the last pass to
     /// finish here found them. Empty after a relaunch until a pass finishes.
     @Published private(set) var waitingWritings: [String] = []
@@ -1104,12 +1134,14 @@ final class LibrarySyncController: ObservableObject {
         conflictActedOnAt = .distantPast
         waitingWritings = []
         failures = []
-        forgetFolderReport()
+        // It says them too, and how the last pass there went.
+        if !isSyncing { statusMessage = nil }
+        forgetUnmovedFolders()
     }
 
-    private func forgetFolderReport() {
+    private func forgetUnmovedFolders() {
         destinationGeneration &+= 1
-        writingFolders = nil
+        unmovedFolders = [:]
     }
 
     private func attemptKey(_ source: String, _ account: String) -> String {
@@ -2535,6 +2567,9 @@ extension LibrarySyncController {
     ) async throws {
         let generation = destinationGeneration
         let destination = self.destination
+        // Trying counts as using the server, and the next line can already
+        // fail to reach it.
+        try await library.beganPass(at: source, account: account)
         let store = try await sending(to: destination) {
             try await LampSyncLibraryPass.requiringItsFolder(made, at: source, of: library)
         }
@@ -2626,6 +2661,7 @@ extension LibrarySyncController {
         let deviceName = await Self.deviceNameForPass()
         let before = await AdoptionSnapshot(library)
         let foldsBefore = await library.highlightSetFoldCount
+        let unmovedBefore = Set(unmovedFolders.values)
         await UnrecordedDocumentSaves.shared.retryAll()
         let pass = LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
@@ -2635,9 +2671,9 @@ extension LibrarySyncController {
             readingState: readingState, fileManager: fileManager,
             deviceName: deviceName, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
             adoptsEditableModules: true,
-            openWritings: { WritingActivity.inUse() },
+            openWritings: { WritingActivity.inUse() }, knownOpenWritings: { WritingActivity.known },
             openNotes: { LampSyncOpenNotes(verses: OpenNoteEditors.verses) },
-            workspaceAccount: account,
+            workspaceAccount: account, trash: trash,
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
             log: passLog,
@@ -2650,6 +2686,13 @@ extension LibrarySyncController {
             afterRemovingDecks: {
                 LampPresentationDeckSync.pruneAssetsAfterRemovingDecks(in: root, fileManager: fileManager)
             },
+            checkedWorkspaces: { [weak self] gate in
+                guard let self, gate.finishedTheDay, generation == destinationGeneration else { return }
+                // A day can end with nothing tried, and says nothing then of
+                // a folder that is still in its place.
+                unmovedFolders.merge(gate.unmoved.mapValues(DeletedWritingFolders.failure)) { _, now in now }
+                for folder in gate.moved { unmovedFolders[folder] = nil }
+            },
             observe: { [weak self] in self?.pendingObservation = ServerObservation($0, account: account) }
         )
         let result: LampSyncLibraryPass.Result
@@ -2660,6 +2703,10 @@ extension LibrarySyncController {
             // Folds and rescues can commit before a later transfer fails.
             if await library.highlightSetFoldCount != foldsBefore { libraryChanges &+= 1 }
             await readRescueNotices(library: library)
+            // Nothing tries a folder again that day, so no later pass says it.
+            let unmoved = unmovedFolders.sorted { $0.key < $1.key }.map(\.value)
+            let now = Self.newestFirst(failures.filter { !unmovedBefore.contains($0) } + unmoved, after: failures)
+            if now != failures { failures = now }
             throw error
         }
         remember(result.keptDecks, library: library)
@@ -2667,22 +2714,11 @@ extension LibrarySyncController {
         // pass can leave a writing for the next, too.
         passHadFailures = !result.outcome.failures.isEmpty || !result.outcome.deferred.isEmpty || result.needsAnotherPass
         // Cancellation after commit returns no inventory. Keep the last
-        // complete snapshot and its date, including across a cancelled retry.
+        // complete check, including across a cancelled retry.
         if syncsWorkspaceFilesThisPass, let inventory = result.workspaceInventory {
-            var names = before.names
-            names[LampExactID(LampSyncLibrarySide.remoteWritingModuleID)] = LampPersonalModule.writing.name
-            if result.workspaceGate?.gaps.isEmpty == false || inventory.incomplete {
-                for file in (try? await library.installedModuleFiles()) ?? [] {
-                    names[LampExactID(file.module.id)] = file.module.name
-                    names[LampExactID(file.fileURL.deletingPathExtension().lastPathComponent)] = file.module.name
-                }
-                for module in (try? await library.editableModules(kind: .devotional)) ?? [] {
-                    names[LampExactID(module.id)] = module.name
-                }
-            }
             let report = DeletedWritingFolders(
-                checked: checkTime(), inventory: inventory, gate: result.workspaceGate,
-                inStep: result.broughtDown + result.outcome.alreadyInStep, names: names, source: source
+                inventory: inventory, gate: result.workspaceGate,
+                inStep: result.broughtDown + result.outcome.alreadyInStep
             )
             // Keep the grant separate from the pending attempt. Even a
             // download without a revision, repeated on every pass, can
@@ -2698,7 +2734,7 @@ extension LibrarySyncController {
                 markAttempt(key, day: attemptDay)
             }
             if generation == destinationGeneration {
-                writingFolders = report.isVisible ? report : nil
+                unmovedFolders = unmovedFolders.filter { report.mayBeLeft($0.key) }
             }
         }
         if !result.rescued.isEmpty { await readRescueNotices(library: library) }
@@ -2795,8 +2831,11 @@ extension LibrarySyncController {
                 "waiting on the server for: \(skippedHighlightSets.joined(separator: ", "))"
             )
         }
+        // A folder that couldn't go to the Trash isn't tried again until
+        // tomorrow, so it is no failure of the pass, and starts no other.
         if saying {
-            let failures = Self.newestFirst(outcome.failures, after: failures)
+            let unmoved = unmovedFolders.sorted { $0.key < $1.key }.map(\.value)
+            let failures = Self.newestFirst(outcome.failures + unmoved, after: failures)
             if failures != self.failures { self.failures = failures }
             if !failures.isEmpty { parts.append(Self.summary(of: failures)) }
             statusMessage = parts.joined(separator: " — ")

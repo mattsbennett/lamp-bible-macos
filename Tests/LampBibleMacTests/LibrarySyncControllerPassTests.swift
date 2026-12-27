@@ -31,7 +31,8 @@ final class SyncHarness {
     init(
         workspaceSync: Bool = true, username: String = SyncHarness.username,
         password: String? = SyncHarness.password, server: FakeWebDAVServer = FakeWebDAVServer(),
-        makeFolderStore: @escaping (URL) -> any LampSyncRemoteStore = { LampSyncDirectoryStore(root: $0) }
+        makeFolderStore: @escaping (URL) -> any LampSyncRemoteStore = { LampSyncDirectoryStore(root: $0) },
+        trash: LampSyncWorkspaceGate.Trash? = nil
     ) throws {
         self.server = server
         let defaults = temporary.defaults
@@ -58,7 +59,7 @@ final class SyncHarness {
             defaults: defaults,
             passwords: passwords.seam,
             makeWebDAVStore: { server.store(at: $0, credentials: $1) },
-            makeFolderStore: makeFolderStore
+            makeFolderStore: makeFolderStore, trash: trash
         )
     }
 

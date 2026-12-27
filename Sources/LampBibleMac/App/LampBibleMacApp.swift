@@ -474,7 +474,8 @@ struct LampBibleMacApp: App {
 final class LampAppObjects: ObservableObject {
     let keyboardChanges = KeyboardChangesLaunch(defaults: ReaderTabSessionStore.store)
     let libraryModel = LibraryModel()
-    let syncController = LibrarySyncController(passwords: .keychain)
+    let syncController = LibrarySyncController(
+        passwords: .keychain, trash: LibrarySyncController.systemTrash)
 
     init() {
         libraryModel.installController = syncController
@@ -1628,10 +1629,6 @@ private struct ReaderSettingsView: View {
                             }
                             .disabled(syncController.isSyncing)
                         }
-                    }
-
-                    if let report = syncController.writingFolders {
-                        DeletedWritingSection(report: report)
                     }
 
                     if !syncController.conflicts.isEmpty {
