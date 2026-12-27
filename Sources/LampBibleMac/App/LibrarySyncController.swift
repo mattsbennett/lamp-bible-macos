@@ -430,7 +430,7 @@ final class LibrarySyncController: ObservableObject {
         // Once, before anything can change the address.
         if defaults.object(forKey: Self.unnamedPasswordServerKey) == nil {
             defaults.set(
-                Self.server(at: defaults.string(forKey: "sync.webdav.endpoint") ?? "") ?? "",
+                LampSyncAccount.server(at: defaults.string(forKey: "sync.webdav.endpoint") ?? "") ?? "",
                 forKey: Self.unnamedPasswordServerKey)
         }
         // Decided once, here: on for a library this Mac has synced before.
@@ -704,21 +704,9 @@ final class LibrarySyncController: ObservableObject {
     /// forgotten since. A password saved since names its own.
     private static let unnamedPasswordServerKey = "sync.webdav.unnamedPasswordServer"
 
-    /// The server at an address: its scheme, host and port. A password goes
-    /// to no other, so an address mistyped, or changed from https to http,
-    /// can't send it somewhere it was never meant for. The folder may differ.
-    private static func server(at address: String) -> String? {
-        guard let url = URL(string: address), let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme),
-              let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
-        let port = url.port ?? (scheme == "https" ? 443 : 80)
-        guard (1...65_535).contains(port) else { return nil }
-        return "\(scheme)://\(host):\(port)"
-    }
-
     /// Whether a kept password that names `server` is for the one at `address`.
     private func isPassword(for server: String?, theOneAt address: String) -> Bool {
-        guard let here = Self.server(at: address) else { return false }
+        guard let here = LampSyncAccount.server(at: address) else { return false }
         return (server ?? defaults.string(forKey: Self.unnamedPasswordServerKey)) == here
     }
 
@@ -742,7 +730,7 @@ final class LibrarySyncController: ObservableObject {
     /// Where sync points on WebDAV and what to sign in with, all of one moment.
     private func webDAVConnection() throws -> (url: URL, account: String, credentials: LampWebDAVCredentials?) {
         let address = endpoint, username = username
-        guard let url = URL(string: address), Self.server(at: address) != nil else {
+        guard let url = URL(string: address), LampSyncAccount.server(at: address) != nil else {
             throw LibrarySyncError.invalidWebDAVURL
         }
         // Unreadable is not none: see `withConnection`.
@@ -920,7 +908,7 @@ final class LibrarySyncController: ObservableObject {
         let address = typedEndpoint ?? endpoint, account = typedUsername ?? username
         // A password names its server, so one is kept only beside an address
         // that has one.
-        let server = Self.server(at: address)
+        let server = LampSyncAccount.server(at: address)
         guard password.isEmpty || server != nil else {
             errorMessage = LampSyncErrorText.sentence(for: LibrarySyncError.invalidWebDAVURL)
             return false
@@ -3072,7 +3060,7 @@ private enum AutomaticSyncError: Error {
 /// owner's stored password — and `LibrarySyncController.init` takes this with
 /// no default, so leaving it out does not compile.
 struct SyncPasswords: Sendable {
-    /// A password and the server it was typed for (`server(at:)`), kept and
+    /// A password and the server it was typed for (`LampSyncAccount.server(at:)`), kept and
     /// read together so that neither can be mistaken for another's. Nil for
     /// one kept before Lamp noted servers.
     struct Kept: Equatable, Sendable {
