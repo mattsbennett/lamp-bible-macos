@@ -133,7 +133,9 @@ struct NotesAndHighlightsContent: View {
             Divider()
             if let items = list.items, !items.isEmpty || list.failure == nil {
                 if items.isEmpty {
-                    empty
+                    // The rest of the page, or the filters above are centred
+                    // with it.
+                    empty.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -169,6 +171,7 @@ struct NotesAndHighlightsContent: View {
                 } actions: {
                     Button("Try Again") { list.reload() }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }

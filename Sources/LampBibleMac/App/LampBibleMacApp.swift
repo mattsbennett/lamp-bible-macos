@@ -328,6 +328,10 @@ struct LampBibleMacApp: App {
                 .lampWritingToolsGate()
         }
         .defaultSize(width: 1_240, height: 820)
+        // Named, as the reader removes its title: before macOS 26 the
+        // automatic style then takes the compact toolbar, and the sidebar
+        // moved up and down between the reader and every other section.
+        .windowToolbarStyle(.unified)
         .commands {
             LampBibleCommands(softwareUpdater: softwareUpdater)
         }

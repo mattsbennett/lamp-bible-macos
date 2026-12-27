@@ -31,21 +31,37 @@ struct InstalledModulesView: View {
     }
 
     private var allShelves: [(title: String, modules: [LampInstalledModule])] {
-        [
+        ([
             ("Translations", model.modules.filter { $0.kind == .translation }),
             ("Dictionaries", model.modules.filter { $0.kind == .dictionary }),
-            ("Commentaries", model.modules.filter { $0.kind == .commentary }),
+        ] + Self.commentaryShelves(model.modules) + [
             ("Books", model.modules.filter { $0.kind == .book }),
             ("Reading Plans", model.planModules),
             ("Writing", model.devotionalModules),
             ("Quizzes", model.quizModuleInstallations),
             ("Notes", model.noteModules),
             ("Highlights", model.highlightModules),
-        ]
-        .filter { !$0.1.isEmpty }
+        ])
+        .filter { !$0.modules.isEmpty }
     }
 
     private static let personalShelf = "Personal"
+    private static let crossReferenceShelf = "Cross-References"
+
+    /// The cross-reference sets are kept as commentaries, and Commentaries
+    /// leaves them out, so they have a shelf of their own here.
+    static func isCrossReferences(_ module: LampInstalledModule) -> Bool {
+        module.kind == .commentary && LampCommentaryShelf.choices([module]).isEmpty
+    }
+
+    static func commentaryShelves(
+        _ modules: [LampInstalledModule]
+    ) -> [(title: String, modules: [LampInstalledModule])] {
+        [
+            ("Commentaries", modules.filter { $0.kind == .commentary && !isCrossReferences($0) }),
+            (crossReferenceShelf, modules.filter(isCrossReferences)),
+        ]
+    }
 
     /// The kinds the library holds, each with how many: the chips under
     /// the title, and the toolbar's menu.
@@ -125,6 +141,9 @@ struct InstalledModulesView: View {
     /// "14 translations": a shelf's chip, the count first, as the line of
     /// counts under the title read before it became the filter.
     private func chipLabel(_ title: String, count: Int) -> String {
+        if title == Self.crossReferenceShelf {
+            return count == 1 ? "1 cross-reference set" : "\(count) cross-reference sets"
+        }
         let kind: LampModuleKind? = switch title {
         case "Translations": .translation
         case "Dictionaries": .dictionary
@@ -582,7 +601,7 @@ struct InstalledModulesView: View {
             // (core's): the locale calls Greek "Ancient Greek".
             return LampTranslationLanguages.name(of: module.language) ?? "Bible"
         case .dictionary: return "Dictionary"
-        case .commentary: return "Commentary"
+        case .commentary: return Self.isCrossReferences(module) ? "References" : "Commentary"
         case .book: return nil
         case .plan: return "Reading Plan"
         case .devotional: return "Writing"
@@ -1085,7 +1104,7 @@ struct ModuleInfoWindow: View {
                 Text(module.name)
                     .font(.system(size: 15, weight: .semibold))
                     .textSelection(.enabled)
-                Text(kindName(module.kind))
+                Text(InstalledModulesView.isCrossReferences(module) ? "Cross-references" : kindName(module.kind))
                     .font(.system(size: 12))
                     .foregroundStyle(Color.lampSecondaryText)
             }

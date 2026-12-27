@@ -140,6 +140,10 @@ struct CommentariesViewTests {
         let choices = model.commentaries.map(\.id)
         #expect(choices == ["crossrefs", "tske"])
         #expect(model.commentaryShelf.sections.isEmpty)
+        // Modules counts as commentaries only what Commentaries can show.
+        let shelves = InstalledModulesView.commentaryShelves(model.modules)
+        #expect(shelves.map(\.title) == ["Commentaries", "Cross-References"])
+        #expect(shelves.map { $0.modules.map(\.id) } == [["hidden"], ["crossrefs", "tske"]])
         #expect(LampTranslationID.held(preferred, among: choices) == "tske")
         let active = CommentaryPaneContent.activeCommentaryID(preferred: preferred, installed: choices)
         #expect(active == "tske")

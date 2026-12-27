@@ -75,6 +75,32 @@ struct NotesAndHighlightsViewTests {
         #expect(pane.column == nil && pane.tool == "verse")
     }
 
+    /// With nothing to list, the filters stay at the top of the page.
+    @Test(arguments: [false, true])
+    func theFiltersStayAtTheTopOfAnEmptyPage(filtered: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let list = NotesAndHighlightsList(debounce: {})
+        if filtered { list.query.kind = .note }
+        await list.load(from: library)
+        #expect(list.items?.isEmpty == true)
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 800, height: 700),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: NotesAndHighlightsContent(list: list, open: { _ in }))
+        host.frame = NSRect(x: 0, y: 0, width: 800, height: 700)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func field(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap { field(in: $0) }.first
+        }
+        let search = try #require(field(in: host))
+        let frame = search.convert(search.bounds, to: host)
+        #expect((host.isFlipped ? frame.minY : 700 - frame.maxY) < 120)
+    }
+
     private func fiveNotes() async throws -> LampLibrary {
         let library = self.library
         for offset in 0..<5 {

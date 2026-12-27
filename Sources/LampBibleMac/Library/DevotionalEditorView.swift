@@ -910,7 +910,9 @@ struct DevotionalEditorToolbarScrollView<Content: View>: View {
                 content
             }
         }
-        .scrollIndicators(.hidden)
+        // Never, as the arrows at its ends scroll it: `.hidden` still draws the
+        // bar where macOS always shows scroll bars.
+        .scrollIndicators(.never)
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: DevotionalToolbarScrollState.self) { geometry in
             let offset = max(geometry.contentOffset.x, 0)
