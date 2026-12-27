@@ -368,9 +368,11 @@ struct AgentChatSteerTurnTests {
     /// With `answersByItemOnly`, Codex never answers the steer: it says the
     /// steer's `userMessage` item, under the steer's own `clientId`, and the
     /// turn completes.
+    /// With `endsUnsteered`, the turn takes no steer and ends once `go`
+    /// appears.
     func fake(
         answerAfterTheTurnEnds: Bool = false, holdsAfterTheSteer: Bool = false, holdsPreparation: Bool = false,
-        holdsTheTurnStart: Bool = false, answersByItemOnly: Bool = false
+        holdsTheTurnStart: Bool = false, answersByItemOnly: Bool = false, endsUnsteered: Bool = false
     ) throws -> Fake {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("steer-\(UUID().uuidString)", isDirectory: true)
         let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
@@ -397,8 +399,9 @@ struct AgentChatSteerTurnTests {
             #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
             #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
             #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
+            endsUnsteered ? #"while [ ! -f "$go" ]; do sleep 0.05; done"# :
             #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); break;; *'"turn/interrupt"'*) break;; esac; done"#,
-        ] + (answerAfterTheTurnEnds ? [] : [answer])
+        ] + (answerAfterTheTurnEnds || endsUnsteered ? [] : [answer])
           + (holdsAfterTheSteer ? [#"while [ ! -f "$go" ]; do sleep 0.05; done"#] : []) + [
             #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
             #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
@@ -566,6 +569,44 @@ struct AgentChatSteerTurnTests {
         #expect(end.conversationID == replacement)
         #expect(end.sessionID == "theirs")
         #expect(end.sessionInstallID == "another-mac")
+    }
+
+    /// Another Mac's copy of the conversation, holding a turn made there,
+    /// comes in through sync while an ordinary turn runs, one nothing is
+    /// steered into. The save at the turn's end takes it in: both Macs' turns
+    /// are in the chat and in the file.
+    @Test func aCopySyncedInDuringAnUnsteeredTurnIsKeptAtItsEnd() async throws {
+        let fake = try fake(endsUnsteered: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let model = chat(fake)
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        try await waitUntil { !model.arrivingReply.isEmpty }
+        try #require(model.arrivingReply == "Working")
+
+        // The other Mac has the question, asked its own after it, and synced.
+        let otherMac = fake.root.appendingPathComponent("Other Mac", isDirectory: true)
+        let otherWorkspace = otherMac.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
+        var copy = saved(fake)
+        let theirs = UUID(), at = Date()
+        copy.messages.append(.init(id: theirs, role: .user, text: "Add a map", date: at))
+        copy.events = (copy.events ?? []) + [.init(id: theirs, turn: theirs, date: at, kind: AgentChatTranscript.Event.said, role: .user, text: "Add a map")]
+        try AgentChatTranscriptStore.save(copy, providerID: providerID, in: otherWorkspace)
+        let shared = fake.root.appendingPathComponent("Shared", isDirectory: true)
+        try await LampWorkspaceSync.exportPortableWorkspaces(from: otherMac, to: shared, installID: "another-mac")
+        try await LampWorkspaceSync.importPortableWorkspaces(from: shared, into: fake.root)
+        try #require(saved(fake).messages.contains { $0.id == theirs })
+        #expect(!model.messages.contains { $0.id == theirs }, "the running chat hasn't looked yet")
+
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
+        #expect(await sending.value)
+        let end = saved(fake)
+        #expect(end.messages.contains { $0.text == "Build the deck" })
+        #expect(end.messages.contains { $0.id == theirs })
+        #expect(end.messages.contains { $0.text.contains("Done.") })
+        #expect(end.events?.contains { $0.id == theirs } == true)
+        #expect(model.messages.contains { $0.id == theirs })
+        #expect(!fake.sent.contains("turn/steer"))
     }
 
     /// Codex took the steer, and nothing can be saved (a read-only `.lamp`):
