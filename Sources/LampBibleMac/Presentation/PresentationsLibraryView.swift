@@ -48,13 +48,17 @@ struct PresentationsLibraryView: View {
         inbox.kept.flatMap { $0.rootURL == model.library.rootURL ? $0.error : nil }
     }
 
-    private func shelf(of entries: [SlideStudioInbox.DatedDeck]) -> LampPresentationShelf {
-        let named = Set(entries.compactMap(\.deck.writingID))
-        let titles = Dictionary(
+    /// The writings the decks were built from, by title.
+    private var writingTitles: [String: String] {
+        let named = Set((entries ?? []).compactMap(\.deck.writingID))
+        return Dictionary(
             model.devotionals.lazy.filter { named.contains($0.id) }.map { ($0.id, $0.title) },
             uniquingKeysWith: { first, _ in first }
         )
-        return LampPresentationShelf(decks: entries.map { entry in
+    }
+
+    private func shelf(of entries: [SlideStudioInbox.DatedDeck], titles: [String: String]) -> LampPresentationShelf {
+        LampPresentationShelf(decks: entries.map { entry in
             LampPresentationShelf.Deck(entry.deck, modified: entry.modified) { titles[$0] }
         })
     }
@@ -72,10 +76,10 @@ struct PresentationsLibraryView: View {
         }
     }
 
-    @ViewBuilder private var decks: some View {
+    @ViewBuilder private func decks(titles: [String: String]) -> some View {
         // Each once for the whole body.
         let entries = entries
-        let shelf = shelf(of: entries ?? [])
+        let shelf = shelf(of: entries ?? [], titles: titles)
         let shown = shown(entries ?? [], on: shelf)
         Group {
             if entries?.isEmpty != false, let readError {
@@ -133,8 +137,10 @@ struct PresentationsLibraryView: View {
     }
 
     var body: some View {
-        // Out of view, a deck saved in Slide Studio draws no cover here.
-        OutOfSightUpdates(isShown: isPlaceShown) { decks }
+        // Out of view, a deck saved in Slide Studio draws no cover here. Read
+        // in there, the writings would draw it all again at each autosave.
+        let titles = writingTitles
+        OutOfSightUpdates(isShown: isPlaceShown) { decks(titles: titles) }
             .equatable()
             .placeChrome {
                 $0.navigationTitle(LampLibraryPlace.decks.displayName)

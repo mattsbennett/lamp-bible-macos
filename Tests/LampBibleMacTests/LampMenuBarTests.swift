@@ -844,6 +844,7 @@ struct LampMenuBarTests {
             "CommandPaletteView.swift func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector)",
             "CommentaryTextPane.swift func keyDown(with event: NSEvent)",
             "DevotionalAgentWorkspaceView.swift addLocalMonitorForEvents(matching: .keyDown)",
+            "DictionaryEntryTable.swift func keyDown(with event: NSEvent)",
             "LibraryTabStrip.swift .keyboardShortcut(.tab, modifiers: .control)",
             #"LibraryTabStrip.swift .keyboardShortcut(KeyEquivalent("\u{19}"), modifiers: [.control, .shift])"#,
             "MarkdownTextEditor.swift func performKeyEquivalent(with event: NSEvent)",
