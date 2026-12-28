@@ -200,6 +200,7 @@ struct SolaScripturaDictionaryRuleTests {
                 + "you are about to make and each one in a writing you audit"
         ))
         #expect(text.contains("Where claim and article differ, say so and settle it from the passages, read for yourself."))
+        #expect(text.contains("For each relevant point you dispute, briefly give the article's own reason and answer it."))
         #expect(text.contains("Agreement with it is not support."))
         #expect(text.contains("Follow [references/bible-teaching.md](references/bible-teaching.md)"))
 
@@ -213,6 +214,13 @@ struct SolaScripturaDictionaryRuleTests {
         #expect(teaching.contains("settle it from the passages"))
         #expect(teaching.contains(#""Bible Teaching says" is never the final reason"#))
         #expect(teaching.contains("A difference is not by itself a finding."))
+        #expect(teaching.contains(
+            "state the article's conclusion and its reason together, and show which step in that reasoning the passages support or leave open"
+        ))
+        #expect(teaching.contains("If you can't answer its reason, say so."))
+        #expect(teaching.contains("briefly give and assess the article's explanation of it, if it has one"))
+        #expect(teaching.contains("This is fairness to the article, not deference: its explanation can fail."))
+        #expect(teaching.contains("Discuss only disagreements that bear on the question or on the claim being audited."))
 
         #expect(teaching.contains("passing `next` as `from` until `next` is absent"))
         #expect(teaching.contains("Report any part that came back truncated."))

@@ -205,6 +205,11 @@ struct OriginalLanguagesPromptTests {
             "\"Bible Teaching says\" is never the reason, agreement with it is not support, and a difference from it is "
                 + "not by itself a finding."
         ))
+        #expect(doctrine.contains(
+            "state the article's conclusion and its reason together, and show which step in that reasoning the passages support or leave open"
+        ))
+        #expect(doctrine.contains("briefly give and assess the article's explanation of it, if it has one"))
+        #expect(doctrine.contains("discuss only disagreements that bear on the question"))
         #expect(doctrine.contains("If `list_modules` doesn't show `bible_teaching`, skip this"))
 
         let choices = words(try LampBundledSkills.read(name: "original-languages", file: "references/translator-choices.md"))

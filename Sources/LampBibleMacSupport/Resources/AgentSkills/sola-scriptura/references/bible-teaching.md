@@ -48,6 +48,16 @@ than guess a key. Where none matches the claim, say so and go on from the passag
   the verdict from them. "Bible Teaching says" is never the final reason, for
   either side. The passages may carry the claim, the article, both as readings, or
   neither.
+- **Answer its reason, not its conclusion alone.** For each point you dispute, state
+  the article's conclusion and its reason together, and show which step in that
+  reasoning the passages support or leave open. If you can't answer its reason, say
+  so.
+- **Weigh its account of the principal objections.** Where a passage is a principal
+  objection to a reading you weigh, briefly give and assess the article's
+  explanation of it, if it has one. This is fairness to the article, not deference:
+  its explanation can fail.
+- **Keep the comparison brief**, beside the passage it concerns. Discuss only
+  disagreements that bear on the question or on the claim being audited.
 - **A difference is not by itself a finding.** In an audit, a claim that departs
   from the article is a finding only when the passages show the gap.
 

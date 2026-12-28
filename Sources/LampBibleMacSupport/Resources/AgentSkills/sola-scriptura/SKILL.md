@@ -89,8 +89,9 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
    `list_modules` shows `bible_teaching`, read the matching article whenever a
    doctrinal claim is cited, shared or suggested, including one you are about to
    make and each one in a writing you audit. Where claim and article differ, say
-   so and settle it from the passages, read for yourself. Agreement with it is not
-   support. Follow [references/bible-teaching.md](references/bible-teaching.md).
+   so and settle it from the passages, read for yourself. For each relevant point
+   you dispute, briefly give the article's own reason and answer it. Agreement with
+   it is not support. Follow [references/bible-teaching.md](references/bible-teaching.md).
 
 ## Research without unnecessary work
 
