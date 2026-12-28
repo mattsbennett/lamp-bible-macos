@@ -317,6 +317,60 @@ final class DictionaryBrowser {
     private(set) var displayed: Query?
     private(set) var error: String?
     private(set) var notice: String?
+    /// An entry as it was read: with no page, one that couldn't be found.
+    struct Reading {
+        let row: DictionaryListing.Row
+        let page: DictionaryArticlePage?
+    }
+
+    /// What a page is kept by. A dictionary installed again or changed has
+    /// another revision, so none of its old pages is found.
+    private struct PageKey: Hashable {
+        let place: DictionaryArticlePlace
+        let revision: DictionaryBrowseKey
+    }
+
+    /// The entry on screen, which stays until the next has been read.
+    private(set) var reading: Reading?
+    /// Counts the times `reading` was let go with its listing, so that an
+    /// entry chosen again over a new listing is read again.
+    private(set) var edition = 0
+    private var reads = 0
+    @ObservationIgnored private var shownKey: PageKey?
+    @ObservationIgnored private let recentPages = StudyPaneRecents(capacity: 8)
+
+    /// Reads the chosen entry and then shows it, unless another has been
+    /// asked for or the listing let go in the meantime. One on screen already,
+    /// as when its place comes back into view, is left as it is.
+    func read(
+        _ row: DictionaryListing.Row, revision: DictionaryBrowseKey,
+        from read: (DictionaryArticlePlace) async -> DictionaryArticlePage?
+    ) async {
+        guard !Task.isCancelled else { return }
+        reads += 1
+        let request = reads
+        let key = PageKey(place: row.selected.place, revision: revision)
+        if let reading, reading.page != nil, shownKey == key, reading.row.id == row.id { return }
+        var page = recentPages.value(for: key, as: DictionaryArticlePage.self)
+        if page == nil {
+            page = await read(key.place)
+            guard request == reads, !Task.isCancelled else { return }
+            if let page { recentPages.keep(page, for: key) }
+        }
+        // The list's highlight is on screen before the article is laid out.
+        await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+        guard request == reads, !Task.isCancelled else { return }
+        shownKey = key
+        reading = Reading(row: row, page: page)
+    }
+
+    /// Holds a linked page as the entry on screen, for a choice after it.
+    func hold(_ page: DictionaryArticlePage, in row: DictionaryListing.Row) {
+        reads += 1
+        shownKey = nil
+        reading = Reading(row: row, page: page)
+    }
+
     #if DEBUG || LAMP_MEASURE
     /// How often the page has been drawn from this.
     @ObservationIgnored var pageDrawings = 0
@@ -354,6 +408,9 @@ final class DictionaryBrowser {
     private func clearListing() {
         cached = nil
         displayed = nil
+        reading = nil
+        edition += 1
+        reads += 1
         rows = .empty
         error = nil
         notice = nil
@@ -383,7 +440,7 @@ final class DictionaryBrowser {
     }
 
     func apply(_ query: Query) async {
-        guard let cached, cached.source == query.source else { return }
+        guard displayed != query || error != nil, let cached, cached.source == query.source else { return }
         generation += 1
         let request = generation
         do {
@@ -391,6 +448,7 @@ final class DictionaryBrowser {
             guard request == generation, !Task.isCancelled else { return }
             rows = matches
             displayed = query
+            error = nil
         } catch {
             guard request == generation, !Task.isCancelled else { return }
             self.error = error.localizedDescription
@@ -410,6 +468,10 @@ struct DictionariesView: View {
     @State private var searchText = ""
     @State private var selection: DictionaryListing.Row?
     @State private var link: DictionaryBrowser.Link?
+    /// Counts the links followed: one to the page already open lands again.
+    @State private var linksFollowed = 0
+    /// The listing that a row was last chosen in for the reader.
+    @State private var chosenIn: Listing?
     private var linkedPage: DictionaryArticlePage? { link?.page(in: query?.scope) }
     @State private var listPlace = DictionaryListPlace()
     private static let listWidths = 210.0...320.0
@@ -460,9 +522,19 @@ struct DictionariesView: View {
             )
 
             if let selection = shownEntry {
-                DictionaryEntryDetail(row: selection, linkedPage: linkedPage, catalog: browser.catalog,
-                                      choose: choose, pinBesideReader: pinBesideReader)
-                    .id(selection.id)
+                let request = EntryRequest(
+                    place: selection.selected.place, revision: model.dictionaryBrowseKey(selection.selected.moduleID),
+                    edition: browser.edition, isLinked: linkedPage != nil
+                )
+                DictionaryEntryDetail(row: selection, linkedPage: linkedPage, linkSerial: linksFollowed, reading: browser.reading,
+                                      catalog: browser.catalog, choose: choose, pinBesideReader: pinBesideReader)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .placeTask(id: request) { [library = model.library] in
+                        guard !request.isLinked else { return }
+                        await browser.read(selection, revision: request.revision) { place in
+                            try? await DictionaryArticlePage.read(place, library: library)
+                        }
+                    }
             } else {
                 ContentUnavailableView("Choose an Entry", systemImage: "character.book.closed")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -478,26 +550,43 @@ struct DictionariesView: View {
                 }
         }
         .modifier(entrySteps)
-        .task(id: inventory) { [inventory] in
+        // Out of view, the page reads and lists nothing. What was read is kept
+        // for its return, and what failed or was cut short is tried again.
+        .placeTask(id: inventory) { [inventory] in
             guard !Task.isCancelled, inventory == self.inventory else { return }
             await browser.refresh(inventory, model: model)
         }
         .onChange(of: inventory) { _, _ in link = nil }
         .onChange(of: requestedArticle?.place, initial: true) { _, _ in followRequest() }
         .onChange(of: browser.inventory) { _, _ in followRequest() }
-        .task(id: query?.source) { [source = query?.source] in
+        .placeTask(id: query?.source) { [source = query?.source] in
             guard !Task.isCancelled, let source, source == query?.source, let catalog = browser.catalog else { return }
             if link?.scope != source.scope { link = nil }
             if !LampExactID.same(stored, source.scope.stored) { stored = source.scope.stored }
             await browser.prepare(source, load: catalog.load)
         }
-        .task(id: browser.ready(query)) { [ready = browser.ready(query)] in
+        .placeTask(id: browser.ready(query)) { [ready = browser.ready(query)] in
             guard !Task.isCancelled, let ready, ready == query else { return }
             let sameSource = browser.showing(ready)
             await browser.apply(ready)
-            guard !Task.isCancelled, browser.displayed == ready, ready == query else { return }
+            let listing = Listing(query: ready, edition: browser.edition)
+            guard !Task.isCancelled, browser.displayed == ready, ready == query, chosenIn != listing else { return }
+            chosenIn = listing
             selectRow(keepingCurrent: sameSource)
         }
+    }
+
+    private struct Listing: Equatable {
+        let query: DictionaryBrowser.Query
+        let edition: Int
+    }
+
+    /// What the entry on screen is to be. A link brings its own page.
+    private struct EntryRequest: Equatable {
+        let place: DictionaryArticlePlace
+        let revision: DictionaryBrowseKey
+        let edition: Int
+        let isLinked: Bool
     }
 
     private var shownEntry: DictionaryListing.Row? {
@@ -516,6 +605,7 @@ struct DictionariesView: View {
         requestedArticle = nil
         let destination = DictionaryBrowser.Link(page, current: query?.scope, shelf: shelf)
         link = destination
+        linksFollowed += 1
         // A link can name an entry outside a truncated or hidden index.
         selection = DictionaryListing.Row(title: page.title, words: [
             .init(moduleID: page.entry.moduleID, key: page.entry.key, title: page.title)
@@ -574,40 +664,64 @@ struct DictionariesView: View {
     }
 
     private func choose(_ row: DictionaryListing.Row) {
+        // The linked article stays, as any other does, until this one is read.
+        if let linkedPage, let selection { browser.hold(linkedPage, in: selection) }
         link = nil
         selection = row
         lastArticle = row.selected.place.link.placeURL?.absoluteString ?? ""
     }
 }
 
+/// The chosen entry, or the last one read while the next is being: no blank
+/// page or spinner comes between two.
 struct DictionaryEntryDetail: View {
+    /// The one chosen.
     let row: DictionaryListing.Row
     let linkedPage: DictionaryArticlePage?
+    /// Another for each link followed, to the same page or not.
+    var linkSerial = 0
+    var reading: DictionaryBrowser.Reading?
     let catalog: DictionaryCatalog?
     let choose: (DictionaryListing.Row) -> Void
     let pinBesideReader: (LampPinnedItem) -> Void
 
+    private enum Edge: Hashable { case top }
+
     var body: some View {
+        let shown = linkedPage.map { DictionaryBrowser.Reading(row: row, page: $0) } ?? reading
+        // The chips light with the click, as the list does.
+        let row = shown.map { $0.row.id == row.id ? row : $0.row } ?? row
+        let place = shown?.page?.place ?? shown?.row.selected.place ?? row.selected.place
+        let dictionary = catalog?.bibleDictionaryIDs.contains(place.moduleID) == true
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    let place = linkedPage?.place ?? row.selected.place
-                    let dictionary = catalog?.bibleDictionaryIDs.contains(place.moduleID) == true
-                    if row.words.count > 1 {
-                        DictionaryEntryHeader(row: row, sources: catalog?.shelf.dictionaries ?? [],
-                                              lexiconKey: dictionary ? nil : place.key.string, choose: choose)
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 0).id(Edge.top)
+                    VStack(alignment: .leading, spacing: 12) {
+                        if row.words.count > 1 {
+                            DictionaryEntryHeader(row: row, sources: catalog?.shelf.dictionaries ?? [],
+                                                  lexiconKey: dictionary ? nil : place.key.string, choose: choose)
+                        }
+                        if let shown {
+                            DictionaryBody(
+                                page: shown.page, lexicon: !dictionary,
+                                showsTitle: row.words.count == 1, pin: dictionary ? pinBesideReader : nil
+                            )
+                            .id(DictionaryArticlePlace(moduleID: place.moduleID.string, key: place.key.string))
+                        } else {
+                            ProgressView()
+                        }
                     }
-                    DictionaryBody(
-                        place: place, initial: linkedPage, lexicon: !dictionary,
-                        showsTitle: row.words.count == 1, pin: dictionary ? pinBesideReader : nil
-                    )
-                    .id(place)
+                    .frame(maxWidth: 670, alignment: .leading)
+                    .padding(32)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 670, alignment: .leading)
-                .padding(32)
-                .frame(maxWidth: .infinity)
             }
-            .task(id: linkedPage?.place) {
+            // Another entry of the same headword, which keeps the page.
+            .onChange(of: place) { old, new in
+                if linkedPage == nil, !old.sameEntry(as: new) { proxy.scrollTo(Edge.top, anchor: .top) }
+            }
+            .task(id: linkedPage.map { _ in linkSerial }) {
                 guard let page = linkedPage else { return }
                 proxy.scrollTo(page.landing.blockIndex, anchor: .top)
                 if let child = page.landing.child { proxy.scrollTo(child, anchor: .top) }
@@ -616,6 +730,7 @@ struct DictionaryEntryDetail: View {
             .onAppear { LampMeasure.dictionaryArticleAppeared() }
             #endif
         }
+        .id(row.id)
     }
 }
 
@@ -713,24 +828,21 @@ private struct DictionaryTitle: View {
 
 private struct DictionaryBody: View {
     @Environment(StudyPaneState.self) private var pane
-    let place: DictionaryArticlePlace
-    var initial: DictionaryArticlePage?
+    /// Nil for an entry that couldn't be found.
+    let page: DictionaryArticlePage?
     let lexicon: Bool
     var showsTitle = true
     var pin: ((LampPinnedItem) -> Void)?
-    @EnvironmentObject private var model: LibraryModel
-    @State private var page: DictionaryArticlePage?
-    @State private var missing = false
 
     /// The entry as a pin holds it. A lexicon's has no pin button here, but
     /// can have been pinned from the study pane.
     private var shown: LampPinnedItem? {
-        (initial ?? page).map { lexicon ? $0.entry.lexiconPin : $0.dictionaryPin }
+        page.map { lexicon ? $0.entry.lexiconPin : $0.dictionaryPin }
     }
 
     var body: some View {
         Group {
-            if let page = initial ?? page {
+            if let page {
                 VStack(alignment: .leading, spacing: 12) {
                     if showsTitle || pin != nil {
                         HStack(alignment: .firstTextBaseline) {
@@ -750,23 +862,14 @@ private struct DictionaryBody: View {
                             .id(-1)
                     }
                     Divider()
-                    DictionaryArticleView(page: page)
+                    DictionaryArticleView(page: page, drawsInStages: true)
                         .environment(\.dictionaryLinkKind, lexicon ? .lexicon : .dictionary)
                 }
                 .textSelection(.enabled)
-            } else if missing {
-                Text("Entry not found.").foregroundStyle(.secondary)
             } else {
-                ProgressView()
+                Text("Entry not found.").foregroundStyle(.secondary)
             }
         }
         .modifier(OffersPin(item: pin == nil ? nil : shown, shown: shown?.id))
-        .task(id: model.dictionaryBrowseKey(place.moduleID.string)) {
-            guard initial == nil else { return }
-            let read = try? await DictionaryArticlePage.read(place, library: model.library)
-            guard !Task.isCancelled else { return }
-            page = read
-            missing = read == nil
-        }
     }
 }

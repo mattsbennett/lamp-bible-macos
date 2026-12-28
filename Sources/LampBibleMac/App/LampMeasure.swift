@@ -1336,10 +1336,14 @@ extension LampMeasure {
         view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
     }
 
-    /// For each click: the first commit ("drawn"), the main thread's work in
-    /// the second after ("busy", "longest turn", "settled", as the places'),
-    /// and where the list is before and after. A list that moved by itself, or
-    /// changed its width or height, fails the measure.
+    /// For each click: the first commit ("drawn"), the commit that has the
+    /// entry's first screen ("article"), the main thread's work in the second
+    /// after ("busy", "longest turn", "settled", as the places'), and where the
+    /// list is before and after. A list that moved by itself, or changed its
+    /// width or height, fails the measure.
+    ///
+    /// `LAMP_MEASURE_ENTRIES=module/key,module/key` clicks those too, three
+    /// times each in turn, with stages of their own.
     private static func measureEntries(
         select: (LibrarySection) -> Void, recorder: Recorder
     ) async throws {
@@ -1362,56 +1366,91 @@ extension LampMeasure {
             }
             return list
         }
+        var shown = 0
+        /// Clicks a point of the list, given up from its foot.
+        func click(up: CGFloat, stage: String = "", note: [String: Any]) async throws {
+            let (list, window) = try entryList()
+            let height = list.documentView?.frame.height ?? 0
+            let before = list.contentView.bounds.origin.y
+            let frame = list.convert(list.bounds, to: nil)
+            let point = NSPoint(x: frame.minX + 60, y: frame.minY + up)
+            let watch = TurnWatch()
+            let sample = recorder.begin()
+            let began = TypingClock.now()
+            var article: ContinuousClock.Instant?
+            entryShown = { article = $0 }
+            watch.start()
+            let drawn = await withCheckedContinuation { continuation in
+                onNextIdle { continuation.resume(returning: $0) }
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard let event = NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                        pressure: type == .leftMouseDown ? 1 : 0
+                    ) else { continue }
+                    window.sendEvent(event)
+                }
+            }
+            sample.reach(stage + "drawn", at: drawn)
+            try await pause(.seconds(2))
+            watch.stop()
+            entryShown = nil
+            if let article {
+                sample.reach(stage + "article", at: article)
+                shown += 1
+            }
+            let turns = watch.turns.map { (end: $0[0] + $0[1] - began, ms: min($0[1], $0[0] + $0[1] - began)) }
+            sample.record(stage + "busy", ms: turns.reduce(0) { $0 + max(0, $1.ms) })
+            sample.record(stage + "longest turn", ms: turns.map(\.ms).max() ?? 0)
+            sample.record(stage + "settled", ms: turns.last { $0.ms >= 4 }?.end ?? 0)
+            sample.end()
+            let now = try entryList().0
+            recorder.note(note.merging([
+                "list before": before, "list after": now.contentView.bounds.origin.y, "same list": now === list,
+                "height before": height, "height after": now.documentView?.frame.height ?? 0,
+                "width before": frame.width, "width after": now.frame.width,
+                "chosen": UserDefaults.standard.string(forKey: "dictionaries.article") ?? "none",
+                "turns": turns.filter { $0.ms >= 4 }.map { [$0.end.rounded(), $0.ms.rounded()] },
+            ]) { $1 })
+            guard now === list, now.contentView.bounds.origin.y == before, now.frame.width == frame.width,
+                  now.documentView?.frame.height == height else {
+                throw MeasureError("the entry list moved at a click")
+            }
+        }
         for part in 1...4 {
-            var (list, window) = try entryList()
+            let list = try entryList().0
             let height = list.documentView?.frame.height ?? 0
             list.contentView.scroll(to: NSPoint(x: 0, y: height * Double(part) / 5))
             list.reflectScrolledClipView(list.contentView)
             try await pause(.seconds(1))
-            for click in 0..<6 {
-                (list, window) = try entryList()
-                let before = list.contentView.bounds.origin.y
-                let frame = list.convert(list.bounds, to: nil)
-                let point = NSPoint(x: frame.minX + 60, y: frame.minY + frame.height * (0.2 + 0.11 * Double(click)))
-                let watch = TurnWatch()
-                let sample = recorder.begin()
-                let began = TypingClock.now()
-                watch.start()
-                let drawn = await withCheckedContinuation { continuation in
-                    onNextIdle { continuation.resume(returning: $0) }
-                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        guard let event = NSEvent.mouseEvent(
-                            with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                            windowNumber: window.windowNumber, context: nil, eventNumber: click, clickCount: 1,
-                            pressure: type == .leftMouseDown ? 1 : 0
-                        ) else { continue }
-                        window.sendEvent(event)
-                    }
-                }
-                sample.reach("drawn", at: drawn)
+            for each in 0..<6 {
+                try await click(up: list.frame.height * (0.2 + 0.11 * Double(each)), note: ["entry click": each, "part": part])
+            }
+        }
+        // A heading opens nothing, but most rows are entries.
+        guard shown > 12 else { throw MeasureError("only \(shown) of 24 clicks opened an entry") }
+        let named = (ProcessInfo.processInfo.environment["LAMP_MEASURE_ENTRIES"] ?? "").split(separator: ",")
+        for round in 0..<3 {
+            for name in named {
+                let parts = name.split(separator: "/", maxSplits: 1).map(String.init)
+                let list = try entryList().0
+                guard parts.count == 2, let table = list.documentView as? DictionaryEntryTable.Table,
+                      let row = table.coordinator?.rows.items.firstIndex(where: {
+                          $0.entry?.words.first?.place == DictionaryArticlePlace(moduleID: parts[0], key: parts[1])
+                      }) else { throw MeasureError("no row opens \(name)") }
+                let rect = table.rect(ofRow: row)
+                list.contentView.scroll(to: NSPoint(x: 0, y: rect.midY - list.frame.height / 2))
+                list.reflectScrolledClipView(list.contentView)
                 try await pause(.seconds(1))
-                watch.stop()
-                let turns = watch.turns.map { (end: $0[0] + $0[1] - began, ms: min($0[1], $0[0] + $0[1] - began)) }
-                sample.record("busy", ms: turns.reduce(0) { $0 + max(0, $1.ms) })
-                sample.record("longest turn", ms: turns.map(\.ms).max() ?? 0)
-                sample.record("settled", ms: turns.last { $0.ms >= 4 }?.end ?? 0)
-                sample.end()
-                let now = try entryList().0
-                recorder.note([
-                    "entry click": click, "part": part, "list before": before,
-                    "list after": now.contentView.bounds.origin.y, "same list": now === list,
-                    "height before": height, "height after": now.documentView?.frame.height ?? 0,
-                    "width before": frame.width, "width after": now.frame.width,
-                    "chosen": UserDefaults.standard.string(forKey: "dictionaries.article") ?? "none",
-                    "turns": turns.filter { $0.ms >= 4 }.map { [$0.end.rounded(), $0.ms.rounded()] },
-                ])
-                guard now === list, now.contentView.bounds.origin.y == before, now.frame.width == frame.width,
-                      now.documentView?.frame.height == height else {
-                    throw MeasureError("the entry list moved at a click")
-                }
+                let middle = list.convert(NSPoint(x: rect.midX, y: rect.midY), from: table)
+                try await click(up: list.isFlipped ? list.frame.height - middle.y : middle.y, stage: "\(parts[1]) ",
+                                note: ["entry": String(name), "round": round])
             }
         }
     }
+
+    /// Told when the entry on screen has been drawn.
+    private static var entryShown: ((ContinuousClock.Instant) -> Void)?
 }
 
 // MARK: - The menu bar
@@ -1765,6 +1804,10 @@ extension LampMeasure {
     static func dictionaryArticleAppeared() {
         articleWaiter?.resume()
         articleWaiter = nil
+        if let shown = entryShown {
+            entryShown = nil
+            onNextIdle(shown)
+        }
     }
 
     private static func auditMenus(

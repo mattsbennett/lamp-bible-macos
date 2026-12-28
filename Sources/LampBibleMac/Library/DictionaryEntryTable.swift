@@ -365,6 +365,10 @@ struct DictionaryEntryTable: NSViewRepresentable {
         /// Stands in for the Mac's setting in a test.
         var allowsKeyboard: () -> Bool = { NSApp.isFullKeyboardAccessEnabled }
 
+        /// A click chooses an entry from behind another window too, as a
+        /// button's does: a table's own would only bring the window forward.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
         private func row(under event: NSEvent) -> Int { row(at: convert(event.locationInWindow, from: nil)) }

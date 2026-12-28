@@ -451,6 +451,7 @@ def launch(copy, home, measure, output, log, guard):
     command = [
         "open", "-n", "-g", "-W", "--env", f"CFFIXED_USER_HOME={home}",
         "--env", f"LAMP_MEASURE_PLACES={os.environ.get('LAMP_MEASURE_PLACES', '')}",
+        "--env", f"LAMP_MEASURE_ENTRIES={os.environ.get('LAMP_MEASURE_ENTRIES', '')}",
         "--stdout", str(log), "--stderr", str(log), str(copy), "--args",
         "--lamp-measure", measure, "--lamp-measure-output", str(output),
     ] + ([] if measure in SYNCING else ["-sync.provider", "off", "-sync.automatic", "NO"]) + [

@@ -12,6 +12,8 @@ struct DictionaryArticlePage: Sendable {
     private let blocksJSON: String?
     let document: BookSectionReaderDocument
     let landing: BookAnchorLanding
+    /// Tells one read from another, by which a block already drawn is known.
+    let reading = UUID()
 
     var dictionaryPin: LampPinnedItem {
         LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: entry.moduleID, key: entry.key, title: title)
@@ -214,6 +216,13 @@ struct DictionaryArticleView: View {
     let page: DictionaryArticlePage
     var pane: StudyPaneState?
     var isPreview = false
+    /// Draws a long article a part at a time (`DictionaryArticleStages`), so
+    /// that no turn of the main thread waits for the whole of it. Only where
+    /// nothing scrolls the page but the landing: a remembered place further
+    /// down would be gone back to before its part was drawn.
+    var drawsInStages = false
+    /// How many blocks have been drawn, past the first stage.
+    @State private var drawn = 0
     @State private var peek: StudyPeek?
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.readerReferenceActions) private var referenceActions
@@ -226,6 +235,7 @@ struct DictionaryArticleView: View {
     var body: some View {
         let size = LampTextScale.commentaryText.clamped(fontSize)
         let spacing = LampTextScale.commentaryLineSpacing.clamped(lineSpacing)
+        let stages = drawsInStages ? DictionaryArticleStages(page) : nil
         // A figure's children must already exist when an anchor lands.
         VStack(alignment: .leading, spacing: 14) {
             if pane != nil {
@@ -241,22 +251,26 @@ struct DictionaryArticleView: View {
             }
             let indices = page.document.decoded.blocks.indices
             let start = max(0, page.landing.blockIndex)
-            let shown = isPreview ? indices.dropFirst(start).prefix(4) : indices
+            let shown = isPreview ? indices.dropFirst(start).prefix(4) : indices.prefix(stages.map { max($0.first, drawn) } ?? indices.count)
             ForEach(shown, id: \.self) { index in
-                BookContentBlockView(
-                    block: page.document.decoded.blocks[index], document: page.document,
-                    moduleID: page.entry.moduleID, libraryRootURL: model.library.rootURL,
-                    fontSize: size, lineSpacing: spacing, typeface: typeface,
-                    selectFootnote: { _ in }, presentImage: { image, caption in
-                        presentedImage = PresentedBookImage(image: image, caption: caption)
-                    }
+                DictionaryArticleBlock(
+                    page: page, index: index, libraryRootURL: model.library.rootURL,
+                    fontSize: size, lineSpacing: spacing, typeface: typeface, presentedImage: $presentedImage
                 )
-                .environment(\.bookAnchorBlockIndex, index)
+                .equatable()
                 .id(index)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+        .task(id: stages) {
+            // Each part is on screen, and any click answered, before the next.
+            while let next = stages?.after(drawn) {
+                await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
+                guard !Task.isCancelled else { return }
+                drawn = next
+            }
+        }
         .sheet(item: $presentedImage) { $0 }
         .environment(\.bookLinkActions, pane == nil ? hostActions : BookLinkActions(opensDictionaryURLs: true, open: { link, otherwise in
             guard let pane else { otherwise(); return }
@@ -268,5 +282,98 @@ struct DictionaryArticleView: View {
             }
         }, followed: { pane?.supersedeLinks() }))
         .popover(item: $peek) { StudyPeekPopover(entry: $0) }
+    }
+}
+
+/// One block of an article, drawn again only for another read of the article
+/// or another text setting. The article itself is asked again at every write
+/// to the app's settings, the chosen entry's among them, and for each part
+/// that is added to it.
+private struct DictionaryArticleBlock: View, Equatable {
+    let page: DictionaryArticlePage
+    let index: Int
+    let libraryRootURL: URL
+    let fontSize: Double
+    let lineSpacing: Double
+    let typeface: ProseTypeface
+    @Binding var presentedImage: PresentedBookImage?
+
+    nonisolated static func == (old: Self, new: Self) -> Bool {
+        old.page.reading == new.page.reading && old.index == new.index && old.libraryRootURL == new.libraryRootURL
+            && old.fontSize == new.fontSize && old.lineSpacing == new.lineSpacing && old.typeface == new.typeface
+    }
+
+    var body: some View {
+        #if DEBUG
+        let _ = DictionaryArticleStages.blocksDrawn[page.entry.moduleID, default: 0] += 1
+        #endif
+        BookContentBlockView(
+            block: page.document.decoded.blocks[index], document: page.document,
+            moduleID: page.entry.moduleID, libraryRootURL: libraryRootURL,
+            fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface,
+            selectFootnote: { _ in }, presentImage: { image, caption in
+                presentedImage = PresentedBookImage(image: image, caption: caption)
+            }
+        )
+        .environment(\.bookAnchorBlockIndex, index)
+    }
+}
+
+/// Where a long article is cut to be drawn a part at a time: first as far as
+/// a tall window shows from where the page lands, then on down the page, a
+/// part to a turn. Parts are only ever added below, so nothing drawn moves.
+struct DictionaryArticleStages: Equatable {
+    /// How many blocks have been drawn after each stage. The last is all.
+    let ends: [Int]
+
+    /// What a stage draws, in characters: the most that a tall window shows.
+    static let size = 6_000
+    /// What a block costs besides its characters: a view, laid out.
+    static let block = 300
+
+    #if DEBUG
+    /// How many blocks of each dictionary's articles have been drawn.
+    @MainActor static var blocksDrawn: [String: Int] = [:]
+    #endif
+
+    var first: Int { ends[0] }
+
+    /// The end of the stage after the one that `drawn` blocks reach; nil once
+    /// all are drawn.
+    func after(_ drawn: Int) -> Int? {
+        let reached = max(first, drawn)
+        return ends.first { $0 > reached }
+    }
+
+    init(_ page: DictionaryArticlePage) {
+        self.init(costs: page.document.decoded.blocks.map(Self.cost), landing: page.landing.blockIndex)
+    }
+
+    /// `landing` is the block the page scrolls to, or less than 0 for its top.
+    init(costs: [Int], landing: Int) {
+        var ends: [Int] = []
+        var cost = 0
+        for index in costs.indices {
+            // All above the landing is in the first stage, with a window's
+            // worth below, or the landing couldn't reach the window's top.
+            if ends.isEmpty, index <= landing { continue }
+            if cost > 0, cost + costs[index] > Self.size {
+                ends.append(index)
+                cost = 0
+            }
+            cost += costs[index]
+        }
+        self.ends = ends + [costs.count]
+    }
+
+    static func cost(of block: BookReaderContentBlock) -> Int {
+        func cost(_ item: BookReaderListItem) -> Int {
+            Self.block + item.content.text.utf8.count + item.children.reduce(0) { $0 + cost($1) }
+        }
+        return Self.block + (block.content?.text.utf8.count ?? 0)
+            + block.items.reduce(0) { $0 + cost($1) }
+            + block.rows.reduce(0) { $0 + $1.cells.reduce(0) { $0 + Self.block + $1.content.text.utf8.count } }
+            + block.children.reduce(0) { $0 + Self.cost(of: $1) }
+            + block.notes.reduce(0) { $0 + Self.block + $1.text.utf8.count }
     }
 }
