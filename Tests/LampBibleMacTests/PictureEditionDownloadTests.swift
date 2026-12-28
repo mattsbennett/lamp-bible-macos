@@ -3,6 +3,7 @@ import LampCore
 import LampModuleKit
 import Observation
 import SQLite3
+import SwiftUI
 import Testing
 @testable import LampBibleMac
 import LampBibleMacSupport
@@ -122,6 +123,30 @@ struct PictureEditionDownloadTests {
             let tools = editions[2]
             #expect(model.pictureDownloads.start(tools, into: model) == nil)
             #expect(state(tools, in: model) == .idle && folders.all.isEmpty)
+        }
+    }
+
+    /// At the head of every whole article of that dictionary, and nowhere else.
+    @Test func anArticleOffersItsOwnDictionarysPictures() async throws {
+        try await withLibrary(bundling: ["beasts"]) { model, root in
+            func page(_ id: String) async throws -> DictionaryArticlePage {
+                let library = LampLibrary(rootURL: root.appendingPathComponent("Read \(id)"))
+                _ = try await library.install(from: own(id, in: root))
+                return try #require(try await DictionaryArticlePage.read(
+                    DictionaryArticlePlace(moduleID: id, key: "a"), library: library))
+            }
+            func height(_ page: DictionaryArticlePage, isPreview: Bool = false, pane: StudyPaneState? = nil) -> CGFloat {
+                NSHostingView(rootView: DictionaryArticleView(page: page, pane: pane, isPreview: isPreview)
+                    .environmentObject(model).frame(width: 500)).fittingSize.height
+            }
+            let beast = try await page("beasts"), plant = try await page("plants")
+            let pane = StudyPaneState()
+            let offered = (height(beast), height(beast, pane: pane), height(beast, isPreview: true), height(plant))
+            model.pictureEditions = []
+            #expect(offered.0 > height(beast))
+            #expect(offered.1 > height(beast, pane: pane))
+            #expect(offered.2 == height(beast, isPreview: true), "a peek is only a glance")
+            #expect(offered.3 == height(plant), "another dictionary's article")
         }
     }
 

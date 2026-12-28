@@ -426,6 +426,12 @@ final class LibraryModel: ObservableObject {
         pictureEditions.filter { $0.isOffered(among: modules) }
     }
 
+    /// The one offered for this dictionary. An article asks as it draws, so
+    /// the modules are looked at only for a dictionary that has an edition.
+    func offeredPictureEdition(of moduleID: String) -> LampPictureEdition? {
+        pictureEditions.first { LampExactID.same($0.moduleID, moduleID) && $0.isOffered(among: modules) }
+    }
+
     var commentaryShelf: LampCommentaryShelf {
         let preferred = readingTranslationID
         let names = bookNames(of: preferred)

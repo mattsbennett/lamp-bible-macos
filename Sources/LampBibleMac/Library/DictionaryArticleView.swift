@@ -245,6 +245,11 @@ struct DictionaryArticleView: View {
                 }
                 .id(-1)
             }
+            if !isPreview, let edition = model.offeredPictureEdition(of: page.entry.moduleID) {
+                PictureEditionOfferRow(edition: edition, download: model.pictureDownloads.download(for: edition)) {
+                    model.pictureDownloads.start(edition, into: model)
+                }
+            }
             if !page.entry.senses.isEmpty {
                 DictionaryResultView(result: page.entry, showsSummary: false, fontSize: size,
                                      lineSpacing: spacing, typeface: typeface)
