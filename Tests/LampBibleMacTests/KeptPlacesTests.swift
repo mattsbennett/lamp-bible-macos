@@ -251,6 +251,38 @@ struct KeptPlacesTests {
         }
     }
 
+    /// The column puts a place smaller than itself in its corner.
+    @Test func anEmptyPlaceFillsTheColumn() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "empty-place-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let none = ChatsList(), unmatched = ChatsList()
+        await none.load(root: root)
+        await unmatched.load(root: root)
+        unmatched.search = "grace"
+        #expect(none.matches?.isEmpty == true && unmatched.matches?.isEmpty == true)
+        let column = CGSize(width: 900, height: 700)
+        for (name, page) in [
+            ("commentaries", AnyView(CommentariesView(shelf: LampCommentaryShelf([])) { _, _ in })),
+            ("chats", AnyView(ChatsContent(list: none, root: root) { _, _ in })),
+            ("chats searched", AnyView(ChatsContent(list: unmatched, root: root) { _, _ in })),
+        ] {
+            var size: CGSize?
+            let view = NSHostingView(rootView: PlacesLayout {
+                page.onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            })
+            view.sizingOptions = []
+            let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: column),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.contentView = nil; window.close() }
+            window.contentView = view
+            window.showOffScreen()
+            await settle(window)
+            #expect(size == column, "\(name)")
+        }
+    }
+
     @Test func turningAIOffLetsItsPlacesGo() async throws {
         try await withWindow { choice, log, window in
             choice.shown = .chats

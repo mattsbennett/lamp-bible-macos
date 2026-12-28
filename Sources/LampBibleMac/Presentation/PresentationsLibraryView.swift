@@ -88,6 +88,7 @@ struct PresentationsLibraryView: View {
                     systemImage: "exclamationmark.triangle",
                     description: Text(readError)
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entries == nil {
                 Color.clear
             } else if entries?.isEmpty == true {

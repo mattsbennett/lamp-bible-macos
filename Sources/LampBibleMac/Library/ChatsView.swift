@@ -159,14 +159,17 @@ struct ChatsContent: View {
             Divider()
             if let rows = list.matches {
                 if rows.isEmpty {
-                    if list.query.isEmpty {
-                        ContentUnavailableView(
-                            "No Chats", systemImage: LampLibraryPlace.chats.systemImage,
-                            description: Text("Open Chat in Reader to ask about a passage.")
-                        )
-                    } else {
-                        ContentUnavailableView.search(text: list.query)
+                    Group {
+                        if list.query.isEmpty {
+                            ContentUnavailableView(
+                                "No Chats", systemImage: LampLibraryPlace.chats.systemImage,
+                                description: Text("Open Chat in Reader to ask about a passage.")
+                            )
+                        } else {
+                            ContentUnavailableView.search(text: list.query)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {

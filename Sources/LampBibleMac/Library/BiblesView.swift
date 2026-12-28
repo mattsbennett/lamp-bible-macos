@@ -232,6 +232,7 @@ struct ModuleShelf<Content: View>: View {
         Group {
             if isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: place.systemImage, description: Text(emptyMessage))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {

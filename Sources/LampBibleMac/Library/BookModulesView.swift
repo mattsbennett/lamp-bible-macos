@@ -199,6 +199,7 @@ struct BookModulesView: View {
                     systemImage: "exclamationmark.triangle",
                     description: Text(errorMessage)
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !shelf.hasLoaded {
                 Color.clear
             } else if books.isEmpty {

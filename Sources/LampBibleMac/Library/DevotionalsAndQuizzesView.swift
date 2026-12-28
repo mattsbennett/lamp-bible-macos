@@ -2809,6 +2809,7 @@ struct QuizzesView: View {
                 }
             } else {
                 ProgressView("Loading Quizzes…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .placeChrome { $0.navigationTitle("Quizzes") }
@@ -2935,6 +2936,7 @@ struct QuizzesView: View {
                 systemImage: LampLibraryPlace.quizzes.systemImage,
                 description: Text("Day \(day) · Choose another date or age group.")
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
