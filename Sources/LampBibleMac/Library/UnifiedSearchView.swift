@@ -2462,28 +2462,64 @@ private extension View {
     }
 }
 
-private struct SearchDictionaryArticle: View {
+/// The article open in the search's detail pane.
+@MainActor @Observable
+final class SearchArticle {
+    struct Request: Equatable {
+        let place: DictionaryArticlePlace
+        /// The installed copy of the place's dictionary.
+        let installed: DictionaryBrowseKey
+    }
+
+    private(set) var page: DictionaryArticlePage?
+    private(set) var isLoading = true
+    @ObservationIgnored private var shown: Request?
+    @ObservationIgnored private let read: DictionaryArticlePage.Reread
+
+    init(read: @escaping DictionaryArticlePage.Reread = DictionaryArticlePage.reread) {
+        self.read = read
+    }
+
+    /// Reads what `request` names, unless it is what's shown. The page on
+    /// screen stays until the read is done.
+    func load(_ request: Request, library: LampLibrary) async {
+        guard request != shown else { return }
+        do {
+            let new = try await read(request.place, library, page)
+            guard !Task.isCancelled else { return }
+            page = new
+            shown = request
+        } catch {
+            guard !Task.isCancelled else { return }
+            // A failed read is no sign that the entry on screen has gone.
+            if shown?.place != request.place { page = nil }
+        }
+        isLoading = false
+    }
+}
+
+struct SearchDictionaryArticle: View {
     let place: DictionaryArticlePlace
     @EnvironmentObject private var model: LibraryModel
-    @State private var page: DictionaryArticlePage?
-    @State private var loading = true
+    @State private var article: SearchArticle
+
+    @MainActor init(place: DictionaryArticlePlace, article: SearchArticle? = nil) {
+        self.place = place
+        _article = State(initialValue: article ?? SearchArticle())
+    }
 
     var body: some View {
+        let request = SearchArticle.Request(place: place, installed: model.dictionaryBrowseKey(place.moduleID.string))
         Group {
-            if let page {
+            if let page = article.page {
                 DictionaryArticleView(page: page)
-            } else if loading {
+            } else if article.isLoading {
                 ProgressView()
             } else {
                 Text("Article unavailable").foregroundStyle(.secondary)
             }
         }
-        .task(id: place) {
-            let read = try? await DictionaryArticlePage.read(place, library: model.library)
-            guard !Task.isCancelled else { return }
-            page = read
-            loading = false
-        }
+        .task(id: request) { await article.load(request, library: model.library) }
     }
 }
 

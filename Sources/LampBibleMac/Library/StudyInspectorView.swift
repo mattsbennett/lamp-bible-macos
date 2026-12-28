@@ -691,12 +691,34 @@ final class StudyPaneState {
     enum ArticleState {
         case page(DictionaryArticlePage)
         case notFound
+        /// The open article's dictionary no longer has it. Shown as not
+        /// found, and looked for again when the dictionary changes.
+        case gone(DictionaryArticlePlace)
     }
-    var articleState: ArticleState?
+    var articleState: ArticleState? {
+        didSet { articleCopy = article.flatMap { page in copiesAtLink?.first { $0.moduleID == page.place.moduleID } } }
+    }
     var article: DictionaryArticlePage? {
         guard case .page(let page) = articleState else { return nil }
         return page
     }
+    /// The article to read again when its dictionary changes.
+    var articlePlace: DictionaryArticlePlace? {
+        switch articleState {
+        case .page(let page): page.place
+        case .gone(let place): place
+        case .notFound, nil: nil
+        }
+    }
+    /// The installed copies of the dictionaries, once this pane has been on
+    /// screen.
+    @ObservationIgnored var installedCopies: (@MainActor () -> [DictionaryBrowseKey]?)?
+    /// Those copies as the latest link was followed, before its page was read.
+    @ObservationIgnored private var copiesAtLink: [DictionaryBrowseKey]?
+    /// The dictionary's copy that the open article is at least as new as.
+    /// Nil where that isn't known, and the article is then read again.
+    @ObservationIgnored private var articleCopy: DictionaryBrowseKey?
+    @ObservationIgnored var rereadArticle = DictionaryArticlePage.reread
     var articleTrail: [DictionaryArticlePlace] = []
     var articleSerial = 0
     @ObservationIgnored var articleTask: Task<Void, Never>?
@@ -739,9 +761,30 @@ final class StudyPaneState {
         articleTask = nil
     }
 
+    /// Reads the open article again where `installed` is another copy of its
+    /// dictionary. The page on screen stays until the new one is read, then
+    /// changes in place, with no new landing. Another article shown
+    /// meanwhile, or the caller's task cancelled, drops the read.
+    func refreshArticle(installed: DictionaryBrowseKey, library: LampLibrary) async {
+        guard let place = articlePlace, place.moduleID == installed.moduleID, articleCopy != installed else { return }
+        let serial = articleSerial
+        let page: DictionaryArticlePage?
+        // A failed read is no sign that the entry has gone.
+        do { page = try await rereadArticle(place, library, article) } catch { return }
+        guard !Task.isCancelled, articleSerial == serial, articlePlace == place else { return }
+        if let page {
+            recentArticles.keep(page, for: page.place)
+            articleState = .page(page)
+        } else {
+            articleState = .gone(place)
+        }
+        articleCopy = installed
+    }
+
     /// A place link begun in this tab overtakes the ones before.
     func beginLink() -> BookPlaceLookups.Lookup {
         cancelArticleRead()
+        copiesAtLink = installedCopies?()
         return linkLookups.begin()
     }
 
@@ -957,6 +1000,13 @@ final class StudyPaneState {
     }
 }
 
+extension DictionaryArticlePage {
+    /// Reads an article again, given the page on screen.
+    typealias Reread = @MainActor (DictionaryArticlePlace, LampLibrary, DictionaryArticlePage?) async throws -> DictionaryArticlePage?
+
+    static let reread: Reread = { try await read($0, library: $1, current: $2) }
+}
+
 struct StudyInspectorView: View {
     @EnvironmentObject private var model: LibraryModel
     @EnvironmentObject private var scrollLink: ReaderScrollLink
@@ -974,6 +1024,18 @@ struct StudyInspectorView: View {
     let choosePin: () -> Void
 
     private static let scrollLinkButtonWidth: CGFloat = 16
+
+    private struct ArticleCopy: Equatable {
+        let serial: Int
+        let installed: DictionaryBrowseKey
+    }
+
+    /// The open article and its dictionary's installed copy; nil out of
+    /// sight, where nothing is read until the pane is back.
+    private var articleCopy: ArticleCopy? {
+        guard isPresented, pane.isStudyOnScreen, let place = pane.articlePlace else { return nil }
+        return ArticleCopy(serial: pane.articleSerial, installed: model.dictionaryBrowseKey(place.moduleID.string))
+    }
 
     /// Only tools that follow the verse can scroll with the reader.
     private var tabSupportsScrollLink: Bool {
@@ -1047,6 +1109,10 @@ struct StudyInspectorView: View {
                     if pane.articleState != nil {
                         DictionaryArticleReader(page: pane.article)
                             .id(pane.article?.place.scrollPassage)
+                            .task(id: articleCopy) { [articleCopy] in
+                                guard let articleCopy else { return }
+                                await pane.refreshArticle(installed: articleCopy.installed, library: model.library)
+                            }
                     }
                     if !pane.analysisKeys.isEmpty {
                         StudyAnalysisView(
@@ -1081,6 +1147,8 @@ struct StudyInspectorView: View {
             if pane.isOnScreen { recordTypedQuery() }
         }
         .onAppear {
+            let model = model
+            pane.installedCopies = { [weak model] in model?.dictionaryInventory.revisions }
             // Inspector content can exist while its column is hidden. Leave the
             // request pending until the presented instance can retain the lookup.
             guard isPresented, isLookupDestination else { return }
