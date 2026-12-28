@@ -47,7 +47,6 @@ struct PictureEditionOfferLine: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .font(.caption)
-        .foregroundStyle(Color.lampSecondaryText)
         .buttonStyle(.lampSecondary)
         .controlSize(.small)
         // An article's own text can be selected, and this isn't part of it.
@@ -65,7 +64,10 @@ struct PictureEditionOfferLine: View {
     ) -> some View {
         ZStack(alignment: alignment) {
             arranged(AnyView(Text(verbatim: " \n ")), AnyView(downloadButton)).hidden()
-            arranged(AnyView(Text(Self.text(for: state, of: edition, locale: locale))), AnyView(HStack(spacing: 12) { controls }))
+            arranged(
+                // The words alone: a button's label keeps its own colour.
+                AnyView(Text(Self.text(for: state, of: edition, locale: locale)).foregroundStyle(Color.lampSecondaryText)),
+                AnyView(HStack(spacing: 12) { controls }))
         }
     }
 
