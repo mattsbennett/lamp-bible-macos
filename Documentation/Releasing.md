@@ -170,10 +170,7 @@ explains why.
 
 ```sh
 DMG="build/Lamp-Bible-$VERSION.dmg"
-mkdir build/dmg
-cp -R "$APP" build/dmg/
-ln -s /Applications build/dmg/Applications
-hdiutil create -volname "Lamp Bible" -srcfolder build/dmg -ov -format UDZO "$DMG"
+python3 scripts/make_dmg.py "$APP" "$DMG"
 
 codesign --sign "Developer ID Application" --timestamp "$DMG"
 xcrun notarytool submit "$DMG" --keychain-profile lamp-notary --wait
@@ -182,6 +179,10 @@ spctl --assess --type open --context context:primary-signature --verbose "$DMG"
 ```
 
 `spctl` must report `accepted` and `source=Notarized Developer ID`.
+
+`make_dmg.py` lays out the window the disk image opens: the app, an arrow and Applications, over
+`scripts/dmg/background.tiff`. It opens no Finder window, so open the image yourself and look.
+`background.swift` beside the picture draws it again after a change.
 
 ### 6. Sign the update and record its details
 
