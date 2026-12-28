@@ -208,16 +208,18 @@ struct ReadingPlansView: View {
                 }
             }
         }
-        .navigationTitle("Reading Plans")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("New Plan", systemImage: "calendar.badge.plus") { isMakingPlan = true }
-                    .fittingToolbarLabel()
-                    .help("Make a reading plan from the passages you want to read")
-            }
+        .placeChrome {
+            $0.navigationTitle("Reading Plans")
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("New Plan", systemImage: "calendar.badge.plus") { isMakingPlan = true }
+                            .fittingToolbarLabel()
+                            .help("Make a reading plan from the passages you want to read")
+                    }
+                }
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.readingPlans)
-        .task {
+        .placeTask {
             await model.loadPlanProgress(year: LampPlanCalendar.year(for: date))
             await model.takeInRequestedReadingPlans()
         }

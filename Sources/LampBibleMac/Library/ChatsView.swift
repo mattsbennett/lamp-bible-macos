@@ -122,15 +122,17 @@ struct ChatsView: View {
 
     var body: some View {
         ChatsContent(list: list, root: root, open: open)
-            .task(id: list.revision) { await list.load(root: root) }
+            .placeTask(id: list.revision) { await list.load(root: root) }
             .onReceive(OpenReaderChats.deleted) { list.remove($0) }
             .onReceive(OpenReaderChats.renamed) { _ in list.reload() }
             .onReceive(NotificationCenter.default.publisher(for: .lampReaderChatTurnFinished)
                 .receive(on: DispatchQueue.main)) { _ in list.reload() }
             .onReceive(NotificationCenter.default.publisher(for: AgentChatChoicesStore.saved)
                 .receive(on: DispatchQueue.main)) { list.choicesSaved($0, root: root) }
-            .navigationTitle(LampLibraryPlace.chats.displayName)
-            .navigationSubtitle(LampLibraryPlace.chats.subtitle ?? "")
+            .placeChrome {
+                $0.navigationTitle(LampLibraryPlace.chats.displayName)
+                    .navigationSubtitle(LampLibraryPlace.chats.subtitle ?? "")
+            }
     }
 }
 

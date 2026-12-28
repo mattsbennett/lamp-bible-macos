@@ -90,17 +90,22 @@ struct TodayView: View {
                 }
             }
         }
-        .navigationTitle("Today")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) { dateControls }
+        .placeChrome {
+            $0.navigationTitle("Today")
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) { dateControls }
+                }
         }
+        // Back to today, whatever day it was left on.
+        .onPlaceShown { if !isToday { date = Date() } }
+        .onPlaceHidden { showingCalendar = false }
         // A plan asked for in another app is installed by Lamp, not by the
         // helper that was asked; here is where someone will look for it.
-        .task {
+        .placeTask {
             await model.takeInRequestedReadingPlans()
             await model.takeInRequestedWritings()
         }
-        .task(id: request) { await loadDays() }
+        .placeTask(id: request) { await loadDays() }
     }
 
     // MARK: The date

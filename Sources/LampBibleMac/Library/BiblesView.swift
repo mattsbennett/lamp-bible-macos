@@ -244,8 +244,10 @@ struct ModuleShelf<Content: View>: View {
                 }
             }
         }
-        .navigationTitle(place.displayName)
-        .navigationSubtitle(place.subtitle ?? "")
+        .placeChrome {
+            $0.navigationTitle(place.displayName)
+                .navigationSubtitle(place.subtitle ?? "")
+        }
     }
 }
 

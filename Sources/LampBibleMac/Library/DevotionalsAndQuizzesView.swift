@@ -2745,6 +2745,8 @@ struct QuizzesView: View {
     @State private var questions: [LampQuizQuestion] = []
     @State private var revealedAnswers: Set<Int64> = []
     @State private var isLoading = false
+    /// What `questions` were read for (`loadKey`).
+    @State private var loadedKey: String?
     @StateObject private var readAloud = QuizReadAloudController()
 
     /// The quiz module a search result asked for, taken once.
@@ -2808,8 +2810,10 @@ struct QuizzesView: View {
                 ProgressView("Loading Quizzes…")
             }
         }
-        .navigationTitle("Quizzes")
-        .onAppear {
+        .placeChrome { $0.navigationTitle("Quizzes") }
+        .onPlaceShown {
+            // Back to today, whatever day it was left on.
+            day = LampPlanCalendar.dayNumber(for: Date())
             takeRequestedModule()
             configureSelection()
         }
@@ -2821,8 +2825,8 @@ struct QuizzesView: View {
         .onChange(of: selectedAgeGroupID) { _, ageGroupID in
             if let ageGroupID { defaultQuizAgeGroup = ageGroupID }
         }
-        .task(id: loadKey) { await loadQuestions() }
-        .onDisappear { readAloud.stop() }
+        .placeTask(id: loadKey) { await loadQuestions() }
+        .onPlaceHidden { readAloud.stop() }
     }
 
     /// What the age-group menu says it is set to. The pop-up it replaced drew
@@ -3005,10 +3009,16 @@ struct QuizzesView: View {
         guard let quiz = selectedModule,
               let ageGroupID = selectedAgeGroupID else {
             questions = []
+            loadedKey = nil
             return
         }
-        isLoading = true
-        revealedAnswers = []
+        // Back in view on the same day's questions, they stay as they were
+        // while they are read again.
+        let key = loadKey
+        if key != loadedKey {
+            isLoading = true
+            revealedAnswers = []
+        }
         let loaded = await model.quizQuestions(
             moduleID: quiz.id,
             day: day,
@@ -3016,6 +3026,7 @@ struct QuizzesView: View {
         )
         guard !Task.isCancelled else { return }
         questions = loaded
+        loadedKey = key
         isLoading = false
     }
 }

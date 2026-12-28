@@ -286,59 +286,61 @@ struct InstalledModulesView: View {
             .frame(maxWidth: 1_180, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .navigationTitle("Modules")
-        .searchable(text: $filterText, placement: .toolbar, prompt: "Filter Modules")
-        .toolbar {
-            ToolbarItem {
-                // The chips' choices again, for when they are scrolled away.
-                Menu {
-                    Button("All Modules") { shelfFilter = "" }
-                    Divider()
-                    ForEach(shelfChoices, id: \.title) { choice in
-                        Toggle(choice.title, isOn: Binding(
-                            get: { chosenShelves.contains(choice.title) },
-                            set: { _ in toggleShelf(choice.title) }
-                        ))
+        .placeChrome {
+            $0.navigationTitle("Modules")
+                .searchable(text: $filterText, placement: .toolbar, prompt: "Filter Modules")
+                .toolbar {
+                    ToolbarItem {
+                        // The chips' choices again, for when they are scrolled away.
+                        Menu {
+                            Button("All Modules") { shelfFilter = "" }
+                            Divider()
+                            ForEach(shelfChoices, id: \.title) { choice in
+                                Toggle(choice.title, isOn: Binding(
+                                    get: { chosenShelves.contains(choice.title) },
+                                    set: { _ in toggleShelf(choice.title) }
+                                ))
+                            }
+                        } label: {
+                            Label(
+                                "Show",
+                                systemImage: chosenShelves.isEmpty
+                                    ? "line.3.horizontal.decrease.circle"
+                                    : "line.3.horizontal.decrease.circle.fill"
+                            )
+                        }
+                        .fittingToolbarLabel()
+                        .help(chosenShelves.isEmpty
+                            ? "Show only some kinds of module"
+                            : "Showing " + chosenShelves.sorted().joined(separator: ", "))
                     }
-                } label: {
-                    Label(
-                        "Show",
-                        systemImage: chosenShelves.isEmpty
-                            ? "line.3.horizontal.decrease.circle"
-                            : "line.3.horizontal.decrease.circle.fill"
-                    )
+                    // Shown by shorter names where the window has room; the full ones
+                    // stay as what VoiceOver says.
+                    ToolbarItemGroup {
+                        Button(action: showImporter) {
+                            Label("Install", systemImage: "plus")
+                        }
+                        .fittingToolbarLabel()
+                        .accessibilityLabel("Install Module…")
+                        .help("Install a Lamp module")
+                        Button {
+                            exportRequest = ModuleExportRequest(initialChoiceID: nil)
+                        } label: {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                        }
+                        .fittingToolbarLabel()
+                        .accessibilityLabel("Export Module…")
+                        .help("Export a personal or user-installed module")
+                        Button {
+                            NSWorkspace.shared.open(model.library.rootURL)
+                        } label: {
+                            Label("Show in Finder", systemImage: "folder")
+                        }
+                        .fittingToolbarLabel()
+                        .accessibilityLabel("Show Library in Finder")
+                        .help("Show the Lamp Bible library in Finder")
+                    }
                 }
-                .fittingToolbarLabel()
-                .help(chosenShelves.isEmpty
-                    ? "Show only some kinds of module"
-                    : "Showing " + chosenShelves.sorted().joined(separator: ", "))
-            }
-            // Shown by shorter names where the window has room; the full ones
-            // stay as what VoiceOver says.
-            ToolbarItemGroup {
-                Button(action: showImporter) {
-                    Label("Install", systemImage: "plus")
-                }
-                .fittingToolbarLabel()
-                .accessibilityLabel("Install Module…")
-                .help("Install a Lamp module")
-                Button {
-                    exportRequest = ModuleExportRequest(initialChoiceID: nil)
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-                .fittingToolbarLabel()
-                .accessibilityLabel("Export Module…")
-                .help("Export a personal or user-installed module")
-                Button {
-                    NSWorkspace.shared.open(model.library.rootURL)
-                } label: {
-                    Label("Show in Finder", systemImage: "folder")
-                }
-                .fittingToolbarLabel()
-                .accessibilityLabel("Show Library in Finder")
-                .help("Show the Lamp Bible library in Finder")
-            }
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.modules)
         .sheet(item: $moduleRequest) { request in

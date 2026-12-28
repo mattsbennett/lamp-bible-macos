@@ -87,7 +87,7 @@ struct LibraryRootView: View {
     /// back to it.
     @State private var requestedWriting: WritingDestination?
     /// How this window left Writing, whose views last only while it is the
-    /// section shown.
+    /// section shown (`LibraryPlaceStack.keeps`).
     @State private var writingPlaces = WritingPlaces()
     @State private var requestedPlanID: String?
     @State private var isMakingPlan = false
@@ -473,11 +473,13 @@ struct LibraryRootView: View {
         return "Refreshing Library…"
     }
 
-    /// The place this window shows.
-    private var place: LampLibraryPlace? {
+    private var shownSection: LibrarySection? {
         guard case .section(let section) = selection else { return nil }
-        return section.place
+        return section
     }
+
+    /// The place this window shows.
+    private var place: LampLibraryPlace? { shownSection?.place }
 
     private func select(_ section: LibrarySection) {
         // Its field hangs from the reader's toolbar, and would open again there.
@@ -1101,22 +1103,11 @@ struct LibraryRootView: View {
     /// `readerDidReturn()` hold what being rebuilt used to do for it.
     private var detail: some View {
         let showsReader = isReaderSelection(selection)
-        return ZStack {
-            OutOfSightUpdates(isShown: showsReader) {
-                readerDetail(isShown: showsReader)
-            }
-            .equatable()
-            .environment(studyPane)
-            .opacity(showsReader ? 1 : 0)
-            // Never faded: opacity part way puts a window of text through an
-            // offscreen buffer on every frame.
-            .animation(nil, value: showsReader)
-            .allowsHitTesting(showsReader)
-            .disabled(!showsReader)
-            .accessibilityHidden(!showsReader)
-            if !showsReader {
-                sectionDetail
-            }
+        return LibraryPlaceStack(shown: shownSection, aiEnabled: aiFeaturesEnabled) { isShown, showsChrome in
+            readerDetail(isShown: isShown, showsChrome: showsChrome)
+                .environment(studyPane)
+        } place: { section in
+            sectionDetail(section)
         }
         // Here, not in the reader, which takes no updates out of sight and
         // so couldn't say that it no longer steps.
@@ -1545,7 +1536,7 @@ struct LibraryRootView: View {
     }
 
 
-    private func readerDetail(isShown: Bool) -> some View {
+    private func readerDetail(isShown: Bool, showsChrome: Bool) -> some View {
         VStack(spacing: 0) {
             if planReadingMode == nil {
                 ReaderTabBar(
@@ -1771,11 +1762,11 @@ struct LibraryRootView: View {
         // shown. Here, the window's own, not in each tab's reader: kept tabs'
         // readers would each bring theirs, and the toolbar was rebuilt on
         // every switch — a third of a switch's work.
-        .toolbar { if isShown { readerToolbar } }
+        .toolbar { if showsChrome { readerToolbar } }
         // The reader's own width, flipped only when the answer changes:
         // never this view's state, whose every write rebuilds the library.
         .toolbarLabelsFit(from: ToolbarLabelFit.reader)
-        .toolbar(removing: isShown ? .title : nil)
+        .toolbar(removing: showsChrome ? .title : nil)
     }
 
     /// The passage this window's reader is on, for Today's way back to it:
@@ -1796,11 +1787,11 @@ struct LibraryRootView: View {
     }
 
     @ViewBuilder
-    private var sectionDetail: some View {
-        switch selection {
-        case .section(.reader):
+    private func sectionDetail(_ section: LibrarySection?) -> some View {
+        switch section {
+        case .reader:
             EmptyView()
-        case .section(.today):
+        case .today:
             TodayView(
                 isMakingPlan: $isMakingPlan, readerPlace: todayReaderPlace,
                 showImporter: { showingImporter = true },
@@ -1816,14 +1807,14 @@ struct LibraryRootView: View {
                     go(to: .writing(writing.id, module: LampExactID(writing.moduleID)))
                 }
             )
-        case .section(.plans):
+        case .plans:
             ReadingPlansView(
                 initialPlanID: $requestedPlanID, isMakingPlan: $isMakingPlan,
                 showImporter: { showingImporter = true },
                 openReading: openPlanReading,
                 openAllReadings: openAllPlanReadings
             )
-        case .section(.books):
+        case .books:
             BookModulesView(
                 initialBookID: requestedBookID,
                 initialSectionID: requestedBookSectionID,
@@ -1834,7 +1825,7 @@ struct LibraryRootView: View {
                     select(.reader)
                 }
             )
-        case .section(.devotionals):
+        case .devotionals:
             DevotionalsView(
                 requestedWriting: $requestedWriting,
                 requestedNewWriting: $requestedNewWriting,
@@ -1845,11 +1836,11 @@ struct LibraryRootView: View {
                 },
                 places: writingPlaces
             )
-        case .section(.presentations):
+        case .presentations:
             PresentationsLibraryView(openWriting: { id in
                 go(to: .writing(id, module: nil))
             })
-        case .section(.quizzes):
+        case .quizzes:
             QuizzesView(
                 initialModuleID: $requestedQuizModuleID,
                 showImporter: { showingImporter = true },
@@ -1858,7 +1849,7 @@ struct LibraryRootView: View {
                     select(.reader)
                 }
             )
-        case .section(.search):
+        case .search:
             UnifiedSearchView(
                 tabs: $searches.tabs,
                 showImporter: { showingImporter = true },
@@ -1874,16 +1865,16 @@ struct LibraryRootView: View {
                 openCommentary: { go(to: .commentary(.link($0))) }
             )
             .environment(\.bookLinkActions, articleLinks)
-        case .section(.notesAndHighlights):
+        case .notesAndHighlights:
             NotesAndHighlightsView(model: model) { item in
                 item.open(in: workspace, pane: studyPane, model: model, select: select)
             }
-        case .section(.chats):
+        case .chats:
             if aiFeaturesEnabled {
                 ChatsView(root: model.library.rootURL, open: openListedChat)
                     .disabled(!hasRestoredReaderTabs)
             }
-        case .section(.bibles):
+        case .bibles:
             BiblesView(shelf: model.bibleShelf, download: model.offeredModuleDownload, startDownload: { offer in
                 model.offeredModuleDownload.start(offer, into: model)
             }) { id, placement in
@@ -1891,20 +1882,20 @@ struct LibraryRootView: View {
                 // Duplicating the same passage doesn't fire the location observer.
                 readerTabs.updateSelected(location: workspace.currentLocation)
             }
-        case .section(.commentaries):
+        case .commentaries:
             CommentariesView(shelf: model.commentaryShelf) { row, action in
                 _ = commentaryLinkArrivals.arrive()
                 action.open(row, in: workspace, pane: studyPane, model: model, select: select)
             }
             .disabled(!hasRestoredReaderTabs)
-        case .section(.dictionaries):
+        case .dictionaries:
             DictionariesView(
                 browser: dictionaries, requestedArticle: $requestedArticle, search: showSearch,
                 pinBesideReader: pinBesideReader
             )
             .environment(studyPane)
             .environment(\.bookLinkActions, articleLinks)
-        case .section(.modules):
+        case .modules:
             InstalledModulesView(showImporter: { showingImporter = true })
         case nil:
             ContentUnavailableView("Choose a Section", systemImage: "sidebar.left")
@@ -3503,12 +3494,16 @@ struct TakesSteps: ViewModifier {
     var exitPlan: () -> Void = {}
     let step: (_ forward: Bool) -> Void
     @Environment(\.commandHost) private var host
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @State private var id = UUID()
+
+    /// None from a place kept out of sight.
+    private var offered: CommandPaletteWindows.Host.Steps? { isPlaceShown ? steps : nil }
 
     func body(content: Content) -> some View {
         content
-            .onAppear { host?.publish(steps, by: id) }
-            .onChange(of: steps) { _, steps in host?.publish(steps, by: id) }
+            .onAppear { host?.publish(offered, by: id) }
+            .onChange(of: offered) { _, steps in host?.publish(steps, by: id) }
             .onDisappear { host?.publish(nil, by: id) }
             .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.isStepped(by: id),
@@ -3641,14 +3636,21 @@ struct OffersPin: ViewModifier {
     /// What is shown all the same.
     var shown: LampPinnedItem.ID?
     @Environment(\.commandHost) private var host
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onAppear { host?.publishPin(item, shown: shown, by: id) }
-            .onChange(of: item) { _, item in host?.publishPin(item, shown: shown, by: id) }
-            .onChange(of: shown) { _, shown in host?.publishPin(item, shown: shown, by: id) }
+            .onAppear(perform: publish)
+            .onChange(of: item) { _, _ in publish() }
+            .onChange(of: shown) { _, _ in publish() }
+            .onChange(of: isPlaceShown) { _, _ in publish() }
             .onDisappear { host?.publishPin(nil, by: id) }
+    }
+
+    /// Nothing from a place kept out of sight.
+    private func publish() {
+        host?.publishPin(isPlaceShown ? item : nil, shown: isPlaceShown ? shown : nil, by: id)
     }
 }
 

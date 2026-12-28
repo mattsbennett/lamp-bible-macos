@@ -115,10 +115,12 @@ struct NotesAndHighlightsView: View {
 
     var body: some View {
         NotesAndHighlightsContent(list: list, open: open)
-            .task(id: list.request) { await list.load(from: model.library) }
+            .placeTask(id: list.request) { await list.load(from: model.library) }
             .onReceive(model.notesAndHighlightsChanged) { list.reload() }
-            .navigationTitle(LampLibraryPlace.notesAndHighlights.displayName)
-            .navigationSubtitle("")
+            .placeChrome {
+                $0.navigationTitle(LampLibraryPlace.notesAndHighlights.displayName)
+                    .navigationSubtitle("")
+            }
     }
 }
 
