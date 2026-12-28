@@ -579,6 +579,51 @@ extension OpenArticleRefreshTests {
         #expect(looks.allSatisfy { $0.moved(from: before) == 0 }, "\(Set(looks.map(\.offset)))")
     }
 
+    /// The same in a paragraph many windows long, which is shorter in a wider
+    /// one: the reader comes back as far through it, not as far down it.
+    @Test func aPlaceInALongParagraphComesBackInAWiderWindow() async throws {
+        func edition(of others: Int) -> String {
+            let words = (1...900).map { "Word \($0) of many." }.joined(separator: " ")
+            let entries = [#"{"key":"town","lemma":"Town","blocks":[{"type":"paragraph","content":{"text":"\#(words)"}}]}"#]
+                + (0..<others).map { #"{"key":"z\#($0)","lemma":"Z\#($0)","blocks":[{"type":"paragraph","content":{"text":"Z"}}]}"# }
+            return #"""
+            {"meta":{"schemaVersion":"3.1","id":"atlas","type":"dictionary","name":"Atlas","keyType":"headword","language":"english"},
+             "entries":[\#(entries.joined(separator: ","))]}
+            """#
+        }
+        let host = try await DictionariesPageHost()
+        defer { host.close() }
+        try await host.install(edition(of: 1), id: "atlas")
+        await host.show()
+        try await host.settle("the entry is shown") { host.front == "town" }
+        let wide = host.window.contentLayoutRect.size
+        host.window.setContentSize(CGSize(width: wide.width - 200, height: wide.height))
+        await host.turn(20)
+        let scroll = try articleScroll(in: host), tall = try #require(scroll.documentView).frame.height
+        try #require(tall > 4_000)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: tall / 2))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await host.turn(5)
+
+        host.requests.isBehind = true
+        await host.turn(5)
+        try await host.install(edition(of: 2), id: "atlas")
+        await host.model.refreshNow()
+        try await host.settle("the article is down") {
+            host.views(NSScrollView.self).allSatisfy { ($0.documentView?.frame.height ?? 0) < 2_000 }
+        }
+        host.window.setContentSize(wide)
+        await host.turn(5)
+        host.requests.isBehind = false
+        try await host.settle("the article is back") {
+            host.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 2_000 }
+        }
+        await host.turn(20)
+        let back = try articleScroll(in: host), short = try #require(back.documentView).frame.height
+        try #require(short < tall * 0.8)
+        #expect(abs(back.contentView.bounds.minY / short - 0.5) < 0.02, "\(back.contentView.bounds.minY) of \(short), was \(tall / 2) of \(tall)")
+    }
+
     /// The next edition's blocks are found among those of the one on screen,
     /// though it drew nothing anywhere else than the one before it.
     @Test(arguments: [Place.pane, .search])

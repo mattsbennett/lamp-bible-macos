@@ -300,7 +300,9 @@ final class ArticleHold {
               let before = seen.frames[match.before], let after = frames[match.now] else { return }
         // On a whole pixel, so that the words stay sharp.
         let scale = view.window?.backingScaleFactor ?? 1
-        let exact = max(0, top + offset + after.minY - before.minY), y = (exact * scale).rounded() / scale
+        // As far into the block, or in a page of another width, as far through it.
+        let into = (offset - before.minY) * (seen.width == view.bounds.width || before.height <= 0 ? 1 : after.height / before.height)
+        let exact = max(0, top + after.minY + into), y = (exact * scale).rounded() / scale
         rounded = (y, exact)
         guard abs(y - clip.bounds.minY) >= 1 / scale else { return }
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
