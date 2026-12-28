@@ -2887,9 +2887,11 @@ extension LibrarySyncController {
         let down = result.broughtDown
         tookInLastPass = down
         let folds = result.foldedHighlightSets
-        if !down.isEmpty || !outcome.deletedLocally.isEmpty || !folds.isEmpty {
+        if !down.isEmpty || !outcome.deletedLocally.isEmpty || !folds.isEmpty
+            || !result.removed.isEmpty || !result.removedByFailedPasses.isEmpty {
             // A fold brings nothing down, but it retires a set ID the
-            // reader holds and needs to remove a mark.
+            // reader holds and needs to remove a mark. Nor does an item
+            // deleted on another device, which an open screen still shows.
             libraryChanges &+= 1
         }
         if !folds.isEmpty {

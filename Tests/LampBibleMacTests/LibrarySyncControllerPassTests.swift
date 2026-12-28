@@ -977,6 +977,68 @@ struct LibrarySyncControllerPassTests {
         #expect(try await other.library.verseNotes(reference: 1_001_002).map(\.content) == ["Mine"])
     }
 
+    /// The pass that publishes this Mac's own work can be the one that takes in
+    /// a deletion made elsewhere, and no path it brought down says so.
+    @Test func aDeletionElsewhereRefreshesTheScreensAfterAPassForThisMacsWork() async throws {
+        try await withAWritingDeletedOnAnotherMac { mac in
+            mac.defaults.set(true, forKey: "sync.automatic")
+
+            let changed = await mac.controller.syncLocalWorkIfAppeared(library: mac.library)
+            let writings = try await mac.library.personalDevotionals()
+            #expect(writings.isEmpty)
+            #expect(mac.controller.tookInLastPass.isEmpty)
+            #expect(changed)
+
+            // Said once: the passes after it have nothing to show.
+            let changes = mac.controller.libraryChanges
+            #expect(await mac.controller.sync(library: mac.library))
+            #expect(mac.controller.libraryChanges == changes)
+        }
+    }
+
+    /// A pass that threw has no result, so the next one to finish says it.
+    @Test func aDeletionTakenInByAFailedPassRefreshesTheScreensOnce() async throws {
+        try await withAWritingDeletedOnAnotherMac { mac in
+            struct Down: Error {}
+            let writes = Counter()
+            mac.server.onRequest { request in
+                if request.method == .put, request.path == LampSyncFolderLayout.bundlePath,
+                   writes.next() == 1 { throw Down() }
+            }
+            let changes = mac.controller.libraryChanges
+            #expect(await !mac.controller.sync(library: mac.library))
+            let writings = try await mac.library.personalDevotionals()
+            #expect(writings.isEmpty)
+
+            #expect(await mac.controller.sync(library: mac.library))
+            #expect(mac.controller.tookInLastPass.isEmpty)
+            #expect(mac.controller.libraryChanges == changes + 1)
+            #expect(await mac.controller.sync(library: mac.library))
+            #expect(mac.controller.libraryChanges == changes + 1)
+        }
+    }
+
+    /// A Mac that shared a writing with another, which has since deleted it.
+    /// It is still here, beside a note that hasn't been sent.
+    private func withAWritingDeletedOnAnotherMac(_ body: (SyncHarness) async throws -> Void) async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let other = try SyncHarness(server: mac.server)
+        defer { other.tearDown() }
+        try await LampLibrary.$fixedMilliseconds.withValue(1_800_000_000_000) {
+            try await saveWriting("lent", "Lent", "Forty days.", in: other)
+        }
+        try #require(await other.controller.sync(library: other.library))
+        try #require(await mac.controller.sync(library: mac.library))
+        try #require(try await mac.library.personalDevotionals().map(\.id) == ["lent"])
+        try await LampLibrary.$fixedMilliseconds.withValue(1_800_000_010_000) {
+            _ = try await other.library.deletePersonalDevotional(id: "lent")
+            _ = try await mac.library.setPersonalVerseNote(reference: 1_001_001, content: "Light")
+        }
+        try #require(await other.controller.sync(library: other.library))
+        try await body(mac)
+    }
+
     private func saveWriting(_ id: String, _ title: String, _ content: String, in harness: SyncHarness) async throws {
         try await harness.library.savePersonalDevotional(LampDevotional(
             id: id, moduleID: LampPersonalModule.writing.id, moduleName: "My Writing", title: title, content: content
