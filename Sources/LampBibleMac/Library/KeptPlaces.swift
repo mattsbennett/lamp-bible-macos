@@ -56,12 +56,13 @@ struct LibraryPlaceStack<Reader: View, Place: View>: View {
     private func stand(_ section: LibrarySection, @ViewBuilder content: @escaping () -> some View) -> some View {
         let isShown = section == shown
         let showsChrome = chrome.isUp(for: section, shown: shown)
-        // A place on its way out is told so with its toolbar, a turn after
-        // the next one shows: told at once, it drew that toolbar again first.
+        // A place on its way out stops at once, its work and its commands.
+        // Only its toolbar stays, able, for the turn until the next one's:
+        // disabled first, it was drawn again only to go.
         let isInUse = isShown || showsChrome
         return OutOfSightUpdates(isShown: isInUse, content: content)
             .equatable()
-            .environment(\.isPlaceShown, isInUse)
+            .environment(\.isPlaceShown, isShown)
             .environment(\.showsPlaceChrome, showsChrome)
             .disabled(!isInUse)
             .opacity(isShown ? 1 : 0)

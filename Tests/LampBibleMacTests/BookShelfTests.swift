@@ -88,6 +88,8 @@ struct BookShelfTests {
         let model: LibraryModel
         let stub: Stub
         let shelf: BookShelf
+        /// What Books is asked to open, let go as it is left.
+        private var asked: (book: String?, section: String?)?
         private var window: NSWindow?
         private var host: NSHostingView<AnyView>?
 
@@ -113,11 +115,12 @@ struct BookShelfTests {
         }
 
         private func view(book: String?, section: String?, isShown: Bool = true) -> AnyView {
-            AnyView(
+            asked = (book, section)
+            return AnyView(
                 NavigationStack {
                     BookModulesView(
                         shelf: shelf, initialBookID: book, initialSectionID: section,
-                        showImporter: {}, openReference: { _ in }
+                        left: { [weak self] in self?.asked = nil }, showImporter: {}, openReference: { _ in }
                     )
                 }
                 .environmentObject(model).defaultAppStorage(temporary.defaults)
@@ -126,8 +129,8 @@ struct BookShelfTests {
         }
 
         /// Books kept while another place shows, or back in view.
-        func keep(isShown: Bool, book: String?, section: String? = nil) {
-            host?.rootView = view(book: book, section: section, isShown: isShown)
+        func keep(isShown: Bool) {
+            host?.rootView = view(book: asked?.book, section: asked?.section, isShown: isShown)
         }
 
         /// A new visit to Books, laid out once.
@@ -268,23 +271,43 @@ struct BookShelfTests {
             try await bench.until { bench.says("Book a") }
             bench.press("Book a")
             try await bench.until { bench.says("Bookmark Section") }
-            bench.keep(isShown: false, book: nil)
+            bench.keep(isShown: false)
             await bench.settle()
-            bench.keep(isShown: true, book: nil)
+            bench.keep(isShown: true)
             await bench.settle()
             #expect(bench.says("Book c") && !bench.says("Bookmark Section"))
 
-            bench.ask(book: "b", section: "s2")
-            try await bench.until { bench.says("Bookmark Section") }
-            for _ in 0..<3 {
-                bench.keep(isShown: false, book: "b", section: "s2")
-                await bench.settle()
-                #expect(!bench.says("Bookmark Section"))
-                bench.keep(isShown: true, book: "b", section: "s2")
+            // A link opens its section once, and is asked again by name.
+            for _ in 0..<2 {
+                bench.ask(book: "b", section: "s2")
                 try await bench.until { bench.says("Bookmark Section") }
                 await bench.settle()
                 #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-2")
+                bench.keep(isShown: false)
+                await bench.settle()
+                #expect(!bench.says("Bookmark Section"))
+                bench.keep(isShown: true)
+                await bench.settle()
+                #expect(bench.says("Book c") && !bench.says("Bookmark Section"))
             }
+        }
+    }
+
+    /// Out of view, no place in a book is read, whatever is announced.
+    @Test(.timeLimit(.minutes(2))) func aKeptBooksReadsNothingOutOfView() async throws {
+        let bench = Bench(left: [("a", 1)])
+        defer { bench.tearDown() }
+        try await bench.load()
+        try await withAssistiveReading {
+            bench.visit(book: "b")
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            let read = bench.stub.recordsRead
+            bench.keep(isShown: false)
+            await bench.settle()
+            NotificationCenter.default.post(name: .lampBookReadingStateChanged, object: nil)
+            await bench.settle()
+            #expect(bench.stub.recordsRead == read)
         }
     }
 
@@ -295,13 +318,16 @@ struct BookShelfTests {
         defer { bench.tearDown() }
         try await bench.load()
         try await withAssistiveReading {
-            bench.visit(book: "b")
+            bench.visit(book: "b", section: "s2")
             try await bench.until { bench.says("Bookmark Section") }
             await bench.settle()
-            bench.keep(isShown: false, book: "b")
+            bench.keep(isShown: false)
             await bench.settle()
             bench.shelf.readingState.save(position: LampBookReadingPosition(sectionID: "b-3"), for: "b")
-            bench.keep(isShown: true, book: "b")
+            bench.keep(isShown: true)
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-3")
+            bench.press("Book b")
             try await bench.until { bench.says("Bookmark Section") }
             await bench.settle()
             #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-3")
@@ -317,7 +343,7 @@ struct BookShelfTests {
         try await withAssistiveReading {
             bench.visit(book: "b", section: "s2")
             try await bench.until { bench.stub.sectionsRead == ["b"] }
-            bench.keep(isShown: false, book: "b", section: "s2")
+            bench.keep(isShown: false)
             await bench.settle()
             bench.stub.open()
             await bench.settle()

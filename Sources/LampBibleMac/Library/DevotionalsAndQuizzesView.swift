@@ -2737,6 +2737,7 @@ private final class DevotionalFullScreenTriggerView: NSView {
 
 struct QuizzesView: View {
     @EnvironmentObject private var model: LibraryModel
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @AppStorage("quiz.defaultAgeGroup") private var defaultQuizAgeGroup = ""
     @AppStorage("quiz.alwaysShowAnswers") private var alwaysShowAnswers = false
     @State private var selectedModuleID: String?
@@ -2820,12 +2821,14 @@ struct QuizzesView: View {
             configureSelection()
         }
         .onChange(of: initialModuleID) { _, _ in takeRequestedModule() }
-        .onChange(of: model.quizModules) { _, _ in configureSelection() }
+        // Out of view, it is put right on the way back, and what it falls
+        // back to there isn't the reader's choice of age group.
+        .onChange(of: model.quizModules) { _, _ in if isPlaceShown { configureSelection() } }
         .onChange(of: selectedModuleID) { _, _ in configureAgeGroup() }
         .onChange(of: loadKey) { _, _ in readAloud.stop() }
         .onChange(of: alwaysShowAnswers) { _, _ in readAloud.stop() }
         .onChange(of: selectedAgeGroupID) { _, ageGroupID in
-            if let ageGroupID { defaultQuizAgeGroup = ageGroupID }
+            if let ageGroupID, isPlaceShown { defaultQuizAgeGroup = ageGroupID }
         }
         .placeTask(id: loadKey) { await loadQuestions() }
         .onPlaceHidden { readAloud.stop() }

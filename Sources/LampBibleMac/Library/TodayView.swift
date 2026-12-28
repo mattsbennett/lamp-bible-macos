@@ -31,6 +31,9 @@ struct TodayView: View {
     /// What `daysByPlanID` was read for. Until another day's readings are
     /// read, those shown can't be opened or ticked as that day's.
     @State private var loadedRequest: TodayDayRequest?
+    /// Whether they were read on this visit: a plan can be replaced while
+    /// another place shows.
+    @State private var isReadThisVisit = false
     @State private var isLoading = false
     @Binding var isMakingPlan: Bool
     @State private var showingCalendar = false
@@ -101,7 +104,10 @@ struct TodayView: View {
         }
         // Back to today, whatever day it was left on.
         .onPlaceShown { if !isToday { date = Date() } }
-        .onPlaceHidden { showingCalendar = false }
+        .onPlaceHidden {
+            showingCalendar = false
+            isReadThisVisit = false
+        }
         // A plan asked for in another app is installed by Lamp, not by the
         // helper that was asked; here is where someone will look for it.
         .placeTask {
@@ -265,6 +271,7 @@ struct TodayView: View {
                             openAllReadings: openAllReadings
                         )
                         .disabled(loadedRequest != request)
+                        .allowsHitTesting(isReadThisVisit)
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(plan.name, systemImage: LampLibraryPlace.plans.systemImage)
@@ -408,6 +415,7 @@ struct TodayView: View {
             guard !Task.isCancelled else { return }
             daysByPlanID = loaded
             loadedRequest = asked
+            isReadThisVisit = true
             week = try await loadWeek(around: date, today: loaded)
         } catch {
             guard !Task.isCancelled else { return }
@@ -452,6 +460,7 @@ struct TodayView: View {
         var counts: [String: [Int: Int]] = [:]
         for (planID, day) in days {
             for reading in day.readings {
+                guard !Task.isCancelled else { return }
                 counts[planID, default: [:]][reading.id] = try? await model.library.translationWordCount(
                     moduleID: translationID,
                     startReference: reading.startReference,

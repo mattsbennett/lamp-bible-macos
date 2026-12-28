@@ -263,7 +263,7 @@ struct DictionaryArticleView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
-        .task(id: stages) {
+        .placeTask(id: stages) {
             // Each part is on screen, and any click answered, before the next.
             while let next = stages?.after(drawn) {
                 await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
@@ -357,13 +357,20 @@ struct DictionaryArticleStages: Equatable {
             // All above the landing is in the first stage, with a window's
             // worth below, or the landing couldn't reach the window's top.
             if ends.isEmpty, index <= landing { continue }
+            // The block that makes a window's worth is in it too: cut before
+            // a long one, there could be next to nothing below the landing.
+            if ends.isEmpty, landing >= 0, cost + costs[index] > Self.size {
+                ends.append(index + 1)
+                cost = 0
+                continue
+            }
             if cost > 0, cost + costs[index] > Self.size {
                 ends.append(index)
                 cost = 0
             }
             cost += costs[index]
         }
-        self.ends = ends + [costs.count]
+        self.ends = ends.last == costs.count ? ends : ends + [costs.count]
     }
 
     static func cost(of block: BookReaderContentBlock) -> Int {

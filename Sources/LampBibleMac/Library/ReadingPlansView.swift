@@ -255,6 +255,7 @@ struct AddedPlanNotice: View {
 private struct ReadingPlanCard: View {
     @EnvironmentObject private var model: LibraryModel
     @State private var day: LampReadingPlanDay?
+    @State private var isReadThisVisit = false
     @State private var isConfirmingDelete = false
     let plan: LampReadingPlan
     let date: Date
@@ -342,6 +343,7 @@ private struct ReadingPlanCard: View {
                         openReading: openReading,
                         openAllReadings: openAllReadings
                     )
+                    .allowsHitTesting(isReadThisVisit)
                 }
 
                 if let fullDescription = plan.fullDescription, !fullDescription.isEmpty {
@@ -379,12 +381,15 @@ private struct ReadingPlanCard: View {
         } message: {
             Text("The plan is deleted here and on any device you sync with.")
         }
-        // Read again on each visit: the plan may have been replaced.
+        // Read again on each visit: the plan may have been replaced. Until
+        // it has been, a click could open or tick the old one's passage.
+        .onPlaceHidden { isReadThisVisit = false }
         .placeTask(id: dayNumber) {
             do {
                 let read = try await model.library.readingPlanDay(moduleID: plan.id, day: dayNumber)
                 guard !Task.isCancelled else { return }
                 if day != read { day = read }
+                isReadThisVisit = true
             } catch {
                 guard !Task.isCancelled else { return }
                 model.errorMessage = error.localizedDescription
@@ -498,7 +503,7 @@ private struct PlanDayReadings: View {
                 }
             }
         }
-        .task(id: wordCountRequest) { await loadWordCounts() }
+        .placeTask(id: wordCountRequest) { await loadWordCounts() }
     }
 
     /// "85% through the year" for a year plan; "of 22" for a shorter one.
@@ -552,6 +557,7 @@ private struct PlanDayReadings: View {
         }
         var loaded: [Int: Int] = [:]
         for reading in day.readings {
+            guard !Task.isCancelled else { return }
             loaded[reading.id] = try? await model.library.translationWordCount(
                 moduleID: translationID,
                 startReference: reading.startReference,

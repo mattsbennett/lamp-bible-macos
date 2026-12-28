@@ -1824,6 +1824,12 @@ struct LibraryRootView: View {
                 initialBookID: requestedBookID,
                 initialSectionID: requestedBookSectionID,
                 initialAnchor: $requestedBookAnchor,
+                left: {
+                    // Asked for once: a later visit isn't to this book.
+                    requestedBookID = nil
+                    requestedBookSectionID = nil
+                    requestedBookAnchor = nil
+                },
                 showImporter: { showingImporter = true },
                 openReference: { reference in
                     workspace.openReference(reference)
@@ -2313,6 +2319,8 @@ extension LibraryRootView {
             requestedBookAnchor = nil
             select(.books)
             DispatchQueue.main.async {
+                // Books left again meanwhile has nothing to open.
+                guard selection == .section(.books) else { return }
                 requestedBookAnchor = anchor
                 requestedBookID = moduleID
                 requestedBookSectionID = sectionID
@@ -3541,10 +3549,11 @@ struct StepsTabs: ViewModifier {
     let close: () -> Bool
     @Environment(\.commandHost) private var host
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
-        let shown = isEnabled ? tabs : nil
+        let shown = isEnabled && isPlaceShown ? tabs : nil
         content
             .background { TabKeys(step: step) }
             .onAppear { host?.publishTabs(shown, by: id) }

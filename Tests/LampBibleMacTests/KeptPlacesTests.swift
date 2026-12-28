@@ -116,6 +116,21 @@ struct KeptPlacesTests {
         }
     }
 
+    /// Its toolbar stays for a turn. Its work and its commands don't.
+    @Test func aPlaceStopsBeforeItsToolbarGoes() async throws {
+        try await withWindow { choice, log, window in
+            choice.shown = .bibles
+            await settle(window)
+            log.lines = []
+            choice.shown = .modules
+            await settle(window)
+            let hidden = try #require(log.lines.firstIndex(of: "bibles hidden"))
+            let toolbar = try #require(log.lines.firstIndex(of: "modules chrome"))
+            #expect(hidden < toolbar)
+            #expect(log.lines.firstIndex(of: "bibles disabled").map { $0 > hidden } == true)
+        }
+    }
+
     @Test func aPlaceOutOfViewIsOffAndItsTasksStop() async throws {
         try await withWindow { choice, log, window in
             choice.shown = .bibles

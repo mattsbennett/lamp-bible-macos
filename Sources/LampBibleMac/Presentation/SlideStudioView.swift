@@ -128,6 +128,7 @@ final class SlideStudioInbox: ObservableObject {
         case .failure(let error):
             // The decks as they were stay listed. Nothing is stamped, so the
             // next menu tries again rather than waiting ten seconds.
+            listedAt = nil
             kept?.error = error.localizedDescription
         case .success(let decks):
             listedAt = Date()

@@ -77,7 +77,7 @@ final class BookShelf {
         let load = loading
         let found = try await reads.books(library)
         let foundGenres = try? await reads.genres(library)
-        guard load == loading else { return false }
+        guard load == loading, !Task.isCancelled else { return false }
         readingRefresh += 1
         let refresh = readingRefresh
         let reading = await reading(of: found, in: library, openTitle: openTitle)
@@ -105,6 +105,9 @@ final class BookShelf {
         if refresh == readingRefresh { show(reading) }
     }
 
+    /// The section each book was last found at, and its title.
+    private var titles: [String: (sectionID: String, title: String?)] = [:]
+
     private typealias Reading = (begun: Set<String>, recent: [BookContinueReadingEntry])
 
     private func show(_ reading: Reading) {
@@ -123,9 +126,6 @@ final class BookShelf {
     ) async -> Reading {
         let positions = reads.positions(readingState)
         let left = books.compactMap { book in positions[book.id].map { (book: book, position: $0) } }
-        let known = Dictionary(
-            continueReading.map { ($0.book.id, $0.sectionTitle) }, uniquingKeysWith: { first, _ in first }
-        )
         var recent: [BookContinueReadingEntry] = []
         for item in left.sorted(by: { $0.position.updatedAt > $1.position.updatedAt }).prefix(3) {
             let title: String?
@@ -135,9 +135,10 @@ final class BookShelf {
                 do {
                     title = try await reads.sectionTitle(library, item.book.id, item.position.sectionID)
                 } catch {
-                    title = known[item.book.id] ?? nil
+                    title = titles[item.book.id].flatMap { $0.sectionID == item.position.sectionID ? $0.title : nil }
                 }
             }
+            titles[item.book.id] = (item.position.sectionID, title)
             recent.append(BookContinueReadingEntry(book: item.book, sectionTitle: title))
         }
         return (Set(left.map(\.book.id)), recent)

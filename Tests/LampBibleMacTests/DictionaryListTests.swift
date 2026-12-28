@@ -856,7 +856,9 @@ extension DictionaryListTests {
     @Test func aLongArticleIsCutAtBlocksAndALandingIsInTheFirstPart() {
         let costs = Array(repeating: DictionaryArticleStages.size / 4, count: 10)
         #expect(DictionaryArticleStages(costs: costs, landing: -1).ends == [4, 8, 10])
-        #expect(DictionaryArticleStages(costs: costs, landing: 3).ends == [8, 10])
+        #expect(DictionaryArticleStages(costs: costs, landing: 3).ends == [9, 10])
+        // A window's worth below it, though a long block comes next.
+        #expect(DictionaryArticleStages(costs: [1, 1, 1, 90_000, 1], landing: 1).ends == [4, 5])
         #expect(DictionaryArticleStages(costs: costs, landing: 9).ends == [10])
         #expect(DictionaryArticleStages(costs: [], landing: -1).ends == [0])
         // One too long for a part has its own.
@@ -905,6 +907,26 @@ extension DictionaryListTests {
             page.browser.inventory == page.model.dictionaryInventory && page.browser.groups.first?.rows.first?.words.count == 2
         }
         try await page.settle("the entry is back") { page.front == "word-M3" }
+    }
+
+    /// Left before a long article is all drawn, the rest waits.
+    @Test func aLongArticleStopsBeingDrawnOutOfView() async throws {
+        let page = try await DictionariesPageHost()
+        defer { page.close() }
+        try await page.install(DictionariesPageHost.headwords(), id: "words")
+        try await page.install(Self.long, id: "long")
+        page.temporary.defaults.set("lampbible://dictionary?module=long&entry=lengthy", forKey: "dictionaries.article")
+        DictionaryArticleStages.blocksDrawn["long"] = 0
+        await page.show()
+        while DictionaryArticleStages.blocksDrawn["long"] == 0 { await page.turn(1) }
+        page.requests.isBehind = true
+        await page.turn(2)
+        let drawn = DictionaryArticleStages.blocksDrawn["long", default: 0]
+        #expect(drawn < 60, "all of it was drawn before it could be left")
+        await page.turn(60)
+        #expect(DictionaryArticleStages.blocksDrawn["long"] == drawn)
+        page.requests.isBehind = false
+        try await page.settle("the rest is drawn") { DictionaryArticleStages.blocksDrawn["long", default: 0] >= 60 }
     }
 
     @Test func aPageBackInViewIsAsItWasLeft() async throws {

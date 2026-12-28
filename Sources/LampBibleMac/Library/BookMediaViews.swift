@@ -318,6 +318,7 @@ struct BookAudioView: View {
     let label: String
     let showWaveform: Bool
     let autoplay: Bool
+    @State private var autoplayed: URL?
     @StateObject private var player = BookAudioPlayer()
     @State private var showsTranscript = false
 
@@ -372,11 +373,15 @@ struct BookAudioView: View {
         }
         .padding(14)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-        .task(id: url) {
+        .placeTask(id: url) {
             player.prepare(url: url, expectedDuration: media.duration)
-            if autoplay { player.play() }
+            // Once: coming back to its place doesn't start it again.
+            if autoplay, autoplayed != url {
+                autoplayed = url
+                player.play()
+            }
         }
-        .onDisappear { player.stop() }
+        .onPlaceHidden { player.stop() }
     }
 
     private func formatTime(_ value: Double) -> String {

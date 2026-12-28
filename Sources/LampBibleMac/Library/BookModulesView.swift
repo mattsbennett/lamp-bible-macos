@@ -92,6 +92,9 @@ struct BookModulesView: View {
     /// once handed to the section's reader, so coming back to the book later
     /// opens it where it was left rather than at the link's block.
     var initialAnchor: Binding<String?> = .constant(nil)
+    /// Runs as Books is left, for what it was asked to open to be let go.
+    var left: () -> Void = {}
+    @Environment(\.isPlaceShown) private var isPlaceShown
     var allowsStandaloneWindow = true
     let showImporter: () -> Void
     let openReference: (Int) -> Void
@@ -266,6 +269,7 @@ struct BookModulesView: View {
         .onChange(of: selectedBookID) { _, bookID in
             if linkedSection?.moduleID != bookID { linkedSection = nil }
             sectionSearchText = ""
+            guard isPlaceShown else { return }
             Task {
                 await loadSections()
                 // Leaving a book is when its position was written, so the
@@ -279,7 +283,7 @@ struct BookModulesView: View {
             if let selectedBookID {
                 bookmarkIDs = readingState.bookmarkIDs(for: selectedBookID)
             }
-            Task { await loadContinueReading() }
+            if isPlaceShown { Task { await loadContinueReading() } }
         }
         .onChange(of: initialBookID) { _, newBookID in
             recordOutsideLink()
@@ -298,7 +302,7 @@ struct BookModulesView: View {
         // so what Continue Reading says is read again when it is shown and
         // as the reader moves through a book.
         .onChange(of: isShowingShelf) { _, showing in
-            guard showing else { return }
+            guard showing, isPlaceShown else { return }
             // Let go, so that choosing the book again reads it again.
             if sectionsError != nil {
                 sectionsError = nil
@@ -309,11 +313,11 @@ struct BookModulesView: View {
         .onChange(of: selectedSectionID) { _, sectionID in
             // A section chosen by hand before the link's had drawn.
             if anchorRequest?.sectionRowID != sectionID { anchorRequest = nil }
-            // After the reader has written the section it opened on.
-            Task {
-                try? await Task.sleep(for: .milliseconds(500))
-                await loadContinueReading()
-            }
+        }
+        // After the reader has written the section it opened on.
+        .placeTask(id: selectedSectionID) {
+            guard selectedSectionID != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            await loadContinueReading()
         }
         .onPlaceShown {
             recordOutsideLink()
@@ -329,7 +333,10 @@ struct BookModulesView: View {
         // Gone to another part of the Library, or its window closed: a link
         // still looked up then opened its web address in the browser.
         // Coming back is to the shelf.
-        .onPlaceHidden(leaveBook)
+        .onPlaceHidden {
+            leaveBook()
+            left()
+        }
         .onChange(of: initialSectionID) { _, _ in
             recordOutsideLink()
             // Only the asked-for book's: asked for with another book, the
@@ -355,6 +362,15 @@ struct BookModulesView: View {
         linkedSection = nil
         isShowingShelf = true
         selectedBookID = nil
+        letGoOfSections()
+    }
+
+    private func letGoOfSections() {
+        sections = []
+        sectionsBookID = nil
+        sectionsError = nil
+        selectedSectionID = nil
+        bookmarkIDs = []
     }
 
     /// The window's title and toolbar while Books is shown.
@@ -785,14 +801,7 @@ struct BookModulesView: View {
     }
 
     private func loadSections() async {
-        guard let bookID = selectedBookID else {
-            sections = []
-            sectionsBookID = nil
-            sectionsError = nil
-            selectedSectionID = nil
-            bookmarkIDs = []
-            return
-        }
+        guard let bookID = selectedBookID else { return letGoOfSections() }
         do {
             let read: [LampBookSection]
             // A link's book was read to find its section before it opened.
@@ -823,10 +832,7 @@ struct BookModulesView: View {
             }
         } catch {
             guard bookID == selectedBookID else { return }
-            sections = []
-            sectionsBookID = nil
-            selectedSectionID = nil
-            bookmarkIDs = []
+            letGoOfSections()
             sectionsError = error.localizedDescription
         }
     }

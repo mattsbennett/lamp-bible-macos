@@ -337,7 +337,7 @@ final class DictionaryBrowser {
     private(set) var edition = 0
     private var reads = 0
     @ObservationIgnored private var shownKey: PageKey?
-    @ObservationIgnored private let recentPages = StudyPaneRecents(capacity: 8)
+    @ObservationIgnored private var recentPages = StudyPaneRecents(capacity: 8)
 
     /// Reads the chosen entry and then shows it, unless another has been
     /// asked for or the listing let go in the meantime. One on screen already,
@@ -393,6 +393,8 @@ final class DictionaryBrowser {
         let request = generation
         catalog = nil
         self.inventory = nil
+        // Whose pictures a page may show depends on every dictionary here.
+        recentPages = StudyPaneRecents(capacity: 8)
         clearListing()
         do {
             let result = try await model.dictionaryCatalog(for: inventory)
