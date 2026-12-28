@@ -837,9 +837,22 @@ extension DictionaryListTests {
             let read = try await DictionaryArticlePage.read(.init(moduleID: "long", key: "lengthy", anchor: anchor), library: page.library)
             page.requests.article = try #require(read)
         }
+        // How much was drawn as the page moved. By the next look the rest can be in.
+        var landing: (offset: CGFloat, height: CGFloat)?
+        let moves = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: nil, queue: nil
+        ) { note in
+            MainActor.assumeIsolated {
+                guard landing == nil, let clip = note.object as? NSClipView, clip.window === page.window,
+                      clip.frame.width > 400, clip.bounds.minY > 0, let article = clip.documentView else { return }
+                landing = (clip.bounds.minY, article.frame.height)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(moves) }
         try await open("p40")
         let landed = try await looks(at: page) { try look(at: page).offset > 0 }
-        #expect(landed[0].height < landed[landed.count - 1].height)
+        let first = try #require(landing)
+        #expect(first.offset == landed[0].offset && first.height < landed[landed.count - 1].height)
         #expect(landed.allSatisfy { $0.offset == landed[0].offset && $0.picture == landed[0].picture })
         // Over the whole article, the same link lands on the same place.
         try await open("p10")
