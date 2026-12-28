@@ -506,10 +506,12 @@ private struct StandaloneBookReaderView: View {
     @EnvironmentObject private var model: LibraryModel
 
     let request: BookReaderRequest
+    @State private var shelf = BookShelf()
 
     var body: some View {
         NavigationStack {
             BookModulesView(
+                shelf: shelf,
                 initialBookID: request.bookID,
                 initialSectionID: request.sectionID,
                 allowsStandaloneWindow: false,

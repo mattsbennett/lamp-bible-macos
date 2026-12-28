@@ -107,6 +107,7 @@ struct LibraryRootView: View {
     @State private var pendingRoute: LibraryRoute?
     @State private var requestedArticle: DictionaryArticlePage?
     @State private var dictionaries = DictionaryBrowser()
+    @State private var bookShelf = BookShelf()
     /// The order this window's commentary links arrived in.
     @State private var commentaryLinkArrivals = CommentaryLinkArrivals()
     // Keep hover mutations out of this view's observation graph. Only the small
@@ -1816,6 +1817,7 @@ struct LibraryRootView: View {
             )
         case .books:
             BookModulesView(
+                shelf: bookShelf,
                 initialBookID: requestedBookID,
                 initialSectionID: requestedBookSectionID,
                 initialAnchor: $requestedBookAnchor,

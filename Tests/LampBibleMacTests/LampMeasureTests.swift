@@ -354,10 +354,11 @@ struct LampMeasureTests {
                 frames.append(stage)
             })
         )
+        let shelf = BookShelf()
         func section(_ selected: LibrarySection) -> some View {
             Group {
                 if selected == .books {
-                    BookModulesView(showImporter: {}, openReference: { _ in })
+                    BookModulesView(shelf: shelf, showImporter: {}, openReference: { _ in })
                 } else {
                     pane
                 }

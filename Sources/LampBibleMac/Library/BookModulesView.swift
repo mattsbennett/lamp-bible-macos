@@ -48,14 +48,12 @@ struct BookModulesView: View {
     /// What the shelf is narrowed to: title, author, or anything else the
     /// library holds about a book.
     @State private var shelfSearchText = ""
-    @State private var books: [LampBook] = []
-    /// Whether `books` has been read yet: until it has, an empty list is
-    /// not news, and "No Books Installed" flashed on every visit before the
-    /// library's books arrived.
-    @State private var hasLoadedBooks = false
-    /// The genres books are grouped by, from the bundle.
-    @State private var genres: [LampBookGenre] = []
+    /// The open book's sections, read when it is opened and at no other time.
     @State private var sections: [LampBookSection] = []
+    /// The book `sections` were read for. Another chosen since is still
+    /// being read.
+    @State private var sectionsBookID: String?
+    /// The book open, or last open: nil until one is asked for.
     @State private var selectedBookID: String?
     @State private var selectedSectionID: String?
     @State private var sectionSearchText = ""
@@ -64,8 +62,9 @@ struct BookModulesView: View {
     /// one chosen from the shelf or the list without opening it.
     @State private var bookInformation: BookInformationRequest?
     @State private var bookToRemove: LampInstalledModule?
-    @State private var errorMessage: String?
-    @State private var continueReading: [BookContinueReadingEntry] = []
+    @State private var booksError: String?
+    /// Why the open book's sections could not be read.
+    @State private var sectionsError: String?
     /// A block a link asked the section reader to show, until it does.
     @State private var anchorRequest: BookAnchorRequest?
     @State private var anchorSerial = 0
@@ -80,7 +79,13 @@ struct BookModulesView: View {
     /// properties, which a load of sections already waiting holds as they
     /// were when it began.
     @State private var outsideLink: BookOutsideLink?
+    /// The book that link asks for, until it opens or the books read next
+    /// turn out not to hold it. State for the same reason.
+    @State private var requestedBookID: String?
 
+    /// The books, as last read: the window's, so it is here from the first
+    /// commit of every visit but the window's first.
+    let shelf: BookShelf
     var initialBookID: String? = nil
     var initialSectionID: String? = nil
     /// The block of `initialSectionID` to open at, by its `id`. Cleared here
@@ -91,10 +96,14 @@ struct BookModulesView: View {
     let showImporter: () -> Void
     let openReference: (Int) -> Void
 
-    private let readingState = LampBookReadingStateStore()
+    private var readingState: LampBookReadingStateStore { shelf.readingState }
+    private var books: [LampBook] { shelf.books }
     private var selectedBook: LampBook? {
         books.first { $0.id == selectedBookID }
     }
+
+    private var errorMessage: String? { booksError ?? (isShowingShelf ? nil : sectionsError) }
+    private var isReading: Bool { errorMessage == nil && shelf.hasLoaded && !books.isEmpty && !showsShelf }
 
     /// Only a section of the book chosen. Between choosing another book and
     /// its sections arriving, the old book's section was drawn as the new
@@ -150,7 +159,7 @@ struct BookModulesView: View {
     private var shelfMatches: Set<String>? {
         let query = LampSearchQuery(shelfSearchText)
         guard !query.isEmpty else { return nil }
-        let genreNames = Dictionary(genres.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let genreNames = Dictionary(shelf.genres.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         return Set(books.filter { book in
             book.matchesLibrarySearch(query, genreName: book.genre.flatMap { genreNames[$0] })
         }.map(\.id))
@@ -158,6 +167,12 @@ struct BookModulesView: View {
 
     private func openFromShelf(_ bookID: String) {
         placeLookups.supersede()
+        show(book: bookID)
+    }
+
+    /// Opens a book, newer than whatever link still waits for its own.
+    private func show(book bookID: String) {
+        requestedBookID = nil
         selectedBookID = bookID
         isShowingShelf = false
     }
@@ -171,8 +186,9 @@ struct BookModulesView: View {
     }
 
     var body: some View {
-        // Once for the whole body: it puts the book's sections in order.
-        let neighbours = neighbours
+        // Once for the whole body, and only while a book is read: it puts
+        // the book's sections in order.
+        let neighbours = isReading ? neighbours : nil
         Group {
             if let errorMessage {
                 ContentUnavailableView(
@@ -180,7 +196,7 @@ struct BookModulesView: View {
                     systemImage: "exclamationmark.triangle",
                     description: Text(errorMessage)
                 )
-            } else if !hasLoadedBooks {
+            } else if !shelf.hasLoaded {
                 Color.clear
             } else if books.isEmpty {
                 LampEmptyState(
@@ -196,10 +212,10 @@ struct BookModulesView: View {
                 BookShelfView(
                     books: books,
                     matches: shelfMatches,
-                    genres: genres,
+                    genres: shelf.genres,
                     grouping: groupBy,
-                    continueReading: continueReading,
-                    hasPosition: { readingState.position(for: $0) != nil },
+                    continueReading: shelf.continueReading,
+                    begun: shelf.begun,
                     open: openFromShelf
                 ) { book in
                     bookActions(book)
@@ -220,6 +236,7 @@ struct BookModulesView: View {
                             previousSection: neighbours?.previous,
                             nextSection: neighbours?.next,
                             isBookmarked: bookmarkIDs.contains(section.id),
+                            readingState: readingState,
                             libraryRootURL: model.library.rootURL,
                             openReference: openReference,
                             showBookInformation: {
@@ -234,6 +251,9 @@ struct BookModulesView: View {
                             open: { openPlace($0, otherwise: $1) },
                             followed: { placeLookups.supersede() }
                         ))
+                    } else if selectedBookID == nil || sectionsBookID != selectedBookID {
+                        // Being looked for, or its sections read.
+                        Color.clear
                     } else {
                         ContentUnavailableView("Choose a Section", systemImage: "doc.text")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -251,6 +271,7 @@ struct BookModulesView: View {
                 ToolbarItem(placement: .navigation) {
                     Button("All Books", systemImage: "chevron.backward") {
                         placeLookups.supersede()
+                        requestedBookID = nil
                         isShowingShelf = true
                     }
                     .help("Back to the shelf of books")
@@ -339,17 +360,28 @@ struct BookModulesView: View {
         }
         .onChange(of: initialBookID) { _, newBookID in
             recordOutsideLink()
-            guard let newBookID, books.contains(where: { $0.id == newBookID }) else { return }
+            guard let newBookID else { return }
+            guard shelf.holds(newBookID) else {
+                // Installed since the books were read, or not at all: the
+                // read says which. With none yet, one is on its way.
+                if shelf.hasLoaded { Task { await loadBooks() } }
+                return
+            }
             // A link Lamp was opened with is newer than one in the text.
             placeLookups.supersede()
-            selectedBookID = newBookID
-            isShowingShelf = false
+            show(book: newBookID)
         }
         // The reader saves where it is as it goes, which nothing announces,
         // so what Continue Reading says is read again when it is shown and
         // as the reader moves through a book.
         .onChange(of: isShowingShelf) { _, showing in
-            if showing { Task { await loadContinueReading() } }
+            guard showing else { return }
+            // Let go, so that choosing the book again reads it again.
+            if sectionsError != nil {
+                sectionsError = nil
+                selectedBookID = nil
+            }
+            Task { await loadContinueReading() }
         }
         .onChange(of: selectedSectionID) { _, sectionID in
             // A section chosen by hand before the link's had drawn.
@@ -362,7 +394,14 @@ struct BookModulesView: View {
         }
         .onAppear {
             recordOutsideLink()
-            if initialBookID != nil { isShowingShelf = false }
+            guard let initialBookID else { return }
+            // One the shelf as last read doesn't hold may be found by the
+            // read behind it, and the shelf shows until then.
+            if shelf.holds(initialBookID) {
+                show(book: initialBookID)
+            } else if !shelf.hasLoaded {
+                isShowingShelf = false
+            }
         }
         // Gone to another part of the Library, or its window closed: a link
         // still looked up then opened its web address in the browser.
@@ -385,8 +424,7 @@ struct BookModulesView: View {
     /// Go's step pair, by section while one is open. Here rather than in the
     /// section's reader, which is another view for each section.
     private func sectionSteps(_ shown: BookSectionNeighbours?) -> TakesSteps {
-        let isReading = errorMessage == nil && hasLoadedBooks && !books.isEmpty && !showsShelf
-        return TakesSteps(steps: isReading ? shown?.steps : nil) { forward in
+        TakesSteps(steps: isReading ? shown?.steps : nil) { forward in
             // As the book stands now, which may be past what was drawn.
             guard let section = forward ? neighbours?.next : neighbours?.previous else { return }
             open(section)
@@ -406,7 +444,7 @@ struct BookModulesView: View {
             bookToRemove: $bookToRemove,
             books: books,
             openBookID: selectedBookID,
-            openBookSectionCount: sections.isEmpty ? nil : sections.count,
+            openBookSectionCount: sections.isEmpty || sectionsBookID != selectedBookID ? nil : sections.count,
             libraryRootURL: model.library.rootURL,
             removableModule: removableModule(for:),
             remove: remove(_:)
@@ -578,6 +616,7 @@ struct BookModulesView: View {
             sectionID: initialSectionID,
             anchor: initialAnchor.wrappedValue
         )
+        requestedBookID = initialBookID
     }
 
     /// The section and anchor the waiting outside link opens, once its own
@@ -655,8 +694,7 @@ struct BookModulesView: View {
                 otherwise()
             case .open(.book(let moduleID)):
                 linkedSection = nil
-                selectedBookID = moduleID
-                isShowingShelf = false
+                show(book: moduleID)
             case .open(.section(let moduleID, let section, let read, let anchor)):
                 if moduleID == selectedBookID, sections.contains(where: { $0.id == section.id }) {
                     showSection(section, anchor: anchor)
@@ -664,8 +702,7 @@ struct BookModulesView: View {
                     linkedSection = BookLinkedSection(
                         moduleID: moduleID, sectionRowID: section.id, anchor: anchor, sections: read
                     )
-                    selectedBookID = moduleID
-                    isShowingShelf = false
+                    show(book: moduleID)
                 }
             }
         }
@@ -684,102 +721,70 @@ struct BookModulesView: View {
         }
     }
 
-    /// The books most recently read, with the section each was left in.
-    ///
-    /// The reader writes its position when it goes away, so this is accurate
-    /// as of the last section left rather than the line being read now. It
-    /// asks for titles one at a time instead of loading each book's sections,
-    /// because that call carries every section's text with it.
     private func loadContinueReading() async {
-        let recent = books
-            .compactMap { book in
-                readingState.position(for: book.id).map { (book: book, position: $0) }
-            }
-            .sorted { $0.position.updatedAt > $1.position.updatedAt }
-            .prefix(3)
-
-        // The open book's sections are loaded already, so its title is read
-        // from them; asking its database while the reader was opening it
-        // could fail, and a failed read said "Resume reading" for a section
-        // with a perfectly good name. Another book keeps the title it had if
-        // its read fails.
-        let known = Dictionary(
-            continueReading.map { ($0.book.id, $0.sectionTitle) }, uniquingKeysWith: { first, _ in first }
-        )
-        var entries: [BookContinueReadingEntry] = []
-        for item in recent {
-            let title: String?
-            if item.book.id == selectedBookID,
-               let section = sections.first(where: { $0.id == item.position.sectionID }) {
-                title = section.title
-            } else if let read = try? await model.library.bookSectionTitle(
-                moduleID: item.book.id,
-                sectionID: item.position.sectionID
-            ) {
-                title = read
-            } else {
-                title = known[item.book.id] ?? nil
-            }
-            entries.append(BookContinueReadingEntry(book: item.book, sectionTitle: title))
-        }
-        continueReading = entries
+        await shelf.refreshReading(from: model.library, openTitle: openTitle)
     }
 
+    /// The title of a section of the open book, read with it.
+    private func openTitle(_ moduleID: String, _ sectionID: String) -> String? {
+        guard moduleID == selectedBookID else { return nil }
+        return sections.first { $0.id == sectionID && $0.moduleID == moduleID }?.title
+    }
+
+    /// Reads the shelf again, and opens the book a link waits for. No other
+    /// book is chosen, so none is read, until the reader opens one.
     private func loadBooks() async {
+        // A book opened during the read is read as it opens.
+        let wasOpen = (sectionsBookID != nil && sectionsBookID == selectedBookID) || sectionsError != nil
         do {
-            books = try await model.library.bookModules()
-            hasLoadedBooks = true
-            genres = (try? await model.library.bookGenres()) ?? []
-            await loadContinueReading()
-            errorMessage = nil
-            if !books.contains(where: { $0.id == selectedBookID }) {
-                // A book was open and has gone: removed from Modules or from
-                // another window. Back to the shelf, rather than on into
-                // whichever book would be chosen in its place.
-                let lostOpenBook = selectedBookID != nil
-                let requested = lostOpenBook
-                    ? nil
-                    : books.first(where: { $0.id == initialBookID })?.id
-                let mostRecent = books
-                    .compactMap { book in
-                        readingState.position(for: book.id).map { (book.id, $0.updatedAt) }
-                    }
-                    .max { $0.1 < $1.1 }?.0
-                selectedBookID = requested ?? mostRecent ?? books.first?.id
-                if lostOpenBook {
-                    isShowingShelf = true
-                } else if requested != nil {
-                    // Asked for before the books had been read, when the
-                    // request's own observer could not find it.
-                    isShowingShelf = false
-                }
-            } else {
-                await loadSections()
-            }
+            guard try await shelf.load(from: model.library, openTitle: openTitle), !Task.isCancelled else { return }
         } catch {
-            books = []
-            sections = []
-            errorMessage = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            booksError = error.localizedDescription
+            return
+        }
+        booksError = nil
+        let requested = requestedBookID
+        requestedBookID = nil
+        if let requested, shelf.holds(requested) {
+            show(book: requested)
+        } else if !shelf.holds(selectedBookID) {
+            // A book was open and has gone, removed from Modules or from
+            // another window, or a link asked for one that isn't here.
+            selectedBookID = nil
+            isShowingShelf = true
+        } else if isShowingShelf {
+            // The book open before is read again if it is chosen again.
+            selectedBookID = nil
+        } else if wasOpen {
+            await loadSections()
         }
     }
 
     private func loadSections() async {
-        guard let selectedBookID else {
+        guard let bookID = selectedBookID else {
             sections = []
+            sectionsBookID = nil
+            sectionsError = nil
             selectedSectionID = nil
             bookmarkIDs = []
             return
         }
         do {
+            let read: [LampBookSection]
             // A link's book was read to find its section before it opened.
-            if let read = linkedSection?.moduleID == selectedBookID ? linkedSection?.sections : nil {
-                sections = read
+            if let linkedSection, linkedSection.moduleID == bookID {
+                read = linkedSection.sections
             } else {
-                sections = try await model.library.bookSections(moduleID: selectedBookID)
+                read = try await shelf.reads.sections(model.library, bookID)
             }
-            bookmarkIDs = readingState.bookmarkIDs(for: selectedBookID)
-            errorMessage = nil
-            let linked = linkedSection?.moduleID == selectedBookID ? linkedSection : nil
+            // Another book chosen meanwhile reads its own.
+            guard bookID == selectedBookID else { return }
+            sections = read
+            sectionsBookID = bookID
+            bookmarkIDs = readingState.bookmarkIDs(for: bookID)
+            sectionsError = nil
+            let linked = linkedSection?.moduleID == bookID ? linkedSection : nil
             if linked != nil { linkedSection = nil }
             // Read now, after the wait, so a link that arrived during it is
             // the one opened, with its own anchor.
@@ -789,15 +794,17 @@ struct BookModulesView: View {
             } else if case let (section, anchor)? = requested {
                 showSection(section, anchor: anchor)
             } else if !sections.contains(where: { $0.id == selectedSectionID }) {
-                let restored = readingState.position(for: selectedBookID)?.sectionID
+                let restored = readingState.position(for: bookID)?.sectionID
                 selectedSectionID = sections.first(where: { $0.id == restored })?.id
                     ?? sections.first?.id
             }
         } catch {
+            guard bookID == selectedBookID else { return }
             sections = []
+            sectionsBookID = nil
             selectedSectionID = nil
             bookmarkIDs = []
-            errorMessage = error.localizedDescription
+            sectionsError = error.localizedDescription
         }
     }
 }
@@ -977,7 +984,8 @@ private struct BookShelfView<Actions: View>: View {
     let genres: [LampBookGenre]
     let grouping: BookGrouping
     let continueReading: [BookContinueReadingEntry]
-    let hasPosition: (String) -> Bool
+    /// The books with a place kept in them, by module ID.
+    let begun: Set<String>
     let open: (String) -> Void
     /// A book's information and removal, on its context menu.
     @ViewBuilder let actions: (LampBook) -> Actions
@@ -1116,7 +1124,7 @@ private struct BookShelfView<Actions: View>: View {
                             .foregroundStyle(Color.lampSecondaryText)
                             .lineLimit(1)
                     }
-                    if hasPosition(book.id) {
+                    if begun.contains(book.id) {
                         Label("Reading", systemImage: "bookmark")
                             .font(.system(size: 11))
                             .foregroundStyle(Color.lampSecondaryText)
@@ -1166,15 +1174,6 @@ private struct BookLinkedSection {
     let sectionRowID: String
     let anchor: String?
     let sections: [LampBookSection]
-}
-
-private struct BookContinueReadingEntry: Identifiable {
-    let book: LampBook
-    /// Absent when the book no longer has the section the position names,
-    /// which a rebuilt module can do.
-    let sectionTitle: String?
-
-    var id: String { book.id }
 }
 
 /// The sections either side of the open one, in the contents list's order.
@@ -1239,7 +1238,7 @@ private struct BookSectionNode: Identifiable {
 
 @MainActor
 private final class BookReadingPositionTracker: ObservableObject {
-    private let store = LampBookReadingStateStore()
+    private var store = LampBookReadingStateStore()
     private var moduleID: String?
     private var sectionID: String?
     /// The section's blocks, kept from `prepare` so that `flush` cannot be
@@ -1257,8 +1256,10 @@ private final class BookReadingPositionTracker: ObservableObject {
         moduleID: String,
         sectionID: String,
         blocks: [BookReaderContentBlock],
-        landing: Int? = nil
+        landing: Int? = nil,
+        in store: LampBookReadingStateStore
     ) -> Int {
+        self.store = store
         self.moduleID = moduleID
         self.sectionID = sectionID
         self.blocks = blocks
@@ -1343,6 +1344,7 @@ private struct BookSectionReaderView: View {
     let previousSection: LampBookSection?
     let nextSection: LampBookSection?
     let isBookmarked: Bool
+    let readingState: LampBookReadingStateStore
     let libraryRootURL: URL
     let openReference: (Int) -> Void
     let showBookInformation: () -> Void
@@ -1468,7 +1470,8 @@ private struct BookSectionReaderView: View {
                     moduleID: book.id,
                     sectionID: section.id,
                     blocks: document.decoded.blocks,
-                    landing: landing?.blockIndex
+                    landing: landing?.blockIndex,
+                    in: readingState
                 )
                 await Task.yield()
                 scroll(proxy, to: landing ?? BookAnchorLanding(blockIndex: blockIndex))
