@@ -837,13 +837,15 @@ extension DictionaryListTests {
             let read = try await DictionaryArticlePage.read(.init(moduleID: "long", key: "lengthy", anchor: anchor), library: page.library)
             page.requests.article = try #require(read)
         }
-        // How much was drawn as the page moved. By the next look the rest can be in.
+        // How much was drawn as the page moved. By the next look the rest can
+        // be in. The last move counts: where scroll bars always show, the
+        // first is made before the bar has narrowed the text.
         var landing: (offset: CGFloat, height: CGFloat)?
         let moves = NotificationCenter.default.addObserver(
             forName: NSView.boundsDidChangeNotification, object: nil, queue: nil
         ) { note in
             MainActor.assumeIsolated {
-                guard landing == nil, let clip = note.object as? NSClipView, clip.window === page.window,
+                guard let clip = note.object as? NSClipView, clip.window === page.window,
                       clip.frame.width > 400, clip.bounds.minY > 0, let article = clip.documentView else { return }
                 landing = (clip.bounds.minY, article.frame.height)
             }
