@@ -180,9 +180,20 @@ struct KeptPlacesTests {
         let text = LampTextAppearance(
             size: 21, lineSpacing: 6, typeface: nil, defaultTypeface: nil, sizes: .readerText, lineSpacings: .readerLineSpacing
         )
+        let larger = text.applying(.larger)
         host.publishText(text, by: book)
+        host.publishText(larger, by: reader)
+        #expect(host.text == larger && host.hasText(of: reader))
         host.publishText(nil, by: reader)
         #expect(host.text == text && host.hasText(of: book))
+
+        let section = LampPinnedItem(kind: .bookSection, moduleID: "atlas", key: "judea", title: "Villages of Judea")
+        let article = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "bethany", title: "Bethany")
+        host.publishPin(section, by: book)
+        host.publishPin(article, by: reader)
+        #expect(host.pinnable == article && host.itemInFront == article.id)
+        host.publishPin(nil, by: reader)
+        #expect(host.pinnable == section && host.itemInFront == section.id)
 
         // The one going says so late, after the next has spoken.
         host.publish(.init(.chapter, .init()), by: reader)

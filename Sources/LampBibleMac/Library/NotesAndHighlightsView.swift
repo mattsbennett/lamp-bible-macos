@@ -97,6 +97,7 @@ final class NotesAndHighlightsList {
                 cursor = page.next
             } while rows.count < target && cursor != nil
             items = rows
+            failure = nil
             listedIDs = seen
             next = cursor
         } catch {

@@ -113,7 +113,9 @@ final class SlideStudioInbox: ObservableObject {
             }.value
             guard let self else { return }
             listing = nil
-            if kept?.rootURL == rootURL { take(found) }
+            // One asked for again meanwhile began before the decks as they
+            // are now, whose titles may be listed already.
+            if kept?.rootURL == rootURL, !refreshAgain { take(found) }
             if refreshAgain, let latest = kept?.rootURL {
                 refreshAgain = false
                 refreshDecks(rootURL: latest, force: true)

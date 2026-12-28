@@ -853,7 +853,8 @@ struct LibraryRootView: View {
 
     /// Closes the tab just `chosen`, or the open one, where there are others.
     private func closeReaderTabInFront(_ chosen: UUID?) -> Bool {
-        guard planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
+        // Its bar is there for a turn after another place is chosen.
+        guard isReaderSelection(selection), planReadingMode == nil, readerTabs.tabs.count > 1 else { return false }
         closeReaderTabSavingNotes(chosen ?? readerTabs.selectedID)
         return true
     }
@@ -1543,7 +1544,9 @@ struct LibraryRootView: View {
                 ReaderTabBar(
                     tabs: readerTabs.tabs,
                     selectedID: readerTabs.selectedID,
-                    select: selectReaderTab,
+                    // By its shortcut too, which it can take for a turn after
+                    // another place is chosen.
+                    select: { if isReaderSelection(selection) { selectReaderTab($0) } },
                     close: closeReaderTabSavingNotes,
                     closeInFront: closeReaderTabInFront,
                     duplicate: duplicateReaderTab,

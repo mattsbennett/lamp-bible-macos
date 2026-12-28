@@ -28,6 +28,9 @@ struct TodayView: View {
     @EnvironmentObject private var model: LibraryModel
     @State private var date = Date()
     @State private var daysByPlanID: [String: LampReadingPlanDay] = [:]
+    /// What `daysByPlanID` was read for. Until another day's readings are
+    /// read, those shown can't be opened or ticked as that day's.
+    @State private var loadedRequest: TodayDayRequest?
     @State private var isLoading = false
     @Binding var isMakingPlan: Bool
     @State private var showingCalendar = false
@@ -256,11 +259,12 @@ struct TodayView: View {
                         TodayPlanCard(
                             plan: plan,
                             day: day,
-                            year: year,
+                            year: loadedRequest?.year ?? year,
                             wordCounts: wordCounts[plan.id] ?? [:],
                             openReading: openReading,
                             openAllReadings: openAllReadings
                         )
+                        .disabled(loadedRequest != request)
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(plan.name, systemImage: LampLibraryPlace.plans.systemImage)
@@ -280,7 +284,7 @@ struct TodayView: View {
         selectedPlans.reduce(0) { total, plan in
             guard let day = daysByPlanID[plan.id] else { return total }
             return total + day.readings.count {
-                model.completedReadingIDs.contains($0.completionID(planID: plan.id, day: day.day, year: year))
+                model.completedReadingIDs.contains($0.completionID(planID: plan.id, day: day.day, year: loadedRequest?.year ?? year))
             }
         }
     }
@@ -307,7 +311,7 @@ struct TodayView: View {
         for plan in selectedPlans {
             guard let day = daysByPlanID[plan.id] else { continue }
             for reading in day.readings where !model.completedReadingIDs.contains(
-                reading.completionID(planID: plan.id, day: day.day, year: year)
+                reading.completionID(planID: plan.id, day: day.day, year: loadedRequest?.year ?? year)
             ) {
                 words += wordCounts[plan.id]?[reading.id] ?? 0
             }
@@ -392,16 +396,18 @@ struct TodayView: View {
 
     private func loadDays() async {
         isLoading = true
-        await model.loadPlanProgress(year: year)
+        let asked = request
+        await model.loadPlanProgress(year: asked.year)
         var loaded: [String: LampReadingPlanDay] = [:]
         do {
             for plan in selectedPlans {
-                if let day = try await model.library.readingPlanDay(moduleID: plan.id, day: dayNumber) {
+                if let day = try await model.library.readingPlanDay(moduleID: plan.id, day: asked.day) {
                     loaded[plan.id] = day
                 }
             }
             guard !Task.isCancelled else { return }
             daysByPlanID = loaded
+            loadedRequest = asked
             week = try await loadWeek(around: date, today: loaded)
         } catch {
             guard !Task.isCancelled else { return }

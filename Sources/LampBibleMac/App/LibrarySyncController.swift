@@ -2746,6 +2746,13 @@ extension LibrarySyncController {
         let deviceName = await Self.deviceNameForPass()
         let before = await AdoptionSnapshot(library)
         let foldsBefore = await library.highlightSetFoldCount
+        // A pass that fails can have written or removed decks by then, and
+        // the result of one that doesn't leaves out some it removed. Every
+        // file placed, replaced or removed moves their folder's date.
+        let decksFolder = LampPresentationDeckStore(rootURL: root).decksDirectoryURL.path
+        let decksDate = { (try? fileManager.attributesOfItem(atPath: decksFolder))?[.modificationDate] as? Date }
+        let decksBefore = decksDate()
+        defer { if decksDate() != decksBefore { decksMayHaveChanged() } }
         let unmovedBefore = Set(unmovedFolders.values)
         await UnrecordedDocumentSaves.shared.retryAll()
         let pass = LampSyncLibraryPass(
@@ -2885,7 +2892,6 @@ extension LibrarySyncController {
             // reader holds and needs to remove a mark.
             libraryChanges &+= 1
         }
-        if !down.isEmpty || !outcome.deletedLocally.isEmpty || !result.keptDecks.isEmpty { decksMayHaveChanged() }
         if !folds.isEmpty {
             parts.append("merged \(folds.count) duplicate highlight \(folds.count == 1 ? "set" : "sets")")
         }

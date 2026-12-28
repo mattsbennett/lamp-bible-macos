@@ -379,10 +379,14 @@ private struct ReadingPlanCard: View {
         } message: {
             Text("The plan is deleted here and on any device you sync with.")
         }
-        .task(id: dayNumber) {
+        // Read again on each visit: the plan may have been replaced.
+        .placeTask(id: dayNumber) {
             do {
-                day = try await model.library.readingPlanDay(moduleID: plan.id, day: dayNumber)
+                let read = try await model.library.readingPlanDay(moduleID: plan.id, day: dayNumber)
+                guard !Task.isCancelled else { return }
+                if day != read { day = read }
             } catch {
+                guard !Task.isCancelled else { return }
                 model.errorMessage = error.localizedDescription
                 day = nil
             }
@@ -538,7 +542,7 @@ private struct PlanDayReadings: View {
     }
 
     private var wordCountRequest: String {
-        "\(model.selectedTranslationID ?? "none"):\(day.day):\(day.readings.map(\.id))"
+        "\(model.selectedTranslationID ?? "none"):\(day.day):\(day.readings.map { "\($0.startReference)-\($0.endReference)" })"
     }
 
     private func loadWordCounts() async {

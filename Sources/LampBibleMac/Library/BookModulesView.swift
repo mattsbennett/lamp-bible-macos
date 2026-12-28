@@ -329,10 +329,7 @@ struct BookModulesView: View {
         // Gone to another part of the Library, or its window closed: a link
         // still looked up then opened its web address in the browser.
         // Coming back is to the shelf.
-        .onPlaceHidden {
-            placeLookups.supersede()
-            isShowingShelf = true
-        }
+        .onPlaceHidden(leaveBook)
         .onChange(of: initialSectionID) { _, _ in
             recordOutsideLink()
             // Only the asked-for book's: asked for with another book, the
@@ -348,6 +345,18 @@ struct BookModulesView: View {
         .modifier(sectionSteps(neighbours))
     }
 
+    /// Back to the shelf. The book is let go of whole, so one still being
+    /// read doesn't open after all, and one opened again opens where it was
+    /// last left, in any window or on any device.
+    private func leaveBook() {
+        placeLookups.supersede()
+        requestedBookID = nil
+        outsideLink = nil
+        linkedSection = nil
+        isShowingShelf = true
+        selectedBookID = nil
+    }
+
     /// The window's title and toolbar while Books is shown.
     private func chrome(_ ground: Color) -> some View {
         searchField(ground)
@@ -356,11 +365,7 @@ struct BookModulesView: View {
             .toolbar {
                 if !isShowingShelf {
                     ToolbarItem(placement: .navigation) {
-                        Button("All Books", systemImage: "chevron.backward") {
-                            placeLookups.supersede()
-                            requestedBookID = nil
-                            isShowingShelf = true
-                        }
+                        Button("All Books", systemImage: "chevron.backward", action: leaveBook)
                         .help("Back to the shelf of books")
                     }
                 }

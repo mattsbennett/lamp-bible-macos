@@ -19,6 +19,7 @@ struct BookShelfTests {
         var failsBooks = false
         var failsTitles = false
         private var isShut = false
+        private var holdsSections = false
         private var waiting: [CheckedContinuation<Void, Never>] = []
 
         init(_ ids: [String]) { books = ids.map(Self.book) }
@@ -38,8 +39,16 @@ struct BookShelfTests {
 
         func shut() { isShut = true }
 
+        func shutSections() { holdsSections = true }
+
+        private func readSections(_ id: String) async -> [LampBookSection] {
+            sectionsRead.append(id)
+            if holdsSections { await withCheckedContinuation { waiting.append($0) } }
+            return Self.sections(id)
+        }
+
         func open() {
-            isShut = false
+            (isShut, holdsSections) = (false, false)
             waiting.forEach { $0.resume() }
             waiting = []
         }
@@ -65,10 +74,7 @@ struct BookShelfTests {
             BookReads(
                 books: { _ in try await self.readBooks() },
                 genres: { _ in [] },
-                sections: { _, id in
-                    await MainActor.run { self.sectionsRead.append(id) }
-                    return Self.sections(id)
-                },
+                sections: { _, id in await self.readSections(id) },
                 sectionTitle: { _, book, section in try await self.title(section, of: book) },
                 positions: { self.recordsRead += 1; return $0.positions() }
             )
@@ -275,9 +281,48 @@ struct BookShelfTests {
                 await bench.settle()
                 #expect(!bench.says("Bookmark Section"))
                 bench.keep(isShown: true, book: "b", section: "s2")
+                try await bench.until { bench.says("Bookmark Section") }
                 await bench.settle()
-                #expect(bench.says("Bookmark Section") && bench.says("Section b2"))
+                #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-2")
             }
+        }
+    }
+
+    /// Read on in another window, or on another device, a book opens there:
+    /// kept at the section it had, it wrote that over the newer place.
+    @Test(.timeLimit(.minutes(2))) func aKeptBookTakesUpANewerPlace() async throws {
+        let bench = Bench(left: [("b", 1)])
+        defer { bench.tearDown() }
+        try await bench.load()
+        try await withAssistiveReading {
+            bench.visit(book: "b")
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            bench.keep(isShown: false, book: "b")
+            await bench.settle()
+            bench.shelf.readingState.save(position: LampBookReadingPosition(sectionID: "b-3"), for: "b")
+            bench.keep(isShown: true, book: "b")
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-3")
+        }
+    }
+
+    /// Left while its sections are read, a book doesn't open.
+    @Test(.timeLimit(.minutes(2))) func aBookLeftWhileItIsReadStaysShut() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.load()
+        bench.stub.shutSections()
+        try await withAssistiveReading {
+            bench.visit(book: "b", section: "s2")
+            try await bench.until { bench.stub.sectionsRead == ["b"] }
+            bench.keep(isShown: false, book: "b", section: "s2")
+            await bench.settle()
+            bench.stub.open()
+            await bench.settle()
+            #expect(!bench.says("Bookmark Section"))
+            #expect(bench.shelf.readingState.position(for: "b") == nil)
         }
     }
 

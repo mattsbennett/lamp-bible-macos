@@ -34,8 +34,9 @@ struct DecksShelfTests {
         func read() throws -> [SlideStudioInbox.DatedDeck] {
             try lock.withLock {
                 count += 1
+                let found = held
                 while isShut { lock.wait() }
-                return try held.get()
+                return try found.get()
             }
         }
     }
@@ -207,6 +208,22 @@ struct DecksShelfTests {
         try await bench.until { bench.inbox.kept?.decks?.count == 2 }
     }
 
+    /// A list begun before a deck was renamed says nothing after it.
+    @Test(.timeLimit(.minutes(1))) func anOvertakenReadIsDropped() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        let root = bench.model.library.rootURL
+        bench.disk.hold("Advent")
+        bench.disk.shut()
+        bench.inbox.refreshDecks(rootURL: root)
+        try await bench.until { bench.disk.reads == 1 }
+        bench.disk.fail()
+        bench.inbox.note([Self.deck("Easter")], rootURL: root)
+        bench.disk.open()
+        try await bench.until { bench.inbox.kept?.error != nil }
+        #expect(bench.inbox.decks.map(\.title) == ["Easter"] && bench.inbox.kept?.decks == nil)
+    }
+
     // MARK: What writes decks without a list in hand
 
     @Test(.timeLimit(.minutes(2))) func deletingAWritingAndImportingAndUndoingSaySo() async throws {
@@ -249,6 +266,15 @@ struct DecksShelfTests {
         #expect(await here.controller.sync(library: here.library))
         #expect(try LampPresentationDeckStore(rootURL: here.root).decks().map(\.title) == ["Advent"])
         #expect(told > before)
+
+        // And one that takes it away again.
+        try LampPresentationDeckStore(rootURL: there.root).delete(id: Self.deck("Advent").id)
+        try LampPresentationDeckSync.recordDeletion(of: Self.deck("Advent").id, in: there.root)
+        #expect(await there.controller.sync(library: there.library))
+        let held = told
+        #expect(await here.controller.sync(library: here.library))
+        #expect(try LampPresentationDeckStore(rootURL: here.root).decks().isEmpty)
+        #expect(told > held)
     }
 
     @Test(.timeLimit(.minutes(1))) func notesWorkedOutAgainSaySoWhereADeckWasRewritten() async throws {

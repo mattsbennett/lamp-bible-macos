@@ -2815,6 +2815,8 @@ struct QuizzesView: View {
             // Back to today, whatever day it was left on.
             day = LampPlanCalendar.dayNumber(for: Date())
             takeRequestedModule()
+            // The age group preferred now, where it was chosen elsewhere.
+            if selectedAgeGroupID != defaultQuizAgeGroup { selectedAgeGroupID = nil }
             configureSelection()
         }
         .onChange(of: initialModuleID) { _, _ in takeRequestedModule() }

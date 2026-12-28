@@ -131,10 +131,12 @@ final class BookShelf {
             let title: String?
             if let open = openTitle(item.book.id, item.position.sectionID) {
                 title = open
-            } else if let read = try? await reads.sectionTitle(library, item.book.id, item.position.sectionID) {
-                title = read
             } else {
-                title = known[item.book.id] ?? nil
+                do {
+                    title = try await reads.sectionTitle(library, item.book.id, item.position.sectionID)
+                } catch {
+                    title = known[item.book.id] ?? nil
+                }
             }
             recent.append(BookContinueReadingEntry(book: item.book, sectionTitle: title))
         }
