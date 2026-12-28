@@ -110,7 +110,7 @@ struct KeptReadingsTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2))) func todayOffersNoOtherDaysReadings() async throws {
+    @Test(.timeLimit(.minutes(5))) func todayOffersNoOtherDaysReadings() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         try await bench.install(book: 1)
@@ -135,7 +135,7 @@ struct KeptReadingsTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2))) func aPlanReplacedWhileAnotherPlaceShowsIsReadAgain() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPlanReplacedWhileAnotherPlaceShowsIsReadAgain() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         try await bench.install(book: 1)

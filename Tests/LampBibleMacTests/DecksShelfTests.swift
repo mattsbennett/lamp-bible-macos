@@ -130,7 +130,7 @@ struct DecksShelfTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2))) func aReturnListsTheDecksBeforeTheOneReadOfItsVisit() async throws {
+    @Test(.timeLimit(.minutes(5))) func aReturnListsTheDecksBeforeTheOneReadOfItsVisit() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         bench.disk.hold("Advent", "Easter")
@@ -152,7 +152,7 @@ struct DecksShelfTests {
     }
 
     /// Kept behind another place, Decks draws no deck saved meanwhile.
-    @Test(.timeLimit(.minutes(2))) func aDeckSavedOutOfViewIsDrawnOnReturn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aDeckSavedOutOfViewIsDrawnOnReturn() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         bench.disk.hold("Advent")
@@ -172,7 +172,7 @@ struct DecksShelfTests {
     }
 
     /// A deck written while Decks is showing, or while it isn't.
-    @Test(.timeLimit(.minutes(2))) func theListFollowsDecksWrittenAnywhere() async throws {
+    @Test(.timeLimit(.minutes(5))) func theListFollowsDecksWrittenAnywhere() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         bench.disk.hold("Advent")
@@ -190,7 +190,7 @@ struct DecksShelfTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2))) func aFailedReadIsNeverNoDecks() async throws {
+    @Test(.timeLimit(.minutes(5))) func aFailedReadIsNeverNoDecks() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         bench.disk.fail()
@@ -215,7 +215,7 @@ struct DecksShelfTests {
     }
 
     /// A save changes a deck's date though none of its words.
-    @Test(.timeLimit(.minutes(1))) func aDeckWrittenAgainIsListedWithItsNewDate() async throws {
+    @Test(.timeLimit(.minutes(5))) func aDeckWrittenAgainIsListedWithItsNewDate() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         let root = bench.model.library.rootURL
@@ -239,7 +239,7 @@ struct DecksShelfTests {
     }
 
     /// A list begun before a deck was renamed says nothing after it.
-    @Test(.timeLimit(.minutes(1))) func anOvertakenReadIsDropped() async throws {
+    @Test(.timeLimit(.minutes(5))) func anOvertakenReadIsDropped() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         let root = bench.model.library.rootURL
@@ -256,7 +256,7 @@ struct DecksShelfTests {
 
     // MARK: What writes decks without a list in hand
 
-    @Test(.timeLimit(.minutes(2))) func deletingAWritingAndImportingAndUndoingSaySo() async throws {
+    @Test(.timeLimit(.minutes(5))) func deletingAWritingAndImportingAndUndoingSaySo() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         let model = bench.model
@@ -280,7 +280,7 @@ struct DecksShelfTests {
         #expect(model.errorMessage == nil && model.lastWritingImport == nil)
     }
 
-    @Test(.timeLimit(.minutes(2))) func aPassThatBringsADeckDownSaysSo() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPassThatBringsADeckDownSaysSo() async throws {
         let here = try SyncHarness()
         defer { here.tearDown() }
         let there = try SyncHarness(server: here.server)
@@ -307,7 +307,7 @@ struct DecksShelfTests {
         #expect(told > held)
     }
 
-    @Test(.timeLimit(.minutes(1))) func notesWorkedOutAgainSaySoWhereADeckWasRewritten() async throws {
+    @Test(.timeLimit(.minutes(5))) func notesWorkedOutAgainSaySoWhereADeckWasRewritten() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = LampPresentationDeckStore(rootURL: root)

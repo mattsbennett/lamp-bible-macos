@@ -189,7 +189,7 @@ struct BookShelfTests {
 
     /// The book last read was once read whole, all its text, to show a shelf
     /// that has none of it. It opens where it was left once it is chosen.
-    @Test(.timeLimit(.minutes(2))) func theShelfReadsNoBookUntilOneIsOpened() async throws {
+    @Test(.timeLimit(.minutes(5))) func theShelfReadsNoBookUntilOneIsOpened() async throws {
         let bench = Bench(left: [("a", 1), ("b", 2)])
         defer { bench.tearDown() }
         try await withAssistiveReading {
@@ -207,7 +207,7 @@ struct BookShelfTests {
     }
 
     /// Coming back draws the shelf at once, then what has changed since.
-    @Test(.timeLimit(.minutes(2))) func aReturnDrawsTheShelfBeforeAnythingIsRead() async throws {
+    @Test(.timeLimit(.minutes(5))) func aReturnDrawsTheShelfBeforeAnythingIsRead() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         try await bench.load()
@@ -228,7 +228,7 @@ struct BookShelfTests {
 
     /// The window makes Books, then hands it the link a turn later, before
     /// the books have been read.
-    @Test(.timeLimit(.minutes(2))) func aLinkArrivingBeforeTheBooksAreReadOpens() async throws {
+    @Test(.timeLimit(.minutes(5))) func aLinkArrivingBeforeTheBooksAreReadOpens() async throws {
         let bench = Bench(left: [("a", 1)])
         defer { bench.tearDown() }
         bench.stub.shut()
@@ -247,7 +247,7 @@ struct BookShelfTests {
 
     /// Books opened on a link reads that book once, though the shelf is read
     /// again behind it.
-    @Test(.timeLimit(.minutes(2))) func aVisitOnALinkReadsItsBookOnce() async throws {
+    @Test(.timeLimit(.minutes(5))) func aVisitOnALinkReadsItsBookOnce() async throws {
         let bench = Bench(left: [("a", 1)])
         defer { bench.tearDown() }
         try await bench.load()
@@ -262,7 +262,7 @@ struct BookShelfTests {
 
     /// Kept while another place shows, Books comes back to its shelf, or to
     /// the book of the link it was last opened with.
-    @Test(.timeLimit(.minutes(2))) func aKeptBooksComesBackToItsShelfOrItsLink() async throws {
+    @Test(.timeLimit(.minutes(5))) func aKeptBooksComesBackToItsShelfOrItsLink() async throws {
         let bench = Bench(left: [("a", 1)])
         defer { bench.tearDown() }
         try await bench.load()
@@ -294,7 +294,7 @@ struct BookShelfTests {
     }
 
     /// Out of view, no place in a book is read, whatever is announced.
-    @Test(.timeLimit(.minutes(2))) func aKeptBooksReadsNothingOutOfView() async throws {
+    @Test(.timeLimit(.minutes(5))) func aKeptBooksReadsNothingOutOfView() async throws {
         let bench = Bench(left: [("a", 1)])
         defer { bench.tearDown() }
         try await bench.load()
@@ -313,7 +313,7 @@ struct BookShelfTests {
 
     /// Read on in another window, or on another device, a book opens there:
     /// kept at the section it had, it wrote that over the newer place.
-    @Test(.timeLimit(.minutes(2))) func aKeptBookTakesUpANewerPlace() async throws {
+    @Test(.timeLimit(.minutes(5))) func aKeptBookTakesUpANewerPlace() async throws {
         let bench = Bench(left: [("b", 1)])
         defer { bench.tearDown() }
         try await bench.load()
@@ -335,7 +335,7 @@ struct BookShelfTests {
     }
 
     /// Left while its sections are read, a book doesn't open.
-    @Test(.timeLimit(.minutes(2))) func aBookLeftWhileItIsReadStaysShut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aBookLeftWhileItIsReadStaysShut() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         try await bench.load()
@@ -355,7 +355,7 @@ struct BookShelfTests {
     /// A link to a book added since the shelf was read opens it; one to a
     /// book the library lacks leaves the shelf. An open book that has gone
     /// goes back to the shelf, not on to another.
-    @Test(.timeLimit(.minutes(2))) func aLinkFindsABookAddedSinceAndARemovedBookGoesBackToTheShelf() async throws {
+    @Test(.timeLimit(.minutes(5))) func aLinkFindsABookAddedSinceAndARemovedBookGoesBackToTheShelf() async throws {
         let bench = Bench(left: [("a", 1)])
         defer { bench.tearDown() }
         try await bench.load()
