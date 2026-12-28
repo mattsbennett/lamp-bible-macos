@@ -933,7 +933,7 @@ final class LibraryModel: ObservableObject {
     /// `installDownload` does an offered module, unless the reader has a copy
     /// of their own by then. A hidden dictionary stays hidden: the reader
     /// asked for its pictures, not to see it listed. Returns what
-    /// `errorMessage` says of it, nil where nothing went wrong.
+    /// `errorMessage` says of it, nil where every picture is in.
     @discardableResult
     func installPictures(
         _ file: URL, of edition: LampPictureEdition, begin: @escaping () -> Bool
@@ -1089,7 +1089,10 @@ final class LibraryModel: ObservableObject {
             await installController?.makeInstalledModulesEditable(library: library)
         }
         if case .pictures = request.download {
-            return (installed, installed.first.map { Self.picturesSummary($0.name, media: media) }, failure)
+            guard let name = installed.first?.name else { return (installed, nil, failure) }
+            // The offer has gone from the page by now, so pictures left out
+            // are said where the reader is.
+            return (installed, Self.picturesSummary(name, media: media), Self.picturesLeftOut(name, media: media))
         }
         return (installed, LampLibraryAddition.installSummary(
             installed, media: media, notModules: request.others, unknownEntries: unknownEntries
@@ -1119,12 +1122,16 @@ final class LibraryModel: ObservableObject {
     /// What to say of a dictionary that has its pictures now. The reader had
     /// the dictionary before, so it isn't said to be installed.
     nonisolated static func picturesSummary(_ name: String, media: LampLibraryAddition.MediaTally) -> String {
-        let sentence = "Added the pictures to “\(name)”."
+        picturesLeftOut(name, media: media) ?? "Added the pictures to “\(name)”."
+    }
+
+    /// Nil where every picture went in, or was there already.
+    nonisolated static func picturesLeftOut(_ name: String, media: LampLibraryAddition.MediaTally) -> String? {
         let left = media.keptOther + media.inTheWay + media.noPlace
-        guard left > 0 else { return sentence }
-        return sentence + (left == 1
-            ? " 1 of them couldn’t be put in place."
-            : " \(left) of them couldn’t be put in place.")
+        guard left > 0 else { return nil }
+        return "Added the pictures to “\(name)”. " + (left == 1
+            ? "1 of them couldn’t be put in place."
+            : "\(left) of them couldn’t be put in place.")
     }
 
     /// Reads a Bible the user has in another format. Reading a whole Bible

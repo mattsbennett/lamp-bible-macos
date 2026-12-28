@@ -55,6 +55,8 @@ struct PictureEditionOfferLine: View {
         .onChange(of: announcement) { _, announcement in
             guard let announcement else { wasAskedHere = false; return }
             if wasAskedHere { announce(announcement) }
+            // The next try can be asked for in another pane.
+            if case .failed = state { wasAskedHere = false }
         }
     }
 

@@ -193,6 +193,7 @@ struct PictureEditionDownloadTests {
         media.added = 5
         media.alreadyHere = 2
         #expect(LibraryModel.picturesSummary("Beasts", media: media) == "Added the pictures to “Beasts”.")
+        #expect(LibraryModel.picturesLeftOut("Beasts", media: media) == nil)
         media.keptOther = 1
         #expect(LibraryModel.picturesSummary("Beasts", media: media)
             == "Added the pictures to “Beasts”. 1 of them couldn’t be put in place.")
@@ -355,6 +356,34 @@ struct PictureEditionDownloadTests {
             #expect(asked && failure == nil)
             #expect(offers(model) == Self.ids)
             #expect(model.errorMessage == nil && model.moduleInstallMessage == nil && !model.isImporting)
+        }
+    }
+
+    /// What the queue asks at its turn is the download's own word.
+    @Test func aDownloadCancelledAsItWaitsSaysNoAtItsTurn() async throws {
+        let download = OfferedModuleDownload { _, folder, _ in .ready(try Self.empty(in: folder)) }
+        var goesIn: Bool?
+        await download.start(beasts.download, failure: PictureEditionDownloads.failure) { _, begin in
+            #expect(download.state == .waiting)
+            download.cancel()
+            goesIn = begin()
+        }?.value
+        #expect(goesIn == false)
+        #expect(download.state == .idle)
+    }
+
+    /// A picture whose place another file has is left out, and the reader is
+    /// told where they are, since the offer has gone.
+    @Test func picturesLeftOutAreSaidInTheAlert() async throws {
+        try await withLibrary { model, root in
+            let place = model.library.rootURL.appendingPathComponent("Media/Dictionaries/beasts/one.png")
+            try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("another picture".utf8).write(to: place)
+            model.pictureDownloads = downloading(["beasts": try published("beasts", in: root)])
+            await model.pictureDownloads.start(beasts, into: model)?.value
+            #expect(offers(model) == ["plants", "tools"])
+            #expect(model.errorMessage == "Added the pictures to “Pictured beasts”. 1 of them couldn’t be put in place.")
+            #expect(try Data(contentsOf: place) == Data("another picture".utf8))
         }
     }
 

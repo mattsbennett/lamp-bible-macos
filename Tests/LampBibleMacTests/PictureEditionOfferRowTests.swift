@@ -163,7 +163,9 @@ struct PictureEditionOfferRowTests {
                 PictureEditionOfferRow(edition: edition, download: held.download, start: {
                     tasks.append(held.download.start(edition.download, into: model))
                 }, announce: { here.append($0) })
-                PictureEditionOfferRow(edition: edition, download: held.download, start: {}, announce: { elsewhere.append($0) })
+                PictureEditionOfferRow(edition: edition, download: held.download, start: {
+                    tasks.append(held.download.start(edition.download, into: model))
+                }, announce: { elsewhere.append($0) })
             }, size: CGSize(width: width, height: 300))
             defer { window.contentView = nil; window.close() }
             @MainActor func named(_ name: String) -> [SpokenElement] {
@@ -195,6 +197,14 @@ struct PictureEditionOfferRowTests {
                 #expect(here.first == "Downloading pictures…" && here.last == Self.sentences[0])
                 #expect(here.filter { $0 == "Downloading pictures…" }.count <= 2)
                 #expect(elsewhere.isEmpty)
+
+                // Asked for again in the other pane, it is told there alone.
+                let told = here.count
+                try #require(named(offer).last).press()
+                await tasks.last??.value
+                await settle(window)
+                #expect(tasks.count == 3)
+                #expect(here.count == told && elsewhere.last == Self.sentences[0])
             }
         }
     }
