@@ -264,6 +264,18 @@ final class LibrarySyncController: ObservableObject {
         return try await library.installReporting(from: url, unlessHeld: offer)
     }
 
+    /// Installs a dictionary's downloaded edition with pictures between
+    /// passes, unless the reader has a copy of their own by then or `begin`,
+    /// asked last, says no.
+    func installReporting(
+        pictureEdition: LampPictureEdition, from url: URL, library: LampLibrary, begin: () -> Bool
+    ) async throws -> LampModuleInstallation? {
+        await beginInstall()
+        defer { releasePassGate() }
+        guard begin() else { return nil }
+        return try await library.installReporting(pictureEdition: pictureEdition, from: url)
+    }
+
     /// Returns once no pass is running, or the task is cancelled.
     func passEnded() async {
         while isPassRunning, !Task.isCancelled {

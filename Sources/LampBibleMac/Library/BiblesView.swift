@@ -67,6 +67,11 @@ final class OfferedModuleDownload {
         _ module: LampOfferedModule, _ folder: URL, _ progress: @escaping @Sendable (Double) -> Void
     ) async throws -> LampModuleDownload.Outcome
 
+    /// Puts the downloaded file in, in its turn, and returns once the library
+    /// is read again. `begin` is asked as it is about to go in, and false
+    /// leaves it out.
+    typealias Install = @MainActor (_ file: URL, _ begin: @escaping () -> Bool) async -> Void
+
     private(set) var state = State.idle
     @ObservationIgnored private let fetch: Fetch
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -85,6 +90,17 @@ final class OfferedModuleDownload {
 
     @discardableResult
     func start(_ module: LampOfferedModule, into model: LibraryModel) -> Task<Void, Never>? {
+        start(module, failure: { Self.failure($0, of: module) }) { file, begin in
+            await model.installDownload(file, of: module, begin: begin)
+        }
+    }
+
+    /// `failure` says what stopped a download, nil for one that is ready.
+    @discardableResult
+    func start(
+        _ module: LampOfferedModule, failure sentence: @escaping (LampModuleDownload.Outcome) -> String?,
+        install: @escaping Install
+    ) -> Task<Void, Never>? {
         switch state {
         case .downloading, .waiting, .installing: return task
         case .idle, .failed: break
@@ -109,20 +125,26 @@ final class OfferedModuleDownload {
                     let named = folder.appendingPathComponent("\(module.name).lamp")
                     try FileManager.default.moveItem(at: file, to: named)
                     state = .waiting
-                    await model.installDownload(named, of: module) {
+                    await install(named) {
                         guard attempt == self.attempt else { return false }
                         self.state = .installing
                         return true
                     }
                 } else {
-                    failure = Self.failure(outcome, of: module)
+                    failure = sentence(outcome)
                 }
             } catch {
                 failure = "Lamp couldn’t save the download. Check that this Mac has free space, then try again."
             }
             // Cancelled, the row is already back, or on another download.
             guard attempt == self.attempt else { return }
-            state = failure.map(State.failed) ?? .idle
+            if let failure {
+                state = .failed(failure)
+            } else if case .failed = state {
+                // The install has said why (`installFailed`).
+            } else {
+                state = .idle
+            }
         }
         self.task = task
         return task
@@ -142,8 +164,20 @@ final class OfferedModuleDownload {
     /// running stops, and one that failed has nothing left to say.
     func stop(ifHeldAmong translationIDs: [String]) {
         guard let module, module.isHeld(among: translationIDs) else { return }
+        stop()
+    }
+
+    /// The same, for a caller that has seen it come.
+    func stop() {
         cancel()
         if case .failed = state { state = .idle }
+    }
+
+    /// For an `install` to say why the file couldn't go in, where the row is
+    /// to show it.
+    func installFailed(_ sentence: String) {
+        guard state == .installing else { return }
+        state = .failed(sentence)
     }
 
     private func received(_ fraction: Double, attempt: Int) {
@@ -151,7 +185,7 @@ final class OfferedModuleDownload {
         state = .downloading(fraction)
     }
 
-    static func failure(_ outcome: LampModuleDownload.Outcome, of module: LampOfferedModule) -> String? {
+    nonisolated static func failure(_ outcome: LampModuleDownload.Outcome, of module: LampOfferedModule) -> String? {
         switch outcome {
         case .ready: nil
         case .offline: "You’re offline. Connect to the internet, then try again."
@@ -159,6 +193,64 @@ final class OfferedModuleDownload {
         case .regionUnknown: "Lamp couldn’t tell which country you’re in, so it can’t offer this download."
         case .damaged: "The download didn’t arrive whole. Try again."
         case .tryLater: "The download isn’t available right now. Try again later."
+        }
+    }
+}
+
+/// The downloads of the dictionaries' editions with pictures, one for each:
+/// they run side by side, and go in one at a time.
+///
+/// Not observed itself. A view asks for a download as it draws, which may
+/// make it, and watches that download's state.
+@MainActor
+final class PictureEditionDownloads {
+    private let fetch: OfferedModuleDownload.Fetch
+    private var downloads: [LampExactID: OfferedModuleDownload] = [:]
+
+    /// A test gives a `fetch` that needs no network.
+    init(fetch: @escaping OfferedModuleDownload.Fetch = { module, folder, progress in
+        try await LampModuleDownload(folder: folder).fetch(module, progress: progress)
+    }) {
+        self.fetch = fetch
+    }
+
+    func download(for edition: LampPictureEdition) -> OfferedModuleDownload {
+        let id = LampExactID(edition.moduleID)
+        if let download = downloads[id] { return download }
+        let download = OfferedModuleDownload(fetch: fetch)
+        downloads[id] = download
+        return download
+    }
+
+    /// Nothing starts for an edition that isn't offered.
+    @discardableResult
+    func start(_ edition: LampPictureEdition, into model: LibraryModel) -> Task<Void, Never>? {
+        guard model.offeredPictureEditions.contains(edition) else { return nil }
+        let download = download(for: edition)
+        return download.start(edition.download, failure: Self.failure) { file, begin in
+            // The alert that says it too goes as the next install starts, or
+            // the library is read again. The row keeps it.
+            if let failure = await model.installPictures(file, of: edition, begin: begin) {
+                download.installFailed(failure)
+            }
+        }
+    }
+
+    /// The rest have come another way, by sync or from a file.
+    func stop(exceptOffered offered: [LampPictureEdition]) {
+        let offered = Set(offered.map { LampExactID($0.moduleID) })
+        for (id, download) in downloads where !offered.contains(id) { download.stop() }
+    }
+
+    /// These are offered in every country, so a refusal is said as any other
+    /// failure of the server's.
+    nonisolated static func failure(_ outcome: LampModuleDownload.Outcome) -> String? {
+        switch outcome {
+        case .ready: nil
+        case .offline: "You’re offline. Connect to the internet, then try again."
+        case .damaged: "The download didn’t arrive whole. Try again."
+        case .notOfferedHere, .regionUnknown, .tryLater:
+            "The pictures aren’t available right now. Try again later."
         }
     }
 }

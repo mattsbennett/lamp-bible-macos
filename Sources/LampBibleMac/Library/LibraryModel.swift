@@ -280,6 +280,10 @@ final class LibraryModel: ObservableObject {
     /// The download Bibles offers, kept here so it goes on while the reader
     /// is elsewhere, and is one download in every window.
     var offeredModuleDownload = OfferedModuleDownload()
+    /// The dictionaries' editions with pictures, kept here for the same reason.
+    var pictureDownloads = PictureEditionDownloads()
+    /// The editions Lamp publishes. A test gives its own.
+    var pictureEditions = LampPictureEdition.all
     /// The writings as they stand. Read as a view draws, it is that view that
     /// is drawn again as they change (`LibraryWritings`).
     var devotionals: [LampDevotional] { writings.list }
@@ -414,6 +418,12 @@ final class LibraryModel: ObservableObject {
         LampBibleShelf(
             translations, offering: modulesLoaded ? LampOfferedModule.all : [], heldIDs: installedTranslationIDs
         )
+    }
+
+    /// The editions with pictures of the dictionaries here as the bundled
+    /// copy alone, hidden ones included: none until the modules are read.
+    var offeredPictureEditions: [LampPictureEdition] {
+        pictureEditions.filter { $0.isOffered(among: modules) }
     }
 
     var commentaryShelf: LampCommentaryShelf {
@@ -906,35 +916,58 @@ final class LibraryModel: ObservableObject {
     /// file is the caller's to remove. `begin` is asked as it is about to go
     /// in, and false leaves it out.
     func installDownload(_ file: URL, of offer: LampOfferedModule, begin: @escaping () -> Bool) async {
-        // A sync pass can take minutes. Waited for here, it holds up no
-        // other install.
-        await installController?.passEnded()
-        guard !Task.isCancelled else { return }
-        let installed = await withCheckedContinuation { continuation in
-            waitingInstalls.append(ModuleInstallRequest(
-                files: [file], others: [], temporaryDirectory: FileManager.default.temporaryDirectory,
-                offer: offer, begin: begin, finished: { continuation.resume(returning: $0) }
-            ))
-            installWaitingModules()
-        }
+        let installed = await install(file, as: .module(offer), begin: begin).installed
         // Just asked for, it is shown, though the reader once hid it.
         for module in installed where hiddenModuleIDs.contains(module.id) {
             setModuleHidden(module.id, hidden: false)
         }
     }
 
+    /// Installs a dictionary's downloaded edition with pictures as
+    /// `installDownload` does an offered module, unless the reader has a copy
+    /// of their own by then. A hidden dictionary stays hidden: the reader
+    /// asked for its pictures, not to see it listed. Returns what
+    /// `errorMessage` says of it, nil where nothing went wrong.
+    @discardableResult
+    func installPictures(
+        _ file: URL, of edition: LampPictureEdition, begin: @escaping () -> Bool
+    ) async -> String? {
+        await install(file, as: .pictures(edition), begin: begin).failure
+    }
+
+    private func install(
+        _ file: URL, as download: ModuleInstallRequest.Download, begin: @escaping () -> Bool
+    ) async -> (installed: [LampInstalledModule], failure: String?) {
+        // A sync pass can take minutes. Waited for here, it holds up no
+        // other install.
+        await installController?.passEnded()
+        guard !Task.isCancelled else { return ([], nil) }
+        return await withCheckedContinuation { continuation in
+            waitingInstalls.append(ModuleInstallRequest(
+                files: [file], others: [], temporaryDirectory: FileManager.default.temporaryDirectory,
+                download: download, begin: begin, finished: { continuation.resume(returning: ($0, $1)) }
+            ))
+            installWaitingModules()
+        }
+    }
+
     /// Modules asked for and not yet installed, in the order asked.
     private struct ModuleInstallRequest {
+        enum Download {
+            case module(LampOfferedModule), pictures(LampPictureEdition)
+        }
+
         let files: [URL]
         /// Files chosen alongside that are not modules.
         let others: [URL]
         let temporaryDirectory: URL
-        /// The offered module `files` is a download of.
-        var offer: LampOfferedModule?
+        /// What `files` is a download of.
+        var download: Download?
         /// Whether the download is still wanted, asked right before it goes in.
         var begin: () -> Bool = { true }
-        /// Called once with what was installed, after the library is read again.
-        var finished: ([LampInstalledModule]) -> Void = { _ in }
+        /// Called once with what was installed and what stopped the rest,
+        /// after the library is read again.
+        var finished: ([LampInstalledModule], String?) -> Void = { _, _ in }
     }
 
     private var waitingInstalls: [ModuleInstallRequest] = []
@@ -966,13 +999,13 @@ final class LibraryModel: ObservableObject {
                 while !waitingInstalls.isEmpty {
                     let request = waitingInstalls.removeFirst()
                     let result = await installModules(request)
-                    finished.append { request.finished(result.installed) }
+                    finished.append { request.finished(result.installed, result.failure) }
                     if let summary = result.summary {
                         summaries.append(summary)
                         changedAny = true
                     }
                     // Not installed, it may be here already, and not yet read.
-                    if request.offer != nil { changedAny = true }
+                    if request.download != nil { changedAny = true }
                     if let failure = result.failure { failures.append(failure) }
                 }
                 if changedAny { await refreshLibrary() }
@@ -1014,15 +1047,8 @@ final class LibraryModel: ObservableObject {
             for url in unpacked.files {
                 current = unpacked.displayName(for: url)
                 let installation: LampModuleInstallation
-                if let offer = request.offer {
-                    let new: LampModuleInstallation?
-                    if let installController {
-                        new = try await installController.installReporting(
-                            from: url, unlessHeld: offer, library: library, begin: request.begin)
-                    } else {
-                        new = request.begin() ? try await library.installReporting(from: url, unlessHeld: offer) : nil
-                    }
-                    guard let new else { continue }
+                if let download = request.download {
+                    guard let new = try await install(url, from: download, begin: request.begin) else { continue }
                     installation = new
                 } else if let installController {
                     installation = try await installController.installReporting(from: url, library: library)
@@ -1056,9 +1082,43 @@ final class LibraryModel: ObservableObject {
         if installed.contains(where: { $0.kind == .notes || $0.kind == .devotional }) {
             await installController?.makeInstalledModulesEditable(library: library)
         }
+        if case .pictures = request.download {
+            return (installed, installed.first.map { Self.picturesSummary($0.name, media: media) }, failure)
+        }
         return (installed, LampLibraryAddition.installSummary(
             installed, media: media, notModules: request.others, unknownEntries: unknownEntries
         ), failure)
+    }
+
+    /// Nil, and nothing changed, where one is held by now or `begin` says no.
+    private func install(
+        _ file: URL, from download: ModuleInstallRequest.Download, begin: () -> Bool
+    ) async throws -> LampModuleInstallation? {
+        switch download {
+        case .module(let offer):
+            if let installController {
+                return try await installController.installReporting(
+                    from: file, unlessHeld: offer, library: library, begin: begin)
+            }
+            return begin() ? try await library.installReporting(from: file, unlessHeld: offer) : nil
+        case .pictures(let edition):
+            if let installController {
+                return try await installController.installReporting(
+                    pictureEdition: edition, from: file, library: library, begin: begin)
+            }
+            return begin() ? try await library.installReporting(pictureEdition: edition, from: file) : nil
+        }
+    }
+
+    /// What to say of a dictionary that has its pictures now. The reader had
+    /// the dictionary before, so it isn't said to be installed.
+    nonisolated static func picturesSummary(_ name: String, media: LampLibraryAddition.MediaTally) -> String {
+        let sentence = "Added the pictures to “\(name)”."
+        let left = media.keptOther + media.inTheWay + media.noPlace
+        guard left > 0 else { return sentence }
+        return sentence + (left == 1
+            ? " 1 of them couldn’t be put in place."
+            : " \(left) of them couldn’t be put in place.")
     }
 
     /// Reads a Bible the user has in another format. Reading a whole Bible
@@ -3375,6 +3435,7 @@ final class LibraryModel: ObservableObject {
             }
             modulesLoaded = true
             offeredModuleDownload.stop(ifHeldAmong: installedTranslationIDs)
+            pictureDownloads.stop(exceptOffered: offeredPictureEditions)
             await readModuleRevisions()
             resolveHiddenModules()
             // The reader's own translation first, and the rest after the
