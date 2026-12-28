@@ -167,6 +167,10 @@ enum DictionaryListing: Sendable {
     case dictionaries(LampDictionaryIndex)
     case lexicon(LampDictionaryEntryList)
 
+    var isLexicon: Bool {
+        if case .lexicon = self { true } else { false }
+    }
+
     struct Row: Identifiable, Sendable {
         let title: String
         let words: [LampDictionaryIndex.Headword]
@@ -305,10 +309,18 @@ final class DictionaryBrowser {
 
     private(set) var catalog: DictionaryCatalog?
     private(set) var inventory: Inventory?
-    private(set) var groups: [DictionaryListing.Group] = []
+    private(set) var rows = DictionaryEntryRows.empty
+    var groups: [DictionaryListing.Group] { rows.groups }
+    /// The list's width, as the reader dragged it. A stored one, which the
+    /// layout keeps whatever the entry beside it does.
+    var listWidth = 320.0
     private(set) var displayed: Query?
     private(set) var error: String?
     private(set) var notice: String?
+    #if DEBUG || LAMP_MEASURE
+    /// How often the page has been drawn from this.
+    @ObservationIgnored var pageDrawings = 0
+    #endif
     private var generation = 0
     private var cached: (source: Source, listing: DictionaryListing)?
 
@@ -342,7 +354,7 @@ final class DictionaryBrowser {
     private func clearListing() {
         cached = nil
         displayed = nil
-        groups = []
+        rows = .empty
         error = nil
         notice = nil
     }
@@ -375,9 +387,9 @@ final class DictionaryBrowser {
         generation += 1
         let request = generation
         do {
-            let matches = try await cached.listing.groups(matching: query.filter.string)
+            let matches = try await DictionaryEntryRows.read(cached.listing, matching: query.filter.string)
             guard request == generation, !Task.isCancelled else { return }
-            groups = matches
+            rows = matches
             displayed = query
         } catch {
             guard request == generation, !Task.isCancelled else { return }
@@ -399,13 +411,8 @@ struct DictionariesView: View {
     @State private var selection: DictionaryListing.Row?
     @State private var link: DictionaryBrowser.Link?
     private var linkedPage: DictionaryArticlePage? { link?.page(in: query?.scope) }
-    private struct RowTarget: Hashable {
-        let group: Int
-        let place: DictionaryArticlePlace
-    }
-
-    @State private var scrollTarget: RowTarget?
-    @State private var topGroup: Int?
+    @State private var listPlace = DictionaryListPlace()
+    private static let listWidths = 210.0...320.0
 
     private var inventory: DictionaryBrowser.Inventory { model.dictionaryInventory }
 
@@ -415,7 +422,11 @@ struct DictionariesView: View {
     }
 
     var body: some View {
-        HSplitView {
+        #if DEBUG || LAMP_MEASURE
+        let _ = browser.pageDrawings += 1
+        #endif
+        @Bindable var browser = browser
+        HStack(spacing: 0) {
             VStack(spacing: 10) {
                 if let shelf = browser.catalog?.shelf, let scope = query?.scope {
                     sourceMenu(shelf, scope: scope)
@@ -431,7 +442,7 @@ struct DictionariesView: View {
                     if browser.groups.isEmpty {
                         Text("No matching entries").foregroundStyle(.secondary)
                     } else {
-                        entryList
+                        DictionaryEntryList(rows: browser.rows, chosen: selection?.id, place: listPlace, choose: choose)
                     }
                 } else {
                     ProgressView().controlSize(.small)
@@ -439,8 +450,14 @@ struct DictionariesView: View {
                 Spacer(minLength: 0)
             }
             .padding(12)
-            .frame(minWidth: 210, idealWidth: 285, maxWidth: 320, maxHeight: .infinity, alignment: .top)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .frame(width: browser.listWidth)
             .background(Color.lampSidebarTint)
+            LampColumnResizeHandle(
+                preferredWidth: $browser.listWidth, displayedWidth: browser.listWidth,
+                minimumWidth: Self.listWidths.lowerBound, maximumWidth: Self.listWidths.upperBound,
+                label: "Resize Entry List"
+            )
 
             if let selection = shownEntry {
                 DictionaryEntryDetail(row: selection, linkedPage: linkedPage, catalog: browser.catalog,
@@ -543,11 +560,6 @@ struct DictionariesView: View {
         .accessibilityLabel("Source, \(sourceLabel.title)")
     }
 
-    private var isLexicon: Bool {
-        guard let scope = browser.displayed?.scope else { return false }
-        return browser.catalog?.shelf.lexicons.contains { scope == .source($0.id) } == true
-    }
-
     private func selectRow(keepingCurrent: Bool = true) {
         let saved = URL(string: lastArticle)
             .flatMap { LampApplicationLink(url: $0) }.flatMap(DictionaryArticlePlace.init(link:))
@@ -557,7 +569,7 @@ struct DictionariesView: View {
         )
         selection = result.row
         if let group = result.group, let row = result.row {
-            scrollTarget = RowTarget(group: group, place: row.id)
+            listPlace.land(on: row.id, inGroup: group, of: browser.rows)
         }
     }
 
@@ -565,122 +577,6 @@ struct DictionariesView: View {
         link = nil
         selection = row
         lastArticle = row.selected.place.link.placeURL?.absoluteString ?? ""
-    }
-
-    private func entryButton(_ row: DictionaryListing.Row) -> some View {
-        Button { choose(row) } label: {
-            HStack(spacing: 8) {
-                if isLexicon {
-                    Text(row.id.key.string).monospacedDigit()
-                        .foregroundStyle(Color.lampOriginalLanguage)
-                }
-                if isLexicon || UnifiedSearchView.isOriginalLanguage(row.title) {
-                    Text(row.title).font(.system(size: 19, design: .serif))
-                        .foregroundStyle(Color.lampOriginalLanguage)
-                } else {
-                    Text(row.title)
-                }
-            }
-            .lineLimit(1)
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if selection?.id == row.id {
-                    RoundedRectangle(cornerRadius: 6).fill(Color.lampSelectionFill)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selection?.id == row.id ? .isSelected : [])
-    }
-
-    private var entryList: some View {
-        let starts = browser.groups.filter(\.startsBlock)
-        let current = starts.last { $0.id <= (topGroup ?? 0) } ?? starts.first
-        let groups = browser.groups.filter { $0.block == current?.block }
-        return ScrollViewReader { proxy in
-            VStack(spacing: 4) {
-                if starts.count > 1, let block = current?.block {
-                    Menu(block.title) {
-                        ForEach(starts) { start in
-                            if let range = start.block {
-                                Button(range.title) { jump(to: start, proxy: proxy) }
-                            }
-                        }
-                    }
-                    .controlSize(.small)
-                    .accessibilityLabel("Number range, \(block.title)")
-                }
-                HStack(spacing: 0) {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(browser.groups) { group in
-                                Section {
-                                    ForEach(group.rows) { row in
-                                        entryButton(row)
-                                            .id(RowTarget(group: group.id, place: row.id))
-                                    }
-                                } header: {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        if group.startsBlock, let block = group.block {
-                                            Text(block.title).font(.headline.bold()).monospacedDigit()
-                                                .padding(.horizontal, 8).padding(.top, 12)
-                                                .accessibilityAddTraits(.isHeader)
-                                        }
-                                        if isLexicon {
-                                            Text(group.letter).font(.system(size: 17, design: .serif))
-                                                .foregroundStyle(Color.lampOriginalLanguage).padding(8)
-                                                .accessibilityAddTraits(.isHeader)
-                                        } else {
-                                            LibrarySidebar.sidebarHeading(group.letter).padding(8)
-                                                .accessibilityAddTraits(.isHeader)
-                                        }
-                                    }
-                                    .id(group.id)
-                                }
-                            }
-                        }
-                        .scrollTargetLayout(isEnabled: starts.count > 1)
-                    }
-                    .onScrollTargetVisibilityChange(idType: RowTarget.self, threshold: 0.01) { visible in
-                        let first = visible.lazy.map(\.group).min()
-                        if topGroup != first { topGroup = first }
-                    }
-                    .onChange(of: scrollTarget, initial: true) { _, target in
-                        if let target { proxy.scrollTo(target, anchor: .center) }
-                        scrollTarget = nil
-                    }
-                    if groups.count > 1 { letterIndex(groups, proxy: proxy) }
-                }
-            }
-        }
-    }
-
-    private func jump(to group: DictionaryListing.Group, proxy: ScrollViewProxy) {
-        if let first = group.rows.first { choose(first) }
-        proxy.scrollTo(group.id, anchor: .top)
-    }
-
-    private func letterIndex(_ groups: [DictionaryListing.Group], proxy: ScrollViewProxy) -> some View {
-        return GeometryReader { geometry in
-            let items = DictionaryIndexItem.fitted(groups.map(\.letter), height: geometry.size.height)
-            VStack(spacing: 0) {
-                ForEach(items) { item in
-                    let group = groups[item.id]
-                    Button { jump(to: group, proxy: proxy) } label: {
-                        Text(item.label)
-                            .frame(width: 20, height: DictionaryIndexItem.rowHeight)
-                    }
-                    .buttonStyle(.lampText(UnifiedSearchView.isOriginalLanguage(group.letter)
-                        ? .lampOriginalLanguage : .lampLink))
-                    .accessibilityLabel("Jump to \(item.range)")
-                }
-            }
-            .font(.system(size: 11, weight: .semibold))
-            .frame(maxHeight: .infinity)
-        }
-        .frame(width: 20)
     }
 }
 

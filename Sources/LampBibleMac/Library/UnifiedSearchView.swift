@@ -1071,7 +1071,7 @@ struct UnifiedSearchView: View {
         }
     }
 
-    static func isOriginalLanguage(_ text: String) -> Bool {
+    nonisolated static func isOriginalLanguage(_ text: String) -> Bool {
         text.unicodeScalars.contains {
             (0x0370...0x03FF).contains($0.value) || (0x1F00...0x1FFF).contains($0.value)
                 || (0x0590...0x05FF).contains($0.value)

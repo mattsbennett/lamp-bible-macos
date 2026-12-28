@@ -1338,7 +1338,8 @@ extension LampMeasure {
 
     /// For each click: the first commit ("drawn"), the main thread's work in
     /// the second after ("busy", "longest turn", "settled", as the places'),
-    /// and how far the list moved by itself ("list moved", in points).
+    /// and where the list is before and after. A list that moved by itself, or
+    /// changed its width or height, fails the measure.
     private static func measureEntries(
         select: (LibrarySection) -> Void, recorder: Recorder
     ) async throws {
@@ -1400,9 +1401,14 @@ extension LampMeasure {
                     "entry click": click, "part": part, "list before": before,
                     "list after": now.contentView.bounds.origin.y, "same list": now === list,
                     "height before": height, "height after": now.documentView?.frame.height ?? 0,
+                    "width before": frame.width, "width after": now.frame.width,
                     "chosen": UserDefaults.standard.string(forKey: "dictionaries.article") ?? "none",
                     "turns": turns.filter { $0.ms >= 4 }.map { [$0.end.rounded(), $0.ms.rounded()] },
                 ])
+                guard now === list, now.contentView.bounds.origin.y == before, now.frame.width == frame.width,
+                      now.documentView?.frame.height == height else {
+                    throw MeasureError("the entry list moved at a click")
+                }
             }
         }
     }
