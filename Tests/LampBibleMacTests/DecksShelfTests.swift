@@ -71,6 +71,17 @@ struct DecksShelfTests {
             inbox = SlideStudioInbox(read: { _ in try disk.read() })
         }
 
+        private var host: NSHostingView<AnyView>?
+
+        private func view(isShown: Bool) -> AnyView {
+            AnyView(NavigationStack {
+                PresentationsLibraryView(inbox: inbox, openWriting: { _ in })
+            }.environmentObject(model).defaultAppStorage(temporary.defaults).environment(\.isPlaceShown, isShown))
+        }
+
+        /// Decks kept while another place shows, or back in view.
+        func keep(isShown: Bool) { host?.rootView = view(isShown: isShown) }
+
         /// A new visit to Decks, laid out once.
         func visit() {
             leave()
@@ -79,9 +90,8 @@ struct DecksShelfTests {
                 styleMask: [.titled], backing: .buffered, defer: false
             )
             window.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: NavigationStack {
-                PresentationsLibraryView(inbox: inbox, openWriting: { _ in })
-            }.environmentObject(model).defaultAppStorage(temporary.defaults))
+            let host = NSHostingView(rootView: view(isShown: true))
+            self.host = host
             window.contentView = host
             window.showOffScreen()
             host.layoutSubtreeIfNeeded()
@@ -138,6 +148,26 @@ struct DecksShelfTests {
             try await bench.until { bench.says("Lent") && !bench.says("Advent") }
             await bench.settle()
             #expect(bench.disk.reads == 2)
+        }
+    }
+
+    /// Kept behind another place, Decks draws no deck saved meanwhile.
+    @Test(.timeLimit(.minutes(2))) func aDeckSavedOutOfViewIsDrawnOnReturn() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        bench.disk.hold("Advent")
+        try await withAssistiveReading {
+            bench.visit()
+            try await bench.until { bench.says("Advent") }
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.disk.hold("Easter")
+            bench.inbox.deckFilesChanged()
+            try await bench.until { bench.inbox.decks.map(\.title) == ["Easter"] }
+            await bench.settle()
+            #expect(bench.says("Advent") && !bench.says("Easter"))
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Easter") && !bench.says("Advent") }
         }
     }
 

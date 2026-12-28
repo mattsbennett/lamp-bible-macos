@@ -76,6 +76,12 @@ struct ChatsViewTests {
         await list.load(root: libraryRoot)
         let rows = try #require(list.matches)
         #expect(rows.map(\.id) == [newest.uuidString, older.uuidString])
+        // One that has gone on isn't opened at the passage before.
+        #expect(rows.allSatisfy { list.reading(of: $0) == $0.reading && $0.reading != nil })
+        list.reload()
+        #expect(rows.allSatisfy { list.reading(of: $0) == nil })
+        await list.load(root: libraryRoot)
+        #expect(rows.allSatisfy { list.reading(of: $0) != nil })
         let row = try #require(rows.first { $0.id == newest.uuidString })
         #expect(row.provider == "claude" && row.providerName == AIProviderCLI.claude.name && row.model == "opus")
         #expect(row.title == "Another provider")

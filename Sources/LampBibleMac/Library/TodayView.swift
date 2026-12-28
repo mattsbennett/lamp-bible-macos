@@ -418,7 +418,9 @@ struct TodayView: View {
             daysByPlanID = loaded
             loadedRequest = asked
             isReadThisVisit = true
-            week = try await loadWeek(around: date, today: loaded)
+            let found = try await loadWeek(around: date, today: loaded)
+            try Task.checkCancellation()
+            week = found
         } catch {
             guard !Task.isCancelled else { return }
             model.errorMessage = error.localizedDescription

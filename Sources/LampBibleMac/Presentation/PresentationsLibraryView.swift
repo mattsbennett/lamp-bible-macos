@@ -14,6 +14,7 @@ import SwiftUI
 struct PresentationsLibraryView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @ObservedObject var inbox = SlideStudioInbox.shared
     @State private var query = ""
     @State private var filter: LampPresentationShelf.Filter = .all
@@ -71,7 +72,7 @@ struct PresentationsLibraryView: View {
         }
     }
 
-    var body: some View {
+    @ViewBuilder private var decks: some View {
         // Each once for the whole body.
         let entries = entries
         let shelf = shelf(of: entries ?? [])
@@ -129,48 +130,54 @@ struct PresentationsLibraryView: View {
                 }
             }
         }
-        .placeChrome {
-            $0.navigationTitle(LampLibraryPlace.decks.displayName)
-                .searchable(text: $query, placement: .toolbar, prompt: "Find a deck")
-                .toolbar {
-                    ToolbarItemGroup {
-                        // `LampSegmentedPicker`, not the system's: Grid or List is a
-                        // choice among modes, which ColorRules.md keeps clear of the
-                        // accent, and the shelf was one of the last two panes still
-                        // on the accent-filled system control.
-                        LampSegmentedPicker(
-                            "View",
-                            selection: $layoutRawValue,
-                            items: Layout.allCases.map {
-                                .init(id: $0.rawValue, title: $0.rawValue, systemImage: $0.systemImage)
-                            }
-                        )
-                        .controlSize(.small)
-                        .help("Show decks as covers or as a list")
-                        Menu {
-                            Picker("Sort By", selection: $sortRawValue) {
-                                ForEach(LampPresentationShelf.Sort.allCases) { sort in
-                                    Text(sort.rawValue).tag(sort.rawValue)
+    }
+
+    var body: some View {
+        // Out of view, a deck saved in Slide Studio draws no cover here.
+        OutOfSightUpdates(isShown: isPlaceShown) { decks }
+            .equatable()
+            .placeChrome {
+                $0.navigationTitle(LampLibraryPlace.decks.displayName)
+                    .searchable(text: $query, placement: .toolbar, prompt: "Find a deck")
+                    .toolbar {
+                        ToolbarItemGroup {
+                            // `LampSegmentedPicker`, not the system's: Grid or List is a
+                            // choice among modes, which ColorRules.md keeps clear of the
+                            // accent, and the shelf was one of the last two panes still
+                            // on the accent-filled system control.
+                            LampSegmentedPicker(
+                                "View",
+                                selection: $layoutRawValue,
+                                items: Layout.allCases.map {
+                                    .init(id: $0.rawValue, title: $0.rawValue, systemImage: $0.systemImage)
                                 }
+                            )
+                            .controlSize(.small)
+                            .help("Show decks as covers or as a list")
+                            Menu {
+                                Picker("Sort By", selection: $sortRawValue) {
+                                    ForEach(LampPresentationShelf.Sort.allCases) { sort in
+                                        Text(sort.rawValue).tag(sort.rawValue)
+                                    }
+                                }
+                                .pickerStyle(.inline)
+                            } label: {
+                                Label("Sort", systemImage: "arrow.up.arrow.down")
                             }
-                            .pickerStyle(.inline)
-                        } label: {
-                            Label("Sort", systemImage: "arrow.up.arrow.down")
+                            .fittingToolbarLabel()
+                            .help("Sort decks")
+                            Button(action: newDeck) {
+                                Label("New Deck", systemImage: "plus")
+                            }
+                            .fittingToolbarLabel()
+                            .help("Start a new deck")
                         }
-                        .fittingToolbarLabel()
-                        .help("Sort decks")
-                        Button(action: newDeck) {
-                            Label("New Deck", systemImage: "plus")
-                        }
-                        .fittingToolbarLabel()
-                        .help("Start a new deck")
                     }
-                }
-        }
-        .toolbarLabelsFit(from: 560)
-        // One read for each visit, behind the decks as last read. The inbox
-        // reads again when a deck is made, saved, renamed or removed.
-        .onPlaceShown { inbox.refreshDecks(rootURL: model.library.rootURL, force: true) }
+            }
+            .toolbarLabelsFit(from: 560)
+            // One read for each visit, behind the decks as last read. The inbox
+            // reads again when a deck is made, saved, renamed or removed.
+            .onPlaceShown { inbox.refreshDecks(rootURL: model.library.rootURL, force: true) }
     }
 
     private func filterChips(_ shelf: LampPresentationShelf) -> some View {

@@ -69,6 +69,13 @@ final class ChatsList {
     var search = ""
     private(set) var chats: [Chat]?
     private(set) var revision = 0
+    /// The revision `chats` was read at.
+    private var loaded: Int?
+
+    /// Where a chat was reading, for the Reader to go to. Nil until a chat
+    /// that has since gone on is read again: it opens where the Reader is,
+    /// not back at the passage before.
+    func reading(of chat: Chat) -> LampAgentRemoteReading? { loaded == revision ? chat.reading : nil }
 
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -106,6 +113,7 @@ final class ChatsList {
         }
         guard !Task.isCancelled, revision == ticket else { return }
         chats = rows
+        loaded = ticket
     }
 
     func rename(_ id: UUID, to title: String, root: URL) async throws {
@@ -164,7 +172,7 @@ struct ChatsContent: View {
                         LazyVStack(spacing: 0) {
                             ForEach(rows) { chat in
                                 if let id = UUID(uuidString: chat.id) {
-                                    Button { open(id, chat.reading) } label: {
+                                    Button { open(id, list.reading(of: chat)) } label: {
                                         ChatRow(chat: chat, query: list.query)
                                     }
                                     .buttonStyle(.plain)
