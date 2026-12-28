@@ -272,6 +272,7 @@ struct TodayView: View {
                         )
                         .disabled(loadedRequest != request)
                         .allowsHitTesting(isReadThisVisit)
+                        .accessibilityHidden(!isReadThisVisit)
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(plan.name, systemImage: LampLibraryPlace.plans.systemImage)
@@ -408,6 +409,7 @@ struct TodayView: View {
         var loaded: [String: LampReadingPlanDay] = [:]
         do {
             for plan in selectedPlans {
+                try Task.checkCancellation()
                 if let day = try await model.library.readingPlanDay(moduleID: plan.id, day: asked.day) {
                     loaded[plan.id] = day
                 }
@@ -440,13 +442,13 @@ struct TodayView: View {
             let year = LampPlanCalendar.year(for: day)
             var plans: [(planID: String, day: LampReadingPlanDay)] = []
             for plan in selectedPlans {
+                try Task.checkCancellation()
                 if calendar.isDate(day, inSameDayAs: shown) {
                     if let planDay = today[plan.id] { plans.append((plan.id, planDay)) }
                 } else if let planDay = try await model.library.readingPlanDay(moduleID: plan.id, day: number) {
                     plans.append((plan.id, planDay))
                 }
             }
-            try Task.checkCancellation()
             days.append(TodayWeekDay(date: day, year: year, plans: plans))
         }
         return days

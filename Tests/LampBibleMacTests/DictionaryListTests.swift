@@ -856,7 +856,8 @@ extension DictionaryListTests {
     @Test func aLongArticleIsCutAtBlocksAndALandingIsInTheFirstPart() {
         let costs = Array(repeating: DictionaryArticleStages.size / 4, count: 10)
         #expect(DictionaryArticleStages(costs: costs, landing: -1).ends == [4, 8, 10])
-        #expect(DictionaryArticleStages(costs: costs, landing: 3).ends == [9, 10])
+        #expect(DictionaryArticleStages(costs: costs, landing: 0).ends == [10])
+        #expect(DictionaryArticleStages(costs: costs + costs, landing: 3).ends == [13, 17, 20])
         // A window's worth below it, though a long block comes next.
         #expect(DictionaryArticleStages(costs: [1, 1, 1, 90_000, 1], landing: 1).ends == [4, 5])
         #expect(DictionaryArticleStages(costs: costs, landing: 9).ends == [10])

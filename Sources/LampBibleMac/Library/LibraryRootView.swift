@@ -2968,10 +2968,16 @@ enum CommandPaletteWindows {
         private(set) var pinnable: LampPinnedItem?
         /// What that view shows, though it can't be pinned as it is.
         private(set) var itemInFront: LampPinnedItem.ID?
-        @ObservationIgnored private var pinOffers = Offers<(item: LampPinnedItem?, shown: LampPinnedItem.ID)>()
+        @ObservationIgnored private var pinOffers =
+            Offers<(item: LampPinnedItem?, shown: LampPinnedItem.ID, place: PlaceCommands?)>()
 
-        func publishPin(_ item: LampPinnedItem?, shown: LampPinnedItem.ID? = nil, by view: UUID) {
-            let front = pinOffers.take((shown ?? item?.id).map { (item, $0) }, from: view)
+        /// `pinnable`, unless its place has just been left for another.
+        var pinToTake: LampPinnedItem? { pinOffers.last?.offer.place?.areTaken == false ? nil : pinnable }
+
+        func publishPin(
+            _ item: LampPinnedItem?, shown: LampPinnedItem.ID? = nil, in place: PlaceCommands? = nil, by view: UUID
+        ) {
+            let front = pinOffers.take((shown ?? item?.id).map { (item, $0, place) }, from: view)
             if pinnable != front?.item { pinnable = front?.item }
             if itemInFront != front?.shown { itemInFront = front?.shown }
         }
@@ -3659,6 +3665,7 @@ struct OffersPin: ViewModifier {
     let item: LampPinnedItem?
     /// What is shown all the same.
     var shown: LampPinnedItem.ID?
+    @Environment(\.placeCommands) private var place
     @Environment(\.commandHost) private var host
     @Environment(\.isPlaceShown) private var isPlaceShown
     @State private var id = UUID()
@@ -3674,7 +3681,7 @@ struct OffersPin: ViewModifier {
 
     /// Nothing from a place kept out of sight.
     private func publish() {
-        host?.publishPin(isPlaceShown ? item : nil, shown: isPlaceShown ? shown : nil, by: id)
+        host?.publishPin(isPlaceShown ? item : nil, shown: isPlaceShown ? shown : nil, in: place, by: id)
     }
 }
 

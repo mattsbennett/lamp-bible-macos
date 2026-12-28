@@ -344,6 +344,7 @@ private struct ReadingPlanCard: View {
                         openAllReadings: openAllReadings
                     )
                     .allowsHitTesting(isReadThisVisit)
+                    .accessibilityHidden(!isReadThisVisit)
                 }
 
                 if let fullDescription = plan.fullDescription, !fullDescription.isEmpty {

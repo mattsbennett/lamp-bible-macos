@@ -272,6 +272,7 @@ struct BookModulesView: View {
             guard isPlaceShown else { return }
             Task {
                 await loadSections()
+                guard bookID == selectedBookID else { return }
                 // Leaving a book is when its position was written, so the
                 // list is only right again after the move.
                 await loadContinueReading()

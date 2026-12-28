@@ -202,6 +202,7 @@ struct DictionaryEntryTable: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.choose = choose
         coordinator.isEnabled = context.environment.isEnabled
+        coordinator.commands = context.environment.placeCommands
         coordinator.place = place
         place.table = coordinator
         coordinator.show(rows, chosen: chosen)
@@ -211,6 +212,8 @@ struct DictionaryEntryTable: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let table = Table()
         fileprivate var choose: (DictionaryListing.Row) -> Void = { _ in }
+        fileprivate var commands: PlaceCommands?
+        private var takesChoices: Bool { isEnabled && commands?.areTaken != false }
         /// Off while the page is kept behind another place. The list holds its
         /// rows, highlight and position then, but gives up the keyboard.
         fileprivate(set) var isEnabled = true {
@@ -286,11 +289,11 @@ struct DictionaryEntryTable: NSViewRepresentable {
         // MARK: Choosing
 
         fileprivate func isEntry(_ row: Int) -> Bool {
-            isEnabled && rows.items.indices.contains(row) && rows.items[row].entry != nil
+            takesChoices && rows.items.indices.contains(row) && rows.items[row].entry != nil
         }
 
         fileprivate func chooseRow(_ row: Int) {
-            guard isEnabled, rows.items.indices.contains(row), let entry = rows.items[row].entry else { return }
+            guard takesChoices, rows.items.indices.contains(row), let entry = rows.items[row].entry else { return }
             choose(entry)
         }
 

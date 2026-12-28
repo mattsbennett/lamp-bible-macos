@@ -2673,9 +2673,10 @@ extension LampMeasure {
         context.place = .books
         context.writing = nil
         context.tabs = nil
-        context.step = .section
-        guard let steps = front?.steps else { throw MeasureError("Books has no book to step through") }
-        context.steps = steps.ends
+        // Its shelf: a book left isn't opened again.
+        context.step = .none
+        context.steps = .init()
+        guard front?.steps == nil else { throw MeasureError("Books came back to a book, not its shelf") }
         try await audit("books, the history cleared", context)
     }
 

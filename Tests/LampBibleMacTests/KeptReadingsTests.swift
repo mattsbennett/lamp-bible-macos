@@ -146,6 +146,10 @@ struct KeptReadingsTests {
             bench.layOut()
             try await bench.install(book: 2)
             bench.show(bench.plans)
+            for _ in 0..<50 where !bench.says("Exodus") {
+                try await bench.nextIdle()
+                #expect(!bench.says("Open Genesis"), "the replaced plan's passage could be opened")
+            }
             try await bench.until { bench.says("Exodus") && !bench.says("Genesis") }
         }
     }

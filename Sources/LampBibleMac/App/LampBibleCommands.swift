@@ -866,7 +866,7 @@ struct StudyPin: View {
         guard LampMenuBar.pinRows(context).offers(row) else { return }
         switch row.id {
         case "study.pin":
-            if let item = windows.uncovered?.pinnable {
+            if let item = windows.uncovered?.pinToTake {
                 windows.send(.route(.study(.pin(item)))) { openWindow(id: "reader") }
             }
         case "study.pinBack": windows.sendIfOpen(.route(.study(.previousPin)))

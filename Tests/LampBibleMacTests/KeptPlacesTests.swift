@@ -128,6 +128,12 @@ struct KeptPlacesTests {
         chrome.follow(.modules)
         #expect(chrome.isUp(for: .bibles, shown: .modules))
         #expect(!bibles.areTaken && modules.areTaken)
+        let host = CommandPaletteWindows.Host(kind: .library)
+        let entry = LampPinnedItem(kind: .bibleDictionaryEntry, moduleID: "words", key: "bethany", title: "Bethany")
+        host.publishPin(entry, in: bibles, by: UUID())
+        #expect(host.pinnable == entry && host.pinToTake == nil)
+        host.publishPin(entry, in: modules, by: UUID())
+        #expect(host.pinToTake == entry)
 
         // And what steps a place through asks it.
         try await withWindow { choice, log, window in

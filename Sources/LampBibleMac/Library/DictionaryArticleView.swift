@@ -359,9 +359,14 @@ struct DictionaryArticleStages: Equatable {
             if ends.isEmpty, index <= landing { continue }
             // The block that makes a window's worth is in it too: cut before
             // a long one, there could be next to nothing below the landing.
-            if ends.isEmpty, landing >= 0, cost + costs[index] > Self.size {
-                ends.append(index + 1)
-                cost = 0
+            // Twice as much as at the top, where a short one is only seen
+            // to grow: below a landing it leaves the page short of it.
+            if ends.isEmpty, landing >= 0 {
+                cost += costs[index]
+                if cost > 2 * Self.size {
+                    ends.append(index + 1)
+                    cost = 0
+                }
                 continue
             }
             if cost > 0, cost + costs[index] > Self.size {
