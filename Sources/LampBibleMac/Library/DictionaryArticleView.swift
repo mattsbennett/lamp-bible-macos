@@ -214,14 +214,17 @@ struct DictionaryArticleReader: View {
 /// Keeps the block at the top of the view where it is while the article
 /// changes above it, as when pictures are installed: the offer of them goes,
 /// and they come in among the text. An article that only changes width, as
-/// when a scroller comes or goes, stays as far down as it was.
+/// when a scroller comes or goes, stays as far down as it was; one taken down
+/// and shown again comes back to its block at any width.
 @MainActor
 final class ArticleHold {
     nonisolated static let space = "DictionaryArticle"
 
     private var page: DictionaryArticlePage?
-    /// Where each block now stands in the article, by its index.
+    /// Where each block now stands in the article, by its index, and the
+    /// reading they are the blocks of.
     private var frames: [Int: CGRect] = [:]
+    private var placed: UUID?
     private var haveMoved = false
     /// The same as the reader last saw it.
     private var seen: Seen?
@@ -254,8 +257,16 @@ final class ArticleHold {
         return block
     }
 
-    fileprivate func set(_ frame: CGRect, of block: Int) {
-        frames[block] = frame
+    /// A block's place in one reading of the article. Another reading's is
+    /// another, even where nothing has moved, so that every page is seen.
+    struct Place: Equatable, Sendable {
+        let reading: UUID
+        let frame: CGRect
+    }
+
+    fileprivate func set(_ place: Place, of block: Int) {
+        if placed != place.reading { (placed, frames) = (place.reading, [:]) }
+        frames[block] = place.frame
         haveMoved = true
         view?.needsLayout = true
     }
@@ -264,7 +275,7 @@ final class ArticleHold {
         self.page = page
         if self.view !== view {
             self.view = view
-            frames = [:]
+            (placed, frames) = (nil, [:])
             if !isComingBack { (seen, left) = (nil, nil) }
             isComingBack = false
         }
@@ -278,16 +289,15 @@ final class ArticleHold {
 
     /// In the layout that moved the blocks, before any of it is drawn.
     fileprivate func settle(_ view: MarkerView) {
-        guard haveMoved, view === self.view, let page, let scroll = view.enclosingScrollView else { return }
+        guard haveMoved, view === self.view, let page, placed == page.reading, let scroll = view.enclosingScrollView else { return }
         haveMoved = false
-        let count = page.document.decoded.blocks.count, now = frames.filter { $0.key < count }
         let clip = scroll.contentView, top = view.convert(.zero, to: scroll.documentView).y
         let at = rounded.flatMap { $0.y == clip.bounds.minY ? $0.exact : nil } ?? clip.bounds.minY
-        let offset = left ?? at - top
+        let offset = left ?? at - top, isBack = left != nil
         left = nil
-        defer { seen = Seen(page: page, frames: now, width: view.bounds.width) }
-        guard let seen, seen.width == view.bounds.width, let match = Self.match(at: offset, in: seen, page),
-              let before = seen.frames[match.before], let after = now[match.now] else { return }
+        defer { seen = Seen(page: page, frames: frames, width: view.bounds.width) }
+        guard let seen, isBack || seen.width == view.bounds.width, let match = Self.match(at: offset, in: seen, page),
+              let before = seen.frames[match.before], let after = frames[match.now] else { return }
         // On a whole pixel, so that the words stay sharp.
         let scale = view.window?.backingScaleFactor ?? 1
         let exact = max(0, top + offset + after.minY - before.minY), y = (exact * scale).rounded() / scale
@@ -302,9 +312,8 @@ final class ArticleHold {
     /// before it, by its index in each. Nil where the article's head is in
     /// view, which stays there instead.
     private static func match(at offset: CGFloat, in seen: Seen, _ page: DictionaryArticlePage) -> (before: Int, now: Int)? {
-        let drawn = seen.frames.sorted { $0.key < $1.key }
-        guard let first = drawn.first, offset > first.value.minY,
-              let top = drawn.first(where: { $0.value.maxY > offset })?.key else { return nil }
+        guard let first = seen.frames[0], offset > first.minY,
+              let top = seen.frames.lazy.filter({ $0.value.maxY > offset }).map(\.key).min() else { return nil }
         if seen.page.reading == page.reading { return (top, top) }
         let old = seen.page.document.decoded.blocks, new = page.document.decoded.blocks
         let changes = new.difference(from: old)
@@ -411,7 +420,9 @@ struct DictionaryArticleView: View {
                     fontSize: size, lineSpacing: spacing, typeface: typeface, presentedImage: $presentedImage
                 )
                 .equatable()
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ArticleHold.space)) } action: {
+                .onGeometryChange(for: ArticleHold.Place.self) { [reading = page.reading] in
+                    ArticleHold.Place(reading: reading, frame: $0.frame(in: .named(ArticleHold.space)))
+                } action: {
                     if !isPreview { hold.set($0, of: index) }
                 }
                 .id(index)

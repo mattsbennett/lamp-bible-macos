@@ -350,15 +350,17 @@ extension OpenArticleRefreshTests {
         download: LampOfferedModule(
             id: "atlas", name: "Atlas", abbreviation: "atlas", version: "1", url: URL(string: "https://lamp.invalid/atlas.lamp")!,
             size: 1, sha256: "", refusedStorefronts: []),
-        pictureCount: 3)
+        pictureCount: 4)
 
-    /// Eighty paragraphs, and with `sized` pictures before three of the first.
-    /// `lost` are paragraphs left out.
-    private func long(sized: Bool? = nil, lost: Range<Int> = 0..<0) -> String {
+    /// Eighty paragraphs, and with `sized` pictures before three of the first
+    /// and one near the end.
+    /// `lost` are paragraphs left out. `named` gives each an ID, which shows
+    /// nowhere.
+    private func long(sized: Bool? = nil, lost: Range<Int> = 0..<0, named: Bool = false) -> String {
         let blocks = (1...80).filter { !lost.contains($0) }.flatMap { n -> [String] in
-            let paragraph = #"{"type":"paragraph","content":{"text":"Town \#(n), as it was."}}"#
+            let paragraph = #"{\#(named ? #""id":"p\#(n)","# : "")"type":"paragraph","content":{"text":"Town \#(n), as it was."}}"#
             let picture = #"{"type":"image","mediaId":"map"}"#
-            return sized != nil && [1, 5, 10].contains(n) ? [picture, paragraph] : [paragraph]
+            return sized != nil && [1, 5, 10, 75].contains(n) ? [picture, paragraph] : [paragraph]
         }
         let size = sized == true ? #","width":600,"height":600"# : ""
         let media = sized == nil ? "" : #""media":[{"id":"map","type":"image","filename":"map.png","mimeType":"image/png"\#(size)}],"#
@@ -392,13 +394,15 @@ extension OpenArticleRefreshTests {
         return archive
     }
 
-    private func installPictures(sized: Bool = true, lost: Range<Int> = 0..<0, in host: DictionariesPageHost, root: URL) async throws {
+    private func installPictures(
+        sized: Bool = true, lost: Range<Int> = 0..<0, named: Bool = false, in host: DictionariesPageHost, root: URL
+    ) async throws {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
             isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         let file = try ModuleMediaFixture.carrying(
-            compiled(long(sized: sized, lost: lost), in: root), files: [("map.png", png)], in: root)
+            compiled(long(sized: sized, lost: lost, named: named), in: root), files: [("map.png", png)], in: root)
         _ = try await host.library.install(from: file)
         await host.model.refreshNow()
     }
@@ -421,8 +425,10 @@ extension OpenArticleRefreshTests {
     private func look(in host: DictionariesPageHost) throws -> Look {
         host.window.contentView?.layoutSubtreeIfNeeded()
         let scroll = try articleScroll(in: host), article = try #require(scroll.documentView)
-        // All but the scroller, whose knob shortens as the article grows.
-        let shown = article.convert(scroll.contentView.bounds, from: scroll.contentView).insetBy(dx: 20, dy: 0)
+        // The words, and not the scroller, whose knob shortens as the article
+        // grows.
+        var shown = article.convert(scroll.contentView.bounds, from: scroll.contentView).insetBy(dx: 20, dy: 0)
+        shown.size.width = 300
         let picture = try #require(article.bitmapImageRepForCachingDisplay(in: shown))
         article.cacheDisplay(in: shown, to: picture)
         let bytes = try #require(picture.bitmapData), length = picture.bytesPerRow
@@ -547,5 +553,53 @@ extension OpenArticleRefreshTests {
         let narrow = try look(in: host)
         #expect(narrow.height < wide.height - 200, "the pictures have shrunk with it")
         #expect(narrow.offset == wide.offset)
+    }
+
+    /// Dictionaries takes the article down for the new edition, and the
+    /// window can be resized before it is back.
+    @Test func anArticleComesBackToItsPlaceAtAnotherWidth() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("atlas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (host, page) = try await open(at: 1_000, in: .dictionaries, root: root)
+        defer { host.close() }
+        let before = try look(in: host), width = try articleScroll(in: host).contentView.bounds.width
+        // Behind another place, the page reads nothing until it is back.
+        host.requests.isBehind = true
+        await host.turn(5)
+        try await installPictures(in: host, root: root)
+        try await host.settle("the article is down") {
+            host.views(NSScrollView.self).allSatisfy { ($0.documentView?.frame.height ?? 0) < 1_000 }
+        }
+        host.window.setContentSize(CGSize(width: 760, height: 640))
+        await host.turn(5)
+        host.requests.isBehind = false
+        let looks = try await looks(in: host) { page()?.document.mediaByID["map"] != nil }
+        #expect(try articleScroll(in: host).contentView.bounds.width < width - 50)
+        #expect(Set(before.rows).count > 100, "words are in view")
+        #expect(looks.allSatisfy { $0.moved(from: before) == 0 }, "\(Set(looks.map(\.offset)))")
+    }
+
+    /// The next edition's blocks are found among those of the one on screen,
+    /// though it drew nothing anywhere else than the one before it.
+    @Test(arguments: [Place.pane, .search])
+    func anEditionThatLooksTheSameIsStillTheOneComparedWith(in place: Place) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("atlas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (host, page) = try await open(at: 1_000, in: place, root: root)
+        defer { host.close() }
+        // The first ends the offer, so that the second moves nothing.
+        for named in [false, true] {
+            let reading = page()?.reading
+            try await host.install(long(named: named), id: "atlas")
+            await host.model.refreshNow()
+            try await host.settle("the edition is shown") { page()?.reading != reading }
+            await host.turn(20)
+        }
+        #expect(page()?.document.decoded.blocks.first?.id == "p1")
+        let before = try look(in: host)
+        try await installPictures(named: true, in: host, root: root)
+        let looks = try await looks(in: host) { page()?.document.mediaByID["map"] != nil }
+        #expect(looks.allSatisfy { $0.moved(from: before) == 0 }, "\(Set(looks.map(\.offset)))")
+        #expect(try #require(looks.last).offset > before.offset + 1_000)
     }
 }
