@@ -486,12 +486,15 @@ struct OfferedModuleTests {
         }
     }
 
-    @Test func otherwiseTheFirstListedOpens() async throws {
-        try await withLibrary(holding: ["ASV", "BSB"]) { model, _, _ in
-            #expect(model.selectedTranslationID == "ASV", "nothing chosen")
+    @Test func aNewReaderOpensInTheBSBAndWithoutItInTheFirstListed() async throws {
+        try await withLibrary(holding: ["ASV", "BSB"]) { model, _, defaults in
+            #expect(model.selectedTranslationID == "BSB")
+            #expect(defaults.string(forKey: "reader.defaultTranslationID") == nil)
         }
-        try await withLibrary(holding: ["ASV", "WEB"], default: "KJV") { model, _, _ in
-            #expect(model.selectedTranslationID == "ASV", "no BSB")
+        for preferred in ["KJV", nil] {
+            try await withLibrary(holding: ["ASV", "WEB"], default: preferred) { model, _, _ in
+                #expect(model.selectedTranslationID == "ASV")
+            }
         }
         try await withLibrary(holding: ["ASV", "BSB", "KJV"], default: "KJV") { model, _, _ in
             #expect(model.selectedTranslationID == "KJV")

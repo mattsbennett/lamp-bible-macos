@@ -3445,9 +3445,10 @@ final class LibraryModel: ObservableObject {
     var restOfTheLibraryRead: Task<Void, Never>? { restOfTheLibrary }
 
     /// The translation the reader opens: the one last read, or the stored
-    /// default. Where neither is held, the BSB stands in for them, and the
-    /// stored default is left as it is, for when its translation is back.
-    /// The first listed, where nothing was chosen or there is no BSB.
+    /// default. Where neither is held, or nothing was ever chosen, the BSB:
+    /// modern English, with Strong's numbers. A stored default is left as it
+    /// is, for when its translation is back. The first listed, where there is
+    /// no BSB.
     private func translationToOpen() -> String? {
         let chosen = [selectedTranslationID, defaults.string(forKey: "reader.defaultTranslationID")]
             .compactMap { $0 }.filter { !$0.isEmpty }
@@ -3456,7 +3457,7 @@ final class LibraryModel: ObservableObject {
             return held
         }
         let shown = translations.map(\.id)
-        return (chosen.isEmpty ? nil : LampTranslationID.held("BSB", among: shown)) ?? shown.first
+        return LampTranslationID.held("BSB", among: shown) ?? shown.first
     }
 
     /// Everything the first chapter does not wait for.
