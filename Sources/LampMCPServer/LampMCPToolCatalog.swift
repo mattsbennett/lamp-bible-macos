@@ -62,7 +62,7 @@ public enum LampMCPToolCatalog {
             "Read scripture text for a human Bible reference. Choose compatible translation_ids: unsupported book coverage fails the request, and versification is not converted (notably LXX/Brenton). If wasTruncated is true, retrieve smaller remaining ranges before claiming complete coverage.",
             properties: [
                 "reference": string("Reference such as John 1:1-3 or John 1:1-2:3."),
-                "translation_ids": arrayOfStrings("Optional translation IDs. If omitted, Lamp returns up to three permitted translations."),
+                "translation_ids": arrayOfStrings("Optional translation IDs. If omitted, Lamp returns up to three permitted translations that have the passage."),
                 "include_headings": boolean("Include section headings. Defaults to true."),
                 "include_annotations": boolean("Include lexical and scripture annotations. Defaults to false."),
             ],
