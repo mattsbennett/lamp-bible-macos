@@ -857,7 +857,7 @@ final class LibraryModel: ObservableObject {
             // Every stored spelling that names THIS module, which is not
             // every spelling: with both ESVs and ESV installed they are two
             // modules, and unhiding one must leave the other hidden.
-            let installed = installedTranslationIDs
+            let installed = modules.map(\.id)
             storedHiddenModuleIDs = storedHiddenModuleIDs.filter { stored in
                 LampTranslationID.held(stored, among: installed) != moduleID
             }
