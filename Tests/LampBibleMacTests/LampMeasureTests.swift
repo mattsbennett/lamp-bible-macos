@@ -1400,7 +1400,8 @@ struct LampMeasureTests {
             return parts.count >= 2 ? String(parts[1]) : nil
         }
         let names = LampMeasure.measures.map(\.name) + LampMeasure.writingMeasures.map(\.name)
-            + LampMeasure.browseMeasures.map(\.name) + LampMeasure.openMeasures + [LampMeasure.menusMeasure]
+            + LampMeasure.browseMeasures.map(\.name) + LampMeasure.openMeasures
+            + [LampMeasure.menusMeasure, LampMeasure.placesMeasure, LampMeasure.entriesMeasure]
         #expect(Set(names).count == names.count)
         // In the script's own order, which runs those that write into the
         // clone after those that must find it as it was.

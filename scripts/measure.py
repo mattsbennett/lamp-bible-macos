@@ -83,6 +83,11 @@ MEASURES = [
     ("studio-drag", 1),
     ("studio-first-draw", 6),
     ("studio-first-draw-later", 6),
+    # Going round every place in the sidebar (`LampMeasure.placesMeasure`).
+    # Run alone, its clone keeps the library's decks, for Decks to list.
+    ("library-places", 3),
+    # Clicking entry after entry in Dictionaries (`LampMeasure.entriesMeasure`).
+    ("dictionary-entries", 1),
     # Stepping through the writing list (`LampMeasure.browseMeasures`). They
     # write nothing, and fail if anything was written; before the measures
     # that type or write into the clone, so they step through the writings as
@@ -138,6 +143,7 @@ PREFERENCES["writing-typing-unmarked"] = [
 ]
 
 PREFERENCES["menus"] = [("ai.enabled", "-bool", "true")]
+PREFERENCES["library-places"] = [("ai.enabled", "-bool", "true")]
 
 OPENING = {name for name, _ in MEASURES if name.startswith("writing-open-") or name == "writing-place-open"}
 for name in OPENING:
@@ -309,9 +315,10 @@ def make_copy(built, work):
     return copy
 
 
-def clone_library(source, work):
+def clone_library(source, work, keep_decks=False):
     """A scratch home holding a clone of the library, where the app looks for
-    it, less its decks, so Studio lists only the harness's own. A clone
+    it, less its decks unless `keep_decks`, so Studio lists only the
+    harness's own. A clone
     holding any link at all, wherever it leads, is refused, naming it,
     before anything in it is deleted or the copy reads it."""
     home = work / "home"
@@ -324,7 +331,8 @@ def clone_library(source, work):
     if link:
         die(f"the library holds a link, {link.relative_to(clone)} -> {os.readlink(link)}: "
             "measures run only on a clone with none")
-    for deck in (clone / "Library" / "Presentations").glob("*.lampdeck"):
+    decks = [] if keep_decks else (clone / "Library" / "Presentations").glob("*.lampdeck")
+    for deck in decks:
         shutil.rmtree(deck) if deck.is_dir() else deck.unlink()
     shutil.rmtree(clone / "SlideStudioDrafts", ignore_errors=True)
     return home
@@ -442,6 +450,7 @@ def launch(copy, home, measure, output, log, guard):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("CLAUDE")}
     command = [
         "open", "-n", "-g", "-W", "--env", f"CFFIXED_USER_HOME={home}",
+        "--env", f"LAMP_MEASURE_PLACES={os.environ.get('LAMP_MEASURE_PLACES', '')}",
         "--stdout", str(log), "--stderr", str(log), str(copy), "--args",
         "--lamp-measure", measure, "--lamp-measure-output", str(output),
     ] + ([] if measure in SYNCING else ["-sync.provider", "off", "-sync.automatic", "NO"]) + [
@@ -618,13 +627,13 @@ def main():
     # stop and the scratch home goes.
     try:
         guard = window_guard(work, copy)
-        home = clone_library(library, work)
+        home = clone_library(library, work, keep_decks=set(chosen) == {"library-places"})
         forget_preferences(home)
         stopped = False
         for measure in chosen:
             if stopped:
                 break
-            for number in range(1, known[measure] + 1):
+            for number in range(1, (1 if os.environ.get("LAMP_MEASURE_PLACES") else known[measure]) + 1):
                 if measure in UNTIMED:
                     load = os.getloadavg()[0]
                 else:

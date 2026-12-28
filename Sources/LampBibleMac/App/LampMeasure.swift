@@ -464,6 +464,18 @@ enum LampMeasure {
             ) else {
                 throw MeasureError("the library \(root.path) isn't inside CFFIXED_USER_HOME: measures run only on a clone")
             }
+            if launch.measure == entriesMeasure {
+                try await measureEntries(select: select, recorder: recorder)
+                watchdog.cancel()
+                finish(failed: nil)
+                return
+            }
+            if launch.measure == placesMeasure {
+                try await measurePlaces(model: model, select: select, recorder: recorder)
+                watchdog.cancel()
+                finish(failed: nil)
+                return
+            }
             if openMeasures.contains(launch.measure) {
                 try await measureOpen(launch.measure, model: model, select: select, requestWriting: requestWriting, recorder: recorder)
                 watchdog.cancel()
@@ -1247,6 +1259,152 @@ extension LampMeasure {
             "open": visit + fixture.rawValue, "tally": tally, "stages": stages,
             "page ms": ["load": phases[0], "getContent": phases[1], "two frames": phases[2]],
         ])
+    }
+}
+
+// MARK: - The Library's places
+
+extension LampMeasure {
+    /// Going round every place in the sidebar, down it and round again. The
+    /// first round is cold.
+    static let placesMeasure = "library-places"
+
+    /// For each place, from its choosing: the first commit ("drawn"), the
+    /// main thread's work over the second after ("busy", "longest turn"),
+    /// and the end of the last turn of 4 ms or more ("settled").
+    ///
+    /// The library's longest book is the one last read, in the copy's own
+    /// preferences: Books is then as slow as this library can make it.
+    private static func measurePlaces(
+        model: LibraryModel, select: (LibrarySection) -> Void, recorder: Recorder
+    ) async throws {
+        var longest: (section: LampBookSection, bytes: Int)?
+        for book in try await model.library.bookModules() {
+            let sections = try await model.library.bookSections(moduleID: book.id)
+            let bytes = sections.reduce(0) { $0 + $1.contentJSON.utf8.count }
+            if let first = sections.first, bytes > longest?.bytes ?? 0 { longest = (first, bytes) }
+        }
+        if let longest {
+            LampBookReadingStateStore().save(
+                position: LampBookReadingPosition(sectionID: longest.section.id, blockIndex: -1),
+                for: longest.section.moduleID
+            )
+            recorder.note(["last read": longest.section.moduleID, "bytes": longest.bytes])
+        }
+        try await pause(.seconds(3))
+        // `LAMP_MEASURE_PLACES=Dictionaries,Chats`: only those, more often,
+        // for a profiler to watch.
+        let only = (ProcessInfo.processInfo.environment["LAMP_MEASURE_PLACES"] ?? "")
+            .split(separator: ",").compactMap { LibrarySection(rawValue: String($0)) }
+        for round in 0..<(only.isEmpty ? 4 : 20) {
+            let visit = round == 0 ? "cold" : "warm"
+            for section in only.isEmpty ? LibrarySection.allCases : only {
+                let stage = "\(section.rawValue) \(visit) "
+                openWait = stage + "drawn"
+                let watch = TurnWatch()
+                let sample = recorder.begin()
+                let began = TypingClock.now()
+                watch.start()
+                let drawn = await withCheckedContinuation { continuation in
+                    onNextIdle { continuation.resume(returning: $0) }
+                    select(section)
+                }
+                openWait = nil
+                sample.reach(stage + "drawn", at: drawn)
+                try await pause(.seconds(1))
+                watch.stop()
+                // A turn already running when the place was chosen counts
+                // from the choosing.
+                let turns = watch.turns.map { (end: $0[0] + $0[1] - began, ms: min($0[1], $0[0] + $0[1] - began)) }
+                sample.record(stage + "busy", ms: turns.reduce(0) { $0 + max(0, $1.ms) })
+                sample.record(stage + "longest turn", ms: turns.map(\.ms).max() ?? 0)
+                sample.record(stage + "settled", ms: turns.last { $0.ms >= 4 }?.end ?? 0)
+                sample.end()
+            }
+        }
+    }
+}
+
+// MARK: - Dictionary entries
+
+extension LampMeasure {
+    /// Clicking entry after entry in Dictionaries & Lexicons, at places down
+    /// the list.
+    static let entriesMeasure = "dictionary-entries"
+
+    private static func scrollViews(in view: NSView) -> [NSScrollView] {
+        view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
+    }
+
+    /// For each click: the first commit ("drawn"), the main thread's work in
+    /// the second after ("busy", "longest turn", "settled", as the places'),
+    /// and how far the list moved by itself ("list moved", in points).
+    private static func measureEntries(
+        select: (LibrarySection) -> Void, recorder: Recorder
+    ) async throws {
+        try await pause(.seconds(3))
+        select(.dictionaries)
+        try await pause(.seconds(3))
+        // The entry list is the tallest scroll view of the narrow column.
+        func entryList() throws -> (NSScrollView, NSWindow) {
+            var lists: [(NSScrollView, NSWindow)] = []
+            for window in NSApp.windows {
+                guard let content = window.contentView else { continue }
+                for view in scrollViews(in: content) {
+                    let width = view.frame.width
+                    let height: CGFloat = view.documentView?.frame.height ?? 0
+                    if width > 150, width < 330, height > 5_000 { lists.append((view, window)) }
+                }
+            }
+            guard let list = lists.max(by: { $0.0.documentView!.frame.height < $1.0.documentView!.frame.height }) else {
+                throw MeasureError("no entry list on screen")
+            }
+            return list
+        }
+        for part in 1...4 {
+            var (list, window) = try entryList()
+            let height = list.documentView?.frame.height ?? 0
+            list.contentView.scroll(to: NSPoint(x: 0, y: height * Double(part) / 5))
+            list.reflectScrolledClipView(list.contentView)
+            try await pause(.seconds(1))
+            for click in 0..<6 {
+                (list, window) = try entryList()
+                let before = list.contentView.bounds.origin.y
+                let frame = list.convert(list.bounds, to: nil)
+                let point = NSPoint(x: frame.minX + 60, y: frame.minY + frame.height * (0.2 + 0.11 * Double(click)))
+                let watch = TurnWatch()
+                let sample = recorder.begin()
+                let began = TypingClock.now()
+                watch.start()
+                let drawn = await withCheckedContinuation { continuation in
+                    onNextIdle { continuation.resume(returning: $0) }
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        guard let event = NSEvent.mouseEvent(
+                            with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: window.windowNumber, context: nil, eventNumber: click, clickCount: 1,
+                            pressure: type == .leftMouseDown ? 1 : 0
+                        ) else { continue }
+                        window.sendEvent(event)
+                    }
+                }
+                sample.reach("drawn", at: drawn)
+                try await pause(.seconds(1))
+                watch.stop()
+                let turns = watch.turns.map { (end: $0[0] + $0[1] - began, ms: min($0[1], $0[0] + $0[1] - began)) }
+                sample.record("busy", ms: turns.reduce(0) { $0 + max(0, $1.ms) })
+                sample.record("longest turn", ms: turns.map(\.ms).max() ?? 0)
+                sample.record("settled", ms: turns.last { $0.ms >= 4 }?.end ?? 0)
+                sample.end()
+                let now = try entryList().0
+                recorder.note([
+                    "entry click": click, "part": part, "list before": before,
+                    "list after": now.contentView.bounds.origin.y, "same list": now === list,
+                    "height before": height, "height after": now.documentView?.frame.height ?? 0,
+                    "chosen": UserDefaults.standard.string(forKey: "dictionaries.article") ?? "none",
+                    "turns": turns.filter { $0.ms >= 4 }.map { [$0.end.rounded(), $0.ms.rounded()] },
+                ])
+            }
+        }
     }
 }
 
