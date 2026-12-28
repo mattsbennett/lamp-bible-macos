@@ -211,6 +211,149 @@ struct DictionaryArticleReader: View {
     }
 }
 
+/// Keeps the block at the top of the view where it is while the article
+/// changes above it, as when pictures are installed: the offer of them goes,
+/// and they come in among the text. An article that only changes width, as
+/// when a scroller comes or goes, stays as far down as it was.
+@MainActor
+final class ArticleHold {
+    nonisolated static let space = "DictionaryArticle"
+
+    private var page: DictionaryArticlePage?
+    /// Where each block now stands in the article, by its index.
+    private var frames: [Int: CGRect] = [:]
+    private var haveMoved = false
+    /// The same as the reader last saw it.
+    private var seen: Seen?
+    private weak var view: MarkerView?
+    /// The article is taken down to be shown again, and how far down it the
+    /// reader was as it went.
+    private var isComingBack = false
+    private var left: CGFloat?
+    /// The pixel last scrolled to, and the place it stands for, so that many
+    /// small moves add up to no more than one.
+    private var rounded: (y: CGFloat, exact: CGFloat)?
+    private var firstDrawn: (reading: UUID, block: Int)?
+
+    private struct Seen {
+        let page: DictionaryArticlePage
+        let frames: [Int: CGRect]
+        let width: CGFloat
+    }
+
+    func willComeBack() { isComingBack = true }
+
+    /// The block `page` comes back at, for its first stage to reach; less
+    /// than 0 for its top.
+    func block(in page: DictionaryArticlePage) -> Int {
+        if let firstDrawn, firstDrawn.reading == page.reading { return firstDrawn.block }
+        var block = -1
+        if isComingBack, let left, let seen, seen.page.place.sameEntry(as: page.place),
+           let match = Self.match(at: left, in: seen, page) { block = match.now }
+        firstDrawn = (page.reading, block)
+        return block
+    }
+
+    fileprivate func set(_ frame: CGRect, of block: Int) {
+        frames[block] = frame
+        haveMoved = true
+        view?.needsLayout = true
+    }
+
+    fileprivate func show(_ page: DictionaryArticlePage, in view: MarkerView) {
+        self.page = page
+        if self.view !== view {
+            self.view = view
+            frames = [:]
+            if !isComingBack { (seen, left) = (nil, nil) }
+            isComingBack = false
+        }
+        if let seen, !seen.page.place.sameEntry(as: page.place) { (self.seen, left) = (nil, nil) }
+    }
+
+    fileprivate func leave(_ view: MarkerView) {
+        guard view === self.view, let scroll = view.enclosingScrollView else { return }
+        left = scroll.contentView.bounds.minY - view.convert(.zero, to: scroll.documentView).y
+    }
+
+    /// In the layout that moved the blocks, before any of it is drawn.
+    fileprivate func settle(_ view: MarkerView) {
+        guard haveMoved, view === self.view, let page, let scroll = view.enclosingScrollView else { return }
+        haveMoved = false
+        let count = page.document.decoded.blocks.count, now = frames.filter { $0.key < count }
+        let clip = scroll.contentView, top = view.convert(.zero, to: scroll.documentView).y
+        let at = rounded.flatMap { $0.y == clip.bounds.minY ? $0.exact : nil } ?? clip.bounds.minY
+        let offset = left ?? at - top
+        left = nil
+        defer { seen = Seen(page: page, frames: now, width: view.bounds.width) }
+        guard let seen, seen.width == view.bounds.width, let match = Self.match(at: offset, in: seen, page),
+              let before = seen.frames[match.before], let after = now[match.now] else { return }
+        // On a whole pixel, so that the words stay sharp.
+        let scale = view.window?.backingScaleFactor ?? 1
+        let exact = max(0, top + offset + after.minY - before.minY), y = (exact * scale).rounded() / scale
+        rounded = (y, exact)
+        guard abs(y - clip.bounds.minY) >= 1 / scale else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// The first block in view `offset` down the article as it was seen, or
+    /// where that has gone the next that `page` still has, or else the last
+    /// before it, by its index in each. Nil where the article's head is in
+    /// view, which stays there instead.
+    private static func match(at offset: CGFloat, in seen: Seen, _ page: DictionaryArticlePage) -> (before: Int, now: Int)? {
+        let drawn = seen.frames.sorted { $0.key < $1.key }
+        guard let first = drawn.first, offset > first.value.minY,
+              let top = drawn.first(where: { $0.value.maxY > offset })?.key else { return nil }
+        if seen.page.reading == page.reading { return (top, top) }
+        let old = seen.page.document.decoded.blocks, new = page.document.decoded.blocks
+        let changes = new.difference(from: old)
+        var gone = IndexSet(), added = IndexSet()
+        for change in changes {
+            switch change {
+            case .remove(let index, _, _): gone.insert(index)
+            case .insert(let index, _, _): added.insert(index)
+            }
+        }
+        let kept = zip(old.indices.filter { !gone.contains($0) }, new.indices.filter { !added.contains($0) })
+        var nearest: (before: Int, now: Int)?
+        for (before, now) in kept where seen.frames[before] != nil {
+            nearest = (before, now)
+            if before >= top { break }
+        }
+        return nearest
+    }
+
+    /// Stands behind the article, to find its scroll view.
+    fileprivate final class MarkerView: NSView {
+        weak var hold: ArticleHold?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            hold?.settle(self)
+        }
+
+        override func viewWillMove(toWindow window: NSWindow?) {
+            if window == nil { hold?.leave(self) }
+            super.viewWillMove(toWindow: window)
+        }
+    }
+}
+
+private struct ArticleHoldLink: NSViewRepresentable {
+    let hold: ArticleHold
+    let page: DictionaryArticlePage
+
+    func makeNSView(context: Context) -> ArticleHold.MarkerView { ArticleHold.MarkerView() }
+
+    func updateNSView(_ view: ArticleHold.MarkerView, context: Context) {
+        view.hold = hold
+        hold.show(page, in: view)
+    }
+}
+
 /// Shared with Search, which supplies its own title and scroll view.
 struct DictionaryArticleView: View {
     let page: DictionaryArticlePage
@@ -218,9 +361,13 @@ struct DictionaryArticleView: View {
     var isPreview = false
     /// Draws a long article a part at a time (`DictionaryArticleStages`), so
     /// that no turn of the main thread waits for the whole of it. Only where
-    /// nothing scrolls the page but the landing: a remembered place further
-    /// down would be gone back to before its part was drawn.
+    /// nothing scrolls the page but the landing and `hold`, whose places the
+    /// first stage reaches: any other place further down would be gone back
+    /// to before its part was drawn.
     var drawsInStages = false
+    /// Given where the article is taken down and shown again.
+    var hold: ArticleHold?
+    @State private var ownHold = ArticleHold()
     /// How many blocks have been drawn, past the first stage.
     @State private var drawn = 0
     @State private var peek: StudyPeek?
@@ -235,7 +382,8 @@ struct DictionaryArticleView: View {
     var body: some View {
         let size = LampTextScale.commentaryText.clamped(fontSize)
         let spacing = LampTextScale.commentaryLineSpacing.clamped(lineSpacing)
-        let stages = drawsInStages ? DictionaryArticleStages(page) : nil
+        let hold = hold ?? ownHold
+        let stages = drawsInStages ? DictionaryArticleStages(page, atLeast: hold.block(in: page)) : nil
         // A figure's children must already exist when an anchor lands.
         VStack(alignment: .leading, spacing: 14) {
             if pane != nil {
@@ -263,10 +411,15 @@ struct DictionaryArticleView: View {
                     fontSize: size, lineSpacing: spacing, typeface: typeface, presentedImage: $presentedImage
                 )
                 .equatable()
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ArticleHold.space)) } action: {
+                    if !isPreview { hold.set($0, of: index) }
+                }
                 .id(index)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .coordinateSpace(.named(ArticleHold.space))
+        .background { if !isPreview { ArticleHoldLink(hold: hold, page: page) } }
         .textSelection(.enabled)
         .placeTask(id: stages) {
             // Each part is on screen, and any click answered, before the next.
@@ -350,8 +503,9 @@ struct DictionaryArticleStages: Equatable {
         return ends.first { $0 > reached }
     }
 
-    init(_ page: DictionaryArticlePage) {
-        self.init(costs: page.document.decoded.blocks.map(Self.cost), landing: page.landing.blockIndex)
+    /// `block` is one that the first stage is to reach besides the landing.
+    init(_ page: DictionaryArticlePage, atLeast block: Int = -1) {
+        self.init(costs: page.document.decoded.blocks.map(Self.cost), landing: max(page.landing.blockIndex, block))
     }
 
     /// `landing` is the block the page scrolls to, or less than 0 for its top.

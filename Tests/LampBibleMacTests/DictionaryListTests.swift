@@ -84,8 +84,11 @@ final class DictionariesPageHost {
         _ = try await library.install(from: file.outputURL)
     }
 
-    init(scope: String = "", dark: Bool = false, size: CGSize = CGSize(width: 900, height: 640)) async throws {
-        library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+    /// `bundled` is the archive of an app's own modules, if it has any.
+    init(
+        scope: String = "", dark: Bool = false, size: CGSize = CGSize(width: 900, height: 640), bundled: URL? = nil
+    ) async throws {
+        library = LampLibrary(rootURL: root.appendingPathComponent("Library"), bundledModulesArchiveURL: bundled)
         model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
         temporary.defaults.set(scope, forKey: "dictionaries.scope")
         window = Window(contentRect: CGRect(origin: CGPoint(x: -20_000, y: -20_000), size: size),

@@ -335,6 +335,8 @@ final class DictionaryBrowser {
     /// Counts the times `reading` was let go with its listing, so that an
     /// entry chosen again over a new listing is read again.
     private(set) var edition = 0
+    /// Where the reader is in it, for its return after that.
+    @ObservationIgnored let hold = ArticleHold()
     private var reads = 0
     @ObservationIgnored private var shownKey: PageKey?
     @ObservationIgnored private var recentPages = StudyPaneRecents(capacity: 8)
@@ -396,6 +398,7 @@ final class DictionaryBrowser {
         // Whose pictures a page may show depends on every dictionary here.
         recentPages = StudyPaneRecents(capacity: 8)
         clearListing()
+        hold.willComeBack()
         do {
             let result = try await model.dictionaryCatalog(for: inventory)
             guard !Task.isCancelled, request == generation else { return }
@@ -528,7 +531,7 @@ struct DictionariesView: View {
                     place: selection.selected.place, revision: model.dictionaryBrowseKey(selection.selected.moduleID),
                     edition: browser.edition, isLinked: linkedPage != nil
                 )
-                DictionaryEntryDetail(row: selection, linkedPage: linkedPage, linkSerial: linksFollowed, reading: browser.reading,
+                DictionaryEntryDetail(row: selection, linkedPage: linkedPage, linkSerial: linksFollowed, reading: browser.reading, hold: browser.hold,
                                       catalog: browser.catalog, choose: choose, pinBesideReader: pinBesideReader)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .placeTask(id: request) { [library = model.library] in
@@ -683,6 +686,7 @@ struct DictionaryEntryDetail: View {
     /// Another for each link followed, to the same page or not.
     var linkSerial = 0
     var reading: DictionaryBrowser.Reading?
+    var hold: ArticleHold?
     let catalog: DictionaryCatalog?
     let choose: (DictionaryListing.Row) -> Void
     let pinBesideReader: (LampPinnedItem) -> Void
@@ -707,7 +711,7 @@ struct DictionaryEntryDetail: View {
                         if let shown {
                             DictionaryBody(
                                 page: shown.page, lexicon: !dictionary,
-                                showsTitle: row.words.count == 1, pin: dictionary ? pinBesideReader : nil
+                                showsTitle: row.words.count == 1, hold: hold, pin: dictionary ? pinBesideReader : nil
                             )
                             .id(DictionaryArticlePlace(moduleID: place.moduleID.string, key: place.key.string))
                         } else {
@@ -834,6 +838,7 @@ private struct DictionaryBody: View {
     let page: DictionaryArticlePage?
     let lexicon: Bool
     var showsTitle = true
+    var hold: ArticleHold?
     var pin: ((LampPinnedItem) -> Void)?
 
     /// The entry as a pin holds it. A lexicon's has no pin button here, but
@@ -864,7 +869,7 @@ private struct DictionaryBody: View {
                             .id(-1)
                     }
                     Divider()
-                    DictionaryArticleView(page: page, drawsInStages: true)
+                    DictionaryArticleView(page: page, drawsInStages: true, hold: hold)
                         .environment(\.dictionaryLinkKind, lexicon ? .lexicon : .dictionary)
                 }
                 .textSelection(.enabled)

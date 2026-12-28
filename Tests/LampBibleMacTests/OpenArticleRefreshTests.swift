@@ -2,6 +2,7 @@ import AppKit
 import LampBibleMacSupport
 import LampCore
 import LampModuleKit
+import SQLite3
 import SwiftUI
 import Testing
 @testable import LampBibleMac
@@ -337,5 +338,214 @@ import Testing
         await slow.value
         #expect(words(article.page) == "Town 1, new.")
         #expect(count == 3)
+    }
+}
+
+/// The reader's place in an open article as pictures come in above it: a
+/// dictionary that came with Lamp gets its edition with pictures.
+extension OpenArticleRefreshTests {
+    enum Place: CaseIterable { case pane, search, dictionaries }
+
+    private static let edition = LampPictureEdition(
+        download: LampOfferedModule(
+            id: "atlas", name: "Atlas", abbreviation: "atlas", version: "1", url: URL(string: "https://lamp.invalid/atlas.lamp")!,
+            size: 1, sha256: "", refusedStorefronts: []),
+        pictureCount: 3)
+
+    /// Eighty paragraphs, and with `sized` pictures before three of the first.
+    /// `lost` are paragraphs left out.
+    private func long(sized: Bool? = nil, lost: Range<Int> = 0..<0) -> String {
+        let blocks = (1...80).filter { !lost.contains($0) }.flatMap { n -> [String] in
+            let paragraph = #"{"type":"paragraph","content":{"text":"Town \#(n), as it was."}}"#
+            let picture = #"{"type":"image","mediaId":"map"}"#
+            return sized != nil && [1, 5, 10].contains(n) ? [picture, paragraph] : [paragraph]
+        }
+        let size = sized == true ? #","width":600,"height":600"# : ""
+        let media = sized == nil ? "" : #""media":[{"id":"map","type":"image","filename":"map.png","mimeType":"image/png"\#(size)}],"#
+        return #"""
+        {"meta":{"schemaVersion":"3.1","id":"atlas","type":"dictionary","name":"Atlas","keyType":"headword","language":"english"},
+         \#(media)"entries":[{"key":"town","lemma":"Town","blocks":[\#(blocks.joined(separator: ","))]}]}
+        """#
+    }
+
+    private func compiled(_ json: String, in root: URL) throws -> URL {
+        let folder = root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "atlas.json",
+                                               destinationURL: folder.appendingPathComponent("atlas.lamp")).outputURL
+    }
+
+    /// An app's own modules, with the atlas and no pictures.
+    private func bundle(in root: URL) throws -> URL {
+        let module = try compiled(long(), in: root), database = root.appendingPathComponent("bundle.sqlite")
+        try LampZlib.decompress(fileAt: module, to: database)
+        var db: OpaquePointer?
+        try #require(sqlite3_open(database.path, &db) == SQLITE_OK)
+        let made = sqlite3_exec(db, """
+            CREATE TABLE lexicons(id TEXT, name TEXT, language TEXT, key_type TEXT);
+            INSERT INTO lexicons VALUES ('atlas', 'Atlas', 'english', 'headword');
+            """, nil, nil, nil)
+        sqlite3_close(db)
+        try #require(made == SQLITE_OK)
+        let archive = root.appendingPathComponent("bundled_modules.db.zlib")
+        try LampZlib.compress(fileAt: database, to: archive)
+        return archive
+    }
+
+    private func installPictures(sized: Bool = true, lost: Range<Int> = 0..<0, in host: DictionariesPageHost, root: URL) async throws {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        let file = try ModuleMediaFixture.carrying(
+            compiled(long(sized: sized, lost: lost), in: root), files: [("map.png", png)], in: root)
+        _ = try await host.library.install(from: file)
+        await host.model.refreshNow()
+    }
+
+    private struct Look {
+        let offset, height: CGFloat
+        /// The rows of pixels in view, from the top.
+        let rows: [Data]
+
+        /// How many rows from `first` down `before` had neither there nor a
+        /// pixel away. What is above can grow by a fraction of one.
+        func moved(from before: Look, first: Int = 0) -> Int {
+            rows.indices.dropFirst(first).count { row in
+                !(row - 1...row + 1).contains { before.rows.indices.contains($0) && before.rows[$0] == rows[row] }
+            }
+        }
+    }
+
+    /// What of the article is in view, and how far down it that is.
+    private func look(in host: DictionariesPageHost) throws -> Look {
+        host.window.contentView?.layoutSubtreeIfNeeded()
+        let scroll = try articleScroll(in: host), article = try #require(scroll.documentView)
+        // All but the scroller, whose knob shortens as the article grows.
+        let shown = article.convert(scroll.contentView.bounds, from: scroll.contentView).insetBy(dx: 20, dy: 0)
+        let picture = try #require(article.bitmapImageRepForCachingDisplay(in: shown))
+        article.cacheDisplay(in: shown, to: picture)
+        let bytes = try #require(picture.bitmapData), length = picture.bytesPerRow
+        let rows = (0..<picture.pixelsHigh).map { Data(bytes: bytes + $0 * length, count: length) }
+        return Look(offset: scroll.contentView.bounds.minY, height: article.frame.height, rows: rows)
+    }
+
+    /// The atlas's one article, offering its pictures, `offset` down it. The
+    /// closure gives the page on screen.
+    private func open(
+        at offset: CGFloat, in place: Place, root: URL
+    ) async throws -> (host: DictionariesPageHost, page: () -> DictionaryArticlePage?) {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let host = try await DictionariesPageHost(bundled: bundle(in: root)), page: () -> DictionaryArticlePage?
+        host.model.pictureEditions = [Self.edition]
+        await host.model.refreshNow()
+        switch place {
+        case .pane:
+            let (pane, _) = try await showPane(in: host)
+            await pane.openArticle(town, library: host.library).value
+            page = { pane.article }
+        case .search:
+            let article = SearchArticle()
+            // As the result's pane has it.
+            show(ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    Text("Town").font(.system(size: 28, weight: .bold))
+                    SearchDictionaryArticle(place: town, article: article)
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(.horizontal, 40)
+                .padding(.vertical, 34)
+                .frame(maxWidth: .infinity)
+            }, in: host)
+            page = { article.page }
+        case .dictionaries:
+            await host.show()
+            page = { host.browser.reading?.page }
+        }
+        try await host.settle("the article is shown") { page() != nil }
+        await host.turn(60)
+        #expect(host.model.offeredPictureEdition(of: "atlas") != nil)
+        let scroll = try articleScroll(in: host)
+        try #require((scroll.documentView?.frame.height ?? 0) > offset + 2 * scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await host.turn(5)
+        try #require(scroll.contentView.bounds.minY == offset)
+        return (host, page)
+    }
+
+    /// Every look from the one that shows the pictures' edition on, until its
+    /// pictures are in and all is still.
+    private func looks(in host: DictionariesPageHost, once isShown: () -> Bool) async throws -> [Look] {
+        for _ in 0..<2_000 where !isShown() { await host.turn() }
+        try #require(isShown())
+        await host.turn()
+        var looks: [Look] = []
+        for _ in 0..<120 {
+            looks.append(try look(in: host))
+            await host.turn()
+        }
+        return looks
+    }
+
+    @Test(arguments: Place.allCases, [true, false])
+    func picturesComingInAboveMoveNothingInView(in place: Place, sized: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("atlas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (host, page) = try await open(at: 1_000, in: place, root: root)
+        defer { host.close() }
+        let before = try look(in: host)
+        try await installPictures(sized: sized, in: host, root: root)
+        let looks = try await looks(in: host) { page()?.document.mediaByID["map"] != nil }
+        #expect(host.model.offeredPictureEdition(of: "atlas") == nil)
+        let after = try #require(looks.last)
+        #expect(after.height > before.height + 1_000, "the pictures are in")
+        #expect(after.offset > before.offset + 1_000)
+        #expect(Set(before.rows).count > 100, "words are in view")
+        #expect(looks.allSatisfy { $0.moved(from: before) == 0 }, "\(Set(looks.map(\.offset)))")
+        #expect(after.rows == before.rows)
+    }
+
+    @Test(arguments: Place.allCases)
+    func aReaderAtTheTopStaysThere(in place: Place) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("atlas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (host, page) = try await open(at: 0, in: place, root: root)
+        defer { host.close() }
+        try await installPictures(in: host, root: root)
+        let looks = try await looks(in: host) { page()?.document.mediaByID["map"] != nil }
+        #expect(looks.allSatisfy { $0.offset == 0 }, "\(Set(looks.map(\.offset)))")
+    }
+
+    /// The edition can word a paragraph another way, or leave it out. The
+    /// next one down is held then.
+    @Test func whereTheTopParagraphHasGoneTheNextStays() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("atlas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (host, page) = try await open(at: 1_000, in: .pane, root: root)
+        defer { host.close() }
+        let before = try look(in: host)
+        // The one at the top of the view, with some on either side.
+        try await installPictures(lost: 22..<34, in: host, root: root)
+        let looks = try await looks(in: host) { page()?.document.mediaByID["map"] != nil }
+        let half = before.rows.count / 2
+        #expect(Set(before.rows.dropFirst(half)).count > 100, "words are in view")
+        #expect(looks.allSatisfy { $0.moved(from: before, first: half) == 0 }, "\(Set(looks.map(\.offset)))")
+        #expect(looks.allSatisfy { $0.moved(from: before) > 0 }, "the ones that went were in view")
+    }
+
+    /// As when its scroller comes or goes, which is no change to the article.
+    @Test func aChangeOfWidthLeavesTheArticleAsFarDown() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("atlas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (host, page) = try await open(at: 1_000, in: .pane, root: root)
+        defer { host.close() }
+        try await installPictures(in: host, root: root)
+        let wide = try #require(try await looks(in: host) { page()?.document.mediaByID["map"] != nil }.last)
+        host.window.setContentSize(CGSize(width: 450, height: 640))
+        await host.turn(20)
+        let narrow = try look(in: host)
+        #expect(narrow.height < wide.height - 200, "the pictures have shrunk with it")
+        #expect(narrow.offset == wide.offset)
     }
 }
