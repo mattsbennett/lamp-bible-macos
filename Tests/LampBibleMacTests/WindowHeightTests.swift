@@ -10,6 +10,15 @@ import Testing
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(5)))
 struct WindowHeightTests {
+    /// Nor does a window open larger than a small screen, which centres it
+    /// with its close button off the left edge.
+    @Test func aWindowOpensNoLargerThanItsScreen() {
+        let size = CGSize(width: 1_240, height: 820)
+        #expect(LampWindowSize.opening(size, on: CGSize(width: 1_024, height: 743)) == CGSize(width: 1_024, height: 743))
+        #expect(LampWindowSize.opening(size, on: CGSize(width: 1_147, height: 900)) == CGSize(width: 1_147, height: 820))
+        #expect(LampWindowSize.opening(size, on: CGSize(width: 1_728, height: 1_080)) == size)
+    }
+
     private static let words = "Started the writing \u{201C}The Hour is Coming - Resurrection and Judgment\u{201D}, asked for in another app."
 
     /// How tall the library's columns are laid out in a window 923 points

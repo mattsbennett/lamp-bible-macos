@@ -327,7 +327,7 @@ struct LampBibleMacApp: App {
                 // while AI features are on.
                 .lampWritingToolsGate()
         }
-        .defaultSize(width: 1_240, height: 820)
+        .opens(atWidth: 1_240, height: 820)
         // Named, as the reader removes its title: before macOS 26 the
         // automatic style then takes the compact toolbar, and the sidebar
         // moved up and down between the reader and every other section.
@@ -351,7 +351,7 @@ struct LampBibleMacApp: App {
                 .lampWritingToolsGate()
         }
         .restorationBehavior(.disabled)
-        .defaultSize(width: 1_180, height: 820)
+        .opens(atWidth: 1_180, height: 820)
 
         // Finder's Get Info, for a module: a window rather than a sheet, so two
         // modules that share a name can be held up against each other. One
@@ -391,7 +391,7 @@ struct LampBibleMacApp: App {
                 .lampWritingToolsGate()
         }
         .restorationBehavior(.disabled)
-        .defaultSize(width: 1_100, height: 700)
+        .opens(atWidth: 1_100, height: 700)
         // File › Import or Create Content… opens it and brings it forward.
         .commandsRemoved()
 
@@ -409,7 +409,7 @@ struct LampBibleMacApp: App {
                 .modifier(AgentTurnRouteReceiver())
         }
         .restorationBehavior(.disabled)
-        .defaultSize(width: 1_180, height: 780)
+        .opens(atWidth: 1_180, height: 780)
 
         WindowGroup("Slide Studio", id: "slide-studio", for: SlideStudioRequest.self) { $request in
             if let request {
@@ -421,7 +421,7 @@ struct LampBibleMacApp: App {
             }
         }
         .restorationBehavior(.disabled)
-        .defaultSize(width: 1_360, height: 860)
+        .opens(atWidth: 1_360, height: 860)
 
         WindowGroup(
             "Slide Presenter",
@@ -435,7 +435,7 @@ struct LampBibleMacApp: App {
             }
         }
         .restorationBehavior(.disabled)
-        .defaultSize(width: 1_440, height: 900)
+        .opens(atWidth: 1_440, height: 900)
         .windowStyle(.hiddenTitleBar)
 
         WindowGroup(
@@ -449,7 +449,7 @@ struct LampBibleMacApp: App {
             }
         }
         .restorationBehavior(.disabled)
-        .defaultSize(width: 1_440, height: 900)
+        .opens(atWidth: 1_440, height: 900)
         .windowStyle(.hiddenTitleBar)
         // On whichever window group is last.
         .commands { CloseCommands() }
@@ -2335,5 +2335,24 @@ extension ReaderSettingsSection {
         case .sync: ["iCloud Drive", "Folder", "Provider", "Sync automatically", "Password"]
         case .updates: ["Software Updates", "Check for updates", "Version"]
         }
+    }
+}
+
+extension Scene {
+    /// The size a window first opens at, held to the screen it opens on.
+    /// `defaultSize` alone opens a window wider than a small screen centred on
+    /// it, with the close button and the sidebar off its left edge.
+    func opens(atWidth width: CGFloat, height: CGFloat) -> some Scene {
+        defaultWindowPlacement { _, context in
+            WindowPlacement(size: LampWindowSize.opening(
+                CGSize(width: width, height: height), on: context.defaultDisplay.visibleRect.size
+            ))
+        }
+    }
+}
+
+enum LampWindowSize {
+    static func opening(_ size: CGSize, on screen: CGSize) -> CGSize {
+        CGSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
     }
 }
