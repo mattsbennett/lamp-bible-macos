@@ -220,7 +220,6 @@ struct BookModulesView: View {
                 ) { book in
                     bookActions(book)
                 }
-                .searchable(text: $shelfSearchText, prompt: "Title, author, or subject")
             } else {
                 BookReaderResizableLayout(
                     // A search's results are listed in the contents column,
@@ -259,87 +258,11 @@ struct BookModulesView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                // On the layout, not on the contents list: there, hiding the
-                // contents took the search field out of the toolbar with it.
-                .searchable(text: $sectionSearchText, prompt: "Search this book")
             }
         }
-        .navigationTitle(showsShelf ? "Books" : selectedBook?.title ?? "Books")
-        .navigationSubtitle(showsShelf ? "" : selectedSection?.title ?? "")
-        .toolbar {
-            if !isShowingShelf {
-                ToolbarItem(placement: .navigation) {
-                    Button("All Books", systemImage: "chevron.backward") {
-                        placeLookups.supersede()
-                        requestedBookID = nil
-                        isShowingShelf = true
-                    }
-                    .help("Back to the shelf of books")
-                }
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if showsShelf, !books.isEmpty {
-                    Menu {
-                        Picker("Group By", selection: $groupByRawValue) {
-                            ForEach(BookGrouping.allCases) { grouping in
-                                Text(grouping.title).tag(grouping.rawValue)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label("Group", systemImage: "rectangle.3.group")
-                    }
-                    .fittingToolbarLabel()
-                    .accessibilityLabel("Group Books")
-                    .help("Group books")
-                }
-
-                if !showsShelf {
-                Button {
-                    showsTableOfContents.toggle()
-                } label: {
-                    Label("Contents", systemImage: "list.bullet.indent")
-                }
-                .fittingToolbarLabel()
-                .accessibilityLabel(showsTableOfContents ? "Hide Table of Contents" : "Show Table of Contents")
-                .help(
-                    showsTableOfContents
-                        ? "Hide Table of Contents"
-                        : "Show Table of Contents"
-                )
-                .accessibilityValue(showsTableOfContents ? "Shown" : "Hidden")
-
-                if allowsStandaloneWindow {
-                    Button {
-                        openWindow(
-                            id: "book-reader",
-                            value: BookReaderRequest(
-                                bookID: selectedBookID,
-                                sectionID: selectedSectionID
-                            )
-                        )
-                    } label: {
-                        Label("Open in Window", systemImage: "macwindow")
-                    }
-                    .fittingToolbarLabel()
-                    .accessibilityLabel("Open in Book Reader")
-                    .help("Open the current book in a separate reader window")
-                    .disabled(selectedBookID == nil)
-                }
-                }
-
-                if showsShelf {
-                    Button(action: showImporter) {
-                        Label("Add Book", systemImage: "plus")
-                    }
-                    .fittingToolbarLabel()
-                    .accessibilityLabel("Add Book…")
-                        .help("Add a book: install a .lamp book module")
-                }
-            }
-        }
+        .placeChrome { chrome($0) }
         .toolbarLabelsFit(from: ToolbarLabelFit.books)
-        .task(id: reloadID) { await loadBooks() }
+        .placeTask(id: reloadID) { await loadBooks() }
         .onChange(of: selectedBookID) { _, bookID in
             if linkedSection?.moduleID != bookID { linkedSection = nil }
             sectionSearchText = ""
@@ -392,7 +315,7 @@ struct BookModulesView: View {
                 await loadContinueReading()
             }
         }
-        .onAppear {
+        .onPlaceShown {
             recordOutsideLink()
             guard let initialBookID else { return }
             // One the shelf as last read doesn't hold may be found by the
@@ -405,7 +328,11 @@ struct BookModulesView: View {
         }
         // Gone to another part of the Library, or its window closed: a link
         // still looked up then opened its web address in the browser.
-        .onDisappear { placeLookups.supersede() }
+        // Coming back is to the shelf.
+        .onPlaceHidden {
+            placeLookups.supersede()
+            isShowingShelf = true
+        }
         .onChange(of: initialSectionID) { _, _ in
             recordOutsideLink()
             // Only the asked-for book's: asked for with another book, the
@@ -419,6 +346,97 @@ struct BookModulesView: View {
         }
         .modifier(bookManagement)
         .modifier(sectionSteps(neighbours))
+    }
+
+    /// The window's title and toolbar while Books is shown.
+    private func chrome(_ ground: Color) -> some View {
+        searchField(ground)
+            .navigationTitle(showsShelf ? "Books" : selectedBook?.title ?? "Books")
+            .navigationSubtitle(showsShelf ? "" : selectedSection?.title ?? "")
+            .toolbar {
+                if !isShowingShelf {
+                    ToolbarItem(placement: .navigation) {
+                        Button("All Books", systemImage: "chevron.backward") {
+                            placeLookups.supersede()
+                            requestedBookID = nil
+                            isShowingShelf = true
+                        }
+                        .help("Back to the shelf of books")
+                    }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if showsShelf, !books.isEmpty {
+                        Menu {
+                            Picker("Group By", selection: $groupByRawValue) {
+                                ForEach(BookGrouping.allCases) { grouping in
+                                    Text(grouping.title).tag(grouping.rawValue)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            Label("Group", systemImage: "rectangle.3.group")
+                        }
+                        .fittingToolbarLabel()
+                        .accessibilityLabel("Group Books")
+                        .help("Group books")
+                    }
+
+                    if !showsShelf {
+                    Button {
+                        showsTableOfContents.toggle()
+                    } label: {
+                        Label("Contents", systemImage: "list.bullet.indent")
+                    }
+                    .fittingToolbarLabel()
+                    .accessibilityLabel(showsTableOfContents ? "Hide Table of Contents" : "Show Table of Contents")
+                    .help(
+                        showsTableOfContents
+                            ? "Hide Table of Contents"
+                            : "Show Table of Contents"
+                    )
+                    .accessibilityValue(showsTableOfContents ? "Shown" : "Hidden")
+
+                    if allowsStandaloneWindow {
+                        Button {
+                            openWindow(
+                                id: "book-reader",
+                                value: BookReaderRequest(
+                                    bookID: selectedBookID,
+                                    sectionID: selectedSectionID
+                                )
+                            )
+                        } label: {
+                            Label("Open in Window", systemImage: "macwindow")
+                        }
+                        .fittingToolbarLabel()
+                        .accessibilityLabel("Open in Book Reader")
+                        .help("Open the current book in a separate reader window")
+                        .disabled(selectedBookID == nil)
+                    }
+                    }
+
+                    if showsShelf {
+                        Button(action: showImporter) {
+                            Label("Add Book", systemImage: "plus")
+                        }
+                        .fittingToolbarLabel()
+                        .accessibilityLabel("Add Book…")
+                            .help("Add a book: install a .lamp book module")
+                    }
+                }
+            }
+    }
+
+    /// The shelf's search, or the open book's; none where there is neither.
+    @ViewBuilder
+    private func searchField(_ ground: Color) -> some View {
+        if errorMessage != nil || !shelf.hasLoaded || books.isEmpty {
+            ground
+        } else if showsShelf {
+            ground.searchable(text: $shelfSearchText, prompt: "Title, author, or subject")
+        } else {
+            ground.searchable(text: $sectionSearchText, prompt: "Search this book")
+        }
     }
 
     /// Go's step pair, by section while one is open. Here rather than in the
