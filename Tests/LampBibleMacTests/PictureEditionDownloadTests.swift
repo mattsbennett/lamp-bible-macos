@@ -384,6 +384,7 @@ struct PictureEditionDownloadTests {
             #expect(offers(model) == ["plants", "tools"])
             #expect(model.errorMessage == "Added the pictures to “Pictured beasts”. 1 of them couldn’t be put in place.")
             #expect(try Data(contentsOf: place) == Data("another picture".utf8))
+            #expect(state(beasts, in: model) == .idle, "offered again after a removal, it has nothing old to say")
         }
     }
 

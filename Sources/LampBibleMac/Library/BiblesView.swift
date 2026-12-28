@@ -229,8 +229,10 @@ final class PictureEditionDownloads {
         let download = download(for: edition)
         return download.start(edition.download, failure: Self.failure) { file, begin in
             // The alert that says it too goes as the next install starts, or
-            // the library is read again. The row keeps it.
-            if let failure = await model.installPictures(file, of: edition, begin: begin) {
+            // the library is read again. The row keeps it, unless the
+            // dictionary went in and only some pictures didn't.
+            if let failure = await model.installPictures(file, of: edition, begin: begin),
+               model.offeredPictureEditions.contains(edition) {
                 download.installFailed(failure)
             }
         }
