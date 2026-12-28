@@ -27,17 +27,21 @@ public actor LampManuscriptNotesRefresh {
         /// The agent workspace for this writing, when it has one. Its status
         /// file is where the summary goes; without one there is nobody to tell.
         public var workspaceURL: URL?
+        /// Told once a scheduled split has rewritten any deck.
+        public var rewrote: (@Sendable () -> Void)?
 
         public init(
             libraryRootURL: URL,
             devotionalID: String,
             manuscript: String,
-            workspaceURL: URL? = nil
+            workspaceURL: URL? = nil,
+            rewrote: (@Sendable () -> Void)? = nil
         ) {
             self.libraryRootURL = libraryRootURL
             self.devotionalID = devotionalID
             self.manuscript = manuscript
             self.workspaceURL = workspaceURL
+            self.rewrote = rewrote
         }
     }
 
@@ -71,7 +75,7 @@ public actor LampManuscriptNotesRefresh {
             try? await Task.sleep(for: settleInterval)
             let batch = pending
             pending.removeAll()
-            for request in batch.values { refresh(request) }
+            for request in batch.values where !refresh(request).isEmpty { request.rewrote?() }
         }
         isDraining = false
     }

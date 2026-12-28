@@ -14,9 +14,7 @@ import SwiftUI
 struct PresentationsLibraryView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.openWindow) private var openWindow
-    @ObservedObject private var inbox = SlideStudioInbox.shared
-    @State private var entries: [Entry] = []
-    @State private var hasLoaded = false
+    @ObservedObject var inbox = SlideStudioInbox.shared
     @State private var query = ""
     @State private var filter: LampPresentationShelf.Filter = .all
     @AppStorage("presentations.sortOrder") private var sortRawValue = LampPresentationShelf.Sort.recent.rawValue
@@ -24,12 +22,6 @@ struct PresentationsLibraryView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// Shows a deck's writing in Writing.
     let openWriting: (String) -> Void
-
-    struct Entry: Identifiable, Equatable {
-        let deck: LampPresentationDeck
-        let modified: Date
-        var id: String { deck.id }
-    }
 
     /// Covers to recognise a deck by, or rows to scan many.
     enum Layout: String, CaseIterable, Identifiable {
@@ -46,26 +38,54 @@ struct PresentationsLibraryView: View {
         LampPresentationDeckStore(rootURL: model.library.rootURL)
     }
 
-    private var shelf: LampPresentationShelf {
-        let titles = Dictionary(model.devotionals.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+    /// The decks as last read; nil until they have been.
+    private var entries: [SlideStudioInbox.DatedDeck]? {
+        inbox.kept.flatMap { $0.rootURL == model.library.rootURL ? $0.decks : nil }
+    }
+
+    private var readError: String? {
+        inbox.kept.flatMap { $0.rootURL == model.library.rootURL ? $0.error : nil }
+    }
+
+    private func shelf(of entries: [SlideStudioInbox.DatedDeck]) -> LampPresentationShelf {
+        let named = Set(entries.compactMap(\.deck.writingID))
+        let titles = Dictionary(
+            model.devotionals.lazy.filter { named.contains($0.id) }.map { ($0.id, $0.title) },
+            uniquingKeysWith: { first, _ in first }
+        )
         return LampPresentationShelf(decks: entries.map { entry in
             LampPresentationShelf.Deck(entry.deck, modified: entry.modified) { titles[$0] }
         })
     }
 
-    private var shown: [Entry] {
-        let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
-        return shelf.shown(filter: filter, sort: sort, query: query).compactMap { byID[$0.id] }
+    private struct Shown: Identifiable {
+        let entry: SlideStudioInbox.DatedDeck
+        let writing: String?
+        var id: String { entry.id }
     }
 
-    private func writingTitle(of deck: LampPresentationDeck) -> String? {
-        guard let id = deck.writingID else { return nil }
-        return model.devotionals.first { $0.id == id }?.title
+    private func shown(_ entries: [SlideStudioInbox.DatedDeck], on shelf: LampPresentationShelf) -> [Shown] {
+        let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return shelf.shown(filter: filter, sort: sort, query: query).compactMap { deck in
+            byID[deck.id].map { Shown(entry: $0, writing: deck.writingTitle) }
+        }
     }
 
     var body: some View {
+        // Each once for the whole body.
+        let entries = entries
+        let shelf = shelf(of: entries ?? [])
+        let shown = shown(entries ?? [], on: shelf)
         Group {
-            if hasLoaded, entries.isEmpty {
+            if entries?.isEmpty != false, let readError {
+                ContentUnavailableView(
+                    "Unable to Open Decks",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(readError)
+                )
+            } else if entries == nil {
+                Color.clear
+            } else if entries?.isEmpty == true {
                 LampEmptyState(
                     systemImage: LampLibraryPlace.decks.systemImage,
                     caption: LampLibraryPlace.decks.displayName,
@@ -78,8 +98,8 @@ struct PresentationsLibraryView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        filterChips
-                        if shown.isEmpty, hasLoaded {
+                        filterChips(shelf)
+                        if shown.isEmpty {
                             ContentUnavailableView.search(text: query)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 40)
@@ -91,14 +111,14 @@ struct PresentationsLibraryView: View {
                                 alignment: .leading,
                                 spacing: 28
                             ) {
-                                ForEach(shown) { entry in
-                                    card(entry)
+                                ForEach(shown) { deck in
+                                    card(deck.entry, writing: deck.writing)
                                 }
                             }
                         case .list:
                             LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(shown) { entry in
-                                    row(entry)
+                                ForEach(shown) { deck in
+                                    row(deck.entry, writing: deck.writing)
                                     Divider()
                                 }
                             }
@@ -146,15 +166,13 @@ struct PresentationsLibraryView: View {
             }
         }
         .toolbarLabelsFit(from: 560)
-        // Read again whenever a deck is made, saved, renamed or removed
-        // anywhere.
-        .task(id: inbox.revision) { await load() }
+        // One read for each visit, behind the decks as last read. The inbox
+        // reads again when a deck is made, saved, renamed or removed.
         .onAppear { inbox.refreshDecks(rootURL: model.library.rootURL, force: true) }
     }
 
-    private var filterChips: some View {
-        let shelf = shelf
-        return HStack(spacing: 8) {
+    private func filterChips(_ shelf: LampPresentationShelf) -> some View {
+        HStack(spacing: 8) {
             ForEach(LampPresentationShelf.Filter.allCases) { choice in
                 // For the search as it stands: the count agrees with the
                 // decks beneath it.
@@ -173,10 +191,9 @@ struct PresentationsLibraryView: View {
         }
     }
 
-    private func card(_ entry: Entry) -> some View {
+    private func card(_ entry: SlideStudioInbox.DatedDeck, writing: String?) -> some View {
         let deck = entry.deck
         let first = deck.slides.first { !$0.isHidden } ?? deck.slides.first
-        let writing = writingTitle(of: deck)
         let count = deck.slides.filter { !$0.isHidden }.count
         return Button {
             open(deck)
@@ -224,10 +241,9 @@ struct PresentationsLibraryView: View {
 
     /// A deck as a row: a small cover, then its title, length, date and
     /// writing, for scanning many.
-    private func row(_ entry: Entry) -> some View {
+    private func row(_ entry: SlideStudioInbox.DatedDeck, writing: String?) -> some View {
         let deck = entry.deck
         let first = deck.slides.first { !$0.isHidden } ?? deck.slides.first
-        let writing = writingTitle(of: deck)
         let count = deck.slides.filter { !$0.isHidden }.count
         return Button {
             open(deck)
@@ -281,17 +297,5 @@ struct PresentationsLibraryView: View {
 
     private func newDeck() {
         openWindow(id: "slide-studio", value: SlideStudioRequest(newDeckID: UUID().uuidString))
-    }
-
-    private func load() async {
-        let store = store
-        let found: [Entry] = await Task.detached(priority: .userInitiated) {
-            let decks = (try? store.decks()) ?? []
-            return decks.map { Entry(deck: $0, modified: store.modificationDate(ofDeck: $0.id)) }
-        }.value
-        // A read overtaken by a newer one leaves the newer one's decks.
-        guard !Task.isCancelled else { return }
-        if found != entries { entries = found }
-        hasLoaded = true
     }
 }

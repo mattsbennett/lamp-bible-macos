@@ -707,6 +707,9 @@ final class LibraryModel: ObservableObject {
     /// then open nothing (`KeptAgentChats.openNothingThisTurn`). Nothing by
     /// default, so a test's model leaves other chats alone.
     var aiSeenOff: @MainActor () -> Void = {}
+    /// Told when a writing's change may have written or removed decks: the
+    /// app has the lists of them read again.
+    var decksMayHaveChanged: @MainActor @Sendable () -> Void = { SlideStudioInbox.shared.lookAgain() }
     /// Bumped whenever a writing is started from a reader chat, for a chat
     /// pane to read its list again.
     @Published private(set) var startedWritingsRevision = 0
@@ -1262,6 +1265,7 @@ final class LibraryModel: ObservableObject {
         isImportingStudyData = true
         Task {
             defer { withExtendedLifetime(importing) {} }
+            defer { decksMayHaveChanged() }
             do {
                 let result = try await LampWritingImport.apply(
                     pending.plan, selecting: itemIDs, to: LampMacWritingImportStore(library: library),
@@ -1333,6 +1337,7 @@ final class LibraryModel: ObservableObject {
         studyImportMessage = nil
         Task {
             defer { WritingChatTurns.lift(weighed) }
+            defer { decksMayHaveChanged() }
             do {
                 let result = try await LampWritingImport.undo(
                     entry.undo,
@@ -2904,6 +2909,7 @@ final class LibraryModel: ObservableObject {
     /// autosaves, so a save returns without waiting for every deck in the
     /// library to be decoded.
     private func refreshManuscriptNotes(for devotional: LampDevotional) async {
+        let decksMayHaveChanged = decksMayHaveChanged
         await LampManuscriptNotesRefresh.shared.schedule(
             .init(
                 libraryRootURL: library.rootURL,
@@ -2916,7 +2922,8 @@ final class LibraryModel: ObservableObject {
                 workspaceURL: DevotionalAgentWorkspaceFiles.workspaceURL(
                     libraryRootURL: library.rootURL,
                     devotionalID: devotional.id
-                )
+                ),
+                rewrote: { Task { @MainActor in decksMayHaveChanged() } }
             )
         )
     }
@@ -3003,6 +3010,8 @@ final class LibraryModel: ObservableObject {
         // The ledger also names unrelated deletions, whose writings may be
         // in use still. These were deleted here, whatever is using them.
         let deleted = Set(ids.map { LampExactID($0) })
+        // After a failure too, which can come with some of them gone.
+        defer { decksMayHaveChanged() }
         try await library.removeDecksOfDeletedWritings {
             WritingActivity.inUse()?.filter { !deleted.contains(LampExactID($0)) }
         }

@@ -49,66 +49,122 @@ final class SlideStudioInbox: ObservableObject {
     /// differently: what a list showing more than titles (covers, dates,
     /// order) reloads on. An ordinary save keeps the summaries the same.
     @Published private(set) var revision = 0
-    /// The decks as last listed, to tell a change of contents from none.
-    private var listed: [LampPresentationDeck] = []
+    /// The library's decks as last read, with their dates: what Decks draws
+    /// from. Kept while Decks isn't showing, so coming back to it lists them
+    /// at once, and read again whenever a deck's file changes.
+    @Published private(set) var kept: Kept?
 
     struct DeckSummary: Identifiable, Equatable {
         let id: String
         let title: String
     }
 
+    /// A deck, and when its file was last written.
+    struct DatedDeck: Identifiable, Equatable, Sendable {
+        let deck: LampPresentationDeck
+        let modified: Date
+        var id: String { deck.id }
+    }
+
+    struct Kept {
+        let rootURL: URL
+        /// Nil until a read has succeeded: no decks is an answer, and this
+        /// is none.
+        var decks: [DatedDeck]?
+        /// Why the latest read failed, where it did.
+        var error: String?
+    }
+
+    private let read: @Sendable (URL) throws -> [DatedDeck]
     private var listing: Task<Void, Never>?
     private var listedAt: Date?
     /// A forced refresh asked for while a load was running. That load began
     /// before whatever prompted the force, a deck just saved, so it runs again.
     private var refreshAgain = false
 
-    /// Reads the library's decks into `decks`, once for however many menus
-    /// ask together, and not again for a few seconds. Every deck is decoded
-    /// in full to list it, and an analysis pane holds seven menus, so seven
-    /// loads on each open were seven reads of every deck for nothing.
+    init(read: @escaping @Sendable (URL) throws -> [DatedDeck] = SlideStudioInbox.decksOnDisk) {
+        self.read = read
+    }
+
+    @Sendable nonisolated static func decksOnDisk(rootURL: URL) throws -> [DatedDeck] {
+        let store = LampPresentationDeckStore(rootURL: rootURL)
+        return try store.decks().map { DatedDeck(deck: $0, modified: store.modificationDate(ofDeck: $0.id)) }
+    }
+
+    /// Reads the library's decks, once for however many menus ask together,
+    /// and not again for a few seconds. Every deck is looked at to list it,
+    /// and an analysis pane holds seven menus, so seven loads on each open
+    /// were seven reads of every deck for nothing.
     func refreshDecks(rootURL: URL, force: Bool = false) {
+        if kept?.rootURL != rootURL {
+            kept = Kept(rootURL: rootURL)
+            listedAt = nil
+            if listing != nil { refreshAgain = true }
+        }
         if listing != nil {
             if force { refreshAgain = true }
             return
         }
         if !force, let listedAt, Date().timeIntervalSince(listedAt) < 10 { return }
-        let store = LampPresentationDeckStore(rootURL: rootURL)
+        let read = read
         listing = Task { [weak self] in
-            let found = await Task.detached(priority: .utility) {
-                try? store.decks()
+            let found = await Task.detached(priority: force ? .userInitiated : .utility) {
+                Result { try read(rootURL) }
             }.value
             guard let self else { return }
             listing = nil
-            // A failed read stamps nothing, so the next menu tries again
-            // rather than showing no decks for ten seconds.
-            if let found { note(found) }
-            if refreshAgain {
+            if kept?.rootURL == rootURL { take(found) }
+            if refreshAgain, let latest = kept?.rootURL {
                 refreshAgain = false
-                refreshDecks(rootURL: rootURL, force: true)
+                refreshDecks(rootURL: latest, force: true)
             }
         }
     }
 
-    /// The decks as a studio window or a load found them.
-    func note(_ decks: [LampPresentationDeck]) {
-        listedAt = Date()
+    private func take(_ found: Result<[DatedDeck], Error>) {
+        switch found {
+        case .failure(let error):
+            // The decks as they were stay listed. Nothing is stamped, so the
+            // next menu tries again rather than waiting ten seconds.
+            kept?.error = error.localizedDescription
+        case .success(let decks):
+            listedAt = Date()
+            list(decks.map(\.deck))
+            guard decks != kept?.decks || kept?.error != nil else { return }
+            kept?.decks = decks
+            kept?.error = nil
+            revision &+= 1
+        }
+    }
+
+    private func list(_ decks: [LampPresentationDeck]) {
         let summaries = decks
             .map { DeckSummary(id: $0.id, title: $0.title) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         if summaries != self.decks { self.decks = summaries }
-        // Any change to a deck's contents, from a save here, a slide added
-        // from the analysis or an agent's import read from disk: covers,
-        // dates and order move with it, though no title did.
-        if decks != listed {
-            listed = decks
-            revision &+= 1
+    }
+
+    /// The decks as a studio window found them on disk or saved them. Their
+    /// titles are listed now. Any other change, a cover or a deck an agent
+    /// made, is read again for its date.
+    func note(_ decks: [LampPresentationDeck], rootURL: URL) {
+        list(decks)
+        if kept?.rootURL != rootURL || kept?.decks?.map(\.deck) != decks {
+            refreshDecks(rootURL: rootURL, force: true)
         }
     }
+
     /// A deck's file was written or removed: at once, so a window about to
     /// close after a deletion still tells the lists before it goes.
     func deckFilesChanged() {
         revision &+= 1
+        lookAgain()
+    }
+
+    /// Decks may have been written or removed, by a sync pass or with their
+    /// writing: read again where a list of them is kept.
+    func lookAgain() {
+        if let kept { refreshDecks(rootURL: kept.rootURL, force: true) }
     }
 
     /// The deck each open window shows.
@@ -850,7 +906,7 @@ struct SlideStudioView: View {
         .background(HostWindowReader(box: hostWindow))
         .task(id: MenuOrderKey(revision: inbox.revision, deckIDs: decks.map(\.id))) { await refreshMenuOrder() }
         .onChange(of: decks, initial: true) { _, decks in
-            if !isLoading { inbox.note(decks) }
+            if !isLoading { inbox.note(decks, rootURL: model.library.rootURL) }
         }
         .task { if designer == nil { designer = makeDesigner() } }
         #if DEBUG || LAMP_MEASURE

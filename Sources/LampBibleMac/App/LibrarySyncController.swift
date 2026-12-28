@@ -362,6 +362,9 @@ final class LibrarySyncController: ObservableObject {
     /// reader writes to while the pass is running.
     private let readingState = LampBookReadingStateStore()
 
+    /// Told when a pass has changed files here, which decks may be among.
+    var decksMayHaveChanged: @MainActor () -> Void = { SlideStudioInbox.shared.lookAgain() }
+
     /// The revision of the archive the move offer was judged from.
     ///
     /// The revision, not the archive: an archive holds every file's bytes, so
@@ -2882,6 +2885,7 @@ extension LibrarySyncController {
             // reader holds and needs to remove a mark.
             libraryChanges &+= 1
         }
+        if !down.isEmpty || !outcome.deletedLocally.isEmpty || !result.keptDecks.isEmpty { decksMayHaveChanged() }
         if !folds.isEmpty {
             parts.append("merged \(folds.count) duplicate highlight \(folds.count == 1 ? "set" : "sets")")
         }
