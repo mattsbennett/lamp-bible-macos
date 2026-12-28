@@ -103,14 +103,15 @@ struct ProseTextSettings {
 }
 
 /// Has View's rows set the text this view shows, for as long as the view is
-/// there and has `settings`.
+/// in view and has `settings`.
 struct OffersText: ViewModifier {
     let settings: ProseTextSettings?
     @Environment(\.commandHost) private var host
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
-        let text = settings?.appearance
+        let text = isPlaceShown ? settings?.appearance : nil
         content
             .onAppear { host?.publishText(text, by: id) }
             .onChange(of: text) { _, text in host?.publishText(text, by: id) }

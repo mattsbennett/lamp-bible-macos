@@ -106,7 +106,7 @@ struct BookShelfTests {
             _ = try await shelf.load(from: model.library, openTitle: { _, _ in nil })
         }
 
-        private func view(book: String?, section: String?) -> AnyView {
+        private func view(book: String?, section: String?, isShown: Bool = true) -> AnyView {
             AnyView(
                 NavigationStack {
                     BookModulesView(
@@ -115,7 +115,13 @@ struct BookShelfTests {
                     )
                 }
                 .environmentObject(model).defaultAppStorage(temporary.defaults)
+                .environment(\.isPlaceShown, isShown)
             )
+        }
+
+        /// Books kept while another place shows, or back in view.
+        func keep(isShown: Bool, book: String?, section: String? = nil) {
+            host?.rootView = view(book: book, section: section, isShown: isShown)
         }
 
         /// A new visit to Books, laid out once.
@@ -242,6 +248,36 @@ struct BookShelfTests {
             await bench.settle()
             #expect(bench.stub.sectionsRead == ["b"])
             #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-3")
+        }
+    }
+
+    /// Kept while another place shows, Books comes back to its shelf, or to
+    /// the book of the link it was last opened with.
+    @Test(.timeLimit(.minutes(2))) func aKeptBooksComesBackToItsShelfOrItsLink() async throws {
+        let bench = Bench(left: [("a", 1)])
+        defer { bench.tearDown() }
+        try await bench.load()
+        try await withAssistiveReading {
+            bench.visit()
+            try await bench.until { bench.says("Book a") }
+            bench.press("Book a")
+            try await bench.until { bench.says("Bookmark Section") }
+            bench.keep(isShown: false, book: nil)
+            await bench.settle()
+            bench.keep(isShown: true, book: nil)
+            await bench.settle()
+            #expect(bench.says("Book c") && !bench.says("Bookmark Section"))
+
+            bench.ask(book: "b", section: "s2")
+            try await bench.until { bench.says("Bookmark Section") }
+            for _ in 0..<3 {
+                bench.keep(isShown: false, book: "b", section: "s2")
+                await bench.settle()
+                #expect(!bench.says("Bookmark Section"))
+                bench.keep(isShown: true, book: "b", section: "s2")
+                await bench.settle()
+                #expect(bench.says("Bookmark Section") && bench.says("Section b2"))
+            }
         }
     }
 

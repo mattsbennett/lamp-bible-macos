@@ -2896,6 +2896,28 @@ enum CommandPaletteWindows {
             var isDone = false
         }
 
+        /// What the views in a window offer the menus, the last to come last.
+        /// As one place gives way to another both can offer, and the one
+        /// going can still speak, or be the one shown again before it has
+        /// said that it was gone.
+        struct Offers<Offer> {
+            private var offers: [(view: UUID, offer: Offer)] = []
+            var last: (view: UUID, offer: Offer)? { offers.last }
+
+            /// Takes what `view` offers now, nil for nothing, and gives what
+            /// the menus show.
+            mutating func take(_ offer: Offer?, from view: UUID) -> Offer? {
+                let index = offers.firstIndex { $0.view == view }
+                switch (offer, index) {
+                case (let offer?, let index?): offers[index].offer = offer
+                case (let offer?, nil): offers.append((view, offer))
+                case (nil, let index?): offers.remove(at: index)
+                case (nil, nil): break
+                }
+                return last?.offer
+            }
+        }
+
         /// A passage the Reader has left, by its name in the history.
         struct Visit: Equatable {
             let location: ReaderLocation
@@ -2911,21 +2933,16 @@ enum CommandPaletteWindows {
         private(set) var steps: Steps?
         /// Duplicate Tab changes only at the boundary of plan mode.
         private(set) var inPlan = false
-        /// That view. As one place gives way to another, the new one can say
-        /// its steps before the old one says it has none.
-        @ObservationIgnored private var stepper: UUID?
+        @ObservationIgnored private var stepOffers = Offers<Steps>()
 
         /// The tabs on screen, as `StepsTabs` last said for their bar.
         private(set) var tabs: LampMenuContext.Tabs?
-        /// The bars there are, the last to come last. As one place gives way
-        /// to another both can be there, and the one going can still speak.
-        @ObservationIgnored private var tabBars: [(bar: UUID, tabs: LampMenuContext.Tabs)] = []
+        @ObservationIgnored private var tabBars = Offers<LampMenuContext.Tabs>()
 
         init(kind: LampMenuContext.Window) { self.kind = kind }
 
         func publish(_ steps: Steps?, by view: UUID) {
-            guard steps != nil || stepper == view else { return }
-            stepper = steps == nil ? nil : view
+            let steps = stepOffers.take(steps, from: view)
             // Set only when it differs: a set of an equal value still draws
             // the rows that read it.
             if self.steps != steps { self.steps = steps }
@@ -2933,50 +2950,39 @@ enum CommandPaletteWindows {
             if inPlan != plan { inPlan = plan }
         }
 
-        func isStepped(by view: UUID) -> Bool { stepper == view }
+        func isStepped(by view: UUID) -> Bool { stepOffers.last?.view == view }
 
         /// The article, book section or writing on screen, where it can be
         /// pinned, as the view that shows it last said (`OffersPin`).
         private(set) var pinnable: LampPinnedItem?
         /// What that view shows, though it can't be pinned as it is.
         private(set) var itemInFront: LampPinnedItem.ID?
-        /// That view, for the same reason as the one that takes the steps.
-        @ObservationIgnored private var pinOffer: UUID?
+        @ObservationIgnored private var pinOffers = Offers<(item: LampPinnedItem?, shown: LampPinnedItem.ID)>()
 
         func publishPin(_ item: LampPinnedItem?, shown: LampPinnedItem.ID? = nil, by view: UUID) {
-            let shown = shown ?? item?.id
-            guard shown != nil || pinOffer == view else { return }
-            pinOffer = shown == nil ? nil : view
-            if pinnable != item { pinnable = item }
-            if itemInFront != shown { itemInFront = shown }
+            let front = pinOffers.take((shown ?? item?.id).map { (item, $0) }, from: view)
+            if pinnable != front?.item { pinnable = front?.item }
+            if itemInFront != front?.shown { itemInFront = front?.shown }
         }
 
         /// The text on screen, where it has a size of its own to set, as the
         /// view that shows it last said (`OffersText`).
         private(set) var text: LampTextAppearance?
-        /// That view, for the same reason again.
-        @ObservationIgnored private var textOffer: UUID?
+        @ObservationIgnored private var textOffers = Offers<LampTextAppearance>()
 
         func publishText(_ text: LampTextAppearance?, by view: UUID) {
-            guard text != nil || textOffer == view else { return }
-            textOffer = text == nil ? nil : view
+            let text = textOffers.take(text, from: view)
             if self.text != text { self.text = text }
         }
 
-        func hasText(of view: UUID) -> Bool { textOffer == view }
+        func hasText(of view: UUID) -> Bool { textOffers.last?.view == view }
 
         func publishTabs(_ tabs: LampMenuContext.Tabs?, by bar: UUID) {
-            let index = tabBars.firstIndex { $0.bar == bar }
-            switch (tabs, index) {
-            case (let tabs?, let index?): tabBars[index].tabs = tabs
-            case (let tabs?, nil): tabBars.append((bar, tabs))
-            case (nil, let index?): tabBars.remove(at: index)
-            case (nil, nil): return
-            }
-            if self.tabs != tabBars.last?.tabs { self.tabs = tabBars.last?.tabs }
+            let tabs = tabBars.take(tabs, from: bar)
+            if self.tabs != tabs { self.tabs = tabs }
         }
 
-        func hasTabs(of bar: UUID) -> Bool { tabBars.last?.bar == bar }
+        func hasTabs(of bar: UUID) -> Bool { tabBars.last?.view == bar }
 
         /// Whether what is being written here can be saved, as `TakesSave` says.
         private(set) var canSave = false

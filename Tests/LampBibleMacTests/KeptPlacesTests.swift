@@ -3,6 +3,7 @@ import LampCore
 import SwiftUI
 import Testing
 @testable import LampBibleMac
+@testable import LampBibleMacSupport
 
 /// The detail column keeps its places mounted, one of them in view.
 @MainActor
@@ -162,6 +163,33 @@ struct KeptPlacesTests {
         await withCheckedContinuation { turned in onNextIdle { _ in turned.resume() } }
         #expect(chrome.section == .modules)
         #expect(!chrome.isUp(for: .modules, shown: .devotionals), "two places' toolbars at once")
+    }
+
+    /// Back before it had been told that it was gone, a place has the menus
+    /// again: it has nothing new to say, so the one between must not have
+    /// taken them for good.
+    @Test func aPlaceBackAtOnceHasTheMenusAgain() throws {
+        let host = CommandPaletteWindows.Host(kind: .library)
+        let book = UUID(), reader = UUID()
+        host.publish(.init(.section, .init(next: true)), by: book)
+        host.publish(.init(.chapter, .init()), by: reader)
+        #expect(host.steps?.kind == .chapter && host.isStepped(by: reader))
+        host.publish(nil, by: reader)
+        #expect(host.steps?.kind == .section && host.isStepped(by: book))
+
+        let text = LampTextAppearance(
+            size: 21, lineSpacing: 6, typeface: nil, defaultTypeface: nil, sizes: .readerText, lineSpacings: .readerLineSpacing
+        )
+        host.publishText(text, by: book)
+        host.publishText(nil, by: reader)
+        #expect(host.text == text && host.hasText(of: book))
+
+        // The one going says so late, after the next has spoken.
+        host.publish(.init(.chapter, .init()), by: reader)
+        host.publish(nil, by: book)
+        #expect(host.steps?.kind == .chapter)
+        host.publish(nil, by: reader)
+        #expect(host.steps == nil)
     }
 
     @Test func aPlaceOutOfViewKeepsItsSize() async throws {
