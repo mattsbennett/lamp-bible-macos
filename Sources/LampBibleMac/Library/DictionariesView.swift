@@ -451,14 +451,16 @@ struct DictionariesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(LampLibraryPlace.dictionaries.displayName)
-        .modifier(entrySteps)
-        .searchable(text: $searchText, placement: .toolbar, prompt: sourceLabel.prompt)
-        .onSubmit(of: .search) {
-            let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let scope = query?.scope, !text.isEmpty else { return }
-            search(SearchTab(query: text, dictionaryScope: scope))
+        .placeChrome {
+            $0.navigationTitle(LampLibraryPlace.dictionaries.displayName)
+                .searchable(text: $searchText, placement: .toolbar, prompt: sourceLabel.prompt)
+                .onSubmit(of: .search) {
+                    let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let scope = query?.scope, !text.isEmpty else { return }
+                    search(SearchTab(query: text, dictionaryScope: scope))
+                }
         }
+        .modifier(entrySteps)
         .task(id: inventory) { [inventory] in
             guard !Task.isCancelled, inventory == self.inventory else { return }
             await browser.refresh(inventory, model: model)

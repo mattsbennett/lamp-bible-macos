@@ -40,7 +40,11 @@ struct KeptPlacesTests {
                     try? await Task.sleep(for: .seconds(3_600))
                     log.note("\(section) cancelled")
                 }
-                .placeChrome { $0.navigationTitle("\(section)").onAppear { log.note("\(section) chrome") } }
+                .placeChrome {
+                    $0.navigationTitle("\(section)")
+                        .searchable(text: .constant(""), placement: .toolbar)
+                        .onAppear { log.note("\(section) chrome") }
+                }
         }
     }
 
@@ -185,6 +189,44 @@ struct KeptPlacesTests {
             choice.aiEnabled = false
             await settle(window)
             #expect(log.count("chats gone") == 1)
+        }
+    }
+
+    /// AppKit takes one search field in a toolbar, and ends the app over a
+    /// second.
+    @Test func theToolbarHasOneSearchFieldWhereverTheReaderGoes() async throws {
+        try await withWindow { choice, _, window in
+            for section in LibrarySection.allCases + LibrarySection.allCases.reversed() {
+                choice.shown = section
+                await settle(window)
+                let fields = window.toolbar?.items.filter { $0 is NSSearchToolbarItem } ?? []
+                #expect(fields.count == (section == .reader ? 0 : 1), "\(section)")
+            }
+        }
+    }
+
+    /// A kept place that hangs its search field on itself leaves it in the
+    /// toolbar beside the next place's.
+    @Test func noKeptPlaceHangsAToolbarOnItself() throws {
+        let sources = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Sources/LampBibleMac")
+        for (file, view) in [
+            ("Library/BiblesView.swift", "ModuleShelf"), ("Library/BookModulesView.swift", "BookModulesView"),
+            ("Library/ChatsView.swift", "ChatsView"), ("Library/DevotionalsAndQuizzesView.swift", "QuizzesView"),
+            ("Library/DictionariesView.swift", "DictionariesView"),
+            ("Library/InstalledModulesView.swift", "InstalledModulesView"),
+            ("Library/NotesAndHighlightsView.swift", "NotesAndHighlightsView"),
+            ("Library/ReadingPlansView.swift", "ReadingPlansView"), ("Library/TodayView.swift", "TodayView"),
+            ("Presentation/PresentationsLibraryView.swift", "PresentationsLibraryView"),
+        ] {
+            let source = try String(contentsOf: sources.appending(path: file), encoding: .utf8)
+            let start = try #require(source.range(of: "struct \(view)\\b[^\n]*View", options: .regularExpression), "\(view)")
+            let end = source.range(of: "\n}\n", range: start.upperBound..<source.endIndex)?.lowerBound ?? source.endIndex
+            let body = source[start.upperBound..<end]
+            #expect(body.contains(".placeChrome {"), "\(view)")
+            for own in ["\n        .searchable(", "\n        .toolbar {", "\n        .navigationTitle("] {
+                #expect(!body.contains(own), "\(view) has \(own) outside placeChrome")
+            }
         }
     }
 }
