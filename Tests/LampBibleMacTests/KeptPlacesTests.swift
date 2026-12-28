@@ -20,6 +20,7 @@ struct KeptPlacesTests {
         func note(_ line: String) { lines.append(line) }
         func count(_ line: String) -> Int { lines.count { $0 == line } }
         var sizes: [LibrarySection: CGSize] = [:]
+        var commands: [LibrarySection: PlaceCommands] = [:]
     }
 
     struct Page: View {
@@ -27,8 +28,10 @@ struct KeptPlacesTests {
         let choice: Choice
         let log: Log
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.placeCommands) private var commands
 
         var body: some View {
+            let _ = log.commands[section] = commands
             let _ = log.note("\(section) \(isEnabled ? "enabled" : "disabled")")
             Color.clear
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { log.sizes[section] = $0 }
@@ -116,18 +119,25 @@ struct KeptPlacesTests {
         }
     }
 
-    /// Its toolbar stays for a turn. Its work and its commands don't.
-    @Test func aPlaceStopsBeforeItsToolbarGoes() async throws {
+    /// Its toolbar stays for a turn. Its commands don't.
+    @Test func aPlaceTakesNoCommandOnceAnotherIsChosen() async throws {
+        let chrome = PlaceChrome()
+        let bibles = PlaceCommands(section: .bibles, chrome: chrome), modules = PlaceCommands(section: .modules, chrome: chrome)
+        chrome.follow(.bibles)
+        #expect(bibles.areTaken && !modules.areTaken)
+        chrome.follow(.modules)
+        #expect(chrome.isUp(for: .bibles, shown: .modules))
+        #expect(!bibles.areTaken && modules.areTaken)
+
+        // And what steps a place through asks it.
         try await withWindow { choice, log, window in
             choice.shown = .bibles
             await settle(window)
-            log.lines = []
+            let page = try #require(log.commands[.bibles])
+            #expect(page.areTaken)
             choice.shown = .modules
             await settle(window)
-            let hidden = try #require(log.lines.firstIndex(of: "bibles hidden"))
-            let toolbar = try #require(log.lines.firstIndex(of: "modules chrome"))
-            #expect(hidden < toolbar)
-            #expect(log.lines.firstIndex(of: "bibles disabled").map { $0 > hidden } == true)
+            #expect(!page.areTaken)
         }
     }
 

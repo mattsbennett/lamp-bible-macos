@@ -3514,6 +3514,7 @@ struct TakesSteps: ViewModifier {
     let step: (_ forward: Bool) -> Void
     @Environment(\.commandHost) private var host
     @Environment(\.isPlaceShown) private var isPlaceShown
+    @Environment(\.placeCommands) private var place
     @State private var id = UUID()
 
     /// None from a place kept out of sight.
@@ -3526,6 +3527,7 @@ struct TakesSteps: ViewModifier {
             .onDisappear { host?.publish(nil, by: id) }
             .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.isStepped(by: id),
+                      place?.areTaken != false,
                       let asked = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
                 switch asked {
                 case .pair(let forward): step(forward)
@@ -3549,23 +3551,25 @@ struct StepsTabs: ViewModifier {
     let close: () -> Bool
     @Environment(\.commandHost) private var host
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.isPlaceShown) private var isPlaceShown
+    @Environment(\.placeCommands) private var place
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
-        let shown = isEnabled && isPlaceShown ? tabs : nil
+        let shown = isEnabled ? tabs : nil
         content
-            .background { TabKeys(step: step) }
+            .background { TabKeys(step: { if place?.areTaken != false { step($0) } }) }
             .onAppear { host?.publishTabs(shown, by: id) }
             .onChange(of: shown) { _, shown in host?.publishTabs(shown, by: id) }
             .onDisappear { host?.publishTabs(nil, by: id) }
             .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.hasTabs(of: id),
+                      place?.areTaken != false,
                       case .tab(let forward) = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
                 step(forward)
             }
             .onReceive(NotificationCenter.default.publisher(for: .lampCloseTab)) { note in
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.hasTabs(of: id),
+                      place?.areTaken != false,
                       let asked = note.userInfo?["asked"] as? CommandPaletteWindows.Host.CloseTab else { return }
                 asked.isDone = close()
             }

@@ -56,13 +56,14 @@ struct LibraryPlaceStack<Reader: View, Place: View>: View {
     private func stand(_ section: LibrarySection, @ViewBuilder content: @escaping () -> some View) -> some View {
         let isShown = section == shown
         let showsChrome = chrome.isUp(for: section, shown: shown)
-        // A place on its way out stops at once, its work and its commands.
-        // Only its toolbar stays, able, for the turn until the next one's:
-        // disabled first, it was drawn again only to go.
+        // A place on its way out is told so with its toolbar, a turn after
+        // the next one shows: told at once, it was drawn again in the turn
+        // that shows the next. Its commands ask `placeCommands` meanwhile.
         let isInUse = isShown || showsChrome
         return OutOfSightUpdates(isShown: isInUse, content: content)
             .equatable()
-            .environment(\.isPlaceShown, isShown)
+            .environment(\.isPlaceShown, isInUse)
+            .environment(\.placeCommands, PlaceCommands(section: section, chrome: chrome))
             .environment(\.showsPlaceChrome, showsChrome)
             .disabled(!isInUse)
             .opacity(isShown ? 1 : 0)
@@ -81,7 +82,8 @@ struct LibraryPlaceStack<Reader: View, Place: View>: View {
 @MainActor @Observable
 final class PlaceChrome {
     private(set) var section: LibrarySection?
-    @ObservationIgnored private var wanted: LibrarySection?
+    /// The place chosen, from the moment it is.
+    @ObservationIgnored fileprivate(set) var wanted: LibrarySection?
     @ObservationIgnored private var hasFollowed = false
 
     /// Up for the place shown, and for the one before it until its turn
@@ -103,6 +105,20 @@ final class PlaceChrome {
         onNextIdle { [self] _ in
             if section != wanted { section = wanted }
         }
+    }
+}
+
+/// Whether a place takes commands: not from the moment another is chosen.
+/// Asked as each command comes, so nothing is drawn again for it.
+@MainActor
+struct PlaceCommands: Equatable {
+    let section: LibrarySection
+    let chrome: PlaceChrome
+
+    var areTaken: Bool { chrome.wanted == section }
+
+    nonisolated static func == (old: Self, new: Self) -> Bool {
+        old.section == new.section && old.chrome === new.chrome
     }
 }
 
@@ -151,6 +167,7 @@ struct PlacesLayout: Layout {
 }
 
 private struct IsPlaceShownKey: EnvironmentKey { static let defaultValue = true }
+private struct PlaceCommandsKey: EnvironmentKey { static let defaultValue: PlaceCommands? = nil }
 private struct ShowsPlaceChromeKey: EnvironmentKey { static let defaultValue = true }
 
 extension EnvironmentValues {
@@ -159,6 +176,13 @@ extension EnvironmentValues {
     var isPlaceShown: Bool {
         get { self[IsPlaceShownKey.self] }
         set { self[IsPlaceShownKey.self] = newValue }
+    }
+
+    /// Whether the place a view is in takes commands. Nil in no place, where
+    /// they always are.
+    var placeCommands: PlaceCommands? {
+        get { self[PlaceCommandsKey.self] }
+        set { self[PlaceCommandsKey.self] = newValue }
     }
 
     /// Whether that place's toolbar, search field and title are the window's.

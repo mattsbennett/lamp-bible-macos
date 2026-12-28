@@ -108,6 +108,7 @@ struct OffersText: ViewModifier {
     let settings: ProseTextSettings?
     @Environment(\.commandHost) private var host
     @Environment(\.isPlaceShown) private var isPlaceShown
+    @Environment(\.placeCommands) private var place
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
@@ -118,6 +119,7 @@ struct OffersText: ViewModifier {
             .onDisappear { host?.publishText(nil, by: id) }
             .onReceive(NotificationCenter.default.publisher(for: .lampStep)) { note in
                 guard let host, let window = note.object as? NSWindow, window === host.window, host.hasText(of: id),
+                      place?.areTaken != false,
                       case .text(let change) = note.userInfo?["step"] as? CommandPaletteWindows.Host.Step else { return }
                 settings?.make(change)
             }
