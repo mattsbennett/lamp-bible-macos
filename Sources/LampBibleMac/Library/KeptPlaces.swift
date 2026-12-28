@@ -10,7 +10,7 @@ import SwiftUI
 struct LibraryPlaceStack<Reader: View, Place: View>: View {
     let shown: LibrarySection?
     let aiEnabled: Bool
-    /// The Reader, told whether it is shown and whether its toolbar is.
+    /// The Reader, told whether it is in use and whether its toolbar is up.
     @ViewBuilder let reader: (_ isShown: Bool, _ showsChrome: Bool) -> Reader
     @ViewBuilder let place: (LibrarySection?) -> Place
     @State private var visited: Set<LibrarySection> = []
@@ -36,7 +36,10 @@ struct LibraryPlaceStack<Reader: View, Place: View>: View {
 
     var body: some View {
         PlacesLayout {
-            stand(.reader) { reader(shown == .reader, chrome.isUp(for: .reader, shown: shown)) }
+            stand(.reader) {
+                let showsChrome = chrome.isUp(for: .reader, shown: shown)
+                reader(shown == .reader || showsChrome, showsChrome)
+            }
             ForEach(kept, id: \.self) { section in
                 stand(section) { place(section) }
             }
@@ -53,18 +56,20 @@ struct LibraryPlaceStack<Reader: View, Place: View>: View {
     private func stand(_ section: LibrarySection, @ViewBuilder content: @escaping () -> some View) -> some View {
         let isShown = section == shown
         let showsChrome = chrome.isUp(for: section, shown: shown)
-        return OutOfSightUpdates(isShown: isShown || showsChrome, content: content)
+        // A place on its way out is told so with its toolbar, a turn after
+        // the next one shows: told at once, it drew that toolbar again first.
+        let isInUse = isShown || showsChrome
+        return OutOfSightUpdates(isShown: isInUse, content: content)
             .equatable()
-            .environment(\.isPlaceShown, isShown)
+            .environment(\.isPlaceShown, isInUse)
             .environment(\.showsPlaceChrome, showsChrome)
+            .disabled(!isInUse)
             .opacity(isShown ? 1 : 0)
             // Never faded: opacity part way puts a window of text through an
             // offscreen buffer on every frame.
             .animation(nil, value: isShown)
             .allowsHitTesting(isShown)
-            .disabled(!isShown)
             .accessibilityHidden(!isShown)
-            .zIndex(isShown ? 1 : 0)
             .layoutValue(key: PlacesLayout.Standing.self, value: .init(section: section, isShown: isShown))
     }
 }
@@ -121,6 +126,16 @@ struct PlacesLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
     }
+
+    /// None but its own edges. Left to be worked out, each switch measured
+    /// every place kept, a third of the time it took.
+    func explicitAlignment(
+        of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
+    ) -> CGFloat? { nil }
+
+    func explicitAlignment(
+        of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
+    ) -> CGFloat? { nil }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         for subview in subviews {

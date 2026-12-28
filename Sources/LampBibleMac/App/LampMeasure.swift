@@ -1296,7 +1296,7 @@ extension LampMeasure {
         // for a profiler to watch.
         let only = (ProcessInfo.processInfo.environment["LAMP_MEASURE_PLACES"] ?? "")
             .split(separator: ",").compactMap { LibrarySection(rawValue: String($0)) }
-        for round in 0..<(only.isEmpty ? 4 : 20) {
+        for round in 0..<(only.isEmpty ? 4 : max(5, 60 / only.count)) {
             let visit = round == 0 ? "cold" : "warm"
             for section in only.isEmpty ? LibrarySection.allCases : only {
                 let stage = "\(section.rawValue) \(visit) "
