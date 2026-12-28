@@ -33,11 +33,15 @@ public struct BookAnchorRequest: Equatable, Sendable {
     /// Told apart from the last request for the same place, so a second
     /// click on one link scrolls back to it.
     public let serial: Int
+    /// The section's `contentJSON` the anchor is to be found in, which tells
+    /// a section from itself before an update.
+    public let content: String
 
-    public init(sectionRowID: String, anchor: String, serial: Int) {
+    public init(sectionRowID: String, anchor: String, serial: Int, content: String = "") {
         self.sectionRowID = sectionRowID
         self.anchor = anchor
         self.serial = serial
+        self.content = content
     }
 
     /// Where the reader of section `sectionRowID` lands for this request:

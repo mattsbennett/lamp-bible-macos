@@ -21,6 +21,8 @@ struct BookReads: Sendable {
     var positions: @MainActor @Sendable (LampBookReadingStateStore) -> [String: LampBookReadingPosition] = {
         $0.positions()
     }
+    /// Runs before a section made ready is shown, for a test to hold it.
+    var prepared: @Sendable () async -> Void = {}
 }
 
 /// A book being read, and the section it was left in.

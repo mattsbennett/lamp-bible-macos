@@ -20,6 +20,8 @@ struct BookShelfTests {
         var failsTitles = false
         private var isShut = false
         private var holdsSections = false
+        private var holdsPages = false
+        private(set) var pagesHeld = 0
         private var waiting: [CheckedContinuation<Void, Never>] = []
 
         init(_ ids: [String]) { books = ids.map(Self.book) }
@@ -40,17 +42,40 @@ struct BookShelfTests {
         func shut() { isShut = true }
 
         func shutSections() { holdsSections = true }
+        /// Holds sections read but not shown yet.
+        func shutPages() { holdsPages = true }
+
+        /// The books' sections once they are updated.
+        var updated: [String: [LampBookSection]] = [:]
+
+        /// A section of three paragraphs, `p0` to `p2` or numbered from `first`.
+        nonisolated static func written(_ id: String, _ number: Int, _ words: String, from first: Int = 0) -> LampBookSection {
+            let blocks = (first..<first + 3).map {
+                #"{"type":"paragraph","id":"p\#($0)","content":{"text":"\#(words) \#($0)"}}"#
+            }
+            return LampBookSection(
+                id: "\(id)-\(number)", moduleID: id, sectionID: "s\(number)", type: "chapter",
+                title: "Section \(id)\(number)", depth: 0, orderIndex: number,
+                contentJSON: "[" + blocks.joined(separator: ",") + "]", content: words
+            )
+        }
 
         private func readSections(_ id: String) async -> [LampBookSection] {
             sectionsRead.append(id)
             if holdsSections { await withCheckedContinuation { waiting.append($0) } }
-            return Self.sections(id)
+            return updated[id] ?? Self.sections(id)
         }
 
         func open() {
-            (isShut, holdsSections) = (false, false)
+            (isShut, holdsSections, holdsPages) = (false, false, false)
             waiting.forEach { $0.resume() }
             waiting = []
+        }
+
+        private func pageReady() async {
+            guard holdsPages else { return }
+            pagesHeld += 1
+            await withCheckedContinuation { waiting.append($0) }
         }
 
         private func pass() async {
@@ -76,7 +101,8 @@ struct BookShelfTests {
                 genres: { _ in [] },
                 sections: { _, id in await self.readSections(id) },
                 sectionTitle: { _, book, section in try await self.title(section, of: book) },
-                positions: { self.recordsRead += 1; return $0.positions() }
+                positions: { self.recordsRead += 1; return $0.positions() },
+                prepared: { await self.pageReady() }
             )
         }
     }
@@ -90,6 +116,7 @@ struct BookShelfTests {
         let shelf: BookShelf
         /// What Books is asked to open, let go as it is left.
         private var asked: (book: String?, section: String?)?
+        private var anchor: String?
         private var window: NSWindow?
         private var host: NSHostingView<AnyView>?
 
@@ -120,6 +147,7 @@ struct BookShelfTests {
                 NavigationStack {
                     BookModulesView(
                         shelf: shelf, initialBookID: book, initialSectionID: section,
+                        initialAnchor: Binding { [weak self] in self?.anchor } set: { [weak self] in self?.anchor = $0 },
                         left: { [weak self] in self?.asked = nil }, showImporter: {}, openReference: { _ in }
                     )
                 }
@@ -134,8 +162,9 @@ struct BookShelfTests {
         }
 
         /// A new visit to Books, laid out once.
-        func visit(book: String? = nil, section: String? = nil) {
+        func visit(book: String? = nil, section: String? = nil, anchor: String? = nil) {
             leave()
+            self.anchor = anchor
             let window = NSWindow(
                 contentRect: NSRect(x: -20_000, y: -20_000, width: 1_100, height: 900),
                 styleMask: [.titled], backing: .buffered, defer: false
@@ -148,9 +177,22 @@ struct BookShelfTests {
             (self.window, self.host) = (window, host)
         }
 
+        func resize(width: CGFloat, height: CGFloat) {
+            window?.setContentSize(NSSize(width: width, height: height))
+            host?.layoutSubtreeIfNeeded()
+        }
+
         /// A link followed while Books shows.
-        func ask(book: String, section: String? = nil) {
+        func ask(book: String, section: String? = nil, anchor: String? = nil) {
+            self.anchor = anchor
             host?.rootView = view(book: book, section: section)
+        }
+
+        /// Back in view, then the link a turn later, as a window gives it.
+        func comeBack(to book: String, section: String? = nil, anchor: String? = nil) {
+            host?.rootView = view(book: nil, section: nil)
+            host?.layoutSubtreeIfNeeded()
+            ask(book: book, section: section, anchor: anchor)
         }
 
         func leave() {
@@ -260,35 +302,49 @@ struct BookShelfTests {
         }
     }
 
-    /// Kept while another place shows, Books comes back to its shelf, or to
-    /// the book of the link it was last opened with.
-    @Test(.timeLimit(.minutes(5))) func aKeptBooksComesBackToItsShelfOrItsLink() async throws {
-        let bench = Bench(left: [("a", 1)])
+    /// Kept while another place shows, Books comes back to the book that was
+    /// open, or to its shelf if that was showing, or to a link's book.
+    @Test(.timeLimit(.minutes(5))) func aKeptBooksComesBackAsItWasLeftOrToItsLink() async throws {
+        let bench = Bench(left: [("a", 2)])
         defer { bench.tearDown() }
         try await bench.load()
         try await withAssistiveReading {
             bench.visit()
             try await bench.until { bench.says("Book a") }
-            bench.press("Book a")
-            try await bench.until { bench.says("Bookmark Section") }
             bench.keep(isShown: false)
             await bench.settle()
             bench.keep(isShown: true)
             await bench.settle()
             #expect(bench.says("Book c") && !bench.says("Bookmark Section"))
 
-            // A link opens its section once, and is asked again by name.
-            for _ in 0..<2 {
-                bench.ask(book: "b", section: "s2")
-                try await bench.until { bench.says("Bookmark Section") }
-                await bench.settle()
-                #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-2")
+            bench.press("Book a")
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            let place = bench.shelf.readingState.position(for: "a")
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.shutSections()
+            bench.keep(isShown: true)
+            await bench.settle()
+            // There before its sections are read again.
+            #expect(bench.says("Bookmark Section") && !bench.says("Book c"))
+            #expect(bench.shelf.readingState.position(for: "a") == place && place?.sectionID == "a-2")
+            bench.stub.open()
+
+            // A link into another book, then into the one open, then the
+            // same link again after reading on.
+            for (book, section) in [("b", 2), ("b", 1), ("b", 1), ("a", 1), ("a", 1)] {
                 bench.keep(isShown: false)
                 await bench.settle()
-                #expect(!bench.says("Bookmark Section"))
-                bench.keep(isShown: true)
+                bench.comeBack(to: book, section: "s\(section)")
+                try await bench.until {
+                    bench.shelf.readingState.position(for: book)?.sectionID == "\(book)-\(section)"
+                        && bench.says("Bookmark Section")
+                }
                 await bench.settle()
-                #expect(bench.says("Book c") && !bench.says("Bookmark Section"))
+                #expect(bench.shelf.readingState.position(for: book)?.sectionID == "\(book)-\(section)")
+                bench.press("Next Section")
+                await bench.settle()
             }
         }
     }
@@ -302,9 +358,9 @@ struct BookShelfTests {
             bench.visit(book: "b")
             try await bench.until { bench.says("Bookmark Section") }
             await bench.settle()
-            let read = bench.stub.recordsRead
             bench.keep(isShown: false)
             await bench.settle()
+            let read = bench.stub.recordsRead
             NotificationCenter.default.post(name: .lampBookReadingStateChanged, object: nil)
             await bench.settle()
             #expect(bench.stub.recordsRead == read)
@@ -327,15 +383,301 @@ struct BookShelfTests {
             bench.keep(isShown: true)
             await bench.settle()
             #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-3")
-            bench.press("Book b")
             try await bench.until { bench.says("Bookmark Section") }
+            // The last section, so there is none after it.
+            #expect(bench.stub.sectionsRead.count > 1 && !bench.says("Section b1"))
             await bench.settle()
             #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-3")
         }
     }
 
-    /// Left while its sections are read, a book doesn't open.
-    @Test(.timeLimit(.minutes(5))) func aBookLeftWhileItIsReadStaysShut() async throws {
+    /// Read on in another window while this one showed it, too: what this one
+    /// shows is what counts, not what was recorded as it was left.
+    @Test(.timeLimit(.minutes(5))) func aBookReadOnBeforeBooksIsLeftOpensThere() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.load()
+        try await withAssistiveReading {
+            bench.visit(book: "b", section: "s1")
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            bench.shelf.readingState.save(position: LampBookReadingPosition(sectionID: "b-3"), for: "b")
+            bench.keep(isShown: false)
+            await bench.settle()
+            let read = bench.stub.sectionsRead.count
+            bench.keep(isShown: true)
+            try await bench.until { bench.stub.sectionsRead.count > read && bench.says("Bookmark Section") }
+            await bench.settle()
+            // Previous is there to press only past the first section.
+            bench.press("Previous Section")
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-2")
+        }
+    }
+
+    /// A book updated while it is out of view shows its new words, and a link
+    /// to a section it didn't have opens that, at its block. A link to a book
+    /// that isn't here shows the shelf, not the book left open.
+    @Test(.timeLimit(.minutes(5))) func aKeptBookIsUpdatedAndFindsNewSections() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.load()
+        bench.stub.updated["b"] = [Stub.written("b", 1, "Older")]
+        try await withAssistiveReading {
+            bench.visit(book: "b", section: "s1")
+            try await bench.until { bench.says("Older 0") }
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.updated["b"] = [Stub.written("b", 1, "Newer"), Stub.written("b", 4, "Added")]
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Newer 0") }
+            #expect(!bench.says("Older 0"))
+
+            bench.stub.updated["b"]?.append(Stub.written("b", 5, "Last"))
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.comeBack(to: "b", section: "s5", anchor: "p1")
+            try await bench.until { bench.says("Last 0") }
+            await bench.settle()
+            let place = bench.shelf.readingState.position(for: "b")
+            #expect(place?.sectionID == "b-5" && place?.blockIndex == 1)
+
+            // One it has, read already, keeps its anchor too.
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.ask(book: "b", section: "s4", anchor: "p2")
+            try await bench.until { bench.says("Added 0") }
+            await bench.settle()
+            let next = bench.shelf.readingState.position(for: "b")
+            #expect(next?.sectionID == "b-4" && next?.blockIndex == 2)
+
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.comeBack(to: "missing", section: "s1")
+            try await bench.until { bench.says("Book a") && !bench.says("Bookmark Section") }
+
+            // A block added to a section it had.
+            bench.ask(book: "b", section: "s1")
+            try await bench.until { bench.says("Newer 0") }
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.updated["b"] = [Stub.written("b", 1, "Newest", from: 3)]
+            bench.comeBack(to: "b", section: "s1", anchor: "p4")
+            try await bench.until { bench.says("Newest 3") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b")?.blockIndex == 1)
+        }
+    }
+
+    /// Left while its section is made ready, a book records nothing out of
+    /// view, and comes back at a place recorded elsewhere meanwhile, before
+    /// it was left or after.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func aSectionMadeReadyOutOfViewRecordsNothing(isReadOnBefore: Bool) async throws {
+        let bench = Bench(left: [("b", 1)])
+        defer { bench.tearDown() }
+        try await bench.load()
+        bench.stub.shutPages()
+        try await withAssistiveReading {
+            bench.visit(book: "b")
+            try await bench.until { bench.stub.pagesHeld == 1 }
+            await bench.settle()
+            let newer = LampBookReadingPosition(sectionID: "b-3")
+            if isReadOnBefore { bench.shelf.readingState.save(position: newer, for: "b") }
+            bench.keep(isShown: false)
+            await bench.settle()
+            if !isReadOnBefore { bench.shelf.readingState.save(position: newer, for: "b") }
+            bench.stub.open()
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b") == newer)
+            bench.keep(isShown: true)
+            await bench.settle()
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b") == newer)
+        }
+    }
+
+    /// A window resized brings other blocks into view, which isn't reading.
+    @Test(.timeLimit(.minutes(5))) func aResizeRecordsNothingOverANewerPlace() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.load()
+        let words = String(repeating: "In the beginning was the Word. ", count: 60)
+        bench.stub.updated["b"] = [Stub.written("b", 1, words)]
+        try await withAssistiveReading {
+            bench.visit(book: "b", section: "s1", anchor: "p2")
+            try await bench.until { bench.shelf.readingState.position(for: "b")?.blockIndex == 2 }
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            let lacking = LampBookReadingPosition(sectionID: "b-9")
+            bench.shelf.readingState.save(position: lacking, for: "b")
+            bench.resize(width: 1_100, height: 1_900)
+            bench.keep(isShown: true)
+            await bench.settle()
+            bench.resize(width: 1_600, height: 2_400)
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b") == lacking)
+        }
+    }
+
+    /// Read elsewhere to a section this copy of the book lacks, that place
+    /// stays recorded and the book as it was. Overtaken only once Books is
+    /// back, a section not ready yet gives way to the newer place.
+    @Test(.timeLimit(.minutes(5))) func aPlaceThisBookLacksIsKeptAndALateOneIsOpened() async throws {
+        let bench = Bench(left: [("a", 1), ("b", 1)])
+        defer { bench.tearDown() }
+        try await bench.load()
+        try await withAssistiveReading {
+            bench.visit(book: "b")
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            let lacking = LampBookReadingPosition(sectionID: "b-9")
+            bench.shelf.readingState.save(position: lacking, for: "b")
+            bench.keep(isShown: true)
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b") == lacking && bench.says("Bookmark Section"))
+
+            // Here once the book is updated, though the section left open is
+            // changed with it.
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.updated["b"] = [Stub.written("b", 1, "Newer"), Stub.written("b", 9, "Added")]
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Added 0") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b") == lacking)
+
+            // Left while it is read, then read elsewhere to one it lacks.
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.shutSections()
+            bench.ask(book: "c")
+            try await bench.until { bench.stub.sectionsRead.last == "c" }
+            bench.keep(isShown: false)
+            await bench.settle()
+            let further = LampBookReadingPosition(sectionID: "c-9")
+            bench.shelf.readingState.save(position: further, for: "c")
+            bench.stub.open()
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "c") == further)
+            // Going on from there is reading.
+            bench.press("Next Section")
+            try await bench.until { bench.shelf.readingState.position(for: "c")?.sectionID == "c-2" }
+
+            bench.stub.shutPages()
+            bench.ask(book: "a")
+            try await bench.until { bench.stub.pagesHeld == 1 }
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.keep(isShown: true)
+            await bench.settle()
+            bench.shelf.readingState.save(position: LampBookReadingPosition(sectionID: "a-3"), for: "a")
+            bench.stub.open()
+            await bench.settle()
+            bench.press("Previous Section")
+            try await bench.until { bench.shelf.readingState.position(for: "a")?.sectionID == "a-2" }
+        }
+    }
+
+    /// Left before the shelf was first read, or the open book read again, a
+    /// link is still followed on coming back.
+    @Test(.timeLimit(.minutes(5))) func aLinkStillWaitingIsFollowedOnComingBack() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await withAssistiveReading {
+            bench.stub.shut()
+            bench.visit(book: "b", section: "s2")
+            try await bench.until { bench.stub.booksRead == 1 }
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.open()
+            bench.keep(isShown: true)
+            try await bench.until { bench.shelf.readingState.position(for: "b")?.sectionID == "b-2" }
+            await bench.settle()
+
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.shut()
+            bench.comeBack(to: "b", section: "s3")
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.open()
+            bench.keep(isShown: true)
+            try await bench.until { bench.shelf.readingState.position(for: "b")?.sectionID == "b-3" }
+            await bench.settle()
+
+            // Chosen, and left before its page was ready: chosen still.
+            bench.stub.shutPages()
+            bench.press("Previous Section")
+            try await bench.until { bench.stub.pagesHeld == 1 }
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.open()
+            bench.keep(isShown: true)
+            try await bench.until { bench.shelf.readingState.position(for: "b")?.sectionID == "b-2" }
+            await bench.settle()
+
+            // To a block of a page not ready yet, which an update then moves.
+            bench.stub.updated["a"] = [Stub.written("a", 1, "Older")]
+            bench.stub.shutPages()
+            bench.ask(book: "a", section: "s1", anchor: "p2")
+            try await bench.until { bench.stub.pagesHeld == 2 }
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.updated["a"] = [Stub.written("a", 1, "Newer", from: 1)]
+            bench.stub.open()
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Newer 1") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "a")?.blockIndex == 1)
+
+            // Read on elsewhere before coming back, the book opens there.
+            bench.stub.updated["a"] = nil
+            bench.ask(book: "c", section: "s1")
+            try await bench.until { bench.shelf.readingState.position(for: "c") != nil }
+            await bench.settle()
+            bench.stub.shutPages()
+            bench.ask(book: "a", section: "s2", anchor: "p2")
+            try await bench.until { bench.stub.pagesHeld == 3 }
+            bench.keep(isShown: false)
+            await bench.settle()
+            let newer = LampBookReadingPosition(sectionID: "a-3")
+            bench.shelf.readingState.save(position: newer, for: "a")
+            bench.stub.open()
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "a") == newer)
+
+            // To a book just added, left before the shelf is read again; the
+            // read of one visit ends with it.
+            bench.stub.books.append(Stub.book("d"))
+            bench.stub.shut()
+            bench.ask(book: "d", section: "s2")
+            await bench.settle()
+            bench.keep(isShown: false)
+            await bench.settle()
+            bench.stub.open()
+            await bench.settle()
+            bench.keep(isShown: true)
+            try await bench.until { bench.shelf.readingState.position(for: "d")?.sectionID == "d-2" }
+        }
+    }
+
+    /// Left while its sections are read, a book opens only on coming back.
+    @Test(.timeLimit(.minutes(5))) func aBookLeftWhileItIsReadOpensOnComingBack() async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         try await bench.load()
@@ -349,6 +691,10 @@ struct BookShelfTests {
             await bench.settle()
             #expect(!bench.says("Bookmark Section"))
             #expect(bench.shelf.readingState.position(for: "b") == nil)
+            bench.keep(isShown: true)
+            try await bench.until { bench.says("Bookmark Section") }
+            await bench.settle()
+            #expect(bench.shelf.readingState.position(for: "b")?.sectionID == "b-2")
         }
     }
 

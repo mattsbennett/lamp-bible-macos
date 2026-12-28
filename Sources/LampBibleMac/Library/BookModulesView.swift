@@ -82,6 +82,26 @@ struct BookModulesView: View {
     /// The book that link asks for, until it opens or the books read next
     /// turn out not to hold it. State for the same reason.
     @State private var requestedBookID: String?
+    /// The place the open book showed as Books was last left, to tell
+    /// whether it has been read on elsewhere since.
+    @State private var placeLeft: LampBookReadingPosition?
+    /// A book left before it could be shown, to be opened on coming back,
+    /// with the link it was being opened by.
+    @State private var bookToReopen: BookToReopen?
+    /// The open book's sections are from before Books was last left, and are
+    /// being read again: a link waits for that, as the book may have been
+    /// updated.
+    @State private var isAwaitingReread = false
+    /// The section showing for want of the one recorded, which this copy of
+    /// the book lacks. It isn't recorded for opening,
+    /// only once it is read on in, as that would lose a newer place.
+    @State private var unchosenSectionID: String?
+    /// The book was read elsewhere to a section it didn't have when it was
+    /// left, which its sections as read again may hold.
+    @State private var seeksNewerPlace = false
+    /// How often Books has been left, so that a read begun on one visit
+    /// changes nothing on the next.
+    @State private var timesLeft = 0
 
     /// The books, as last read: the window's, so it is here from the first
     /// commit of every visit but the window's first.
@@ -247,9 +267,14 @@ struct BookModulesView: View {
                             },
                             toggleBookmark: toggleCurrentBookmark,
                             selectSection: open,
+                            prepared: shelf.reads.prepared,
+                            wasLeft: { placeLeft = $0 },
+                            isChosen: section.id != unchosenSectionID,
+                            wasOvertaken: { openAtNewerPlace() },
                             anchorRequest: $anchorRequest
                         )
-                        .id(section.id)
+                        // Made anew when the book is updated under it.
+                        .id(BookReaderIdentity(book: book, sectionID: section.id, content: section.contentJSON))
                         .environment(\.bookLinkActions, BookLinkActions(
                             open: { openPlace($0, otherwise: $1) },
                             followed: { placeLookups.supersede() }
@@ -287,19 +312,7 @@ struct BookModulesView: View {
             }
             if isPlaceShown { Task { await loadContinueReading() } }
         }
-        .onChange(of: initialBookID) { _, newBookID in
-            recordOutsideLink()
-            guard let newBookID else { return }
-            guard shelf.holds(newBookID) else {
-                // Installed since the books were read, or not at all: the
-                // read says which. With none yet, one is on its way.
-                if shelf.hasLoaded { Task { await loadBooks() } }
-                return
-            }
-            // A link Lamp was opened with is newer than one in the text.
-            placeLookups.supersede()
-            show(book: newBookID)
-        }
+        .onChange(of: arrival, initial: true) { old, new in arrive(new, isBack: old == new || !old.isShown) }
         // The reader saves where it is as it goes, which nothing announces,
         // so what Continue Reading says is read again when it is shown and
         // as the reader moves through a book.
@@ -315,53 +328,147 @@ struct BookModulesView: View {
         .onChange(of: selectedSectionID) { _, sectionID in
             // A section chosen by hand before the link's had drawn.
             if anchorRequest?.sectionRowID != sectionID { anchorRequest = nil }
+            if sectionID != unchosenSectionID { unchosenSectionID = nil }
         }
         // After the reader has written the section it opened on.
         .placeTask(id: selectedSectionID) {
             guard selectedSectionID != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
             await loadContinueReading()
         }
-        .onPlaceShown {
-            recordOutsideLink()
-            guard let initialBookID else { return }
-            // One the shelf as last read doesn't hold may be found by the
-            // read behind it, and the shelf shows until then.
-            if shelf.holds(initialBookID) {
-                show(book: initialBookID)
-            } else if !shelf.hasLoaded {
-                isShowingShelf = false
-            }
-        }
         // Gone to another part of the Library, or its window closed: a link
         // still looked up then opened its web address in the browser.
-        // Coming back is to the shelf.
         .onPlaceHidden {
-            leaveBook()
+            setAside()
             left()
-        }
-        .onChange(of: initialSectionID) { _, _ in
-            recordOutsideLink()
-            // Only the asked-for book's: asked for with another book, the
-            // open one's section of the same name was taken, and the anchor
-            // with it, before the other's sections were read.
-            if case let (section, anchor)? = takeOutsideLink() {
-                // A link into the book open before going back to the shelf.
-                placeLookups.supersede()
-                showSection(section, anchor: anchor)
-            }
         }
         .modifier(bookManagement)
         .modifier(sectionSteps(neighbours))
+    }
+
+    private struct BookToReopen {
+        let id: String
+        let outsideLink: BookOutsideLink?
+        let linkedSection: BookLinkedSection?
+        /// Its recorded place then. Read on elsewhere since, it opens there
+        /// rather than at the link.
+        let place: LampBookReadingPosition?
+    }
+
+    /// What Books is asked to show, and whether it is in view: one value, so
+    /// that a link arriving as Books comes back is taken once.
+    private struct Arrival: Equatable {
+        let bookID: String?
+        let sectionID: String?
+        let isShown: Bool
+    }
+
+    private var arrival: Arrival {
+        Arrival(bookID: initialBookID, sectionID: initialSectionID, isShown: isPlaceShown)
+    }
+
+    /// Opens what a link asks for, or else, coming back, the book that was
+    /// open.
+    private func arrive(_ asked: Arrival, isBack: Bool) {
+        guard asked.isShown else { return }
+        recordOutsideLink()
+        guard let bookID = asked.bookID else {
+            if isBack { comeBack() }
+            return
+        }
+        bookToReopen = nil
+        if shelf.holds(bookID) {
+            // A link Lamp was opened with is newer than one in the text.
+            placeLookups.supersede()
+            if isBack, bookID == selectedBookID { comeBack() }
+            show(book: bookID)
+            // Into the book already open. Another's waits for its sections.
+            if case let (section, anchor)? = takeOutsideLink() { showSection(section, anchor: anchor) }
+        } else if !shelf.hasLoaded {
+            // The read on its way says whether it is here.
+            if isBack { isShowingShelf = false }
+        } else if !isBack {
+            // Installed since the books were read, or not at all: the read
+            // says which. One is on its way to a Books just come back.
+            Task { await loadBooks() }
+        }
+    }
+
+    /// Leaves the book open as it stands, to be there on coming back. One
+    /// still being read, or that couldn't be, is let go of and opened again
+    /// then, as is one a link still waits for.
+    private func setAside() {
+        timesLeft += 1
+        let open = isShowingShelf ? nil : selectedBookID
+        // One whose page wasn't ready is followed again, in the book as it is
+        // by then.
+        if let anchorRequest, let section = selectedSection, anchorRequest.sectionRowID == section.id {
+            outsideLink = BookOutsideLink(bookID: open, sectionID: section.sectionID, anchor: anchorRequest.anchor)
+        }
+        let isWaitedFor = requestedBookID != nil || outsideLink != nil || linkedSection != nil
+        if let open, sectionsBookID == open, sectionsError == nil, !isWaitedFor {
+            stopWaitingForLinks()
+            isAwaitingReread = true
+        } else {
+            let reopening = (requestedBookID ?? open).map {
+                BookToReopen(
+                    id: $0, outsideLink: outsideLink, linkedSection: linkedSection, place: readingState.position(for: $0)
+                )
+            }
+            leaveBook()
+            bookToReopen = reopening
+        }
+    }
+
+    /// The book that was open is still there, unless it has been read on in
+    /// another window or on another device: then it opens at that place, as
+    /// staying at the old one would write it over the newer.
+    private func comeBack() {
+        if let bookToReopen {
+            self.bookToReopen = nil
+            if readingState.position(for: bookToReopen.id) == bookToReopen.place {
+                outsideLink = bookToReopen.outsideLink
+                linkedSection = bookToReopen.linkedSection
+            }
+            if shelf.holds(bookToReopen.id) {
+                show(book: bookToReopen.id)
+            } else {
+                requestedBookID = bookToReopen.id
+            }
+        } else if !isShowingShelf, let selectedBookID, readingState.position(for: selectedBookID) != placeLeft {
+            openAtNewerPlace()
+        }
+        placeLeft = nil
+    }
+
+    /// Opens the book again where it is now recorded, and says whether it
+    /// did: not at a section this copy of the book lacks, unless it proves to
+    /// have it once read again.
+    @discardableResult
+    private func openAtNewerPlace() -> Bool {
+        guard let selectedBookID, let place = readingState.position(for: selectedBookID) else { return false }
+        guard sections.contains(where: { $0.id == place.sectionID }) else {
+            seeksNewerPlace = isAwaitingReread
+            unchosenSectionID = selectedSectionID
+            return false
+        }
+        letGoOfSections()
+        Task { await loadSections() }
+        return true
+    }
+
+    private func stopWaitingForLinks() {
+        placeLookups.supersede()
+        requestedBookID = nil
+        outsideLink = nil
+        linkedSection = nil
     }
 
     /// Back to the shelf. The book is let go of whole, so one still being
     /// read doesn't open after all, and one opened again opens where it was
     /// last left, in any window or on any device.
     private func leaveBook() {
-        placeLookups.supersede()
-        requestedBookID = nil
-        outsideLink = nil
-        linkedSection = nil
+        stopWaitingForLinks()
+        bookToReopen = nil
         isShowingShelf = true
         selectedBookID = nil
         letGoOfSections()
@@ -369,6 +476,9 @@ struct BookModulesView: View {
 
     private func letGoOfSections() {
         sections = []
+        isAwaitingReread = false
+        seeksNewerPlace = false
+        unchosenSectionID = nil
         sectionsBookID = nil
         sectionsError = nil
         selectedSectionID = nil
@@ -640,13 +750,16 @@ struct BookModulesView: View {
     /// Shows a section of the open book, at the block whose `id` is
     /// `anchor` when there is one.
     private func showSection(_ section: LampBookSection, anchor: String?) {
+        unchosenSectionID = nil
         selectedSectionID = section.id
         isShowingShelf = false
         // A link with no anchor opens the section as it is, so an older
         // link's anchor still waiting for the section to prepare is dropped.
         guard let anchor else { anchorRequest = nil; return }
         anchorSerial += 1
-        anchorRequest = BookAnchorRequest(sectionRowID: section.id, anchor: anchor, serial: anchorSerial)
+        anchorRequest = BookAnchorRequest(
+            sectionRowID: section.id, anchor: anchor, serial: anchorSerial, content: section.contentJSON
+        )
     }
 
     /// The link Lamp was just opened with, its book, section and anchor
@@ -665,7 +778,7 @@ struct BookModulesView: View {
     /// cleared where it came from, so coming back to the book later opens it
     /// where it was left rather than at the link's block.
     private func takeOutsideLink() -> (LampBookSection, String?)? {
-        guard let link = outsideLink else { return nil }
+        guard !isAwaitingReread, let link = outsideLink else { return nil }
         let outcome = link.outcome(in: sections, openBookID: selectedBookID)
         if outcome == .waiting { return nil }
         outsideLink = nil
@@ -722,7 +835,8 @@ struct BookModulesView: View {
             let opening = await route.opening(
                 sections: { moduleID in
                     // The open book's are read already.
-                    if moduleID == selectedBookID, sections.contains(where: { $0.moduleID == moduleID }) {
+                    if moduleID == selectedBookID, !isAwaitingReread,
+                       sections.contains(where: { $0.moduleID == moduleID }) {
                         return sections
                     }
                     return try await library.bookSections(moduleID: moduleID)
@@ -776,11 +890,13 @@ struct BookModulesView: View {
     /// book is chosen, so none is read, until the reader opens one.
     private func loadBooks() async {
         // A book opened during the read is read as it opens.
+        let visit = timesLeft
         let wasOpen = (sectionsBookID != nil && sectionsBookID == selectedBookID) || sectionsError != nil
         do {
-            guard try await shelf.load(from: model.library, openTitle: openTitle), !Task.isCancelled else { return }
+            guard try await shelf.load(from: model.library, openTitle: openTitle), !Task.isCancelled,
+                  visit == timesLeft else { return }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, visit == timesLeft else { return }
             booksError = error.localizedDescription
             return
         }
@@ -788,12 +904,13 @@ struct BookModulesView: View {
         let requested = requestedBookID
         requestedBookID = nil
         if let requested, shelf.holds(requested) {
+            let isOpen = wasOpen && requested == selectedBookID
             show(book: requested)
-        } else if !shelf.holds(selectedBookID) {
-            // A book was open and has gone, removed from Modules or from
-            // another window, or a link asked for one that isn't here.
-            selectedBookID = nil
-            isShowingShelf = true
+            if isOpen { await loadSections() }
+        } else if requested != nil || !shelf.holds(selectedBookID) {
+            // A link asked for a book that isn't here, or the one open has
+            // gone, removed from Modules or from another window.
+            leaveBook()
         } else if isShowingShelf {
             // The book open before is read again if it is chosen again.
             selectedBookID = nil
@@ -804,6 +921,7 @@ struct BookModulesView: View {
 
     private func loadSections() async {
         guard let bookID = selectedBookID else { return letGoOfSections() }
+        let visit = timesLeft
         do {
             let read: [LampBookSection]
             // A link's book was read to find its section before it opened.
@@ -813,11 +931,15 @@ struct BookModulesView: View {
                 read = try await shelf.reads.sections(model.library, bookID)
             }
             // Another book chosen meanwhile reads its own.
-            guard bookID == selectedBookID else { return }
+            guard bookID == selectedBookID, visit == timesLeft else { return }
             sections = read
+            isAwaitingReread = false
             sectionsBookID = bookID
             bookmarkIDs = readingState.bookmarkIDs(for: bookID)
             sectionsError = nil
+            let recorded = readingState.position(for: bookID)?.sectionID
+            let isRecordedNew = seeksNewerPlace && sections.contains { $0.id == recorded }
+            seeksNewerPlace = false
             let linked = linkedSection?.moduleID == bookID ? linkedSection : nil
             if linked != nil { linkedSection = nil }
             // Read now, after the wait, so a link that arrived during it is
@@ -827,13 +949,13 @@ struct BookModulesView: View {
                 showSection(section, anchor: linked.anchor)
             } else if case let (section, anchor)? = requested {
                 showSection(section, anchor: anchor)
-            } else if !sections.contains(where: { $0.id == selectedSectionID }) {
-                let restored = readingState.position(for: bookID)?.sectionID
-                selectedSectionID = sections.first(where: { $0.id == restored })?.id
-                    ?? sections.first?.id
+            } else if isRecordedNew || !sections.contains(where: { $0.id == selectedSectionID }) {
+                let section = sections.first { $0.id == recorded } ?? sections.first
+                unchosenSectionID = section?.id
+                selectedSectionID = section?.id
             }
         } catch {
-            guard bookID == selectedBookID else { return }
+            guard bookID == selectedBookID, visit == timesLeft else { return }
             letGoOfSections()
             sectionsError = error.localizedDescription
         }
@@ -950,10 +1072,12 @@ struct LampColumnResizeHandle: View {
 private struct LampColumnResizeGrip: NSViewRepresentable {
     let onDrag: (Double) -> Void
     let onEnd: () -> Void
+    @Environment(\.isPlaceShown) private var isPlaceShown
 
     func makeNSView(context: Context) -> GripView { GripView() }
 
     func updateNSView(_ view: GripView, context: Context) {
+        view.isShown = isPlaceShown
         view.onDrag = onDrag
         view.onEnd = onEnd
     }
@@ -961,11 +1085,16 @@ private struct LampColumnResizeGrip: NSViewRepresentable {
     final class GripView: NSView {
         var onDrag: ((Double) -> Void)?
         var onEnd: (() -> Void)?
+        /// A kept place's columns lie under the place shown, which would
+        /// have shown this one's cursor.
+        var isShown = true {
+            didSet { if isShown != oldValue { window?.invalidateCursorRects(for: self) } }
+        }
         private var dragStartX: CGFloat?
         private var tracking: NSTrackingArea?
 
         override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .resizeLeftRight)
+            if isShown { addCursorRect(bounds, cursor: .resizeLeftRight) }
         }
 
         override func updateTrackingAreas() {
@@ -981,6 +1110,7 @@ private struct LampColumnResizeGrip: NSViewRepresentable {
         }
 
         override func cursorUpdate(with event: NSEvent) {
+            guard isShown else { return super.cursorUpdate(with: event) }
             NSCursor.resizeLeftRight.set()
         }
 
@@ -1280,6 +1410,38 @@ private final class BookReadingPositionTracker: ObservableObject {
     private var blocks: [BookReaderContentBlock] = []
     private var position = LampBookReadingPositionBuffer()
     private var isRestoring = false
+    /// The book's recorded place as last read or written here, or nil where
+    /// it isn't in this section. One recorded since by another window or
+    /// device isn't taken up.
+    private(set) var known: LampBookReadingPosition?
+    private(set) var isPrepared = false
+
+    var wasLeft = false
+    /// Another place is recorded than the one shown, for the reader to go on
+    /// from here or not: until the text is scrolled by hand, what comes into
+    /// view, as when the window is resized, isn't read.
+    private var waitsForReading = false
+
+    /// Books is back in view, with this page as it was.
+    func comeBack(in store: LampBookReadingStateStore, to moduleID: String) {
+        if isPrepared, store.position(for: moduleID) != known { waitsForReading = true }
+    }
+
+    func scrolledByHand() {
+        waitsForReading = false
+        releaseLanding()
+    }
+
+    /// Whether a section left before it was ready has been read past since:
+    /// the newer place is the one to open.
+    func isOvertaken(in store: LampBookReadingStateStore, of moduleID: String) -> Bool {
+        wasLeft && store.position(for: moduleID) != known
+    }
+
+    /// Notes the place the section was opened from, before it is ready.
+    func open(at place: LampBookReadingPosition?) {
+        if !isPrepared { known = place }
+    }
 
     /// The block to open the section at: `landing`, where a link asked for
     /// one, or where the section was left.
@@ -1288,12 +1450,14 @@ private final class BookReadingPositionTracker: ObservableObject {
         sectionID: String,
         blocks: [BookReaderContentBlock],
         landing: Int? = nil,
+        isChosen: Bool,
         in store: LampBookReadingStateStore
     ) -> Int {
         self.store = store
         self.moduleID = moduleID
         self.sectionID = sectionID
         self.blocks = blocks
+        isPrepared = true
         if let landing {
             land(at: landing)
             return landing
@@ -1308,12 +1472,16 @@ private final class BookReadingPositionTracker: ObservableObject {
         position = LampBookReadingPositionBuffer(blockIndex: blockIndex)
         isRestoring = true
 
-        if savedPosition?.sectionID != sectionID {
+        // Nor over a place recorded elsewhere while this was made ready.
+        if savedPosition == nil || isChosen && savedPosition == known && savedPosition?.sectionID != sectionID {
             store.save(
                 position: LampBookReadingPosition(sectionID: sectionID, blockIndex: blockIndex),
                 for: moduleID
             )
         }
+        let recorded = store.position(for: moduleID)
+        waitsForReading = recorded?.sectionID != sectionID
+        known = waitsForReading ? nil : recorded
         return blockIndex
     }
 
@@ -1325,14 +1493,16 @@ private final class BookReadingPositionTracker: ObservableObject {
         guard let moduleID, let sectionID else { return }
         position = LampBookReadingPositionBuffer(blockIndex: blockIndex)
         isRestoring = true
+        waitsForReading = false
         store.save(
             position: LampBookReadingPosition(sectionID: sectionID, blockIndex: blockIndex, in: blocks),
             for: moduleID
         )
+        known = store.position(for: moduleID)
     }
 
     func observe(visibleBlockIndices: [Int]) {
-        guard !isRestoring else { return }
+        guard !isRestoring, !waitsForReading else { return }
         position.observe(visibleBlockIndices: visibleBlockIndices)
     }
 
@@ -1366,7 +1536,18 @@ private final class BookReadingPositionTracker: ObservableObject {
             ),
             for: moduleID
         )
+        known = store.position(for: moduleID)
     }
+}
+
+/// What a section's reader was made from.
+private struct BookReaderIdentity: Hashable {
+    let book: LampBook
+    let sectionID: String
+    let content: String
+
+    /// The rest is a chapter long, and only compared.
+    func hash(into hasher: inout Hasher) { hasher.combine(sectionID) }
 }
 
 private struct BookSectionReaderView: View {
@@ -1381,9 +1562,19 @@ private struct BookSectionReaderView: View {
     let showBookInformation: () -> Void
     let toggleBookmark: () -> Void
     let selectSection: (LampBookSection) -> Void
+    let prepared: @Sendable () async -> Void
+    /// Told the place shown as the book's part of the Library goes out of
+    /// view.
+    let wasLeft: (LampBookReadingPosition?) -> Void
+    /// Whether opening the section is itself a place to record.
+    let isChosen: Bool
+    /// Told that the book was read on elsewhere before this was ready, and
+    /// answers whether it opens there instead.
+    let wasOvertaken: () -> Bool
     /// A link's ask to show a block, taken by the reader of its section.
     @Binding var anchorRequest: BookAnchorRequest?
 
+    @Environment(\.isPlaceShown) private var isPlaceShown
     @AppStorage("books.fontSize") private var fontSize = LampTextScale.bookText.defaultValue
     @AppStorage("books.lineSpacing") private var lineSpacing = LampTextScale.bookLineSpacing.defaultValue
     @AppStorage("books.typeface") private var typefaceRaw = ProseTypeface.readerDefault.rawValue
@@ -1447,10 +1638,21 @@ private struct BookSectionReaderView: View {
                     mediaJSON: mediaJSON
                 )
             }.value
+            await prepared()
             guard !Task.isCancelled else { return }
             document = preparedDocument
         }
+        .onAppear { positionTracker.open(at: readingState.position(for: book.id)) }
         .onDisappear { positionTracker.flush() }
+        .onPlaceShown { positionTracker.comeBack(in: readingState, to: book.id) }
+        .onPlaceHidden {
+            positionTracker.flush()
+            positionTracker.wasLeft = true
+            // None for a section shown, before it is ready, for want of the
+            // one recorded.
+            let isStandIn = !isChosen && !positionTracker.isPrepared && positionTracker.known?.sectionID != section.id
+            wasLeft(isStandIn ? nil : positionTracker.known)
+        }
     }
 
     private func reader(_ document: BookSectionReaderDocument) -> some View {
@@ -1482,10 +1684,12 @@ private struct BookSectionReaderView: View {
                 // feedback into an unbounded allocation loop.
             }
             .onScrollTargetVisibilityChange(idType: Int.self) { visibleBlockIndices in
-                positionTracker.observe(visibleBlockIndices: visibleBlockIndices)
+                // Out of view nobody is reading: text laid out again there,
+                // at another size, isn't a new place.
+                if isPlaceShown { positionTracker.observe(visibleBlockIndices: visibleBlockIndices) }
             }
             .onScrollPhaseChange { _, newPhase in
-                if newPhase.isUserDriven { positionTracker.releaseLanding() }
+                if newPhase.isUserDriven { positionTracker.scrolledByHand() }
                 if newPhase == .idle {
                     positionTracker.flush()
                 }
@@ -1494,7 +1698,11 @@ private struct BookSectionReaderView: View {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                 if let landing = positionTracker.heldLanding() { scroll(proxy, to: landing, holds: false) }
             }
-            .task(id: document.sectionID) {
+            // Opening a section records it as where the book is, so one got
+            // ready out of view waits to be seen.
+            .placeTask(id: document.sectionID) {
+                guard !positionTracker.isPrepared else { return }
+                if positionTracker.isOvertaken(in: readingState, of: book.id), wasOvertaken() { return }
                 // A link's block wins over where the section was left.
                 let landing = takeLanding(document)
                 let blockIndex = positionTracker.prepare(
@@ -1502,6 +1710,7 @@ private struct BookSectionReaderView: View {
                     sectionID: section.id,
                     blocks: document.decoded.blocks,
                     landing: landing?.blockIndex,
+                    isChosen: isChosen,
                     in: readingState
                 )
                 await Task.yield()
@@ -1511,7 +1720,7 @@ private struct BookSectionReaderView: View {
             }
             // A link to a block of the section already open.
             .onChange(of: anchorRequest) { _, _ in
-                guard let landing = takeLanding(document) else { return }
+                guard positionTracker.isPrepared, let landing = takeLanding(document) else { return }
                 positionTracker.land(at: landing.blockIndex)
                 scroll(proxy, to: landing)
                 Task {
@@ -1532,9 +1741,10 @@ private struct BookSectionReaderView: View {
     }
 
     /// Where this section's reader lands for the request waiting, which it
-    /// takes; nil, and the request left, when it is for another section.
+    /// takes; nil, and the request left, when it is for another section, or
+    /// for this one as updated, whose own reader is about to replace this.
     private func takeLanding(_ document: BookSectionReaderDocument) -> BookAnchorLanding? {
-        guard let landing = anchorRequest?.landing(
+        guard anchorRequest?.content == section.contentJSON, let landing = anchorRequest?.landing(
             inSection: section.id, blocks: document.decoded.blocks
         ) else { return nil }
         anchorRequest = nil
