@@ -11,6 +11,9 @@ struct VerseHighlightEditorView: View {
     @EnvironmentObject private var model: LibraryModel
 
     let verse: LampVerse
+    /// The verse's translation, as this opened: the reader behind it moves to
+    /// another when sync removes the one it is on.
+    @State private var translationID: String?
 
     @State private var selection: NSRange
     @State private var color = StudyHighlightPalette.colors[0].hex
@@ -31,8 +34,9 @@ struct VerseHighlightEditorView: View {
     @State private var isWorking = false
     @State private var errorMessage: String?
 
-    init(verse: LampVerse) {
+    init(verse: LampVerse, translationID: String?) {
         self.verse = verse
+        _translationID = State(initialValue: translationID)
         _selection = State(initialValue: NSRange(location: 0, length: verse.text.utf16.count))
     }
 
@@ -41,7 +45,7 @@ struct VerseHighlightEditorView: View {
     /// calls the module today. Core normalises what it writes; an id passed
     /// in explicitly is taken as given, so this has to be right here.
     private var defaultSetID: String {
-        guard let translationID = model.selectedTranslationID else {
+        guard let translationID else {
             return "personal-highlights:translation"
         }
         return "personal-highlights:\(LampTranslationID.original(translationID))"
@@ -54,7 +58,9 @@ struct VerseHighlightEditorView: View {
     /// highlight on the verse, but not taken off by itself.
     @ViewBuilder
     private var existingHighlights: some View {
-        let highlights = model.personalHighlights(for: verse.id)
+        let highlights = model.personalHighlights(for: verse.id).filter {
+            LampTranslationID.sameTranslation($0.translationID, translationID ?? "")
+        }
         if !highlights.isEmpty {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -144,7 +150,7 @@ struct VerseHighlightEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Highlight \(model.describeVerse(verse.id, in: model.selectedTranslationID))")
+                Text("Highlight \(model.describeVerse(verse.id, in: translationID))")
                     .font(.title2.bold())
                 Text("Select the exact words to highlight, then choose a set, color, and style.")
                     .foregroundStyle(.secondary)
@@ -220,7 +226,7 @@ struct VerseHighlightEditorView: View {
                             .help(item.name)
                         }
                         Button("Save Theme…", systemImage: "bookmark") {
-                            themeSet = (selectedSetID.isEmpty ? defaultSetID : selectedSetID, model.selectedTranslationID)
+                            themeSet = (selectedSetID.isEmpty ? defaultSetID : selectedSetID, translationID)
                             showingSaveTheme = true
                         }
                         .buttonStyle(.lampSecondary)
@@ -294,7 +300,7 @@ struct VerseHighlightEditorView: View {
     }
 
     private func loadSets() async {
-        guard let translationID = model.selectedTranslationID else { return }
+        guard let translationID else { return }
         do {
             let refreshed = try await model.library.highlightSets(translationID: translationID)
             guard !Task.isCancelled else { return }
@@ -352,7 +358,7 @@ struct VerseHighlightEditorView: View {
     }
 
     private func createSet() async throws {
-        guard let translationID = model.selectedTranslationID else { throw HighlightNameError.setNotSaved }
+        guard let translationID else { throw HighlightNameError.setNotSaved }
         let saved = try await Self.save(
             LampHighlightSet(name: newSetName, description: newSetDescription, translationID: translationID),
             in: model.library
@@ -374,7 +380,7 @@ struct VerseHighlightEditorView: View {
     }
 
     private func save() {
-        guard let range = selectedCharacterRange, let translationID = model.selectedTranslationID else { return }
+        guard let range = selectedCharacterRange, let translationID else { return }
         // A refresh can reset the picker while this save waits to run.
         let setID = selectedSetID.isEmpty ? defaultSetID : selectedSetID
         isWorking = true

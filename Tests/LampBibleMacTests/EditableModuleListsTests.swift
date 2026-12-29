@@ -136,8 +136,11 @@ struct EditableModuleListsTests {
         let other = try await library.saveHighlightSet(LampHighlightSet(name: "Study", translationID: "ESV"))
         try await model.deleteHighlightSet(id: primary.id)
         try await model.deleteHighlightSet(id: other.id)
+        // Chosen before the reader moved here from that translation.
+        let left = try await library.ensureDefaultHighlightSet(translationID: "KJV")
+        try await model.deleteHighlightSet(id: left.id)
         let sets = try await library.highlightSets()
-        #expect(sets.map(\.id) == [primary.id])
+        #expect(Set(sets.map(\.id)) == [primary.id, left.id])
     }
 
     @Test func aRenamedTranslationOffersItsOriginalHighlightIDInSearch() {

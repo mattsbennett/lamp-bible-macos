@@ -265,7 +265,7 @@ struct TranslationReaderView: View, Equatable {
             if isShown { readerDidReturn() } else { readerDidLeave() }
         }
         .sheet(item: $highlightVerse) { verse in
-            VerseHighlightEditorView(verse: verse)
+            VerseHighlightEditorView(verse: verse, translationID: workspace.selectedTranslationID)
                 .environmentObject(model)
         }
         .onChange(of: readAloud.currentReference) { _, reference in
