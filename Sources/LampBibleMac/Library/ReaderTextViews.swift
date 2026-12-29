@@ -2005,8 +2005,9 @@ final class ReaderHighlighter: NSObject {
         var translation: () -> String?
         /// How many `Character`s a verse has.
         var verseLength: (Int) -> Int?
-        /// Saves words as a highlight in the translation named.
-        var save: (ReaderHighlightMarks.Span, String, LampHighlightStyle, String) async throws -> Void
+        /// Saves words as highlights in the translation named, in place of
+        /// the highlights given: all of it, or nothing.
+        var save: ([ReaderHighlightMarks.Span], [LampVerseHighlight], String, LampHighlightStyle, String) async throws -> Void
         /// Gives a highlight a new colour or style, keeping its words and set.
         var restyle: (LampVerseHighlight, String, LampHighlightStyle) async throws -> Void
         var delete: (LampVerseHighlight) async throws -> Void
@@ -2443,8 +2444,9 @@ final class ReaderHighlighter: NSObject {
         }
     }
 
-    private func apply(_ hex: String, style: LampHighlightStyle, to target: Target) {
-        guard let actions else { return }
+    @discardableResult
+    func apply(_ hex: String, style: LampHighlightStyle, to target: Target) -> Task<Void, Never>? {
+        guard let actions else { return nil }
         newStyle = style
         noteUse(color: hex, style: style)
         let textView = barTextView
@@ -2452,27 +2454,24 @@ final class ReaderHighlighter: NSObject {
         // What is replaced, and the translation it is in, are read now: the
         // reader can move to another translation while the saves are made.
         let translation = actions.translation()
-        let replaced: [(ReaderHighlightMarks.Span, [LampVerseHighlight])]
+        let replaced: [LampVerseHighlight]
         if case .words(let spans, _) = target {
             // Highlights wholly inside the words are replaced, so a colour
             // chosen again reads as a change, not a layer.
-            replaced = spans.map { span in
-                (span, actions.highlights(span.reference).filter {
+            replaced = spans.flatMap { span in
+                actions.highlights(span.reference).filter {
                     $0.startOffset >= span.start && $0.endOffset <= span.end
-                })
+                }
             }
         } else {
             replaced = []
         }
-        Task {
+        let work = Task {
             do {
                 switch target {
-                case .words:
+                case .words(let spans, _):
                     guard let translation else { return }
-                    for (span, olds) in replaced {
-                        for old in olds { try await actions.delete(old) }
-                        try await actions.save(span, hex, style, translation)
-                    }
+                    try await actions.save(spans, replaced, hex, style, translation)
                 case .existing(let highlights):
                     for highlight in highlights { try await actions.restyle(highlight, hex, style) }
                 }
@@ -2482,6 +2481,7 @@ final class ReaderHighlighter: NSObject {
         }
         // Done with the words: the highlight now marks them.
         if let textView { textView.setSelectedRange(NSRange(location: textView.selectedRange().location, length: 0)) }
+        return work
     }
 
     private func remove(_ target: Target) {

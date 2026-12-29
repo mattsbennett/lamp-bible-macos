@@ -236,7 +236,7 @@ struct PersonalNoteDeletionTests {
         let highlighter = ReaderHighlighter()
         highlighter.actions = .init(
             highlights: { _ in [] }, translation: { nil }, verseLength: { _ in 5 },
-            save: { _, _, _, _ in }, restyle: { _, _, _ in }, delete: { _ in },
+            save: { _, _, _, _, _ in }, restyle: { _, _, _ in }, delete: { _ in },
             openNote: open, notes: notes, copy: { _, _ in }, moreOptions: { _ in }, failed: { _ in })
         return highlighter
     }

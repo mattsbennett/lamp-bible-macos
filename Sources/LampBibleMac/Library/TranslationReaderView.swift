@@ -360,12 +360,9 @@ struct TranslationReaderView: View, Equatable {
             highlights: { model.personalHighlights(for: $0, in: workspace.selectedTranslationID) },
             translation: { workspace.selectedTranslationID },
             verseLength: { verse($0)?.text.count },
-            save: { span, color, style, translationID in
-                try await model.saveVerseHighlight(
-                    reference: span.reference, startOffset: span.start, endOffset: span.end,
-                    style: style, color: color,
-                    setID: "personal-highlights:\(LampTranslationID.original(translationID))",
-                    translationID: translationID
+            save: { spans, replaced, color, style, translationID in
+                try await model.highlight(
+                    spans, replacing: replaced, style: style, color: color, translationID: translationID
                 )
             },
             restyle: { old, color, style in

@@ -1990,47 +1990,28 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func setWholeVerseHighlight(
-        reference: Int,
-        textLength: Int,
-        color: String?
+    /// Highlights words, a span to a verse, in place of `replaced`: every
+    /// change is made, or none is. A deletion kept from a choice that failed
+    /// would lose the reader's highlights here, and by sync everywhere.
+    ///
+    /// They go in the translation's default set. A highlight in `replaced`
+    /// that has gone meanwhile is passed over.
+    func highlight(
+        _ spans: [ReaderHighlightMarks.Span], replacing replaced: [LampVerseHighlight],
+        style: LampHighlightStyle, color: String, translationID: String
     ) async throws {
-        guard let translationID = selectedTranslationID else { return }
-        // The translation's ORIGINAL id. A highlight set is a synced
-        // identity: every device, on any build, must name it the same, so it
-        // is "personal-highlights:ESVs" even where the module is now "ESV".
-        // Built from the installed id instead, reading ESV deleted from one
-        // set and saved into another, and a colour change left the old
-        // highlight on the page beneath the new one.
-        let setID = "personal-highlights:\(LampTranslationID.original(translationID))"
-
-        // Removing clears every set of this reader's own, not just the
-        // default one. The menu offers "Remove Highlight" whenever the verse
-        // carries any highlight of theirs, so clearing one set left the others
-        // on the page and the command looked as though it had done nothing.
-        // A module's highlights are not this reader's and are left alone.
-        guard let color else {
-            for id in Set((highlightsByReference[reference] ?? []).map { LampExactID($0.setID) }) {
-                try await library.deleteVerseHighlights(setID: id.string, reference: reference)
-            }
-            await publishNotesAndHighlightsIfChanged()
-            guard selectedTranslationID == translationID else { return }
-            highlightsByReference.removeValue(forKey: reference)
-            return
+        let set = try await library.ensureDefaultHighlightSet(translationID: translationID)
+        try await library.replaceVerseHighlights(
+            replaced.map(\.key),
+            with: spans.map {
+                .init(setID: set.id, reference: $0.reference, startOffset: $0.start, endOffset: $0.end,
+                      style: style, color: color)
+            },
+            requiringOld: false
+        )
+        for reference in Set(spans.map(\.reference) + replaced.map(\.reference)).sorted() {
+            try await reloadHighlights(reference, translationID: translationID)
         }
-
-        try await library.deleteVerseHighlights(
-            setID: setID,
-            reference: reference
-        )
-        try await library.saveVerseHighlight(
-            translationID: translationID,
-            reference: reference,
-            startOffset: 0,
-            endOffset: textLength,
-            color: color
-        )
-        try await reloadHighlights(reference, translationID: translationID)
     }
 
     func saveVerseHighlight(
