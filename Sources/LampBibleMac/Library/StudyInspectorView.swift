@@ -595,11 +595,11 @@ final class StudyPaneState {
     /// replaces it. This pane's own draft hears from its save.
     private func tellDrafts(
         of note: LampVerseNote?, on reference: Int, in target: NoteTarget, besideOwn: Bool = true, onlyUnsaved: Bool = false,
-        holdsRecovery: Bool = false
+        holdsRecovery: Bool = false, isStored: Bool = true
     ) {
         for pane in target.editors.notes.allObjects where !besideOwn || pane !== self {
             guard let draft = pane.noteDraft(on: reference, in: target.id), draft.hasUnsavedEdits || !onlyUnsaved else { continue }
-            draft.hear(of: note, holdsRecovery: holdsRecovery)
+            draft.hear(of: note, holdsRecovery: holdsRecovery, isStored: isStored)
         }
     }
 
@@ -659,7 +659,7 @@ final class StudyPaneState {
             editors.recoveries[reference] = recovering
             let recovery = try await recovering.value
             if let stored = recovery.note {
-                tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true)
+                tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true, isStored: false)
                 tellDrafts(of: stored, on: reference, in: myNotes, besideOwn: false, holdsRecovery: true)
             }
             let unsaid = noteDraft(on: reference, in: destination.id)?.movedToMyNotes(as: note)
@@ -2325,9 +2325,8 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var submitted: Fields?
     /// Counts the saves and deletions that have ended, so a read begun before one can be told from a later one.
     @ObservationIgnored private(set) var finishedWrites = 0
-    /// How often another draft has said what it saved. That can come after a
-    /// newer version of the note was stored, and read here, so the editor
-    /// reads the note again each time.
+    /// How often another draft has said what it saved. The editor reads the
+    /// note again each time.
     private(set) var timesHeard = 0
     /// Counts the reads of the stored note offered to this draft, so an older one can't follow a newer.
     @ObservationIgnored private var takes = 0
@@ -2693,7 +2692,13 @@ final class PersonalNoteDraft {
     }
 
     /// Takes the stored note as another draft has just saved it. A read begun before then is older.
-    func hear(of note: LampVerseNote?, holdsRecovery: Bool) {
+    ///
+    /// By now a newer version may have been stored, and read here. So an open
+    /// editor only has the note read again, and takes no Save until it has
+    /// been: beside the older version, words typed over the newer one could
+    /// pass for saved, or be said to replace a change they don't.
+    /// `isStored` is false for a note whose module has gone, which can't be read.
+    func hear(of note: LampVerseNote?, holdsRecovery: Bool, isStored: Bool = true) {
         // Said before its page has given its last words, which may be its only ones, and whatever its own save comes to.
         if holdsRecovery {
             otherHoldsRecovery = true
@@ -2701,7 +2706,11 @@ final class PersonalNoteDraft {
         }
         guard !isSaving else { return }
         finishedWrites += 1
-        timesHeard += 1
+        if isStored, !holdsRecovery, hasLoaded, !rowsInSight.isEmpty {
+            isLoading = true
+            timesHeard += 1
+            return
+        }
         let writes = finishedWrites
         if let page, isOnAPage, !hasUnsavedEdits {
             // Counted as a read of the page, which giving it the note would overtake.
@@ -2710,11 +2719,14 @@ final class PersonalNoteDraft {
                 await take(note, readAfter: writes, into: page)
                 if !hasUnsavedEdits { otherHoldsRecovery = false }
                 pageReads -= 1
+                // Not before: two reads of the page at once can pass for a page that gives no words.
+                timesHeard += 1
                 changed()
             }
         } else {
             take(note, readAfter: writes)
             if !hasUnsavedEdits { otherHoldsRecovery = false }
+            timesHeard += 1
         }
     }
 

@@ -997,7 +997,9 @@ extension NotesInspectorTests {
             try await wait(shown.host) { !tabs.closed.isEmpty || tabs.kept.count > 1 }
             #expect(tabs.closed == [tabs.ids[1]])
             #expect(try await stored(six, shown)?.content == "Behind")
-            // Told at once, so that its own Save is a choice.
+            // Told, and it takes no Save before it has read the note, so that its own is a choice.
+            #expect(front.isLoading || front.changedElsewhere)
+            try await wait(shown.host) { !front.isLoading }
             #expect(front.changedElsewhere && front.current.title == "In front" && front.hasUnsavedEdits)
             // The other tab has nothing unsaved now, so this is a note changed elsewhere, told as one.
             #expect(try await !close(.window, tabs, shown))
