@@ -2108,10 +2108,15 @@ final class LibraryModel: ObservableObject {
         if let set, LampExactID.same(id, Self.defaultHighlightSetID(of: set.translationID)) { return }
         // Sync can have joined the default to another set named as one, where
         // ordinary highlights go from then on.
-        if let set, id.utf8.starts(with: "personal-highlights:".utf8),
-           let primary = try? await library.ensureDefaultHighlightSet(translationID: set.translationID),
-           LampExactID.same(id, primary.id) {
-            throw LampLibraryError.invalidPersonalContent("This set can’t be deleted, because new highlights are saved in it.")
+        if let set, id.utf8.starts(with: "personal-highlights:".utf8) {
+            do {
+                let primary = try await library.ensureDefaultHighlightSet(translationID: set.translationID)
+                if LampExactID.same(id, primary.id) {
+                    throw LampLibraryError.invalidPersonalContent("This set can’t be deleted, because new highlights are saved in it.")
+                }
+            } catch LampLibraryError.highlightSetNotFound {
+                // The one it was joined to has gone, so it isn't this one.
+            }
         }
         try await library.deleteHighlightSet(id: id)
         await publishNotesAndHighlightsIfChanged()
