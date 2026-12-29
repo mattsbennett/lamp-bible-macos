@@ -304,6 +304,53 @@ struct KeptReadingsTests {
             #expect(kept == [1])
         }
     }
+
+    /// The last reading of each year and the first of the next are done.
+    /// 2028 is a leap year, and 2026 has 53 weeks.
+    @Test(.timeLimit(.minutes(5)), arguments: [(2026, 1), (2026, 2), (2028, 1), (2029, 2)], [true, false])
+    func aWeekInTwoYearsShowsEachDaysOwnProgress(week: (year: Int, firstWeekday: Int), fromTheNewYear: Bool) async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        bench.calendar.firstWeekday = week.firstWeekday
+        try await bench.install(book: 1)
+        try await bench.mark(day: 366, year: week.year)
+        try await bench.mark(day: 1, year: week.year + 1)
+        let last = try bench.noon(week.year, 12, 31), first = try bench.noon(week.year + 1, 1, 1)
+        let shown = fromTheNewYear ? first : last
+        bench.now = shown
+        let start = try #require(bench.calendar.dateInterval(of: .weekOfYear, for: shown)).start
+        let days = try (0..<7).map { try #require(bench.calendar.date(byAdding: .day, value: $0, to: start)) }
+        try #require(days.contains { bench.calendar.isDate($0, inSameDayAs: last) })
+        try #require(days.contains { bench.calendar.isDate($0, inSameDayAs: first) })
+        try await withAssistiveReading {
+            bench.show(bench.today)
+            try await bench.until { days.allSatisfy { bench.says(inStrip($0, 0)) || bench.says(inStrip($0, 1)) } }
+            for day in days {
+                let isDone = [last, first].contains { bench.calendar.isDate($0, inSameDayAs: day) }
+                #expect(bench.says(inStrip(day, isDone ? 1 : 0)), "\(bench.names)")
+            }
+        }
+    }
+
+    /// As the reader does, with last year's reading open on 1 January.
+    @Test(.timeLimit(.minutes(5))) func aReadingIsMarkedInItsOwnYearWhateverTheDay() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.install(book: 1)
+        try await bench.mark(day: 1, year: 2027)
+        await bench.model.loadPlanProgress()
+        let thisYears = "\(Self.planID)_1_0_2027", lastYears = "\(Self.planID)_366_0_2026"
+        #expect(bench.model.completedReadingIDs == [thisYears])
+        func toggle() { bench.model.toggleReading(planID: Self.planID, day: 366, readingIndex: 0, year: 2026) }
+        toggle()
+        try await bench.until { bench.model.completedReadingIDs.contains(lastYears) }
+        // Read again with the library, it is still there.
+        await bench.model.refreshNow()
+        #expect(bench.model.completedReadingIDs == [thisYears, lastYears])
+        toggle()
+        try await bench.until { !bench.model.completedReadingIDs.contains(lastYears) }
+        #expect(try await bench.model.library.completedReadings().map(\.id) == [thisYears])
+    }
 }
 
 /// The day a page shows as the time zone changes under it.

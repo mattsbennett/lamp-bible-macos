@@ -407,7 +407,7 @@ struct TodayView: View {
     private func loadDays() async {
         isLoading = true
         let asked = request
-        await model.loadPlanProgress(year: asked.year)
+        await model.loadPlanProgress()
         var loaded: [String: LampReadingPlanDay] = [:]
         do {
             for plan in selectedPlans {

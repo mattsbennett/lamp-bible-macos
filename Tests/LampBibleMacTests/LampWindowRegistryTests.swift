@@ -3276,7 +3276,7 @@ struct LampWindowRegistryTests {
             defer { temporary.remove() }
             let link = ReaderScrollLink(defaults: temporary.defaults)
             let reading = LampPlanReading(id: 0, startReference: 43_001_001, endReference: 43_001_002)
-            let mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: model.planProgressYear,
+            let mode = PlanReadingMode(planID: "plan", planName: "Plan", day: 1, year: 2026,
                                        readings: [reading], activeReadingID: 0)
             reader.focusVerse(reading.startReference)
             var selections: [Int?] = []

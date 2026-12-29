@@ -223,8 +223,8 @@ struct ReadingPlansView: View {
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.readingPlans)
         .followsToday($day, clock: clock)
-        .placeTask(id: day.year) {
-            await model.loadPlanProgress(year: day.year)
+        .placeTask {
+            await model.loadPlanProgress()
             await model.takeInRequestedReadingPlans()
         }
     }

@@ -296,8 +296,9 @@ final class LibraryModel: ObservableObject {
     var devotionalsRevision: Int { writings.revision }
     @Published private(set) var quizModules: [LampQuizModule] = []
     @Published private(set) var selectedPlanIDs: Set<String> = []
+    /// Every reading marked as read, whatever its year, which its ID holds. A
+    /// week can be in two years, and a reading of last year's still be open.
     @Published private(set) var completedReadingIDs: Set<String> = []
-    @Published private(set) var planProgressYear = LampPlanCalendar.year(for: Date())
     /// What the last take-in of plans asked for in other apps did, for the
     /// plans views to show. Nil when there is nothing to say.
     @Published var addedPlanMessage: String?
@@ -3251,12 +3252,11 @@ final class LibraryModel: ObservableObject {
         await absorbDevotional(id: id, orElse: nil)
     }
 
-    func loadPlanProgress(year: Int) async {
+    func loadPlanProgress() async {
         do {
-            let completed = try await library.completedReadings(year: year)
+            let completed = Set(try await library.completedReadings().map(\.id))
             guard !Task.isCancelled else { return }
-            planProgressYear = year
-            completedReadingIDs = Set(completed.map(\.id))
+            if completed != completedReadingIDs { completedReadingIDs = completed }
         } catch {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
@@ -3301,7 +3301,6 @@ final class LibraryModel: ObservableObject {
                     year: year,
                     completed: completed
                 )
-                guard planProgressYear == year else { return }
                 if completed {
                     completedReadingIDs.insert(id)
                 } else {
@@ -3476,7 +3475,7 @@ final class LibraryModel: ObservableObject {
             if readPlans != plans { plans = readPlans }
             let selected = try await library.selectedPlanIDs()
             if selected != selectedPlanIDs { selectedPlanIDs = selected }
-            let completed = Set(try await library.completedReadings(year: planProgressYear).map(\.id))
+            let completed = Set(try await library.completedReadings().map(\.id))
             if completed != completedReadingIDs { completedReadingIDs = completed }
             // Where the reader's remembered translation enters the app, and
             // so where a renamed ID is resolved — once, here, rather than at
