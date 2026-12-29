@@ -23,6 +23,9 @@ struct VerseHighlightEditorView: View {
     @State private var showingSaveTheme = false
     @State private var newSetName = ""
     @State private var newSetDescription = ""
+    /// The set chosen as the theme's sheet opened. The picker goes back to the
+    /// default where that set is deleted meanwhile, and the theme must not.
+    @State private var themeSet: (id: String, translationID: String?) = ("", nil)
     @State private var themeName = ""
     @State private var themeDescription = ""
     @State private var isWorking = false
@@ -217,6 +220,7 @@ struct VerseHighlightEditorView: View {
                             .help(item.name)
                         }
                         Button("Save Theme…", systemImage: "bookmark") {
+                            themeSet = (selectedSetID.isEmpty ? defaultSetID : selectedSetID, model.selectedTranslationID)
                             showingSaveTheme = true
                         }
                         .buttonStyle(.lampSecondary)
@@ -264,40 +268,21 @@ struct VerseHighlightEditorView: View {
             Text("Every highlight in \(setName(selectedSetID)) goes with it, in this translation and any other. Highlights in your other sets are not affected.")
         }
         .sheet(isPresented: $showingNewSet) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("New Highlight Set").font(.title2.bold())
-                TextField("Name", text: $newSetName)
-                TextField("Description (optional)", text: $newSetDescription)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { showingNewSet = false }
-                    Button("Create") { createSet() }
-                        .buttonStyle(.lampProminent)
-                        .controlSize(.small)
-                        .disabled(newSetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(24)
+            HighlightNameSheet(
+                title: "New Highlight Set", prompt: "Name", action: "Create",
+                name: $newSetName, description: $newSetDescription, save: createSet
+            ) { EmptyView() }
             .frame(width: 440)
         }
         .sheet(isPresented: $showingSaveTheme) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Save Highlight Theme").font(.title2.bold())
-                TextField("Theme Name", text: $themeName)
-                TextField("Description (optional)", text: $themeDescription)
-                HStack {
-                    Circle().fill((Color(lampHex: color) ?? .yellow).opacity(0.8))
-                        .frame(width: 24, height: 24)
-                    Text(style.displayName)
-                    Spacer()
-                    Button("Cancel") { showingSaveTheme = false }
-                    Button("Save") { saveTheme() }
-                        .buttonStyle(.lampProminent)
-                        .controlSize(.small)
-                        .disabled(themeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+            HighlightNameSheet(
+                title: "Save Highlight Theme", prompt: "Theme Name", action: "Save",
+                name: $themeName, description: $themeDescription, save: saveTheme
+            ) {
+                Circle().fill((Color(lampHex: color) ?? .yellow).opacity(0.8))
+                    .frame(width: 24, height: 24)
+                Text(style.displayName)
             }
-            .padding(24)
             .frame(width: 460)
         }
     }
@@ -333,50 +318,58 @@ struct VerseHighlightEditorView: View {
         themes = (try? await model.library.highlightThemes(setID: selectedSetID)) ?? []
     }
 
-    private func saveTheme() {
-        let setID = selectedSetID
-        guard !setID.isEmpty else { return }
-        isWorking = true
-        Task {
-            do {
-                _ = try await model.library.saveHighlightTheme(LampHighlightTheme(
-                    setID: setID,
-                    color: color,
-                    style: style,
-                    name: themeName,
-                    description: themeDescription
-                ))
-                await loadThemes()
-                themeName = ""
-                themeDescription = ""
-                showingSaveTheme = false
-            } catch {
-                errorMessage = error.localizedDescription
+    private func saveTheme() async throws {
+        try await Self.save(
+            LampHighlightTheme(
+                setID: themeSet.id, color: color, style: style, name: themeName, description: themeDescription
+            ),
+            translationID: themeSet.translationID, in: model.library
+        )
+        await loadThemes()
+        showingSaveTheme = false
+        themeName = ""
+        themeDescription = ""
+    }
+
+    /// Saves a theme, making the translation's default set where that is the
+    /// theme's: nothing may have been highlighted in it yet. Any other set was
+    /// there to be chosen, so one that is missing has been deleted since, and
+    /// stays deleted.
+    static func save(_ theme: LampHighlightTheme, translationID: String?, in library: LampLibrary) async throws {
+        let isDefault = translationID.map {
+            LampExactID.same(theme.setID, "personal-highlights:\(LampTranslationID.original($0))")
+        } ?? false
+        do {
+            if isDefault, let translationID { _ = try await library.ensureDefaultHighlightSet(translationID: translationID) }
+            try await library.saveHighlightTheme(theme)
+        } catch {
+            if !isDefault, let sets = try? await library.highlightSets(),
+               !sets.contains(where: { LampExactID.same($0.id, theme.setID) }) {
+                throw HighlightNameError.setIsGone
             }
-            isWorking = false
+            throw HighlightNameError.themeNotSaved
         }
     }
 
-    private func createSet() {
-        guard let translationID = model.selectedTranslationID else { return }
-        isWorking = true
-        Task {
-            do {
-                let saved = try await model.library.saveHighlightSet(LampHighlightSet(
-                    name: newSetName,
-                    description: newSetDescription,
-                    translationID: translationID
-                ))
-                sets.append(saved)
-                sets.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                selectedSetID = saved.id
-                newSetName = ""
-                newSetDescription = ""
-                showingNewSet = false
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            isWorking = false
+    private func createSet() async throws {
+        guard let translationID = model.selectedTranslationID else { throw HighlightNameError.setNotSaved }
+        let saved = try await Self.save(
+            LampHighlightSet(name: newSetName, description: newSetDescription, translationID: translationID),
+            in: model.library
+        )
+        sets.append(saved)
+        sets.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        selectedSetID = saved.id
+        showingNewSet = false
+        newSetName = ""
+        newSetDescription = ""
+    }
+
+    static func save(_ set: LampHighlightSet, in library: LampLibrary) async throws -> LampHighlightSet {
+        do {
+            return try await library.saveHighlightSet(set)
+        } catch {
+            throw HighlightNameError.setNotSaved
         }
     }
 
@@ -401,6 +394,66 @@ struct VerseHighlightEditorView: View {
                 errorMessage = error.localizedDescription
             }
             isWorking = false
+        }
+    }
+}
+
+/// Why a set or theme just named wasn't saved, for the sheet it was named in.
+enum HighlightNameError: LocalizedError {
+    case setIsGone, themeNotSaved, setNotSaved
+
+    var errorDescription: String? {
+        switch self {
+        case .setIsGone: "This highlight set has been deleted. Cancel, choose another set, then save the theme."
+        case .themeNotSaved: "Lamp couldn’t save this theme. Try again."
+        case .setNotSaved: "Lamp couldn’t create this set. Try again."
+        }
+    }
+}
+
+/// Names a new highlight set or theme. It stays up, with what was typed and
+/// the reason, when `save` fails; whoever shows it takes it down.
+struct HighlightNameSheet<Detail: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let prompt: String
+    let action: String
+    @Binding var name: String
+    @Binding var description: String
+    let save: @MainActor () async throws -> Void
+    @ViewBuilder let detail: Detail
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.title2.bold())
+            TextField(prompt, text: $name)
+            TextField("Description (optional)", text: $description)
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                detail
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button(action) { startSaving() }
+                    .buttonStyle(.lampProminent)
+                    .controlSize(.small)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+            }
+        }
+        .padding(24)
+    }
+
+    private func startSaving() {
+        isSaving = true
+        errorMessage = nil
+        Task {
+            do { try await save() } catch { errorMessage = error.localizedDescription }
+            isSaving = false
         }
     }
 }
