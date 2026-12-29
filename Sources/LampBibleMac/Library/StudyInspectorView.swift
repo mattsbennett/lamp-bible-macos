@@ -603,20 +603,35 @@ final class StudyPaneState {
         }
     }
 
-    /// The note as stored now, to tell the other drafts of. A save ends some
+    /// What became of a note just saved.
+    private enum Kept {
+        case stored(LampVerseNote)
+        case deleted
+        /// It couldn't be read, or went with its module.
+        case unknown
+    }
+
+    /// Reads a note just saved, to tell the other drafts of. A save ends some
     /// time after its note is stored, and by then sync may have stored a newer
-    /// version, which they may have read. Told of `saved` after that, one
-    /// would show it again, or take the reader's words for stored.
-    private func newest(
-        after saved: LampVerseNote?, on reference: Int, in target: NoteTarget, _ model: LibraryModel
-    ) async -> LampVerseNote? {
+    /// version, which they may have read. Told of the one saved after that, a
+    /// draft would show it again, or take the reader's words for stored.
+    private func kept(on reference: Int, in target: NoteTarget, _ model: LibraryModel) async -> Kept {
         do {
-            if let stored = try await model.personalNote(for: reference, moduleID: target.id) { return stored }
-            guard target.id != LampPersonalModule.notes.id else { return nil }
-            // A note that went with its module isn't one the reader deleted.
-            return try await model.library.editableModule(id: target.id) == nil ? saved : nil
+            if let stored = try await model.personalNote(for: reference, moduleID: target.id) { return .stored(stored) }
+            guard target.id != LampPersonalModule.notes.id else { return .deleted }
+            return try await model.library.editableModule(id: target.id) == nil ? .unknown : .deleted
         } catch {
-            return saved
+            return .unknown
+        }
+    }
+
+    /// Where what is stored isn't known, the drafts are left as they are. Each
+    /// reads the note as its editor returns, or as Lamp saves it.
+    private func tellDrafts(ofNoteSavedOn reference: Int, in target: NoteTarget, _ model: LibraryModel) async {
+        switch await kept(on: reference, in: target, model) {
+        case .stored(let note): tellDrafts(of: note, on: reference, in: target)
+        case .deleted: tellDrafts(of: nil, on: reference, in: target)
+        case .unknown: break
         }
     }
 
@@ -634,7 +649,7 @@ final class StudyPaneState {
                 switch try await model.savePersonalNote(edit, reference: reference, moduleID: destination.id, over: held) {
                 case .saved(let note):
                     destination.editors.recoveredNotes = [:]
-                    tellDrafts(of: await newest(after: note, on: reference, in: destination, model), on: reference, in: destination)
+                    await tellDrafts(ofNoteSavedOn: reference, in: destination, model)
                     noteNotice = nil
                     return .stored(note)
                 case .changed(let stored): return .changed(stored)
@@ -645,7 +660,7 @@ final class StudyPaneState {
                 reference: reference, moduleID: destination.id, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON)
             destination.editors.recoveredNotes = [:]
-            tellDrafts(of: await newest(after: note, on: reference, in: destination, model), on: reference, in: destination)
+            await tellDrafts(ofNoteSavedOn: reference, in: destination, model)
             noteNotice = nil
             return .stored(note)
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.notes.id
@@ -671,8 +686,8 @@ final class StudyPaneState {
                 defer { editors.recoveries[reference] = nil }
                 var recovery = try await model.recoverNote(note, over: saving.held)
                 if recovery.note != nil { editors.recoveredNotes[reference] = note }
-                if let saved = recovery.note {
-                    recovery.note = await self.newest(after: saved, on: reference, in: myNotes, model) ?? saved
+                if recovery.note != nil, case .stored(let note) = await self.kept(on: reference, in: myNotes, model) {
+                    recovery.note = note
                 }
                 return recovery
             }

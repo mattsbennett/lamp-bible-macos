@@ -775,6 +775,35 @@ struct NotesInspectorTests {
         }
     }
 
+    /// Unsaved words the same as those saved aren't taken for stored unless they are seen to be.
+    @Test func aSaveThatCannotBeReadBackLeavesOtherWordsUnsaved() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await openEditor(inAModule: false, shown)
+            let window = StudyPaneState(), left = window.openNoteDraft(on: six, in: NoteTarget(mine, in: shown.model))
+            left.load(try await shown.model.personalNote(for: six))
+            left.current.content = "Saved"
+            window.closeNoteDraft(left)
+            draft.current.content = "Saved"
+            var isStored = false
+            let change = shown.model.notesAndHighlightsChanged.sink {
+                guard !isStored else { return }
+                isStored = true
+                // A table that was only missing would be made again.
+                writeRow("""
+                    ALTER TABLE personal_notes RENAME TO unreadable; CREATE VIEW personal_notes AS SELECT * FROM missing
+                    """, shown)
+            }
+            defer { change.cancel() }
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            #expect(isStored && draft.saveError == nil)
+            await #expect(throws: (any Error).self) { try await shown.model.personalNote(for: six) }
+            #expect(left.hasUnsavedEdits && left.saved.content == "Body 6")
+            writeRow("DROP VIEW personal_notes; ALTER TABLE unreadable RENAME TO personal_notes", shown)
+            try await settle(web, shown)
+            await pages.runHeldTimers(web)
+        }
+    }
+
     /// Each file is stored as it is read, so the ones before a failure are in.
     @Test func aNoteFromAnImportThatThenFailedReachesItsOpenEditor() async throws {
         try await withPane(editorOnly: true) { shown in
