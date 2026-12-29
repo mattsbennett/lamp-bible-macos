@@ -595,11 +595,28 @@ final class StudyPaneState {
     /// replaces it. This pane's own draft hears from its save.
     private func tellDrafts(
         of note: LampVerseNote?, on reference: Int, in target: NoteTarget, besideOwn: Bool = true, onlyUnsaved: Bool = false,
-        holdsRecovery: Bool = false, isStored: Bool = true
+        holdsRecovery: Bool = false
     ) {
         for pane in target.editors.notes.allObjects where !besideOwn || pane !== self {
             guard let draft = pane.noteDraft(on: reference, in: target.id), draft.hasUnsavedEdits || !onlyUnsaved else { continue }
-            draft.hear(of: note, holdsRecovery: holdsRecovery, isStored: isStored)
+            draft.hear(of: note, holdsRecovery: holdsRecovery)
+        }
+    }
+
+    /// The note as stored now, to tell the other drafts of. A save ends some
+    /// time after its note is stored, and by then sync may have stored a newer
+    /// version, which they may have read. Told of `saved` after that, one
+    /// would show it again, or take the reader's words for stored.
+    private func newest(
+        after saved: LampVerseNote?, on reference: Int, in target: NoteTarget, _ model: LibraryModel
+    ) async -> LampVerseNote? {
+        do {
+            if let stored = try await model.personalNote(for: reference, moduleID: target.id) { return stored }
+            guard target.id != LampPersonalModule.notes.id else { return nil }
+            // A note that went with its module isn't one the reader deleted.
+            return try await model.library.editableModule(id: target.id) == nil ? saved : nil
+        } catch {
+            return saved
         }
     }
 
@@ -617,7 +634,7 @@ final class StudyPaneState {
                 switch try await model.savePersonalNote(edit, reference: reference, moduleID: destination.id, over: held) {
                 case .saved(let note):
                     destination.editors.recoveredNotes = [:]
-                    tellDrafts(of: note, on: reference, in: destination)
+                    tellDrafts(of: await newest(after: note, on: reference, in: destination, model), on: reference, in: destination)
                     noteNotice = nil
                     return .stored(note)
                 case .changed(let stored): return .changed(stored)
@@ -628,7 +645,7 @@ final class StudyPaneState {
                 reference: reference, moduleID: destination.id, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON)
             destination.editors.recoveredNotes = [:]
-            tellDrafts(of: note, on: reference, in: destination)
+            tellDrafts(of: await newest(after: note, on: reference, in: destination, model), on: reference, in: destination)
             noteNotice = nil
             return .stored(note)
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.notes.id
@@ -652,14 +669,17 @@ final class StudyPaneState {
             let recovering = Task { @MainActor in
                 // Before anything that waits for it goes on.
                 defer { editors.recoveries[reference] = nil }
-                let recovery = try await model.recoverNote(note, over: saving.held)
+                var recovery = try await model.recoverNote(note, over: saving.held)
                 if recovery.note != nil { editors.recoveredNotes[reference] = note }
+                if let saved = recovery.note {
+                    recovery.note = await self.newest(after: saved, on: reference, in: myNotes, model) ?? saved
+                }
                 return recovery
             }
             editors.recoveries[reference] = recovering
             let recovery = try await recovering.value
             if let stored = recovery.note {
-                tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true, isStored: false)
+                tellDrafts(of: note, on: reference, in: destination, onlyUnsaved: true)
                 tellDrafts(of: stored, on: reference, in: myNotes, besideOwn: false, holdsRecovery: true)
             }
             let unsaid = noteDraft(on: reference, in: destination.id)?.movedToMyNotes(as: note)
@@ -2325,9 +2345,6 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var submitted: Fields?
     /// Counts the saves and deletions that have ended, so a read begun before one can be told from a later one.
     @ObservationIgnored private(set) var finishedWrites = 0
-    /// How often another draft has said what it saved. The editor reads the
-    /// note again each time.
-    private(set) var timesHeard = 0
     /// Counts the reads of the stored note offered to this draft, so an older one can't follow a newer.
     @ObservationIgnored private var takes = 0
     var seed: StudyPaneState.NoteQuote?
@@ -2692,13 +2709,7 @@ final class PersonalNoteDraft {
     }
 
     /// Takes the stored note as another draft has just saved it. A read begun before then is older.
-    ///
-    /// By now a newer version may have been stored, and read here. So an open
-    /// editor only has the note read again, and takes no Save until it has
-    /// been: beside the older version, words typed over the newer one could
-    /// pass for saved, or be said to replace a change they don't.
-    /// `isStored` is false for a note whose module has gone, which can't be read.
-    func hear(of note: LampVerseNote?, holdsRecovery: Bool, isStored: Bool = true) {
+    func hear(of note: LampVerseNote?, holdsRecovery: Bool) {
         // Said before its page has given its last words, which may be its only ones, and whatever its own save comes to.
         if holdsRecovery {
             otherHoldsRecovery = true
@@ -2706,11 +2717,6 @@ final class PersonalNoteDraft {
         }
         guard !isSaving else { return }
         finishedWrites += 1
-        if isStored, !holdsRecovery, hasLoaded, !rowsInSight.isEmpty {
-            isLoading = true
-            timesHeard += 1
-            return
-        }
         let writes = finishedWrites
         if let page, isOnAPage, !hasUnsavedEdits {
             // Counted as a read of the page, which giving it the note would overtake.
@@ -2719,14 +2725,11 @@ final class PersonalNoteDraft {
                 await take(note, readAfter: writes, into: page)
                 if !hasUnsavedEdits { otherHoldsRecovery = false }
                 pageReads -= 1
-                // Not before: two reads of the page at once can pass for a page that gives no words.
-                timesHeard += 1
                 changed()
             }
         } else {
             take(note, readAfter: writes)
             if !hasUnsavedEdits { otherHoldsRecovery = false }
-            timesHeard += 1
         }
     }
 
@@ -3331,7 +3334,7 @@ private struct NoteDraftEditor: View {
         // being read: this pane's window may be behind another, on its own
         // chapter, and what is listed of My Notes is only its dates.
         .onReceive(model.notesAndHighlightsChanged) { noteChanges += 1 }
-        .task(id: NoteEditorLoad(reference: reference, token: reloadToken, changes: noteChanges, heard: draft.timesHeard, isSaving: draft.isSaving)) {
+        .task(id: NoteEditorLoad(reference: reference, token: reloadToken, changes: noteChanges, isSaving: draft.isSaving)) {
             await load()
         }
         .task(id: model.personalNoteLoad(reference, token: reloadToken)) {
@@ -3660,11 +3663,9 @@ struct NoteEditorLoad: Hashable {
     let token: UUID
     var hasNote = false
     var modified: Date? = nil
-    /// The changes to notes heard of by an open editor, the saves of this one
-    /// that other editors told it of, and whether its own
+    /// The changes to notes heard of by an open editor, and whether its own
     /// save or deletion is under way: what is stored is read as each ends.
     var changes = 0
-    var heard = 0
     var isSaving = false
 }
 

@@ -737,33 +737,40 @@ struct NotesInspectorTests {
         }
     }
 
-    /// A save in another window tells of itself after it is stored, and sync
-    /// may have stored a newer version by then, and words been typed over that.
-    @Test(arguments: ["", "Typed in the other", "Mine"])
-    func aSaveToldOfLateDoesNotHideANewerNote(typed: String) async throws {
+    /// A save tells the other windows of itself some time after it is stored.
+    /// Here sync stores a newer version in between.
+    @Test(arguments: ["", "Saved", "Mine"], [true, false])
+    func aSaveToldOfLateDoesNotHideANewerNote(typed: String, isOpen: Bool) async throws {
         try await withPane(editorOnly: true) { shown in
             let (draft, web, _) = try await openEditor(inAModule: false, shown)
-            let late = try await shown.model.library.setPersonalVerseNote(
-                reference: six, title: "Note 6", content: "Typed in the other")
-            try await shown.model.library.setPersonalVerseNote(reference: six, title: "Note 6", content: "From elsewhere")
-            await shown.model.refresh(quiet: true).value
-            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
-            if !typed.isEmpty { draft.current.content = typed }
-            draft.hear(of: late, holdsRecovery: false)
-            try await settle(web, shown)
-            try await wait(shown.host) { !draft.isLoading }
-            #expect(draft.current.content == (typed.isEmpty ? "From elsewhere" : typed))
-            #expect(draft.saved.content == "From elsewhere" && draft.hasUnsavedEdits == !typed.isEmpty)
-            #expect(!draft.changedElsewhere)
-            // One that is the newest is still said to have changed the note.
-            if typed == "Mine" {
-                let newest = try await shown.model.library.setPersonalVerseNote(
-                    reference: six, title: "Note 6", content: "Saved last")
-                draft.hear(of: newest, holdsRecovery: false)
-                #expect(draft.isLoading, "Save waits for the note")
-                try await wait(shown.host) { !draft.isLoading && draft.changedElsewhere }
-                #expect(draft.current.content == "Mine" && draft.saved.content == "Saved last")
+            // The save is this editor's, or that of a note left in another window.
+            let window = StudyPaneState(), target = NoteTarget(mine, in: shown.model)
+            let left = window.openNoteDraft(on: six, in: target)
+            left.load(try await shown.model.personalNote(for: six))
+            let (saver, told) = isOpen ? (left, draft) : (draft, left)
+            let pane: StudyPaneState = isOpen ? window : shown.pane
+            if !typed.isEmpty { told.current.content = typed }
+            saver.current.content = "Saved"
+            // Its verse was left. A draft with nothing unsaved goes with its editor.
+            if left.hasUnsavedEdits { window.closeNoteDraft(left) }
+            try #require(window.noteDraft(on: six, in: mine) === left)
+            var isStored = false
+            let change = shown.model.notesAndHighlightsChanged.sink {
+                guard !isStored else { return }
+                isStored = true
+                writeRow("""
+                    UPDATE personal_notes SET content = 'From elsewhere', last_modified = last_modified + 1
+                    WHERE module_id = 'personal-notes' AND verse_id = \(six)
+                    """, shown)
             }
+            defer { change.cancel() }
+            await saver.submit(studyPane: pane, model: shown.model).value
+            #expect(isStored)
+            try await settle(web, shown)
+            try await wait(shown.host) { !draft.isLoading && !told.owesWords }
+            #expect(told.saved.content == "From elsewhere")
+            #expect(told.current.content == (typed.isEmpty ? "From elsewhere" : typed))
+            #expect(told.hasUnsavedEdits == !typed.isEmpty && told.changedElsewhere == !typed.isEmpty)
             await pages.runHeldTimers(web)
         }
     }
@@ -1750,11 +1757,7 @@ struct NotesInspectorTests {
                 try #require(!draft.owesWords)
             }
             answers()
-            if meanwhile == .heardOfAnotherNote {
-                try await wait(shown.host) { !draft.isLoading }
-            } else {
-                draft.isLoading = false
-            }
+            draft.isLoading = false
             #expect(!draft.isSaving)
             #expect(draft.current.content == "Typed" && draft.hasUnsavedEdits)
             #expect(draft.changedElsewhere == (stored == "From elsewhere"))
