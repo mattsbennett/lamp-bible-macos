@@ -141,6 +141,21 @@ struct EditableModuleListsTests {
         try await model.deleteHighlightSet(id: left.id)
         let sets = try await library.highlightSets()
         #expect(Set(sets.map(\.id)) == [primary.id, left.id])
+
+        // A highlight for the set just deleted doesn't bring it back.
+        await #expect(throws: LampLibraryError.self) {
+            try await model.saveVerseHighlight(
+                reference: 43_003_016, startOffset: 0, endOffset: 3, style: .highlight, color: "FFCC00",
+                setID: other.id, translationID: "ESV")
+        }
+        #expect(try await Set(library.highlightSets().map(\.id)) == [primary.id, left.id])
+        #expect(try await library.verseHighlights().isEmpty)
+        for (set, translation) in [(primary, "ESV"), (left, "KJV")] {
+            try await model.saveVerseHighlight(
+                reference: 43_003_016, startOffset: 0, endOffset: 3, style: .highlight, color: "FFCC00",
+                setID: set.id, translationID: translation)
+        }
+        #expect(try await Set(library.verseHighlights().map(\.setID)) == [primary.id, left.id])
     }
 
     @Test func aRenamedTranslationOffersItsOriginalHighlightIDInSearch() {

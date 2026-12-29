@@ -48,7 +48,7 @@ struct VerseHighlightEditorView: View {
         guard let translationID else {
             return "personal-highlights:translation"
         }
-        return "personal-highlights:\(LampTranslationID.original(translationID))"
+        return LibraryModel.defaultHighlightSetID(of: translationID)
     }
 
     /// What is already highlighted here, and the way to remove one of them.
@@ -343,7 +343,7 @@ struct VerseHighlightEditorView: View {
     /// stays deleted.
     static func save(_ theme: LampHighlightTheme, translationID: String?, in library: LampLibrary) async throws {
         let isDefault = translationID.map {
-            LampExactID.same(theme.setID, "personal-highlights:\(LampTranslationID.original($0))")
+            LampExactID.same(theme.setID, LibraryModel.defaultHighlightSetID(of: $0))
         } ?? false
         do {
             if isDefault, let translationID { _ = try await library.ensureDefaultHighlightSet(translationID: translationID) }
@@ -396,6 +396,9 @@ struct VerseHighlightEditorView: View {
                     translationID: translationID
                 )
                 dismiss()
+            } catch LampLibraryError.highlightSetNotFound {
+                await loadSets()
+                errorMessage = "This highlight set has been deleted. Choose another set, then save the highlight."
             } catch {
                 errorMessage = error.localizedDescription
             }

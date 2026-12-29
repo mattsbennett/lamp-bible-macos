@@ -592,7 +592,7 @@ final class LibraryModel: ObservableObject {
         // turning a setting on started, isn't. An open note left as it was
         // would be saved over what the pass brought.
         syncPassObserver = NotificationCenter.default.addObserver(
-            forName: .lampSyncPassEnded, object: library, queue: .main
+            forName: .lampSyncPassEnded, object: self.library, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -2064,15 +2064,17 @@ final class LibraryModel: ObservableObject {
         // The translation the words were chosen in, where the caller knows it:
         // the reader may have moved on by the time this runs.
         guard let translationID = asked ?? selectedTranslationID else { return }
-        let highlight = try await library.saveVerseHighlight(
-            translationID: translationID,
-            reference: reference,
-            startOffset: startOffset,
-            endOffset: endOffset,
-            style: style,
-            color: color,
-            setID: setID
-        )
+        // Only the default set is made where it is missing. Any other was
+        // there to be chosen, so one that has gone was deleted, and stays so.
+        let highlight = LampExactID.same(setID, Self.defaultHighlightSetID(of: translationID))
+            ? try await library.saveVerseHighlight(
+                translationID: translationID, reference: reference, startOffset: startOffset, endOffset: endOffset,
+                style: style, color: color, setID: setID
+            )
+            : try await library.saveVerseHighlight(inExistingSet: .init(
+                setID: setID, reference: reference, startOffset: startOffset, endOffset: endOffset,
+                style: style, color: color
+            ))
         await publishNotesAndHighlightsIfChanged()
         // A highlight records the translation by its first id; the one read
         // may be named by its new one.
@@ -2089,15 +2091,21 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    /// Named by the translation's first ID, as every device names it.
+    static func defaultHighlightSetID(of translationID: String) -> String {
+        "personal-highlights:\(LampTranslationID.original(translationID))"
+    }
+
     /// Removes a set of the reader's own, and every highlight in it.
     ///
     /// The default set is not offered for deletion: it is where an ordinary
     /// highlight goes, so removing it would mean the next highlight recreated
     /// it with nothing in it.
     func deleteHighlightSet(id: String) async throws {
-        // Any translation's: the reader may have moved to another since the
-        // set was chosen.
-        guard !id.utf8.starts(with: "personal-highlights:".utf8) else { return }
+        // By the set's own translation: the reader may have moved to another
+        // since the set was chosen.
+        let set = try await library.highlightSets().first { LampExactID.same($0.id, id) }
+        if let set, LampExactID.same(id, Self.defaultHighlightSetID(of: set.translationID)) { return }
         try await library.deleteHighlightSet(id: id)
         await publishNotesAndHighlightsIfChanged()
         for (reference, highlights) in highlightsByReference {
