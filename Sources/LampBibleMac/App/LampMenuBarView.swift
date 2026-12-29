@@ -7,6 +7,8 @@ struct LampMenuBarView: View {
     var windows = CommandPaletteWindows.registry
     var comeForward: @MainActor () -> Void = Self.bringLampForward
     @Environment(\.openWindow) private var openWindow
+    /// Closes the extra, which would otherwise lie over what it opened.
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: LibraryModel
 
     var body: some View {
@@ -21,6 +23,7 @@ struct LampMenuBarView: View {
                 }
                 Spacer()
                 Button("Open Lamp Bible", systemImage: "arrow.up.forward.app") {
+                    dismiss()
                     comeForward()
                     windows.showLibrary { openWindow(id: "reader") }
                 }
@@ -54,6 +57,7 @@ struct LampMenuBarView: View {
     private func open(_ reading: LampPlanReading, in plan: PlanReadingMode) {
         var mode = plan
         mode.activeReadingID = reading.id
+        dismiss()
         comeForward()
         windows.send(.route(.planReading(mode))) { openWindow(id: "reader") }
     }
