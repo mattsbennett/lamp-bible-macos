@@ -203,4 +203,182 @@ struct ReaderWindowsTests {
             #expect(marks("BSB", model) == (isNote ? [0, 1] : [1, 0]))
         }
     }
+
+    // MARK: A translation removed
+
+    enum Removal: CaseIterable { case here, bySync, midSync }
+
+    private func remove(_ id: String, _ removal: Removal, _ model: LibraryModel) async throws {
+        let module = try #require(model.modules.first { $0.id == id })
+        guard removal != .here else { return await model.remove(module).value }
+        try await model.library.removeQueuingForSync(module)
+        if removal == .bySync { await model.refresh(quiet: true).value }
+    }
+
+    @Test(.timeLimit(.minutes(5)), arguments: Removal.allCases)
+    func theReaderMovesOffARemovedTranslationWhereItStands(removal: Removal) async throws {
+        try await withLibrary([("BSB", Self.john), ("ESV", Self.john)], default: "ESV") { model, _, defaults in
+            let reader = await window(on: place("ESV", 1), model)
+            reader.becomeActive(in: model)
+            reader.openHistoryLocation(place("ESV", 2))
+            await isRead(reader)
+            reader.focusVerse(43_002_001)
+            try await remove("ESV", removal, model)
+            // A sync still going has not had the library read again.
+            if removal == .midSync { reader.refreshQuietly() }
+            await isRead(reader)
+            #expect(model.errorMessage == nil)
+            #expect(reader.currentLocation == place("BSB", 2, verse: 43_002_001))
+            #expect(reader.chapter?.translationID == "BSB")
+            #expect(model.readerLocation == reader.currentLocation)
+            #expect(defaults.string(forKey: "reader.defaultTranslationID") == "ESV")
+            #expect(reader.recentLocations == [place("BSB", 1)])
+            await model.refreshNow()
+            await isRead(reader)
+            #expect(model.errorMessage == nil)
+            #expect(reader.currentLocation == place("BSB", 2, verse: 43_002_001))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func windowsBehindAndTabsPutAwayMoveOffItToo() async throws {
+        let root = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/Library/LibraryRootView.swift"), encoding: .utf8)
+        let change = try #require(root.components(separatedBy: ".onChange(of: model.translations.map(\\.id))").dropFirst().first)
+        #expect(change.components(separatedBy: "\n        }")[0].contains("workspace.translationsChanged()"))
+
+        try await withLibrary([("BSB", Self.john), ("ESV", Self.john)]) { model, _, _ in
+            let front = await window(on: place("BSB", 1), model)
+            front.becomeActive(in: model)
+            let told = await window(on: place("ESV", 2), model), clicked = await window(on: place("ESV", 2), model)
+            let pool = ReaderTabPool(), kept = pool.currentID, released = UUID()
+            pool.current.start(model: model, at: place("ESV", 2))
+            await isRead(pool.current)
+            let second = pool.show(released).workspace
+            second.start(model: model, at: place("ESV", 1))
+            await isRead(second)
+            second.openHistoryLocation(place("ESV", 2))
+            await isRead(second)
+            pool.show(kept)
+            pool.releaseHidden()
+
+            try await remove("ESV", .bySync, model)
+            await isRead(front)
+            @MainActor func check(_ reader: ReaderWorkspace, _ name: Comment) async {
+                await isRead(reader)
+                #expect(reader.currentLocation == place("BSB", 2), name)
+                #expect(reader.chapter?.translationID == "BSB", name)
+                #expect(model.errorMessage == nil, name)
+            }
+            told.translationsChanged()
+            await check(told, "behind")
+            #expect(model.readerLocation == front.currentLocation)
+            clicked.becomeActive(in: model)
+            await check(clicked, "come forward")
+            #expect(model.readerLocation == clicked.currentLocation)
+            pool.current.refreshQuietly()
+            await check(pool.current, "kept")
+            let (again, isNew) = pool.show(released)
+            try #require(isNew)
+            again.start(model: model, at: place("ESV", 2))
+            await check(again, "released")
+            #expect(again.recentLocations == [place("BSB", 1)])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func itLandsWhereTheOtherTranslationHasNoSuchPlace() async throws {
+        let more: Books = [("Matthew", 40, 1), ("John", 43, 3)]
+        for (opening, landing) in [(place("ESV", 43, 3, verse: 43_003_001), place("BSB", 43, 2)),
+                                   (place("ESV", 40, 1, verse: 40_001_001), place("BSB", 43, 1))] {
+            try await withLibrary([("BSB", [("John", 43, 2)]), ("ESV", more)]) { model, _, _ in
+                let reader = await window(on: opening, model)
+                reader.becomeActive(in: model)
+                reader.focusVerse(opening.verseReference)
+                try await remove("ESV", .here, model)
+                await isRead(reader)
+                #expect(reader.currentLocation == landing)
+                #expect(reader.missingBook == nil && model.errorMessage == nil)
+                #expect(!reader.canGoBackInHistory)
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func anOpenPlanStaysInItsReading(hasBook: Bool) async throws {
+        let few: Books = [("Matthew", 40, 1)]
+        try await withLibrary([("BSB", hasBook ? Self.john : few), ("ESV", few + Self.john)]) { model, _, _ in
+            let readings = [40_001_001, 43_002_001].enumerated().map {
+                LampPlanReading(id: $0, startReference: $1, endReference: $1)
+            }
+            var mode: PlanReadingMode? = PlanReadingMode(
+                planID: "plan", planName: "Plan", day: 1, year: 2026, readings: readings, activeReadingID: 1)
+            let plan = Binding(get: { mode }, set: { mode = $0 })
+            let pool = ReaderTabPool()
+            pool.claimFirst(for: pool.currentID, plan: plan)
+            let reader = pool.current
+            reader.start(model: model, at: place("ESV", 43, 2, verse: 43_002_001))
+            reader.becomeActive(in: model)
+            await isRead(reader)
+            try await remove("ESV", .here, model)
+            await isRead(reader)
+            #expect(mode?.activeReadingID == 1)
+            #expect(reader.currentLocation == place("BSB", 43, 2, verse: 43_002_001))
+            #expect(reader.missingBook == (hasBook ? nil : 43))
+            #expect(model.errorMessage == nil)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func withNoTranslationLeftTheReaderIsEmptyAndKeepsItsPlace() async throws {
+        try await withLibrary([("ESV", Self.john)]) { model, root, _ in
+            let reader = await window(on: place("ESV", 2), model)
+            reader.becomeActive(in: model)
+            try await remove("ESV", .here, model)
+            await isRead(reader)
+            #expect(model.translations.isEmpty && model.selectedTranslationID == nil)
+            #expect(reader.chapter == nil && !reader.isLoadingChapter && reader.missingBook == nil)
+            #expect(model.errorMessage == nil)
+            _ = try await model.library.install(from: ModuleMediaFixture.translation(id: "BSB", in: root, books: Self.john))
+            await model.refreshNow()
+            await isRead(reader)
+            #expect(reader.currentLocation == place("BSB", 2) && reader.chapter?.number == 2)
+        }
+    }
+
+    enum Kept: CaseIterable { case renamed, hidden, unreadable }
+
+    @Test(.timeLimit(.minutes(5)), arguments: Kept.allCases)
+    func aTranslationNotRemovedIsKept(_ why: Kept) async throws {
+        let id = why == .renamed ? "KJVs" : "ESV"
+        try await withLibrary([("BSB", Self.john), (id, Self.john)]) { model, root, _ in
+            let front = await window(on: place("BSB", 1), model)
+            front.becomeActive(in: model)
+            let reader = await window(on: place(id, 2), model)
+            switch why {
+            case .renamed:
+                _ = try await model.library.install(from: ModuleMediaFixture.translation(id: "KJV", in: root, books: Self.john))
+                try await remove(id, .bySync, model)
+            case .hidden:
+                model.setModuleHidden(id, hidden: true)
+                await model.refreshNow()
+            case .unreadable:
+                // The list passes over it, and its file is there.
+                let file = try #require(model.library.installedDatabaseURL(moduleID: id))
+                try Data("not a database".utf8).write(to: file)
+                await model.refreshNow()
+            }
+            await isRead(front)
+            #expect(model.translations.contains { $0.id == id } == false)
+            reader.translationsChanged()
+            reader.becomeActive(in: model)
+            await isRead(reader)
+            #expect(LampTranslationID.sameTranslation(try #require(reader.selectedTranslationID), id))
+            #expect(reader.selectedChapterNumber == 2)
+            guard why != .unreadable else { return }
+            #expect(reader.chapter.map { LampTranslationID.sameTranslation($0.translationID, id) } == true)
+            #expect(model.errorMessage == nil)
+        }
+    }
 }

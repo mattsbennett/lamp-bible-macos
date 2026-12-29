@@ -279,6 +279,7 @@ struct LibraryRootView: View {
         // notes stays, and is read again when chosen (`showReaderTab`).
         .onChange(of: model.translations.map(\.id)) { before, now in
             readerPool.releaseHidden()
+            workspace.translationsChanged()
             waitingTabs.translationsChanged(from: before, to: now)
             putBackWaitingTabs()
         }

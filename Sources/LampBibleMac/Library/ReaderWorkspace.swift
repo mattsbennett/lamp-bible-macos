@@ -113,6 +113,10 @@ final class ReaderWorkspace: ObservableObject {
     /// book: a quiet refresh before then keeps it, and any other move clears
     /// it.
     private var replacesMissingBook = false
+    /// Set with `replacesMissingBook` where the translation read was removed.
+    /// The reader didn't move, so where the load lands takes the place of the
+    /// stop the tab was at, rather than adding one.
+    private var keepsStop = false
 
     /// The library this workspace reads through. Set once the window has an
     /// environment to take it from, so a workspace exists before it can read.
@@ -223,15 +227,17 @@ final class ReaderWorkspace: ObservableObject {
         if let location {
             // A link opened in a new tab starts its own history here.
             let verse = planVerse(for: location.startReference, in: windowPlan)
+            // Before the place is opened, which renames the stops in a
+            // translation since removed.
+            if let historyToRestore { history = historyToRestore }
             open(
                 translationID: location.translationID,
                 book: location.bookNumber,
                 chapter: location.chapterNumber,
                 verse: verse
             )
-            if let historyToRestore {
-                history = historyToRestore
-                self.historyToRestore = nil
+            if historyToRestore != nil {
+                historyToRestore = nil
                 if let verse { resolveChapterStop(at: verse) }
                 return
             }
@@ -305,6 +311,7 @@ final class ReaderWorkspace: ObservableObject {
             return
         }
         replacesMissingBook = replacingMissingBook
+        keepsStop = false
         loadBooksAndChapter()
     }
 
@@ -661,6 +668,15 @@ final class ReaderWorkspace: ObservableObject {
         history.visit(location)
     }
 
+    /// The stop the tab is at becomes where it has landed (`keepsStop`).
+    private func moveStop() {
+        keepsStop = false
+        guard let place = currentLocation, history.current?.bookNumber != place.bookNumber
+                || history.current?.chapterNumber != place.chapterNumber else { return }
+        history = ReaderNavigationHistory(backStack: history.backStack, current: place,
+                                          forwardStack: history.forwardStack, capacity: history.capacity)
+    }
+
     /// Tells the library where this window is, when it is the one being used.
     ///
     /// Windows that are not readers — the writing editor, Slide Studio — ask
@@ -717,11 +733,60 @@ final class ReaderWorkspace: ObservableObject {
         loadBooksAndChapter()
     }
 
+    /// The installed translations have changed. A window behind leaves one
+    /// that was removed now, rather than once it comes forward.
+    func translationsChanged() {
+        guard let model, !isBlank, let selectedTranslationID,
+              model.hasRemoved(selectedTranslationID) else { return }
+        loadBooksAndChapter()
+    }
+
+    /// Goes from a translation that has been removed to `next`, at the same
+    /// place, here and in Back and Forward.
+    private func leave(_ removed: String, for next: String) {
+        selectedTranslationID = next
+        // A plan's page stays on its reading, and says so where `next` lacks
+        // the book. A switch under way is still one, and is recorded.
+        if !replacesMissingBook, windowPlan.wrappedValue == nil {
+            replacesMissingBook = true
+            keepsStop = true
+        }
+        func renamed(_ stop: ReaderLocation) -> ReaderLocation {
+            guard LampExactID.same(stop.translationID, removed) else { return stop }
+            return ReaderLocation(translationID: next, bookNumber: stop.bookNumber,
+                                  chapterNumber: stop.chapterNumber, verseReference: stop.verseReference)
+        }
+        history = ReaderNavigationHistory(
+            backStack: history.backStack.map(renamed), current: history.current.map(renamed),
+            forwardStack: history.forwardStack.map(renamed), capacity: history.capacity
+        )
+    }
+
     /// `inPlace` reads again the place on screen, which stays as it is, with
-    /// no loading state, until the read is in.
-    private func loadBooksAndChapter(inPlace: Bool = false) {
+    /// no loading state, until the read is in. `notFound`: a read has just
+    /// found that the translation isn't here (`LibraryModel.hasRemoved`).
+    private func loadBooksAndChapter(inPlace: Bool = false, notFound: Bool = false) {
         // Anything read is a passage chosen: a new tab becomes an ordinary one.
         if isBlank { isBlank = false }
+        var inPlace = inPlace
+        // Every way to a place comes through here, so a tab, a stop in Back
+        // or a link in a translation since removed is read in another too.
+        if let model, let removed = selectedTranslationID, model.hasRemoved(removed, notFound: notFound) {
+            guard let next = model.translationToOpen() else {
+                // Nothing to read, and nothing wrong. The place is kept for
+                // the next translation installed.
+                chapterTask?.cancel()
+                if missingBook != nil { missingBook = nil }
+                if !books.isEmpty { books = [] }
+                if contents != .empty { contents = .empty }
+                contentsRevision = model.chapterRevision
+                if isLoadingChapter { isLoadingChapter = false }
+                model.markInitialContentLoaded()
+                return
+            }
+            leave(removed, for: next)
+            inPlace = false
+        }
         let replacesMissingBook = replacesMissingBook
         // Asked again below, for the book now wanted.
         if !inPlace, missingBook != nil { missingBook = nil }
@@ -792,11 +857,15 @@ final class ReaderWorkspace: ObservableObject {
                     return
                 }
                 let chapter = min(max(selectedChapterNumber, 1), book.chapterCount)
-                if selectedChapterNumber != chapter { selectedChapterNumber = chapter }
+                if selectedChapterNumber != chapter {
+                    selectedChapterNumber = chapter
+                    // The verse chosen was in the chapter that isn't here.
+                    if replacesMissingBook, selectedVerseReference != nil { selectedVerseReference = nil }
+                }
                 if replacesMissingBook {
                     // The switch is settled: recorded and told where it landed.
                     self.replacesMissingBook = false
-                    record()
+                    if keepsStop { moveStop() } else { record() }
                     mirror()
                 } else if history.current == nil {
                     // A first launch's, whose book wasn't known until now.
@@ -842,6 +911,12 @@ final class ReaderWorkspace: ObservableObject {
                 mirror()
             } catch {
                 guard !Task.isCancelled else { return }
+                // Removed since the library was last read, as by a sync that
+                // is still going: not an error, once there is another to read.
+                if case LampLibraryError.moduleNotFound = error, model.hasRemoved(translationID, notFound: true) {
+                    loadBooksAndChapter(notFound: true)
+                    return
+                }
                 model.errorMessage = error.localizedDescription
                 contents = .empty
                 contentsRevision = revision

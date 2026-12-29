@@ -3535,15 +3535,32 @@ final class LibraryModel: ObservableObject {
     /// modern English, with Strong's numbers. A stored default is left as it
     /// is, for when its translation is back. The first listed, where there is
     /// no BSB.
-    private func translationToOpen() -> String? {
+    func translationToOpen() -> String? {
         let chosen = [selectedTranslationID, defaults.string(forKey: "reader.defaultTranslationID")]
             .compactMap { $0 }.filter { !$0.isEmpty }
-        let installed = installedTranslationIDs
+        // Not one whose file has gone since the list was read.
+        let gone = Set(modules.filter { $0.kind == .translation && !$0.isBundled && isFileGone($0.id) }.map(\.id))
+        let installed = installedTranslationIDs.filter { !gone.contains($0) }
         if let held = chosen.lazy.compactMap({ LampTranslationID.held($0, among: installed) }).first {
             return held
         }
-        let shown = translations.map(\.id)
+        let shown = translations.map(\.id).filter { !gone.contains($0) }
         return LampTranslationID.held("BSB", among: shown) ?? shown.first
+    }
+
+    /// Whether the translation `id` names, under any of its names, has
+    /// certainly been removed. Being hidden isn't that, and nor is being left
+    /// out of the list, which passes over a file it couldn't read: the file
+    /// has to be gone too. `notFound` is for a read that has just found
+    /// neither the file nor a bundled copy, whatever the list still shows.
+    func hasRemoved(_ id: String, notFound: Bool = false) -> Bool {
+        guard modulesLoaded, notFound || LampTranslationID.held(id, among: installedTranslationIDs) == nil
+        else { return false }
+        return LampTranslationID.equivalents(of: id).allSatisfy(isFileGone)
+    }
+
+    private func isFileGone(_ id: String) -> Bool {
+        (try? library.installedDatabaseExists(moduleID: id)) == false
     }
 
     /// Everything the first chapter does not wait for.
