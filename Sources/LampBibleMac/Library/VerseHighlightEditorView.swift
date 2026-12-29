@@ -439,9 +439,11 @@ struct HighlightNameSheet<Detail: View>: View {
                 detail
                 Spacer()
                 Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Button(action) { startSaving() }
                     .buttonStyle(.lampProminent)
                     .controlSize(.small)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
             }
         }

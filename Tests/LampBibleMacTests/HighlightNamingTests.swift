@@ -27,8 +27,9 @@ struct HighlightNamingTests {
         }
     }
 
-    /// Presses Save in the sheet, and gives what it says once that is over.
-    private func pressSave(_ typed: Typed, save: @escaping @MainActor () async throws -> Void) async throws -> [String] {
+    /// Presses Save in the sheet, or Return, and gives what it says once that
+    /// is over.
+    private func pressSave(_ typed: Typed, byReturn: Bool = false, save: @escaping @MainActor () async throws -> Void) async throws -> [String] {
         var isOver = false
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 460, height: 400),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -48,7 +49,14 @@ struct HighlightNamingTests {
         var said: [String] = []
         try await withAssistiveReading {
             await turns()
-            try #require(SpokenElement.all(in: view).first { $0.name == "Save" }).press()
+            if byReturn {
+                let press = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+                try #require(window.performKeyEquivalent(with: press))
+            } else {
+                try #require(SpokenElement.all(in: view).first { $0.name == "Save" }).press()
+            }
             var left = 20_000
             while left > 0, !isOver {
                 left -= 1
@@ -85,6 +93,12 @@ struct HighlightNamingTests {
             #expect(try await library.highlightSets().map(\.id) == [mine])
             #expect(try await library.verseHighlights().isEmpty)
         }
+    }
+
+    @Test func returnSavesTheName() async throws {
+        var saves = 0
+        _ = try await pressSave(Typed(), byReturn: true) { saves += 1 }
+        #expect(saves == 1)
     }
 
     @Test func aThemeForASetDeletedElsewhereIsRefusedInTheSheet() async throws {
