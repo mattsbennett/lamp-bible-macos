@@ -260,6 +260,8 @@ private struct ReadingPlanCard: View {
     @EnvironmentObject private var model: LibraryModel
     @State private var day: LampReadingPlanDay?
     @State private var isReadThisVisit = false
+    /// The plan `day` was read from.
+    @State private var loadedPlan: LoadedPlan?
     @State private var isConfirmingDelete = false
     let plan: LampReadingPlan
     let dayNumber: Int
@@ -284,10 +286,18 @@ private struct ReadingPlanCard: View {
         }
     }
 
-    /// Whether `day` was read on this visit, for the day it is now. Another
-    /// day's readings can't be opened or ticked as this one's.
+    private struct Request: Equatable {
+        let day: Int
+        let plan: LoadedPlan
+    }
+
+    private var request: Request { Request(day: dayNumber, plan: LoadedPlan(plan, modules: model.modules)) }
+
+    /// Whether `day` was read on this visit, for the day it is now and from
+    /// the plan there is. Another day's readings, or a replaced plan's, can't
+    /// be opened or ticked as this one's.
     private func isCurrent(_ day: LampReadingPlanDay) -> Bool {
-        isReadThisVisit && day.day == dayNumber
+        isReadThisVisit && day.day == dayNumber && loadedPlan == request.plan
     }
 
     var body: some View {
@@ -393,11 +403,13 @@ private struct ReadingPlanCard: View {
         // Read again on each visit: the plan may have been replaced. Until
         // it has been, a click could open or tick the old one's passage.
         .onPlaceHidden { isReadThisVisit = false }
-        .placeTask(id: dayNumber) {
+        .placeTask(id: request) {
+            let asked = request
             do {
-                let read = try await model.library.readingPlanDay(moduleID: plan.id, day: dayNumber)
+                let read = try await model.library.readingPlanDay(moduleID: plan.id, day: asked.day)
                 guard !Task.isCancelled else { return }
                 if day != read { day = read }
+                if loadedPlan != asked.plan { loadedPlan = asked.plan }
                 isReadThisVisit = true
             } catch {
                 guard !Task.isCancelled else { return }

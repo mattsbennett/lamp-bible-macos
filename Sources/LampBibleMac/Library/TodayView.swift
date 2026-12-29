@@ -3,6 +3,7 @@ import AppKit
 import LampBibleMacSupport
 #endif
 import LampCore
+import LampModuleKit
 import SwiftUI
 
 /// Where the reader was left, for Today's way back to it.
@@ -61,7 +62,7 @@ struct TodayView: View {
             day: dayNumber,
             year: year,
             calendar: day.calendar,
-            planIDs: selectedPlans.map(\.id).sorted(),
+            plans: selectedPlans.map { LoadedPlan($0, modules: model.modules) },
             translationID: model.selectedTranslationID
         )
     }
@@ -479,12 +480,25 @@ struct TodayView: View {
     }
 }
 
-private struct TodayDayRequest: Hashable {
+/// A plan as its readings were read. One replaced under the same ID, which
+/// sync or another window can do while a page shows it, may look the same but
+/// for its module.
+struct LoadedPlan: Equatable {
+    let plan: LampReadingPlan
+    let module: LampInstalledModule?
+
+    init(_ plan: LampReadingPlan, modules: [LampInstalledModule]) {
+        self.plan = plan
+        module = modules.first { $0.kind == .plan && LampExactID.same($0.id, plan.id) }
+    }
+}
+
+private struct TodayDayRequest: Equatable {
     let day: Int
     let year: Int
     /// The week around the day is laid out by it.
     let calendar: Calendar
-    let planIDs: [String]
+    let plans: [LoadedPlan]
     /// Reading times are counted in the translation being read.
     let translationID: String?
 }

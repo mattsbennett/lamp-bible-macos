@@ -35,7 +35,7 @@ struct KeptReadingsTests {
         }
 
         /// A plan that reads one chapter of `book` every day.
-        func install(book: Int) async throws {
+        func install(book: Int, name: String = "Kept Plan") async throws {
             let days = (1...366).map { day -> [String: Any] in
                 let chapter = book * 1_000_000 + (day % 20 + 1) * 1_000
                 return ["day": day, "readings": [["sv": chapter + 1, "ev": chapter + 5]]]
@@ -43,7 +43,7 @@ struct KeptReadingsTests {
             let json = try JSONSerialization.data(withJSONObject: [
                 "meta": [
                     "schemaVersion": LampModuleCompiler.formatVersion, "id": KeptReadingsTests.planID, "type": "plan",
-                    "name": "Kept Plan", "duration": 366, "readingsPerDay": 1,
+                    "name": name, "duration": 366, "readingsPerDay": 1,
                 ] as [String: Any],
                 "days": days,
             ])
@@ -189,6 +189,26 @@ struct KeptReadingsTests {
                 #expect(!bench.says("Open Genesis"), "the replaced plan's passage could be opened")
             }
             try await bench.until { bench.says("Exodus") && !bench.says("Genesis") }
+        }
+    }
+
+    /// As sync or another window replaces one while the page is on screen.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func aPlanReplacedWhileItsPageShowsIsReadAgain(isToday: Bool) async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.install(book: 1)
+        try await withAssistiveReading {
+            if isToday { bench.show(bench.today) } else { bench.show(bench.plans) }
+            try await bench.until { bench.says("Mark Genesis") }
+            try await bench.install(book: 2, name: "Another Plan")
+            for _ in 0..<500 where !bench.says("Mark Exodus") {
+                try await bench.nextIdle()
+                bench.press("Mark Genesis")
+            }
+            #expect(bench.says("Mark Exodus") && !bench.says("Genesis"), "\(bench.names)")
+            for _ in 0..<10 { try await bench.nextIdle() }
+            #expect(try await bench.model.library.completedReadings().isEmpty, "the old passage was ticked in the new plan")
         }
     }
 
