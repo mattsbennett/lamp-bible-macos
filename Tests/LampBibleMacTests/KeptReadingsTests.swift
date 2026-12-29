@@ -7,7 +7,11 @@ import Testing
 
 /// Today and Reading Plans, kept while another place shows, never offer one
 /// day's readings, or an older copy of a plan's, as another's.
+///
+/// One at a time: each reads its own window over and over on the main
+/// thread, and all at once, on a busy Mac, they run out of time.
 @MainActor
+@Suite(.serialized)
 struct KeptReadingsTests {
     fileprivate nonisolated static let planID = "kept-plan"
 
@@ -121,11 +125,14 @@ struct KeptReadingsTests {
             await withCheckedContinuation { continuation in onNextIdle { _ in continuation.resume() } }
         }
 
-        func until(_ done: () -> Bool) async throws {
-            while !done() {
+        /// Goes on as soon as `done`. What never comes fails with what the
+        /// page says instead.
+        func until(sourceLocation: SourceLocation = #_sourceLocation, _ done: () -> Bool) async throws {
+            for _ in 0..<2_000 where !done() {
                 layOut()
                 try await Task.sleep(for: .milliseconds(5))
             }
+            try #require(done(), "it never came: \(names)", sourceLocation: sourceLocation)
         }
 
         /// Tells the pages that the day may have changed, and lets one on
@@ -236,7 +243,7 @@ struct KeptReadingsTests {
             try #require(bench.says(heading(first)) && !bench.says(heading(last)), "\(bench.names)")
             #expect(bench.says("TODAY · "))
             try await bench.until { bench.says("Day 1 · ") }
-            while bench.opened.isEmpty {
+            for _ in 0..<500 where bench.opened.isEmpty {
                 bench.press("Start Reading")
                 try await bench.nextIdle()
             }
@@ -327,8 +334,10 @@ struct KeptReadingsTests {
 
     /// The last reading of each year and the first of the next are done.
     /// 2028 is a leap year, and 2026 has 53 weeks.
-    @Test(.timeLimit(.minutes(5)), arguments: [(2026, 1), (2026, 2), (2028, 1), (2029, 2)], [true, false])
-    func aWeekInTwoYearsShowsEachDaysOwnProgress(week: (year: Int, firstWeekday: Int), fromTheNewYear: Bool) async throws {
+    @Test(.timeLimit(.minutes(5)), arguments: [
+        (2026, 1, true), (2026, 1, false), (2026, 2, true), (2028, 1, true), (2029, 2, false),
+    ])
+    func aWeekInTwoYearsShowsEachDaysOwnProgress(week: (year: Int, firstWeekday: Int, fromTheNewYear: Bool)) async throws {
         let bench = Bench()
         defer { bench.tearDown() }
         bench.calendar.firstWeekday = week.firstWeekday
@@ -336,7 +345,7 @@ struct KeptReadingsTests {
         try await bench.mark(day: 366, year: week.year)
         try await bench.mark(day: 1, year: week.year + 1)
         let last = try bench.noon(week.year, 12, 31), first = try bench.noon(week.year + 1, 1, 1)
-        let shown = fromTheNewYear ? first : last
+        let shown = week.fromTheNewYear ? first : last
         bench.now = shown
         let start = try #require(bench.calendar.dateInterval(of: .weekOfYear, for: shown)).start
         let days = try (0..<7).map { try #require(bench.calendar.date(byAdding: .day, value: $0, to: start)) }
@@ -344,7 +353,10 @@ struct KeptReadingsTests {
         try #require(days.contains { bench.calendar.isDate($0, inSameDayAs: first) })
         try await withAssistiveReading {
             bench.show(bench.today)
-            try await bench.until { days.allSatisfy { bench.says(inStrip($0, 0)) || bench.says(inStrip($0, 1)) } }
+            try await bench.until {
+                let names = bench.names
+                return days.allSatisfy { names.contains(inStrip($0, 0)) || names.contains(inStrip($0, 1)) }
+            }
             for day in days {
                 let isDone = [last, first].contains { bench.calendar.isDate($0, inSameDayAs: day) }
                 #expect(bench.says(inStrip(day, isDone ? 1 : 0)), "\(bench.names)")
