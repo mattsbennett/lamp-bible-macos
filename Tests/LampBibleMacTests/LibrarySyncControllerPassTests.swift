@@ -626,6 +626,37 @@ struct LibrarySyncControllerPassTests {
         #expect(parts.contains("merged 1 duplicate highlight set"))
     }
 
+    /// The default can be the one that goes, where the server already names the other.
+    @Test func aSetTheDefaultWasFoldedIntoIsNotDeleted() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let legacy = "personal-highlights:KJV"
+        try await h.library.saveHighlightSet(.init(id: legacy, name: "My Highlights", translationID: "KJVs"))
+        let primary = try await h.library.ensureDefaultHighlightSet(translationID: "KJV")
+        try #require(primary.id == "personal-highlights:KJVs")
+        for (offset, id) in [legacy, primary.id].enumerated() {
+            try await h.library.saveVerseHighlight(
+                translationID: "KJVs", reference: 43_001_001, startOffset: offset * 5, endOffset: offset * 5 + 4, setID: id)
+        }
+        _ = try #require(try await h.library.foldHighlightSet(primary.id, into: legacy))
+
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        await #expect(throws: LampLibraryError.self) { try await model.deleteHighlightSet(id: legacy) }
+        #expect(try await h.library.highlightSets().map(\.id) == [legacy])
+        #expect(try await h.library.verseHighlights().map(\.startOffset).sorted() == [0, 5])
+    }
+
+    /// One no default was folded into is the reader's to delete.
+    @Test func aSetOnlyNamedAsADefaultCanBeDeleted() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let legacy = "personal-highlights:KJV"
+        try await h.library.saveHighlightSet(.init(id: legacy, name: "Old", translationID: "KJVs"))
+        let model = LibraryModel(library: h.library, defaults: h.defaults, agentApplicationSupportURL: nil)
+        try await model.deleteHighlightSet(id: legacy)
+        #expect(try await h.library.highlightSets().map(\.id) == ["personal-highlights:KJVs"])
+    }
+
     private func duplicatedMark(_ library: LampLibrary) async throws -> LampVerseHighlight {
         try await library.saveHighlightSet(.init(id: "phone", name: "My KJV Highlights", translationID: "KJVs"))
         try await library.recordHighlightSetModuleID("kjv-highlights", forSet: "phone")
