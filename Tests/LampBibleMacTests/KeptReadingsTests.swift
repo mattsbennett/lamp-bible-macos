@@ -128,7 +128,8 @@ struct KeptReadingsTests {
         /// Goes on as soon as `done`. What never comes fails with what the
         /// page says instead.
         func until(sourceLocation: SourceLocation = #_sourceLocation, _ done: () -> Bool) async throws {
-            for _ in 0..<2_000 where !done() {
+            for _ in 0..<2_000 {
+                if done() { return }
                 layOut()
                 try await Task.sleep(for: .milliseconds(5))
             }
