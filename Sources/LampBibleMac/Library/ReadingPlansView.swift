@@ -58,7 +58,9 @@ struct ReadingPlansView: View {
     let openReading: (PlanReadingMode) -> Void
     let openAllReadings: (PlanReadingMode) -> Void
 
-    private let date = Date()
+    var clock = DayClock()
+
+    @State private var day = PageDay()
 
     /// Brings the plan a search result named into view, and forgets the
     /// request so returning here later does not scroll away from wherever
@@ -146,7 +148,8 @@ struct ReadingPlansView: View {
         ForEach(plans) { plan in
             ReadingPlanCard(
                 plan: plan,
-                date: date,
+                dayNumber: day.number,
+                year: day.year,
                 openReading: openReading,
                 openAllReadings: openAllReadings
             )
@@ -219,8 +222,9 @@ struct ReadingPlansView: View {
                 }
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.readingPlans)
-        .placeTask {
-            await model.loadPlanProgress(year: LampPlanCalendar.year(for: date))
+        .followsToday($day, clock: clock)
+        .placeTask(id: day.year) {
+            await model.loadPlanProgress(year: day.year)
             await model.takeInRequestedReadingPlans()
         }
     }
@@ -258,12 +262,10 @@ private struct ReadingPlanCard: View {
     @State private var isReadThisVisit = false
     @State private var isConfirmingDelete = false
     let plan: LampReadingPlan
-    let date: Date
+    let dayNumber: Int
+    let year: Int
     let openReading: (PlanReadingMode) -> Void
     let openAllReadings: (PlanReadingMode) -> Void
-
-    private var dayNumber: Int { LampPlanCalendar.dayNumber(for: date) }
-    private var year: Int { LampPlanCalendar.year(for: date) }
 
     /// The module this plan is removed through, or nil for one that came
     /// with Lamp — those stay.
@@ -280,6 +282,12 @@ private struct ReadingPlanCard: View {
                 isConfirmingDelete = true
             }
         }
+    }
+
+    /// Whether `day` was read on this visit, for the day it is now. Another
+    /// day's readings can't be opened or ticked as this one's.
+    private func isCurrent(_ day: LampReadingPlanDay) -> Bool {
+        isReadThisVisit && day.day == dayNumber
     }
 
     var body: some View {
@@ -343,8 +351,8 @@ private struct ReadingPlanCard: View {
                         openReading: openReading,
                         openAllReadings: openAllReadings
                     )
-                    .allowsHitTesting(isReadThisVisit)
-                    .accessibilityHidden(!isReadThisVisit)
+                    .allowsHitTesting(isCurrent(day))
+                    .accessibilityHidden(!isCurrent(day))
                 }
 
                 if let fullDescription = plan.fullDescription, !fullDescription.isEmpty {

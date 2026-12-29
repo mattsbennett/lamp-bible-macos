@@ -1,3 +1,4 @@
+import LampCore
 import SwiftUI
 
 /// The detail column's places: the Reader, always mounted, and each other
@@ -215,6 +216,98 @@ extension View {
     /// goes, and run again when it is back.
     func placeTask(id: some Equatable = 0, _ action: @escaping @MainActor () async -> Void) -> some View {
         modifier(PlaceTask(id: id, action: action))
+    }
+
+    /// Puts a page back to today each time its place comes into view, and
+    /// moves it on as the day ends while it is there. Out of view, it hears
+    /// of nothing.
+    func followsToday(_ day: Binding<PageDay>, clock: DayClock) -> some View {
+        modifier(FollowsToday(day: day, clock: clock))
+    }
+}
+
+/// Where a page learns what day it is, and that it may have changed.
+struct DayClock {
+    var now: () -> Date = { Date() }
+    var calendar: () -> Calendar = { .current }
+    var notifications: NotificationCenter = .default
+
+    /// One turn at once, and one whenever the day may be another: at
+    /// midnight, on waking on a later day, or as the clock or the time zone
+    /// is changed.
+    var changes: AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { [notifications] turns in
+            let names: [Notification.Name] = [.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange]
+            let observers = names.map { name in
+                notifications.addObserver(forName: name, object: nil, queue: nil) { _ in turns.yield() }
+            }
+            turns.onTermination = { _ in observers.forEach { notifications.removeObserver($0) } }
+            turns.yield()
+        }
+    }
+}
+
+/// The day a page shows, and the day it is. Kept with the calendar both were
+/// told by, which says what days they were once the time zone has changed.
+struct PageDay: Equatable {
+    var shown: Date
+    private(set) var today: Date
+    private(set) var calendar: Calendar
+
+    /// Today.
+    init(_ clock: DayClock = DayClock()) {
+        calendar = clock.calendar()
+        today = calendar.startOfDay(for: clock.now())
+        shown = today
+    }
+
+    var isToday: Bool { isToday(shown) }
+    func isToday(_ date: Date) -> Bool { calendar.isDate(date, inSameDayAs: today) }
+
+    /// The day and the year a plan has it as, in this calendar's time zone:
+    /// `LampPlanCalendar.calendar` keeps the one Lamp was opened in.
+    var number: Int { LampPlanCalendar.dayNumber(for: shown, calendar: planCalendar) }
+    var year: Int { LampPlanCalendar.year(for: shown, calendar: planCalendar) }
+
+    private var planCalendar: Calendar {
+        var plan = LampPlanCalendar.calendar
+        plan.timeZone = calendar.timeZone
+        return plan
+    }
+
+    /// Takes in the day it is now. A page on the day that has ended moves on
+    /// with it; one turned to another day stays there.
+    mutating func follow(_ clock: DayClock) {
+        let now = PageDay(clock)
+        guard !isToday else {
+            self = now
+            return
+        }
+        let turnedTo = calendar.dateComponents([.era, .year, .month, .day], from: shown)
+        calendar.timeZone = now.calendar.timeZone
+        shown = calendar.date(from: turnedTo) ?? shown
+        (today, calendar) = (now.today, now.calendar)
+    }
+}
+
+private struct FollowsToday: ViewModifier {
+    @Binding var day: PageDay
+    let clock: DayClock
+
+    func body(content: Content) -> some View {
+        content
+            .onPlaceShown { show(PageDay(clock)) }
+            .placeTask {
+                for await _ in clock.changes {
+                    var next = day
+                    next.follow(clock)
+                    show(next)
+                }
+            }
+    }
+
+    private func show(_ next: PageDay) {
+        if day != next { day = next }
     }
 }
 

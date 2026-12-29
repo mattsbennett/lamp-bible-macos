@@ -26,7 +26,7 @@ struct TodayReaderPlace: Equatable {
 /// equals, each a single click from where it goes.
 struct TodayView: View {
     @EnvironmentObject private var model: LibraryModel
-    @State private var date = Date()
+    @State private var day = PageDay()
     @State private var daysByPlanID: [String: LampReadingPlanDay] = [:]
     /// What `daysByPlanID` was read for. Until another day's readings are
     /// read, those shown can't be opened or ticked as that day's.
@@ -46,9 +46,11 @@ struct TodayView: View {
     let continueReading: () -> Void
     let openQuiz: (String) -> Void
     let openWriting: (LampDevotional) -> Void
+    var clock = DayClock()
 
-    private var dayNumber: Int { LampPlanCalendar.dayNumber(for: date) }
-    private var year: Int { LampPlanCalendar.year(for: date) }
+    private var date: Date { day.shown }
+    private var dayNumber: Int { day.number }
+    private var year: Int { day.year }
 
     private var selectedPlans: [LampReadingPlan] {
         model.plans.filter { model.selectedPlanIDs.contains($0.id) }
@@ -58,6 +60,7 @@ struct TodayView: View {
         TodayDayRequest(
             day: dayNumber,
             year: year,
+            calendar: day.calendar,
             planIDs: selectedPlans.map(\.id).sorted(),
             translationID: model.selectedTranslationID
         )
@@ -102,8 +105,7 @@ struct TodayView: View {
                     ToolbarItem(placement: .primaryAction) { dateControls }
                 }
         }
-        // Back to today, whatever day it was left on.
-        .onPlaceShown { if !isToday { date = Date() } }
+        .followsToday($day, clock: clock)
         .onPlaceHidden {
             showingCalendar = false
             isReadThisVisit = false
@@ -119,7 +121,7 @@ struct TodayView: View {
 
     // MARK: The date
 
-    private var isToday: Bool { Calendar.current.isDateInToday(date) }
+    private var isToday: Bool { day.isToday }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 24) {
@@ -172,11 +174,11 @@ struct TodayView: View {
             .help("Choose a day from the calendar")
             .popover(isPresented: $showingCalendar, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
-                    DatePicker("Reading Date", selection: $date, displayedComponents: .date)
+                    DatePicker("Reading Date", selection: $day.shown, displayedComponents: .date)
                         .datePickerStyle(.graphical)
                         .labelsHidden()
                     Button("Go to Today") {
-                        date = Calendar.current.startOfDay(for: Date())
+                        day = PageDay(clock)
                         showingCalendar = false
                     }
                     .disabled(isToday)
@@ -191,7 +193,7 @@ struct TodayView: View {
     }
 
     private func step(by days: Int) {
-        date = Calendar.current.date(byAdding: .day, value: days, to: date) ?? date
+        day.shown = day.calendar.date(byAdding: .day, value: days, to: date) ?? date
     }
 
     // MARK: The week
@@ -201,22 +203,22 @@ struct TodayView: View {
     /// click on a day shows that day.
     private var weekStrip: some View {
         HStack(spacing: 8) {
-            ForEach(week) { day in
-                let state = completion(of: day)
+            ForEach(week) { other in
+                let state = completion(of: other)
                 Button {
-                    date = day.date
+                    day.shown = other.date
                 } label: {
                     TodayWeekDayCell(
-                        date: day.date,
-                        isShown: Calendar.current.isDate(day.date, inSameDayAs: date),
-                        isToday: Calendar.current.isDateInToday(day.date),
+                        date: other.date,
+                        isShown: day.calendar.isDate(other.date, inSameDayAs: date),
+                        isToday: day.isToday(other.date),
                         done: state.done,
                         total: state.total
                     )
                 }
                 .buttonStyle(.plain)
-                .help(weekDayHelp(day, state))
-                .accessibilityLabel(weekDayHelp(day, state))
+                .help(weekDayHelp(other, state))
+                .accessibilityLabel(weekDayHelp(other, state))
             }
         }
         .frame(maxWidth: .infinity)
@@ -418,7 +420,7 @@ struct TodayView: View {
             daysByPlanID = loaded
             loadedRequest = asked
             isReadThisVisit = true
-            let found = try await loadWeek(around: date, today: loaded)
+            let found = try await loadWeek(around: day, today: loaded)
             try Task.checkCancellation()
             week = found
         } catch {
@@ -432,26 +434,26 @@ struct TodayView: View {
 
     /// The shown day's week, reusing the shown day's readings already read.
     private func loadWeek(
-        around shown: Date,
+        around shown: PageDay,
         today: [String: LampReadingPlanDay]
     ) async throws -> [TodayWeekDay] {
-        let calendar = Calendar.current
-        guard let interval = calendar.dateInterval(of: .weekOfYear, for: shown) else { return [] }
+        let calendar = shown.calendar
+        guard let interval = calendar.dateInterval(of: .weekOfYear, for: shown.shown) else { return [] }
         var days: [TodayWeekDay] = []
         for offset in 0..<7 {
-            guard let day = calendar.date(byAdding: .day, value: offset, to: interval.start) else { continue }
-            let number = LampPlanCalendar.dayNumber(for: day)
-            let year = LampPlanCalendar.year(for: day)
+            guard let date = calendar.date(byAdding: .day, value: offset, to: interval.start) else { continue }
+            var other = shown
+            other.shown = date
             var plans: [(planID: String, day: LampReadingPlanDay)] = []
             for plan in selectedPlans {
                 try Task.checkCancellation()
-                if calendar.isDate(day, inSameDayAs: shown) {
+                if calendar.isDate(date, inSameDayAs: shown.shown) {
                     if let planDay = today[plan.id] { plans.append((plan.id, planDay)) }
-                } else if let planDay = try await model.library.readingPlanDay(moduleID: plan.id, day: number) {
+                } else if let planDay = try await model.library.readingPlanDay(moduleID: plan.id, day: other.number) {
                     plans.append((plan.id, planDay))
                 }
             }
-            days.append(TodayWeekDay(date: day, year: year, plans: plans))
+            days.append(TodayWeekDay(date: date, year: other.year, plans: plans))
         }
         return days
     }
@@ -480,6 +482,8 @@ struct TodayView: View {
 private struct TodayDayRequest: Hashable {
     let day: Int
     let year: Int
+    /// The week around the day is laid out by it.
+    let calendar: Calendar
     let planIDs: [String]
     /// Reading times are counted in the translation being read.
     let translationID: String?

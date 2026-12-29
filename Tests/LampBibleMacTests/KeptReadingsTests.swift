@@ -17,6 +17,13 @@ struct KeptReadingsTests {
         let temporary = TemporaryDefaults("lamp.keptreadings.")
         let model: LibraryModel
         var opened: [PlanReadingMode] = []
+        /// The time it is, or the real one, by a clock and a centre of the
+        /// test's own.
+        var now: Date?
+        var calendar = Calendar.current
+        let notifications = NotificationCenter()
+        /// How often a page has asked the time.
+        private(set) var asked = 0
         private var window: NSWindow?
         private var host: NSHostingView<AnyView>?
 
@@ -68,18 +75,38 @@ struct KeptReadingsTests {
             layOut()
         }
 
+        private var clock: DayClock {
+            DayClock(
+                now: { [weak self] in
+                    self?.asked += 1
+                    return self?.now ?? Date()
+                },
+                calendar: { [weak self] in self?.calendar ?? .current }, notifications: notifications
+            )
+        }
+
+        /// Noon that day.
+        func noon(_ year: Int, _ month: Int, _ day: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)))
+        }
+
+        func mark(day: Int, year: Int) async throws {
+            try await model.library.setReadingCompleted(
+                planID: KeptReadingsTests.planID, day: day, readingIndex: 0, year: year, completed: true)
+        }
+
         var today: some View {
             TodayView(
                 isMakingPlan: .constant(false), readerPlace: nil, showImporter: {}, showPlans: {},
                 openReading: { [weak self] in self?.opened.append($0) }, openAllReadings: { _ in },
-                continueReading: {}, openQuiz: { _ in }, openWriting: { _ in }
+                continueReading: {}, openQuiz: { _ in }, openWriting: { _ in }, clock: clock
             )
         }
 
         var plans: some View {
             ReadingPlansView(
                 initialPlanID: .constant(nil), isMakingPlan: .constant(false), showImporter: {},
-                openReading: { _ in }, openAllReadings: { _ in }
+                openReading: { _ in }, openAllReadings: { _ in }, clock: clock
             )
         }
 
@@ -99,6 +126,17 @@ struct KeptReadingsTests {
                 layOut()
                 try await Task.sleep(for: .milliseconds(5))
             }
+        }
+
+        /// Tells the pages that the day may have changed, and lets one on
+        /// screen take it in.
+        func post(_ name: Notification.Name = .NSCalendarDayChanged, turns: Int = 5) async throws {
+            let before = asked
+            notifications.post(name: name, object: nil)
+            for _ in 0..<500 where asked == before { try await nextIdle() }
+            try #require(asked > before, "the page didn't ask what day it is")
+            layOut()
+            for _ in 0..<turns { try await nextIdle() }
         }
 
         func tearDown() {
@@ -152,5 +190,156 @@ struct KeptReadingsTests {
             }
             try await bench.until { bench.says("Exodus") && !bench.says("Genesis") }
         }
+    }
+
+    /// The page's date, as its heading has it.
+    private func heading(_ date: Date) -> String { date.formatted(.dateTime.month(.wide).day().year()) }
+    /// A day of the week strip, as it is spoken.
+    private func inStrip(_ date: Date, _ done: Int) -> String {
+        "\(date.formatted(.dateTime.weekday(.wide).month(.wide).day())): \(done) of 1 readings done"
+    }
+
+    @Test(.timeLimit(.minutes(5)), arguments: [
+        Notification.Name.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange,
+    ])
+    func todayMovesOnWithTheDay(name: Notification.Name) async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.install(book: 1)
+        let last = try bench.noon(2026, 12, 31), first = try bench.noon(2027, 1, 1)
+        bench.now = last
+        try await withAssistiveReading {
+            bench.show(bench.today)
+            try await bench.until { bench.says(heading(last)) && bench.says("Start Reading") && bench.says(inStrip(last, 0)) }
+            bench.now = first
+            try await bench.post(name)
+            try #require(bench.says(heading(first)) && !bench.says(heading(last)), "\(bench.names)")
+            #expect(bench.says("TODAY · "))
+            try await bench.until { bench.says("Day 1 · ") }
+            while bench.opened.isEmpty {
+                bench.press("Start Reading")
+                try await bench.nextIdle()
+            }
+            #expect(bench.opened.first.map { [$0.day, $0.year] } == [1, 2027])
+            // What is ticked is the new day's.
+            bench.press("Mark Genesis 2")
+            try await bench.until { !bench.model.completedReadingIDs.isEmpty }
+            #expect(bench.model.completedReadingIDs == ["\(Self.planID)_1_0_2027"])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5))) func aPageTurnedToAnotherDayStaysThere() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        bench.calendar.firstWeekday = 1
+        try await bench.install(book: 1)
+        let days = try (28...31).map { try bench.noon(2026, 12, $0) }
+        bench.now = days[1]
+        try await withAssistiveReading {
+            bench.show(bench.today)
+            try await bench.until { bench.says("Start Reading") && bench.says(inStrip(days[2], 0)) }
+            // To the day after, which midnight then makes today.
+            bench.press(inStrip(days[2], 0))
+            try await bench.until { bench.says(heading(days[2])) }
+            #expect(!bench.says("TODAY · "))
+            bench.now = days[2]
+            try await bench.post()
+            #expect(bench.says(heading(days[2])) && bench.says("TODAY · "), "\(bench.names)")
+            bench.now = days[3]
+            try await bench.post()
+            #expect(bench.says(heading(days[3])) && bench.says("TODAY · "), "\(bench.names)")
+            // To one that has gone.
+            try await bench.until { bench.says(inStrip(days[0], 0)) }
+            bench.press(inStrip(days[0], 0))
+            try await bench.until { bench.says(heading(days[0])) }
+            bench.now = try bench.noon(2027, 1, 1)
+            try await bench.post()
+            #expect(bench.says(heading(days[0])) && !bench.says("TODAY · "), "\(bench.names)")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func aPageOutOfViewAtMidnightIsRightWhenShown(isToday: Bool) async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.install(book: 1)
+        bench.now = try bench.noon(2026, 12, 31)
+        func page(isShown: Bool) {
+            if isToday { bench.show(bench.today, isShown: isShown) } else { bench.show(bench.plans, isShown: isShown) }
+        }
+        try await withAssistiveReading {
+            page(isShown: true)
+            try await bench.until { bench.says("Day 366") }
+            page(isShown: false)
+            for _ in 0..<5 { try await bench.nextIdle() }
+            let asked = bench.asked
+            bench.now = try bench.noon(2027, 1, 1)
+            bench.notifications.post(name: .NSCalendarDayChanged, object: nil)
+            for _ in 0..<20 { try await bench.nextIdle() }
+            #expect(bench.asked == asked, "a page out of view took in the day")
+            page(isShown: true)
+            for _ in 0..<5 { try await bench.nextIdle() }
+            try #require(bench.asked > asked, "the page came back without asking what day it is")
+            try await bench.until { bench.says("Day 1") && !bench.says("Day 366") }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(5))) func readingPlansMoveOnWithTheDay() async throws {
+        let bench = Bench()
+        defer { bench.tearDown() }
+        try await bench.install(book: 1)
+        try await bench.mark(day: 366, year: 2026)
+        bench.now = try bench.noon(2026, 12, 31)
+        try await withAssistiveReading {
+            bench.show(bench.plans)
+            try await bench.until { bench.says("Day 366") && bench.says("1 of 1 read") }
+            bench.now = try bench.noon(2027, 1, 1)
+            try await bench.post(turns: 0)
+            #expect(!bench.says("Day 366"), "the last day's readings could be ticked as the new year's")
+            try await bench.until { bench.names.contains("Day 1") }
+            #expect(bench.says("0 of 1 read"), "\(bench.names)")
+            bench.press("Mark Genesis 2")
+            try await bench.until { bench.says("1 of 1 read") }
+            let kept = try await bench.model.library.completedReadings(year: 2027).map(\.day)
+            #expect(kept == [1])
+        }
+    }
+}
+
+/// The day a page shows as the time zone changes under it.
+struct PageDayTests {
+    private func clock(_ time: String, _ zone: String) throws -> DayClock {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: zone))
+        let now = try Date(time, strategy: .iso8601)
+        return DayClock(now: { now }, calendar: { [calendar] in calendar })
+    }
+
+    @Test func aPageOnTodayTakesTheNewZonesDay() throws {
+        // 11 at night on 31 December in New York.
+        var day = PageDay(try clock("2027-01-01T04:00:00Z", "America/New_York"))
+        #expect(day.number == 366 && day.year == 2026)
+        try day.follow(clock("2027-01-01T04:05:00Z", "Europe/London"))
+        #expect(day.isToday && day.number == 1 && day.year == 2027)
+        try day.follow(clock("2027-01-01T04:10:00Z", "America/New_York"))
+        #expect(day.isToday && day.number == 366 && day.year == 2026)
+    }
+
+    @Test func aPageTurnedToAnotherDayIsOnThatDayInTheNewZone() throws {
+        var day = PageDay(try clock("2026-12-30T17:00:00Z", "America/New_York"))
+        day.shown = try #require(day.calendar.date(byAdding: .day, value: -5, to: day.shown))
+        #expect(day.number == 360 && day.year == 2026)
+        for zone in ["America/Los_Angeles", "Pacific/Auckland", "Europe/London"] {
+            try day.follow(clock("2026-12-30T17:05:00Z", zone))
+            #expect(!day.isToday && day.number == 360 && day.year == 2026, "\(zone)")
+        }
+    }
+
+    /// So that nothing is drawn again for a clock put right by a second.
+    @Test func theSameDayIsNoChange() throws {
+        var day = PageDay(try clock("2026-12-30T17:00:00Z", "America/New_York"))
+        let before = day
+        try day.follow(clock("2026-12-30T17:00:01Z", "America/New_York"))
+        #expect(day == before)
     }
 }
