@@ -3090,6 +3090,10 @@ private struct NoteDraftEditor: View {
     @State private var editorIsUnread = false
     @State private var editorHeight = NoteEditorMetrics.minimumHeight
     @State private var rowID = UUID()
+    /// Counts the times a note was found to have changed, whichever it was.
+    @State private var noteChanges = 0
+    /// The `reloadToken` of the last load that ended.
+    @State private var loadedToken: UUID?
     @FocusState private var focusedField: NoteEditorField?
 
     private var verseNumber: Int { LampBibleReferenceFormatter.components(of: reference).verse }
@@ -3261,7 +3265,11 @@ private struct NoteDraftEditor: View {
         .disabled(draft.isSaving)
         .modifier(TakesSave(canSave: takesSave, save: save))
         .lampCard(padding: 16)
-        .task(id: NoteEditorLoad(reference: reference, token: reloadToken)) {
+        // Told of here rather than from what the model lists for the chapter
+        // being read: this pane's window may be behind another, on its own
+        // chapter, and what is listed of My Notes is only its dates.
+        .onReceive(model.notesAndHighlightsChanged) { noteChanges += 1 }
+        .task(id: NoteEditorLoad(reference: reference, token: reloadToken, changes: noteChanges, isSaving: draft.isSaving)) {
             await load()
         }
         .task(id: model.personalNoteLoad(reference, token: reloadToken)) {
@@ -3327,20 +3335,33 @@ private struct NoteDraftEditor: View {
     private var press: NoteSavePress { NoteSavePress(draft: draft, pane: studyPane, reader: reader, model: model) }
 
     private func load() async {
-        draft.isLoading = true
+        // Until its save or deletion ends, a draft takes no note. This runs again then.
+        guard !draft.isSaving else { return }
+        // Read again only because some note changed, the editor shows nothing
+        // and goes on taking Save unless this one did.
+        let isAsked = loadedToken != reloadToken
+        if isAsked { draft.isLoading = true }
         // A cancelled load has been replaced by one still running, so the
         // draft goes on waiting for that one.
         defer { if !Task.isCancelled { draft.isLoading = false } }
         // A failed save's error stays with the words it left unsaved.
         // So does word of something that failed while the verse was away.
-        if !hasUnsavedEdits, !draft.hasUnseenError { draft.errorMessage = nil }
+        if isAsked, !hasUnsavedEdits, !draft.hasUnseenError { draft.errorMessage = nil }
         let writes = draft.finishedWrites
         do {
             let note = try await model.personalNote(for: reference, moduleID: moduleID)
             // This draft belongs to the verse and module. Selection can leave
             // and return without SwiftUI starting another load for it.
             guard !Task.isCancelled else { return }
+            if note == nil, draft.hasLoaded, !draft.isInMyNotes, draft.isNews(note),
+               try await model.library.editableModule(id: moduleID) == nil {
+                // The note went with its module. The words stay, for a save to recover in My Notes.
+                if !Task.isCancelled { loadedToken = reloadToken }
+                return
+            }
+            guard !Task.isCancelled else { return }
             if draft.hasLoaded, draft.isNews(note) {
+                draft.isLoading = true
                 // A page may hold typing it hasn't reported, which the changed
                 // note would replace as though nothing had been typed.
                 await draft.lastPageSettled()
@@ -3352,9 +3373,11 @@ private struct NoteDraftEditor: View {
             } else {
                 draft.take(note, readAfter: writes)
             }
+            loadedToken = reloadToken
             takeQuote()
         } catch {
             guard !Task.isCancelled else { return }
+            loadedToken = nil
             // It must not replace word of something else that hasn't been seen.
             if !draft.hasUnseenError { draft.errorMessage = target.message(for: error) }
         }
@@ -3569,6 +3592,10 @@ struct NoteEditorLoad: Hashable {
     let token: UUID
     var hasNote = false
     var modified: Date? = nil
+    /// The changes to notes heard of by an open editor, and whether its own
+    /// save or deletion is under way: what is stored is read as each ends.
+    var changes = 0
+    var isSaving = false
 }
 
 /// The visual note editor grows with its content, within bounds: tall enough to

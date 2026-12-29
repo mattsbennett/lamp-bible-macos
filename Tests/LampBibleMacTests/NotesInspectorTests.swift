@@ -1,6 +1,7 @@
 import AppKit
 import LampBibleMacSupport
 import LampCore
+import SQLite3
 import SwiftUI
 import Testing
 import WebKit
@@ -34,6 +35,8 @@ struct NotesInspectorTests {
         var token = UUID()
         /// False as when another tool or tab shows in the pane's place.
         var isShown = true
+        /// The module `ReloadingEditor` writes in, where it isn't the pane's.
+        var target: NoteTarget?
     }
 
     private struct Leavable<Content: View>: View {
@@ -84,7 +87,7 @@ struct NotesInspectorTests {
         let target: NoteTarget
 
         var body: some View {
-            PersonalNoteEditor(reference: verse.id, verse: verse, target: target, editableNotes: [],
+            PersonalNoteEditor(reference: verse.id, verse: verse, target: reloads.target ?? target, editableNotes: [],
                                hasPersonalNote: true, installedNotes: [], reloadToken: reloads.token)
         }
     }
@@ -534,6 +537,203 @@ struct NotesInspectorTests {
             try await wait(shown.host) { draft.isLoading }
             try await wait(shown.host) { !draft.isLoading }
             #expect(draft.current.content == "From elsewhere" && !draft.hasUnsavedEdits && !draft.changedElsewhere)
+        }
+    }
+
+    /// Writes the library's file directly, dated as the statement says.
+    private func writeRow(_ sql: String, _ shown: Shown) {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        let path = shown.model.library.rootURL.appendingPathComponent("UserData.sqlite").path
+        #expect(sqlite3_open(path, &db) == SQLITE_OK)
+        // The library may be part way through a write of its own.
+        sqlite3_busy_timeout(db, 60_000)
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+    }
+
+    /// The open editor of verse six, in My Notes or a module of the reader's own, its page ready to write in.
+    private func openEditor(
+        inAModule: Bool, _ shown: Shown
+    ) async throws -> (draft: PersonalNoteDraft, page: WKWebView, module: String) {
+        var module = mine
+        if inAModule {
+            module = try await shown.model.library.createEditableModule(kind: .notes, name: "Study").id
+            await shown.model.refreshNow()
+            try await shown.model.savePersonalNote(reference: six, moduleID: module, title: "Note 6", content: "Body 6",
+                                                   verseReferences: [six], footnotes: [])
+            shown.reloads.target = NoteTarget(module, in: shown.model)
+        }
+        try await wait(shown.host) {
+            guard let draft = shown.pane.noteDraft(on: six, in: module), let page = page(in: shown.host) else { return false }
+            return draft.isOnAPage && !draft.isLoading && page.documentKey == draft.pageKey && page.hasLoadedContent
+                && !page.awaitingReadBack && page.viewMode == .edit && page.lastKnownMarkdown == "Body 6"
+        }
+        let web = try #require(page(in: shown.host)?.webView)
+        await pages.holdTimers(web)
+        return (try #require(shown.pane.noteDraft(on: six, in: module)), web, module)
+    }
+
+    /// Lets a read of the note that was started, if any was, come to its end.
+    private func settle(_ web: WKWebView, _ shown: Shown) async throws {
+        for _ in 0..<5 {
+            for _ in 0..<10 {
+                shown.host.layoutSubtreeIfNeeded()
+                await turn()
+            }
+            _ = try await shown.model.personalNote(for: six)
+            await pages.pageHasAnswered(web)
+        }
+    }
+
+    /// Tells the editor that some note changed, and holds the library while it looks whether its own did.
+    private func looksAgainUnseen(_ draft: PersonalNoteDraft, _ web: WKWebView, _ shown: Shown) async throws -> Bool {
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        holdNow(shown.model.library, until: release)
+        shown.model.notesAndHighlightsChanged.send()
+        for _ in 0..<20 {
+            shown.host.layoutSubtreeIfNeeded()
+            await turn()
+        }
+        let isUnseen = !draft.isLoading
+        release.signal()
+        try await settle(web, shown)
+        return isUnseen
+    }
+
+    /// No reader is active, as for a window behind another, so nothing lists
+    /// the chapter's notes again: what a sync pass ends with reaches the editor.
+    @Test(arguments: [false, true])
+    func anOpenUneditedNoteShowsAChangeMadeElsewhere(inAModule: Bool) async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, module) = try await openEditor(inAModule: inAModule, shown)
+            let editor = draft.editorID, page = page(in: shown.host), library = shown.model.library
+            for (change, text) in [("changed", "From elsewhere"), ("in the same second", "At once"), ("deleted", ""),
+                                   ("added", "Begun elsewhere")] {
+                if change == "in the same second" {
+                    writeRow("UPDATE personal_notes SET content = '\(text)' WHERE module_id = '\(module)' AND verse_id = \(six)", shown)
+                } else {
+                    try await library.setPersonalVerseNote(reference: six, moduleID: module, content: text)
+                }
+                await shown.model.refresh(quiet: true).value
+                try await wait(shown.host) { !draft.isLoading && draft.saved.content == text }
+                #expect(draft.current.content == text && !draft.hasUnsavedEdits && !draft.changedElsewhere, "\(change)")
+                #expect(draft.isSavedNote == !text.isEmpty, "\(change)")
+                await pages.pageHasAnswered(web)
+                #expect(await pages.evaluate(web, "window.editorAPI.getContent()") as? String == text, "\(change)")
+            }
+            // What is saved now is over the note that was shown.
+            draft.current.content = "Begun elsewhere, and added to"
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            #expect(try await shown.model.personalNote(for: six, moduleID: module)?.content == "Begun elsewhere, and added to")
+            #expect(draft.editorID == editor && self.page(in: shown.host) === page)
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aChangeMadeElsewhereWhileTypingIsSaid(inAModule: Bool) async throws {
+        try await withAssistiveReading { try await withPane(editorOnly: true) { shown in
+            let (draft, web, module) = try await openEditor(inAModule: inAModule, shown)
+            let editor = draft.editorID
+            // The page hasn't reported it.
+            let typed = await pages.evaluate(
+                web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String
+            try #require(typed?.contains("---") == true && !draft.hasUnsavedEdits)
+            for text in ["From elsewhere", ""] {
+                try await shown.model.library.setPersonalVerseNote(reference: six, moduleID: module, content: text)
+                await shown.model.refresh(quiet: true).value
+                try await wait(shown.host) { !draft.isLoading && draft.saved.content == text }
+                #expect(draft.current.content == typed && draft.changedElsewhere && draft.hasUnsavedEdits)
+                shown.host.layoutSubtreeIfNeeded()
+                #expect(words(in: shown.host).contains("changed elsewhere"))
+                #expect(draft.editorID == editor)
+            }
+            await pages.runHeldTimers(web)
+        } }
+    }
+
+    /// Each of the editor's own writes is heard of as any other's is.
+    @Test(arguments: [false, true])
+    func theEditorsOwnWritesAreNoChangeMadeElsewhere(inAModule: Bool) async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, module) = try await openEditor(inAModule: inAModule, shown)
+            let editor = draft.editorID, page = page(in: shown.host)
+            let typed = try #require(await pages.evaluate(
+                web, "window.editorAPI.insertHorizontalRule(); window.editorAPI.getContent()") as? String)
+            for unasked in [false, true] {
+                draft.current.title = unasked ? "Saved by Lamp" : "Saved"
+                await draft.submit(studyPane: shown.pane, model: shown.model, unasked: unasked).value
+                #expect(try await looksAgainUnseen(draft, web, shown))
+                #expect(!draft.changedElsewhere && !draft.hasUnsavedEdits && draft.current.content == "Body 6")
+                #expect(await pages.evaluate(web, "window.editorAPI.getContent()") as? String == typed)
+            }
+            // Nor is a note on another verse.
+            try await shown.model.savePersonalNote(reference: eight, title: nil, content: "Another", verseReferences: [eight],
+                                                   footnotes: [])
+            #expect(try await looksAgainUnseen(draft, web, shown))
+            try #require(self.page(in: shown.host)).flush {}
+            try await wait(shown.host) { draft.current.content == typed }
+            #expect(draft.hasUnsavedEdits && !draft.changedElsewhere)
+            #expect(draft.editorID == editor && self.page(in: shown.host) === page)
+            await pages.runHeldTimers(web)
+            draft.revert()
+            #expect(try await looksAgainUnseen(draft, web, shown))
+            #expect(!draft.hasUnsavedEdits && !draft.changedElsewhere && draft.editorID == editor)
+
+            await NoteDeletion(reference: six, target: draft.target, draft: draft).confirm(in: shown.model)?.value
+            let emptied = draft.editorID
+            try #require(emptied != editor)
+            #expect(try await looksAgainUnseen(draft, web, shown))
+            #expect(draft.editorID == emptied && !draft.changedElsewhere && !draft.hasUnsavedEdits)
+            #expect(try await shown.model.personalNote(for: six, moduleID: module) == nil)
+        }
+    }
+
+    @Test func aChangeThatFollowsASaveBeforeItEndsIsTaken() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await openEditor(inAModule: false, shown)
+            var wasSaving: Bool?
+            // The model tells of the save once it is stored, before the draft hears that it was.
+            let told = shown.model.notesAndHighlightsChanged.sink {
+                guard wasSaving == nil else { return }
+                wasSaving = draft.isSaving
+                writeRow("""
+                    UPDATE personal_notes SET content = 'From elsewhere', last_modified = last_modified + 1
+                    WHERE module_id = 'personal-notes' AND verse_id = \(six)
+                    """, shown)
+            }
+            defer { told.cancel() }
+            draft.current.content = "Typed"
+            await draft.submit(studyPane: shown.pane, model: shown.model).value
+            #expect(wasSaving == true)
+            try await wait(shown.host) { !draft.isLoading && draft.saved.content == "From elsewhere" }
+            #expect(draft.current.content == "From elsewhere" && !draft.hasUnsavedEdits)
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    /// The words are then recovered in My Notes by their save, over the note they were begun from.
+    @Test func aNoteWhoseModuleWasDeletedElsewhereIsNotSaidToHaveChanged() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, module) = try await openEditor(inAModule: true, shown)
+            draft.current.content = "Typed"
+            try await shown.model.library.deleteEditableModule(id: module)
+            await shown.model.refresh(quiet: true).value
+            try await settle(web, shown)
+            #expect(draft.current.content == "Typed" && draft.saved.content == "Body 6" && !draft.changedElsewhere)
+            await pages.runHeldTimers(web)
+        }
+    }
+
+    @Test func anImportedNoteReachesItsOpenEditor() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await openEditor(inAModule: false, shown)
+            try await shown.model.library.setPersonalVerseNote(reference: six, content: "From a file")
+            shown.model.reloadCurrentChapterStudyData()
+            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From a file" }
+            #expect(!draft.hasUnsavedEdits)
+            await pages.runHeldTimers(web)
         }
     }
 

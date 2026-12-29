@@ -881,9 +881,10 @@ final class LibraryModel: ObservableObject {
     }
 
     /// Reads the active reader's chapter again, for notes and highlights
-    /// just imported or edited.
+    /// just imported or edited, and tells what else shows them.
     func reloadCurrentChapterStudyData() {
         activeReader?.reload()
+        Task { await publishNotesAndHighlightsIfChanged() }
     }
 
     /// Installs finished `.lamp` modules, loose or inside `.lampbundle` files,
