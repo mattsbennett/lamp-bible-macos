@@ -470,6 +470,9 @@ final class MenuShelf {
     private(set) var lastWriting: LampMenuContext.Row?
     /// Each chosen plan that has readings today, on its first.
     private(set) var readings: [PlanReadingMode] = []
+    /// The day `readings` are of.
+    private(set) var today: Date
+    private(set) var isLoadingReadings = false
 
     @ObservationIgnored private var places: [String: (module: String, id: String)] = [:]
     @ObservationIgnored private let store: UserDefaults
@@ -481,6 +484,7 @@ final class MenuShelf {
     init(store: UserDefaults = .standard, now: @escaping @MainActor () -> Date = { Date() }) {
         self.store = store
         self.now = now
+        today = now()
         clearedAt = store.object(forKey: Self.clearedKey) as? Date
     }
 
@@ -489,8 +493,10 @@ final class MenuShelf {
         model.writings.changes.sink { [weak self] list in
             MainActor.assumeIsolated { self?.take(list) }
         }.store(in: &watches)
-        // Each says what it will be, before the model has it.
-        model.$plans.combineLatest(model.$selectedPlanIDs).sink { [weak self, weak model] plans, chosen in
+        // Each says what it will be, before the model has it. A plan replaced
+        // by one with other readings can look the same but for its module.
+        let modules = model.$modules.map { $0.filter { $0.kind == .plan } }.removeDuplicates()
+        model.$plans.combineLatest(model.$selectedPlanIDs, modules).sink { [weak self, weak model] plans, chosen, _ in
             MainActor.assumeIsolated {
                 guard let model else { return }
                 self?.load(plans.filter { chosen.contains($0.id) }, from: model.library)
@@ -530,10 +536,11 @@ final class MenuShelf {
         if lastWriting != last { lastWriting = last }
     }
 
-    /// The day's, for each plan, as the menu bar's extra reads them.
+    /// The day's, for each plan. The menu bar's extra lists them too.
     private func load(_ plans: [LampReadingPlan], from library: LampLibrary) {
         loading?.cancel()
-        let day = LampPlanCalendar.dayNumber(for: now()), year = LampPlanCalendar.year(for: now())
+        let date = now(), day = LampPlanCalendar.dayNumber(for: date), year = LampPlanCalendar.year(for: date)
+        if !isLoadingReadings { isLoadingReadings = true }
         loading = Task { [weak self] in
             var loaded: [PlanReadingMode] = []
             for plan in plans {
@@ -545,6 +552,8 @@ final class MenuShelf {
             }
             guard !Task.isCancelled, let self else { return }
             if readings != loaded { readings = loaded }
+            if !Calendar.current.isDate(today, inSameDayAs: date) { today = date }
+            isLoadingReadings = false
         }
     }
 

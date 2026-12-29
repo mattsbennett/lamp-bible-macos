@@ -1,67 +1,68 @@
 import LampCore
 import SwiftUI
 
+/// The day and its readings in the chosen plans, from the menu bar. A reading
+/// opens as Go’s Today’s Readings opens it.
 struct LampMenuBarView: View {
+    var windows = CommandPaletteWindows.registry
+    var comeForward: @MainActor () -> Void = Self.bringLampForward
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var model: LibraryModel
-    @State private var days: [(LampReadingPlan, LampReadingPlanDay)] = []
-    @State private var isLoading = false
-
-    private var dayNumber: Int { LampPlanCalendar.dayNumber(for: Date()) }
 
     var body: some View {
+        let shelf = windows.shelf
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Lamp Bible").font(.headline)
-                    Text(Date().formatted(date: .abbreviated, time: .omitted))
+                    Text(shelf.today.formatted(date: .abbreviated, time: .omitted))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Open Lamp Bible", systemImage: "arrow.up.forward.app") {
-                    openWindow(id: "reader")
+                    comeForward()
+                    windows.showLibrary { openWindow(id: "reader") }
                 }
                 .labelStyle(.iconOnly)
             }
 
             Divider()
-            if isLoading {
-                ProgressView("Loading readings…")
-            } else if days.isEmpty {
-                Text("No reading-plan assignments for today.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(days, id: \.0.id) { plan, day in
+            if !shelf.readings.isEmpty {
+                ForEach(shelf.readings, id: \.planID) { plan in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(plan.name).font(.subheadline.weight(.semibold))
-                        ForEach(day.readings) { reading in
-                            Button(reading.displayDescription) {
-                                model.openReading(reading)
-                                openWindow(id: "reader")
-                            }
-                            .buttonStyle(.plain)
+                        Text(plan.planName).font(.subheadline.weight(.semibold))
+                        ForEach(plan.readings) { reading in
+                            Button(reading.displayDescription) { open(reading, in: plan) }
+                                .buttonStyle(.plain)
                         }
                     }
                 }
+            } else if !model.hasReadLibrary || shelf.isLoadingReadings {
+                ProgressView("Loading readings…")
+            } else {
+                Text("No reading-plan assignments for today.")
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(14)
         .frame(width: 330)
-        .task(id: "\(dayNumber):\(model.selectedPlanIDs.sorted())") { await load() }
+        // With no window open, nothing else has the library read.
+        .task { model.start() }
     }
 
-    private func load() async {
-        model.start()
-        isLoading = true
-        var loaded: [(LampReadingPlan, LampReadingPlanDay)] = []
-        for plan in model.plans where model.selectedPlanIDs.contains(plan.id) {
-            if let day = try? await model.library.readingPlanDay(moduleID: plan.id, day: dayNumber) {
-                loaded.append((plan, day))
-            }
-        }
-        guard !Task.isCancelled else { return }
-        days = loaded
-        isLoading = false
+    private func open(_ reading: LampPlanReading, in plan: PlanReadingMode) {
+        var mode = plan
+        mode.activeReadingID = reading.id
+        comeForward()
+        windows.send(.route(.planReading(mode))) { openWindow(id: "reader") }
+    }
+
+    /// Another app is in front as a rule while this shows. Lamp may be hidden
+    /// too: none of its windows then counts as visible, so another would be
+    /// opened.
+    private static func bringLampForward() {
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        NSApp.activate()
     }
 }

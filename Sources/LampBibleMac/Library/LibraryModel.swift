@@ -2121,10 +2121,6 @@ final class LibraryModel: ObservableObject {
         highlightsByReference[reference] = updated.isEmpty ? nil : updated
     }
 
-    func openReading(_ reading: LampPlanReading) {
-        openReference(reading.startReference, translationID: nil)
-    }
-
     /// Adds a plan made in Lamp, includes it in Today, and reads the library
     /// again so it appears in the list.
     ///

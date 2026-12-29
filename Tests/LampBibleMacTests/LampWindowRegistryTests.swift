@@ -4558,6 +4558,113 @@ struct LampWindowRegistryTests {
         #expect(!menu.items[0].isEnabled)
     }
 
+    /// Opened from the menu bar with the library not yet read, whatever
+    /// windows Lamp has.
+    @Test func theMenuBarsExtraOpensAReadingInItsPlanAndTheLibraryInItsWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let temporary = TemporaryDefaults("lamp.menu.extra.")
+        defer {
+            temporary.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        var now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 12)))
+        let day = LampPlanCalendar.dayNumber(for: now)
+        // The plans differ in their readings alone, and share John 3:16.
+        func install(_ id: String, _ first: Int) async throws {
+            let file = root.appendingPathComponent("\(id).lamp")
+            try? FileManager.default.removeItem(at: file)
+            let json = """
+            {"meta": {"schemaVersion": "1.0", "id": "\(id)", "type": "plan", "name": "Plan \(id)", "duration": 2, "readingsPerDay": 2},
+             "days": [{"day": \(day), "readings": [{"sv": \(first), "ev": \(first)}, {"sv": 43003016, "ev": 43003016}]}]}
+            """
+            _ = try LampModuleCompiler().compile(data: Data(json.utf8), sourceFilename: "\(id).json", destinationURL: file)
+            _ = try await library.install(from: file)
+            try await library.setPlanSelected(moduleID: id, selected: true)
+        }
+        func title(_ reference: Int) -> String {
+            LampPlanReading(id: 0, startReference: reference, endReference: reference).displayDescription
+        }
+        func date() -> String { now.formatted(date: .abbreviated, time: .omitted) }
+        try await install("daily", 1_001_001)
+        try await install("other", 2_001_001)
+
+        let model = LibraryModel(library: library, defaults: temporary.defaults, agentApplicationSupportURL: nil)
+        let desk = Desk(), days = NotificationCenter()
+        let shelf = MenuShelf(store: temporary.defaults, now: { now })
+        desk.shelf = shelf
+        shelf.follow(model, notifications: days)
+        /// What each window had been asked for as Lamp came forward.
+        var forward: [[String]] = []
+        let extra = FakeWindow()
+        let view = NSHostingView(rootView: LampMenuBarView(windows: desk.registry, comeForward: {
+            forward.append(desk.windows.compactMap { ($0 as? FakeWindow)?.asked.last })
+        }).environmentObject(model).environment(\.accessibilityEnabled, true))
+        extra.contentView = view
+        defer { extra.contentView = nil }
+
+        try await withAssistiveReading {
+            @MainActor func names() -> [String] { SpokenElement.all(in: view).map(\.name) }
+            @MainActor func press(_ name: String, last: Bool = false) throws {
+                let found = SpokenElement.all(in: view).filter { $0.name == name }
+                try #require(last ? found.last : found.first, "\(name)").press()
+            }
+            let none = "No reading-plan assignments for today."
+            // It has the library read itself, and says nothing false meanwhile.
+            var saidNone = false
+            try await wait(view) {
+                saidNone = saidNone || names().contains(none)
+                return names().contains(title(1_001_001)) && names().contains(title(2_001_001))
+            }
+            #expect(!saidNone)
+            #expect(names().contains(date()))
+            let other = try #require(shelf.readings.last), daily = try #require(shelf.readings.first)
+            #expect([daily.planID, other.planID] == ["daily", "other"])
+
+            // With every window closed, the one opened takes it.
+            try press(title(43_003_016), last: true)
+            #expect(forward == [[]] && desk.posted.isEmpty)
+            let (window, _) = desk.open(.library)
+            desk.turn()
+            var second = other
+            second.activeReadingID = other.readings[1].id
+            #expect(desk.posted.map(\.command) == [.route(.planReading(second))])
+
+            // Minimised, the window there is comes back for it.
+            window.minimised = true
+            try press(title(1_001_001))
+            #expect(window.asked == ["restore", "key"])
+            #expect(desk.posted.map(\.command) == [.route(.planReading(second)), .route(.planReading(daily))])
+            #expect(desk.posted.last?.window === window)
+
+            window.minimised = true
+            try press("Open Lamp Bible")
+            #expect(window.asked == ["restore", "key", "restore", "key"])
+            // Nothing was left for a window opened later, and Lamp came
+            // forward before each window was asked.
+            _ = desk.open(.library)
+            desk.turn()
+            #expect(desk.posted.count == 2)
+            #expect(forward == [[], [], ["key"]])
+
+            // A plan replaced by one that differs in its readings alone.
+            try await install("daily", 19_023_001)
+            await model.refreshNow()
+            try await wait(view) { names().contains(title(19_023_001)) }
+            #expect(!names().contains(title(1_001_001)))
+            try await library.setPlanSelected(moduleID: "other", selected: false)
+            await model.refreshNow()
+            try await wait(view) { !names().contains(title(2_001_001)) }
+
+            // The next day has none.
+            now += 86_400
+            days.post(name: .NSCalendarDayChanged, object: nil)
+            try await wait(view) { names().contains(none) }
+            #expect(names().contains(date()))
+        }
+    }
+
     /// An editor that notes what its toolbar has it do.
     @MainActor private final class Edited {
         var asked: [String] = []
