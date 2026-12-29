@@ -271,6 +271,11 @@ final class LibraryModel: ObservableObject {
     @Published private(set) var noteReferences: Set<Int> = []
     /// The chapter read last taken into the sets here: see `adoptActiveReader`.
     private var lastAbsorbedContents = ReaderChapterContents.empty
+    /// Moves on whenever what a chapter is read from may have changed: a note
+    /// or highlight, or the library read again. A chapter read before a
+    /// change is not taken after it, and a window coming forward with one
+    /// reads it again (`ReaderWorkspace.becomeActive`).
+    private(set) var chapterRevision = 0
     @Published private(set) var editableNotesByReference: [Int: [LampVerseNote]] = [:]
     @Published private(set) var installedNotesByReference: [Int: [LampVerseNote]] = [:]
     @Published private(set) var plans: [LampReadingPlan] = []
@@ -883,6 +888,7 @@ final class LibraryModel: ObservableObject {
     /// Reads the active reader's chapter again, for notes and highlights
     /// just imported or edited, and tells what else shows them.
     func reloadCurrentChapterStudyData() {
+        chapterRevision += 1
         activeReader?.reload()
         Task { await publishNotesAndHighlightsIfChanged() }
     }
@@ -1986,6 +1992,7 @@ final class LibraryModel: ObservableObject {
     }
 
     private func recordNote(_ note: LampVerseNote?, reference: Int, moduleID: String) {
+        chapterRevision += 1
         if moduleID != LampPersonalModule.notes.id {
             var notes = editableNotesByReference[reference] ?? []
             notes.removeAll { LampExactID($0.moduleID) == LampExactID(moduleID) }
@@ -3346,6 +3353,7 @@ final class LibraryModel: ObservableObject {
         noteRevision = notes
         highlightRevision = highlights
         installedNoteAndHighlightRevisions = files
+        chapterRevision += 1
         notesAndHighlightsChanged.send()
     }
 
@@ -3498,6 +3506,7 @@ final class LibraryModel: ObservableObject {
                 // Nothing to open — an empty library is a loaded library.
                 markInitialContentLoaded()
             }
+            chapterRevision += 1
             if reloadingReader { activeReader?.reload() }
         } catch {
             errorMessage = error.localizedDescription
@@ -3710,13 +3719,16 @@ final class LibraryModel: ObservableObject {
         return pendingReaderLocation
     }
 
+    /// `isCurrent`: whether nothing has changed in the library since
+    /// `contents` was read (`chapterRevision`).
     func adoptActiveReader(
         translationID: String?,
         book: Int?,
         chapter: Int,
         verse: Int?,
         books: [LampTranslationBook],
-        contents: ReaderChapterContents
+        contents: ReaderChapterContents,
+        isCurrent: Bool = true
     ) {
         // Only a change is published, and only a change is written: every
         // reader in every kept tab watches the library, and a write to the
@@ -3735,8 +3747,11 @@ final class LibraryModel: ObservableObject {
         // over that same read at every verse clicked. Taken again, it put
         // back what a note or highlight saved since had changed here, and
         // the note fell out of the Notes pane and its mark out of the
-        // verse. Only a read not yet taken is.
-        if contents != lastAbsorbedContents { absorbChapterContents(contents) }
+        // verse. So does another window's or tab's, read before the change:
+        // only a read nothing has changed since is taken. One taken already
+        // is taken again after another window's, whose translation of the
+        // same chapter has other highlights.
+        if isCurrent, contents != lastAbsorbedContents { absorbChapterContents(contents) }
         if moved { persistLocation() }
     }
 

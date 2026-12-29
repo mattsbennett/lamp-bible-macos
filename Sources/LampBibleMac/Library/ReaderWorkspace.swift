@@ -99,6 +99,9 @@ final class ReaderWorkspace: ObservableObject {
     /// handed to the library, which keeps them for every window; what stays
     /// here is the chapter itself.
     @Published private(set) var contents: ReaderChapterContents
+    /// The library's `chapterRevision` as `contents` was read. Once the
+    /// library has moved on, its marks may no longer be the ones stored.
+    private var contentsRevision: Int?
     @Published private(set) var isLoadingChapter = false
     /// A book this tab was sent to that its translation doesn't have:
     /// Matthew in a Septuagint, Genesis in a New Testament. The reader says
@@ -115,6 +118,10 @@ final class ReaderWorkspace: ObservableObject {
     /// environment to take it from, so a workspace exists before it can read.
     private weak var model: LibraryModel?
     private var chapterTask: Task<Void, Never>?
+    /// The read under way, or the last one, for a test to wait on.
+    var chapterRead: Task<Void, Never>? { chapterTask }
+    /// Runs as a chapter's read comes back, before it is taken, for a test.
+    @TaskLocal static var afterReadingChapter: (@MainActor @Sendable () async throws -> Void)?
     /// Chapters this window has read lately, so going back to one — a tab
     /// chosen again, mostly — shows it at once rather than "Loading
     /// Chapter…" and a read. It is still read again underneath, quietly:
@@ -673,14 +680,20 @@ final class ReaderWorkspace: ObservableObject {
             chapter: selectedChapterNumber,
             verse: selectedVerseReference,
             books: books,
-            contents: contents
+            contents: contents,
+            isCurrent: contentsRevision == model.chapterRevision
         )
     }
 
     /// Makes this the reader the library follows, and tells it where it is.
+    /// Where the library has changed since this window read its chapter, the
+    /// chapter is read again under the page: only the reader the library
+    /// follows is told of a change.
     func becomeActive(in model: LibraryModel) {
         model.activeReader = self
-        mirror()
+        guard self.model != nil, !isBlank, selectedTranslationID != nil,
+              contentsRevision != model.chapterRevision else { return mirror() }
+        loadBooksAndChapter(inPlace: true)
     }
 
     /// Reads this workspace's chapter again, for when the library beneath it
@@ -704,24 +717,29 @@ final class ReaderWorkspace: ObservableObject {
         loadBooksAndChapter()
     }
 
-    private func loadBooksAndChapter() {
+    /// `inPlace` reads again the place on screen, which stays as it is, with
+    /// no loading state, until the read is in.
+    private func loadBooksAndChapter(inPlace: Bool = false) {
         // Anything read is a passage chosen: a new tab becomes an ordinary one.
         if isBlank { isBlank = false }
         let replacesMissingBook = replacesMissingBook
         // Asked again below, for the book now wanted.
-        if missingBook != nil { missingBook = nil }
+        if !inPlace, missingBook != nil { missingBook = nil }
         guard let model, let translationID = selectedTranslationID else {
             contents = .empty
             mirror()
             return
         }
         chapterTask?.cancel()
-        if let book = selectedBookNumber,
+        if inPlace {
+            // Nothing to show before the read is in.
+        } else if let book = selectedBookNumber,
            let recent = recentChapters.chapter(translationID: translationID, book: book, chapter: selectedChapterNumber) {
             // Shown at once, and read again below without the loading state:
             // the text cannot have changed, but what is marked on it may have.
             if books != recent.books { books = recent.books }
             if contents != recent.contents { contents = recent.contents }
+            contentsRevision = recent.revision
             if isLoadingChapter { isLoadingChapter = false }
         } else if !isLoadingChapter {
             isLoadingChapter = true
@@ -731,6 +749,7 @@ final class ReaderWorkspace: ObservableObject {
         // a switch's, whose book is not settled until its books are read.
         if !replacesMissingBook { mirror() }
         chapterTask = Task {
+            var revision = model.chapterRevision
             defer {
                 if !Task.isCancelled {
                     if isLoadingChapter { isLoadingChapter = false }
@@ -748,6 +767,7 @@ final class ReaderWorkspace: ObservableObject {
                         // the place asked for.
                         if missingBook != requested { missingBook = requested }
                         if contents != .empty { contents = .empty }
+                        contentsRevision = revision
                         mirror()
                         return
                     }
@@ -764,6 +784,7 @@ final class ReaderWorkspace: ObservableObject {
                     // The verse chosen was in the book that isn't here.
                     if selectedVerseReference != nil { selectedVerseReference = nil }
                 }
+                if missingBook != nil { missingBook = nil }
                 book = book ?? loadedBooks.first
                 if selectedBookNumber != book?.id { selectedBookNumber = book?.id }
                 guard let book else {
@@ -782,11 +803,19 @@ final class ReaderWorkspace: ObservableObject {
                     record()
                 }
 
-                let read = try await model.chapterContents(
-                    translationID: translationID,
-                    book: book.id,
-                    chapter: selectedChapterNumber
-                )
+                var read = ReaderChapterContents.empty
+                repeat {
+                    // A highlight or note saved while the chapter was being
+                    // read may not be in it, and taking the read would hide
+                    // it: the chapter is read again.
+                    revision = model.chapterRevision
+                    read = try await model.chapterContents(
+                        translationID: translationID,
+                        book: book.id,
+                        chapter: selectedChapterNumber
+                    )
+                    try await Self.afterReadingChapter?()
+                } while !Task.isCancelled && revision != model.chapterRevision
                 // The window may have moved on while this was being read.
                 // Showing it then would put one chapter's highlights over
                 // another chapter's words.
@@ -795,11 +824,12 @@ final class ReaderWorkspace: ObservableObject {
                       selectedBookNumber == book.id,
                       read.chapter?.number == selectedChapterNumber
                 else { return }
-                recentChapters.keep(read, books: loadedBooks, translationID: translationID)
+                recentChapters.keep(read, books: loadedBooks, translationID: translationID, revision: revision)
                 // Only a change is published: a chapter shown from the recent
                 // ones and read again unchanged would otherwise lay the whole
                 // passage out a second time.
                 if contents != read { contents = read }
+                contentsRevision = revision
                 // Highlights and notes go to the library, keyed by verse
                 // reference, which is unique across the Bible: one made in
                 // either window is then seen by both, and by the window that
@@ -814,6 +844,7 @@ final class ReaderWorkspace: ObservableObject {
                 guard !Task.isCancelled else { return }
                 model.errorMessage = error.localizedDescription
                 contents = .empty
+                contentsRevision = revision
                 // A switch that failed is settled as it stands, and the
                 // library told, as any other move would have told it at once.
                 if replacesMissingBook {
@@ -832,6 +863,7 @@ final class ReaderRecentChapters {
         let translationID: String
         let books: [LampTranslationBook]
         let contents: ReaderChapterContents
+        let revision: Int
     }
 
     /// Enough for the tabs most people keep open; each holds a chapter's
@@ -840,22 +872,22 @@ final class ReaderRecentChapters {
     private var entries: [Entry] = []
 
     func chapter(translationID: String, book: Int, chapter: Int)
-        -> (books: [LampTranslationBook], contents: ReaderChapterContents)? {
+        -> (books: [LampTranslationBook], contents: ReaderChapterContents, revision: Int)? {
         entries.last { entry in
             entry.translationID == translationID
                 && entry.contents.chapter?.book.id == book
                 && entry.contents.chapter?.number == chapter
-        }.map { ($0.books, $0.contents) }
+        }.map { ($0.books, $0.contents, $0.revision) }
     }
 
-    func keep(_ contents: ReaderChapterContents, books: [LampTranslationBook], translationID: String) {
+    func keep(_ contents: ReaderChapterContents, books: [LampTranslationBook], translationID: String, revision: Int) {
         guard let read = contents.chapter else { return }
         entries.removeAll { entry in
             entry.translationID == translationID
                 && entry.contents.chapter?.book.id == read.book.id
                 && entry.contents.chapter?.number == read.number
         }
-        entries.append(Entry(translationID: translationID, books: books, contents: contents))
+        entries.append(Entry(translationID: translationID, books: books, contents: contents, revision: revision))
         if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
     }
 
