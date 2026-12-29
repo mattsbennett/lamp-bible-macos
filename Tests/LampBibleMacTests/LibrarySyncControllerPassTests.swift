@@ -1018,6 +1018,50 @@ struct LibrarySyncControllerPassTests {
         }
     }
 
+    /// An open note is read again when it is told of a change. No refresh
+    /// follows a pass that a setting started, or one that failed once the
+    /// note was in, and Save would put the older words over the newer.
+    @Test(arguments: [false, true])
+    func aPassThatBringsANoteTellsWhatShowsIt(failsAfterwards: Bool) async throws {
+        let mac = try SyncHarness()
+        defer { mac.tearDown() }
+        let other = try SyncHarness(server: mac.server)
+        defer { other.tearDown() }
+        let verse = 1_001_001
+        _ = try await LampLibrary.$fixedMilliseconds.withValue(1_800_000_000_000) {
+            try await other.library.setPersonalVerseNote(reference: verse, content: "Before")
+        }
+        try #require(await other.controller.sync(library: other.library))
+        try #require(await mac.controller.sync(library: mac.library))
+        let model = LibraryModel(library: mac.library, defaults: mac.defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        var told = 0
+        let hearing = model.notesAndHighlightsChanged.sink { told += 1 }
+        defer { hearing.cancel() }
+
+        _ = try await LampLibrary.$fixedMilliseconds.withValue(1_800_000_010_000) {
+            try await other.library.setPersonalVerseNote(reference: verse, content: "After")
+            // Has the pass write the bundle, which fails.
+            try await mac.library.setPersonalVerseNote(reference: verse + 1, content: "Mine")
+        }
+        await model.refreshNow()
+        told = 0
+        try #require(await other.controller.sync(library: other.library))
+        struct Down: Error {}
+        if failsAfterwards {
+            mac.server.onRequest { request in
+                if request.method == .put, request.path == LampSyncFolderLayout.bundlePath { throw Down() }
+            }
+        }
+        #expect(await mac.controller.syncAsked(library: mac.library) != failsAfterwards)
+        try #require(try await mac.library.verseNotes(reference: verse).map(\.content) == ["After"])
+        for _ in 0..<500 where told == 0 {
+            _ = try await mac.library.personalRevision(of: .note)
+            await Task.yield()
+        }
+        #expect(told == 1)
+    }
+
     /// A Mac that shared a writing with another, which has since deleted it.
     /// It is still here, beside a note that hasn't been sent.
     private func withAWritingDeletedOnAnotherMac(_ body: (SyncHarness) async throws -> Void) async throws {

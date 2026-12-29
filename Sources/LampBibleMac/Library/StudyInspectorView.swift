@@ -1865,16 +1865,17 @@ struct NotesInspectorView: View {
                     importedCount += result.importedCount
                     skippedCount += result.skippedCount
                 }
-                model.reloadCurrentChapterStudyData()
-                // The open editor is keyed on this, so it picks up whatever the
-                // import wrote over the note it is showing.
-                reloadToken = UUID()
                 transferStatus = skippedCount == 0
                     ? "Imported \(importedCount)"
                     : "Imported \(importedCount), kept \(skippedCount) existing"
             } catch {
                 exportError = error.localizedDescription
             }
+            // The files before one that failed are in.
+            model.reloadCurrentChapterStudyData()
+            // The open editor is keyed on this, so it picks up whatever the
+            // import wrote over the note it is showing.
+            reloadToken = UUID()
             isExporting = false
         }
     }

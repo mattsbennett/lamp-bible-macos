@@ -588,6 +588,17 @@ final class LibraryModel: ObservableObject {
                 self.chatTurnFinished(end)
             }
         }
+        // Not every pass is followed by a refresh: one that failed, or that
+        // turning a setting on started, isn't. An open note left as it was
+        // would be saved over what the pass brought.
+        syncPassObserver = NotificationCenter.default.addObserver(
+            forName: .lampSyncPassEnded, object: library, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.publishNotesAndHighlightsIfChanged() }
+            }
+        }
     }
 
     deinit {
@@ -597,6 +608,7 @@ final class LibraryModel: ObservableObject {
         if let aiFeaturesObserver { NotificationCenter.default.removeObserver(aiFeaturesObserver) }
         if let readerTurnObserver { NotificationCenter.default.removeObserver(readerTurnObserver) }
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
+        if let syncPassObserver { NotificationCenter.default.removeObserver(syncPassObserver) }
     }
 
     /// Reads the library for the first time. No reader is open yet to read
@@ -692,6 +704,7 @@ final class LibraryModel: ObservableObject {
     private var aiFeaturesObserver: NSObjectProtocol?
     private var readerTurnObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
+    private var syncPassObserver: NSObjectProtocol?
     /// An agent's writing import is being planned for review.
     private var isTakingInWritingImport = false
     /// When this run of Lamp began, which says whether a reply that asked
@@ -1291,7 +1304,6 @@ final class LibraryModel: ObservableObject {
                     importedCount += result.importedCount
                     skippedCount += result.skippedCount
                 }
-                reloadCurrentChapterStudyData()
                 await refreshHeldItemCaptions()
                 studyImportMessage = skippedCount == 0
                     ? "Imported \(importedCount) note or highlight entr\(importedCount == 1 ? "y" : "ies")."
@@ -1299,6 +1311,8 @@ final class LibraryModel: ObservableObject {
             } catch {
                 errorMessage = error.localizedDescription
             }
+            // The files before one that failed are in.
+            reloadCurrentChapterStudyData()
             isImportingStudyData = false
         }
     }
@@ -1540,14 +1554,17 @@ final class LibraryModel: ObservableObject {
                 }
                 switch kind {
                 case .notes:
-                    reloadCurrentChapterStudyData()
                     studyImportMessage = "Imported \(importedCount) Markdown note entr\(importedCount == 1 ? "y" : "ies")."
                 case .devotionals:
-                    await refreshLibrary()
                     studyImportMessage = "Imported \(importedCount) Markdown writing entr\(importedCount == 1 ? "y" : "ies")."
                 }
             } catch {
                 errorMessage = error.localizedDescription
+            }
+            // What was read before one that failed is in.
+            switch kind {
+            case .notes: reloadCurrentChapterStudyData()
+            case .devotionals: await refreshLibrary()
             }
             isImportingStudyData = false
         }

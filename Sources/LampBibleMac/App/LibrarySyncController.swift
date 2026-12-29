@@ -14,6 +14,9 @@ extension Notification.Name {
     /// not have. Sent only when the join actually changed something, so a
     /// reader is not reloaded by every pass.
     static let lampBookReadingStateChanged = Notification.Name("lampBookReadingStateChanged")
+    /// A sync pass over the library it names has ended, however it went: any
+    /// can have written notes and highlights by then.
+    static let lampSyncPassEnded = Notification.Name("lampSyncPassEnded")
 }
 
 @MainActor
@@ -2764,7 +2767,10 @@ extension LibrarySyncController {
         let decksFolder = LampPresentationDeckStore(rootURL: root).decksDirectoryURL.path
         let decksDate = { (try? fileManager.attributesOfItem(atPath: decksFolder))?[.modificationDate] as? Date }
         let decksBefore = decksDate()
-        defer { if decksDate() != decksBefore { decksMayHaveChanged() } }
+        defer {
+            if decksDate() != decksBefore { decksMayHaveChanged() }
+            NotificationCenter.default.post(name: .lampSyncPassEnded, object: library)
+        }
         let unmovedBefore = Set(unmovedFolders.values)
         await UnrecordedDocumentSaves.shared.retryAll()
         let pass = LampSyncLibraryPass(

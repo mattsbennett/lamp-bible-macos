@@ -737,6 +737,31 @@ struct NotesInspectorTests {
         }
     }
 
+    /// Each file is stored as it is read, so the ones before a failure are in.
+    @Test func aNoteFromAnImportThatThenFailedReachesItsOpenEditor() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await openEditor(inAModule: false, shown)
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let elsewhere = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+            try await elsewhere.saveVerseNote(
+                LampVerseNote(id: "personal-notes:\(six)", reference: six, content: "From a file",
+                              lastModified: Date().addingTimeInterval(60)),
+                preserveLastModified: true)
+            let good = root.appendingPathComponent("notes.lamp"), bad = root.appendingPathComponent("bad.lamp")
+            _ = try await elsewhere.exportPersonalModule(.notes, format: .lamp, to: good)
+            try Data("not a module".utf8).write(to: bad)
+            shown.model.importPersonalStudyData([good, bad])
+            try await wait(shown.host) { !shown.model.isImportingStudyData }
+            #expect(shown.model.errorMessage != nil)
+            try #require(try await shown.model.personalNote(for: six)?.content == "From a file")
+            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From a file" }
+            #expect(!draft.hasUnsavedEdits)
+            await pages.runHeldTimers(web)
+        }
+    }
+
     /// The question stays up while sync brings in another note, whether or not the editor has heard of it.
     @Test(arguments: [false, true])
     func aNoteChangedWhileItsDeletionIsAskedAboutIsShownInstead(isHeardOf: Bool) async throws {
