@@ -16,82 +16,103 @@ struct PlanReadingModeBar: View {
 
     var body: some View {
         if let mode {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Plan Reading", systemImage: LampLibraryPlace.plans.systemImage)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tint)
-                    Text("\(mode.planName) · \(formattedDate(for: mode))")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+            // Beside an open study pane the row has no room for its buttons'
+            // names, which would wrap a letter to a line.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    title(of: mode).frame(minWidth: 160, idealWidth: 160, alignment: .leading)
+                    Divider().frame(height: 30)
+                    chips(of: mode).frame(minWidth: 0, idealWidth: 160, maxWidth: .infinity, alignment: .leading)
+                    buttons
                 }
-                .frame(minWidth: 160, alignment: .leading)
-
-                Divider()
-                    .frame(height: 30)
-
-                ScrollView(.horizontal) {
-                    HStack(spacing: 7) {
-                        ForEach(mode.readings) { reading in
-                            HStack(spacing: 4) {
-                                Button {
-                                    model.toggleReading(
-                                        planID: mode.planID,
-                                        day: mode.day,
-                                        readingIndex: reading.id,
-                                        year: mode.year
-                                    )
-                                } label: {
-                                    Image(systemName: isCompleted(reading, in: mode)
-                                        ? "checkmark.circle.fill"
-                                        : "circle")
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(isCompleted(reading, in: mode) ? Color.accentColor : .secondary)
-                                .help(isCompleted(reading, in: mode) ? "Mark incomplete" : "Mark complete")
-
-                                Button(reading.displayDescription) {
-                                    openReading(reading)
-                                }
-                                .buttonStyle(.plain)
-                                .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                reading.id == mode.activeReadingID
-                                    ? Color.accentColor.opacity(0.15)
-                                    : Color.secondary.opacity(0.08),
-                                in: Capsule()
-                            )
-                            .overlay {
-                                Capsule().stroke(
-                                    reading.id == mode.activeReadingID
-                                        ? Color.accentColor.opacity(0.5)
-                                        : Color.secondary.opacity(0.18)
-                                )
-                            }
-                        }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        title(of: mode).frame(maxWidth: .infinity, alignment: .leading)
+                        buttons.labelStyle(.iconOnly)
                     }
+                    chips(of: mode)
                 }
-                .scrollIndicators(.hidden)
-
-                Button(showingQuiz ? "Hide Quiz" : "Show Quiz", systemImage: LampLibraryPlace.quizzes.systemImage) {
-                    showingQuiz.toggle()
-                }
-                .buttonStyle(.lampSecondary)
-                .controlSize(.small)
-
-                Button("Exit Plan Mode", systemImage: "xmark.circle") {
-                    self.mode = nil
-                }
-                .buttonStyle(.borderless)
-                .help("Exit plan reading mode")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(.bar)
         }
+    }
+
+    private func title(of mode: PlanReadingMode) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("Plan Reading", systemImage: LampLibraryPlace.plans.systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+            Text("\(mode.planName) · \(formattedDate(for: mode))")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+        }
+    }
+
+    private func chips(of mode: PlanReadingMode) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 7) {
+                ForEach(mode.readings) { reading in
+                    HStack(spacing: 4) {
+                        Button {
+                            model.toggleReading(
+                                planID: mode.planID,
+                                day: mode.day,
+                                readingIndex: reading.id,
+                                year: mode.year
+                            )
+                        } label: {
+                            Image(systemName: isCompleted(reading, in: mode)
+                                ? "checkmark.circle.fill"
+                                : "circle")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(isCompleted(reading, in: mode) ? Color.accentColor : .secondary)
+                        .help(isCompleted(reading, in: mode) ? "Mark incomplete" : "Mark complete")
+
+                        Button(reading.displayDescription) {
+                            openReading(reading)
+                        }
+                        .buttonStyle(.plain)
+                        .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        reading.id == mode.activeReadingID
+                            ? Color.accentColor.opacity(0.15)
+                            : Color.secondary.opacity(0.08),
+                        in: Capsule()
+                    )
+                    .overlay {
+                        Capsule().stroke(
+                            reading.id == mode.activeReadingID
+                                ? Color.accentColor.opacity(0.5)
+                                : Color.secondary.opacity(0.18)
+                        )
+                    }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 12) {
+            Button(showingQuiz ? "Hide Quiz" : "Show Quiz", systemImage: LampLibraryPlace.quizzes.systemImage) {
+                showingQuiz.toggle()
+            }
+            .buttonStyle(.lampSecondary)
+            .controlSize(.small)
+
+            Button("Exit Plan Mode", systemImage: "xmark.circle") {
+                self.mode = nil
+            }
+            .buttonStyle(.borderless)
+            .help("Exit plan reading mode")
+        }
+        .fixedSize()
     }
 
     private func isCompleted(_ reading: LampPlanReading, in mode: PlanReadingMode) -> Bool {
