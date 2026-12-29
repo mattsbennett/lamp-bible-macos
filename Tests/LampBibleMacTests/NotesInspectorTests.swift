@@ -737,6 +737,25 @@ struct NotesInspectorTests {
         }
     }
 
+    /// A save in another window tells of itself after it is stored, and sync
+    /// may have stored a newer version by then.
+    @Test func aSaveToldOfLateDoesNotHideANewerNote() async throws {
+        try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await openEditor(inAModule: false, shown)
+            var late = try #require(try await shown.model.library.setPersonalVerseNote(reference: six, content: "Typed in B"))
+            late = LampVerseNote(id: late.id, reference: six, content: "Typed in B", lastModified: late.lastModified)
+            try await shown.model.library.setPersonalVerseNote(reference: six, content: "From elsewhere")
+            await shown.model.refresh(quiet: true).value
+            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
+            draft.hear(of: late, holdsRecovery: false)
+            try await settle(web, shown)
+            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
+            try await settle(web, shown)
+            #expect(draft.current.content == "From elsewhere" && !draft.hasUnsavedEdits)
+            await pages.runHeldTimers(web)
+        }
+    }
+
     /// Each file is stored as it is read, so the ones before a failure are in.
     @Test func aNoteFromAnImportThatThenFailedReachesItsOpenEditor() async throws {
         try await withPane(editorOnly: true) { shown in

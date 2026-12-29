@@ -3850,7 +3850,10 @@ struct DevotionalAgentWorkspaceView: View {
             // change to a file it carries, so the press starts one — a press,
             // so not subject to the automatic-sync setting. One pass: if one
             // is already running, the controller answers this after it.
-            Task { _ = await syncController.syncAsked(library: libraryModel.library) }
+            Task {
+                _ = await syncController.syncAsked(library: libraryModel.library)
+                await libraryModel.refreshNow()
+            }
             try await DevotionalAgentWorkspaceStore.refreshSourceInventory(in: workspaceURL)
             contextNote = "“\(file.name)” will come back on the next sync."
             schedulePoll()

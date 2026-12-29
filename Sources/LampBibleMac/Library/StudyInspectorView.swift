@@ -2325,6 +2325,10 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var submitted: Fields?
     /// Counts the saves and deletions that have ended, so a read begun before one can be told from a later one.
     @ObservationIgnored private(set) var finishedWrites = 0
+    /// How often another draft has said what it saved. That can come after a
+    /// newer version of the note was stored, and read here, so the editor
+    /// reads the note again each time.
+    private(set) var timesHeard = 0
     /// Counts the reads of the stored note offered to this draft, so an older one can't follow a newer.
     @ObservationIgnored private var takes = 0
     var seed: StudyPaneState.NoteQuote?
@@ -2697,6 +2701,7 @@ final class PersonalNoteDraft {
         }
         guard !isSaving else { return }
         finishedWrites += 1
+        timesHeard += 1
         let writes = finishedWrites
         if let page, isOnAPage, !hasUnsavedEdits {
             // Counted as a read of the page, which giving it the note would overtake.
@@ -3314,7 +3319,7 @@ private struct NoteDraftEditor: View {
         // being read: this pane's window may be behind another, on its own
         // chapter, and what is listed of My Notes is only its dates.
         .onReceive(model.notesAndHighlightsChanged) { noteChanges += 1 }
-        .task(id: NoteEditorLoad(reference: reference, token: reloadToken, changes: noteChanges, isSaving: draft.isSaving)) {
+        .task(id: NoteEditorLoad(reference: reference, token: reloadToken, changes: noteChanges, heard: draft.timesHeard, isSaving: draft.isSaving)) {
             await load()
         }
         .task(id: model.personalNoteLoad(reference, token: reloadToken)) {
@@ -3643,9 +3648,11 @@ struct NoteEditorLoad: Hashable {
     let token: UUID
     var hasNote = false
     var modified: Date? = nil
-    /// The changes to notes heard of by an open editor, and whether its own
+    /// The changes to notes heard of by an open editor, the saves of this one
+    /// that other editors told it of, and whether its own
     /// save or deletion is under way: what is stored is read as each ends.
     var changes = 0
+    var heard = 0
     var isSaving = false
 }
 

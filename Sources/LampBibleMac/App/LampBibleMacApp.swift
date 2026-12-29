@@ -1541,7 +1541,12 @@ private struct ReaderSettingsView: View {
                                     // Sync happens by itself: turning this on
                                     // starts the pass that brings them.
                                     if on, syncController.syncsWorkspaceFiles {
-                                        Task { _ = await syncController.syncAsked(library: model.library) }
+                                        // What it brings, plans among it, is
+                                        // shown even if it then fails.
+                                        Task {
+                                            _ = await syncController.syncAsked(library: model.library)
+                                            await model.refreshNow()
+                                        }
                                     } else if !on, !syncController.syncsWorkspaceFiles {
                                         // A request still waiting is withdrawn
                                         // now, with or without a server.
