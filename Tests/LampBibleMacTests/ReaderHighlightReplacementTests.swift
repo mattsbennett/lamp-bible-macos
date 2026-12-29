@@ -53,7 +53,7 @@ struct ReaderHighlightReplacementTests {
         var actions = reader.highlighterActions(studyPane: pane, noteDeletion: .constant(nil))
         actions.translation = { "KJV" }
         actions.highlights = { reference in before.filter { $0.reference == reference } }
-        let highlighter = ReaderHighlighter()
+        let highlighter = ReaderHighlighter(defaults: temporary.defaults)
         highlighter.actions = actions
         let words = ReaderHighlighter.Target.words([
             .init(reference: first, start: 0, end: 25), .init(reference: second, start: 0, end: 10),

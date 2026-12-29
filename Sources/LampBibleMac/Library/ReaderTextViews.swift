@@ -2027,6 +2027,13 @@ final class ReaderHighlighter: NSObject {
         case existing([LampVerseHighlight])
     }
 
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init()
+    }
+
     var actions: Actions?
     private var panel: NSPanel?
     private var dismissMonitor: Any?
@@ -2040,13 +2047,13 @@ final class ReaderHighlighter: NSObject {
     /// to (`LampHighlightTheme`): "Promise" for green, say. Handed in by the
     /// reader, which reads them from the library.
     var themes: [LampHighlightTheme] = [] {
-        didSet { themes = Self.byLastUse(themes) }
+        didSet { themes = byLastUse(themes) }
     }
 
     /// The themes used most lately first, so the few the bar has room for
     /// are the ones in use now (`reader.recentHighlightThemes`).
-    private static func byLastUse(_ themes: [LampHighlightTheme]) -> [LampHighlightTheme] {
-        let recent = UserDefaults.standard.stringArray(forKey: "reader.recentHighlightThemes") ?? []
+    private func byLastUse(_ themes: [LampHighlightTheme]) -> [LampHighlightTheme] {
+        let recent = defaults.stringArray(forKey: "reader.recentHighlightThemes") ?? []
         return themes.sorted { a, b in
             let ia = recent.firstIndex(of: a.id) ?? Int.max, ib = recent.firstIndex(of: b.id) ?? Int.max
             return ia != ib ? ia < ib : a.name.localizedStandardCompare(b.name) == .orderedAscending
@@ -2055,11 +2062,11 @@ final class ReaderHighlighter: NSObject {
 
     private func noteUse(color: String, style: LampHighlightStyle) {
         guard let used = theme(color: color, style: style) else { return }
-        var recent = UserDefaults.standard.stringArray(forKey: "reader.recentHighlightThemes") ?? []
+        var recent = defaults.stringArray(forKey: "reader.recentHighlightThemes") ?? []
         recent.removeAll { $0 == used.id }
         recent.insert(used.id, at: 0)
-        UserDefaults.standard.set(Array(recent.prefix(20)), forKey: "reader.recentHighlightThemes")
-        themes = Self.byLastUse(themes)
+        defaults.set(Array(recent.prefix(20)), forKey: "reader.recentHighlightThemes")
+        themes = byLastUse(themes)
     }
 
     /// The theme a colour and style carry, if the reader named them.
@@ -2072,8 +2079,8 @@ final class ReaderHighlighter: NSObject {
     /// The style a new highlight takes: the last one chosen, as a pen is
     /// picked up again where it was put down.
     var newStyle: LampHighlightStyle {
-        get { LampHighlightStyle(rawValue: UserDefaults.standard.integer(forKey: "reader.highlightStyle")) ?? .highlight }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "reader.highlightStyle") }
+        get { LampHighlightStyle(rawValue: defaults.integer(forKey: "reader.highlightStyle")) ?? .highlight }
+        set { defaults.set(newValue.rawValue, forKey: "reader.highlightStyle") }
     }
     private weak var barTextView: NSTextView?
 
