@@ -1959,6 +1959,18 @@ final class LibraryModel: ObservableObject {
         return save
     }
 
+    /// Deletes a verse's note if `isAsked` says it is the one the reader was
+    /// asked about. Returns the note it left if not.
+    func deletePersonalNote(
+        reference: Int, moduleID: String, if isAsked: @Sendable (LampVerseNote) -> Bool
+    ) async throws -> LampVerseNote? {
+        let kept = try await library.deleteNote(on: reference, in: moduleID, if: isAsked)
+        recordNote(kept, reference: reference, moduleID: moduleID)
+        await publishNotesAndHighlightsIfChanged()
+        await refreshHeldItemCaptions()
+        return kept
+    }
+
     /// `note` is the one now in My Notes, or nil where the draft was empty.
     /// `held` is the version of the module's note that the draft was over.
     func recoverNote(

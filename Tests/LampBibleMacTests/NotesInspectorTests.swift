@@ -737,6 +737,42 @@ struct NotesInspectorTests {
         }
     }
 
+    /// The question stays up while sync brings in another note, whether or not the editor has heard of it.
+    @Test(arguments: [false, true])
+    func aNoteChangedWhileItsDeletionIsAskedAboutIsShownInstead(isHeardOf: Bool) async throws {
+        try await withAssistiveReading { try await withPane(editorOnly: true) { shown in
+            let (draft, web, _) = try await openEditor(inAModule: false, shown)
+            let deletion = NoteDeletion(reference: six, target: draft.target, draft: draft)
+            @MainActor func ask() async throws {
+                draft.requestDeletion()
+                try await wait(shown.host) { shown.host.window?.attachedSheet != nil }
+            }
+            /// As its button does: the question closes, and the deletion begins.
+            @MainActor func answer() async throws {
+                draft.confirmingDeletion = false
+                await (try #require(deletion.confirm(in: shown.model))).value
+                try await wait(shown.host) { shown.host.window?.attachedSheet == nil }
+            }
+            try await ask()
+            try await shown.model.library.setPersonalVerseNote(reference: six, content: "From elsewhere")
+            if isHeardOf {
+                await shown.model.refresh(quiet: true).value
+                try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
+            }
+            try await answer()
+            #expect(try await shown.model.personalNote(for: six)?.content == "From elsewhere")
+            try await wait(shown.host) { !draft.isLoading && draft.current.content == "From elsewhere" }
+            try await settle(web, shown)
+            #expect(words(in: shown.host).contains("was changed elsewhere, so it was not deleted."))
+            // Asked again, it is about the note now shown.
+            try await ask()
+            try await answer()
+            #expect(try await shown.model.personalNote(for: six) == nil)
+            #expect(draft.errorMessage == nil && !draft.isSavedNote)
+            await pages.runHeldTimers(web)
+        } }
+    }
+
     @Test func theSameStoredNoteIsNotAChange() async throws {
         try await withPane { shown in
             let library = shown.model.library

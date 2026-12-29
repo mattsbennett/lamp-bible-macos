@@ -2148,6 +2148,19 @@ private extension LampLibrary {
     }
 }
 
+extension LampLibrary {
+    /// Deletes a verse's note if `isAsked` says the stored one is the note the
+    /// question was about, and returns it if not. Read and deleted in one actor
+    /// turn, so a note sync brings in can't slip between them.
+    func deleteNote(
+        on reference: Int, in moduleID: String, if isAsked: @Sendable (LampVerseNote) -> Bool
+    ) throws -> LampVerseNote? {
+        if let stored = try verseNotes(reference: reference, moduleID: moduleID).first, !isAsked(stored) { return stored }
+        return try setPersonalVerseNote(reference: reference, moduleID: moduleID, content: "",
+                                        verseReferences: [reference], footnotes: [])
+    }
+}
+
 /// Several windows can edit the same verse. A module editor can also
 /// recover its draft in My Notes if the module disappears.
 @MainActor
@@ -2323,7 +2336,12 @@ final class PersonalNoteDraft {
         }
     }
     /// What else failed: a picture, a deletion or a read.
-    private(set) var otherError: String? { didSet { errorChanged() } }
+    private(set) var otherError: String? {
+        didSet {
+            if otherError == nil { saysWhyKept = false }
+            errorChanged()
+        }
+    }
 
     /// Why a save nobody asked for wasn't tried: only the reader can settle these.
     enum Refusal {
@@ -2390,6 +2408,11 @@ final class PersonalNoteDraft {
     @ObservationIgnored private var countedWrites: LampPendingWrites?
     var isAttaching = false { didSet { changed() } }
     var confirmingDeletion = false
+    /// The stored note the question before a deletion was asked about.
+    @ObservationIgnored private var askedToDelete: LampVerseNote?
+    var noteToDelete: LampVerseNote? { askedToDelete ?? base }
+    /// Whether `otherError` says why the note wasn't deleted. The changed note is taken next, and leaves it said.
+    @ObservationIgnored private var saysWhyKept = false
     private(set) var editorID = UUID()
     /// What was last saved in My Notes because the module had gone, and the
     /// pages that showed it. One can still be typed in until it is taken down.
@@ -2437,8 +2460,15 @@ final class PersonalNoteDraft {
         changed()
     }
 
-    /// Whether word of a failure has to stay: nobody has seen it, or it failed as its tab, its window or Lamp goes.
-    private var keepsError: Bool { hasUnseenError || pane?.closings.contains { $0.hasFailed(self) } == true }
+    /// Whether word of a failure has to stay: nobody has seen it, it says why the
+    /// note wasn't deleted, or it failed as its tab, its window or Lamp goes.
+    private var keepsError: Bool { hasUnseenError || saysWhyKept || pane?.closings.contains { $0.hasFailed(self) } == true }
+
+    /// Says why the note wasn't deleted.
+    func failToDelete(_ message: String) {
+        fail(message)
+        saysWhyKept = true
+    }
 
     /// Leaves the words unsaved, and says why.
     func refuse(_ refusal: Refusal) {
@@ -2753,7 +2783,9 @@ final class PersonalNoteDraft {
     }
 
     func requestDeletion() {
-        if canDelete { confirmingDeletion = true }
+        guard canDelete else { return }
+        askedToDelete = base
+        confirmingDeletion = true
     }
 
     func cancelDeletion() {
@@ -2982,6 +3014,8 @@ struct NoteDeletion {
     let target: NoteTarget
     let draft: PersonalNoteDraft?
     var fromReader = false
+    /// When the note the reader's menu asked about was last changed.
+    var modified: Date? = nil
 
     /// The reader's menu can ask about a verse the editor isn't showing.
     var question: String { "Delete the note on \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))?" }
@@ -3008,18 +3042,28 @@ struct NoteDeletion {
         }
     }
 
+    /// Deletes the note the question was about. One changed since, on another
+    /// device or in another tab, is left, and this says so.
     @MainActor @discardableResult
     func confirm(in model: LibraryModel) -> Task<Void, Never>? {
         guard !target.editors.closedHere, isEnabled else { return nil }
         // A note can arrive by sync after the editor opened empty. Its new draft is independent.
         let editingSavedNote = draft?.isSavedNote == true
+        let asked = fromReader ? nil : draft?.noteToDelete, modified = modified
         draft?.isSaving = true
         return OpenNoteEditors.Hold(reference).run {
             defer { draft?.isSaving = false }
             do {
-                try await model.savePersonalNote(reference: reference, moduleID: target.id, title: nil,
-                                                 content: "", verseReferences: [reference], footnotes: [])
-                if editingSavedNote {
+                let kept = try await model.deletePersonalNote(reference: reference, moduleID: target.id) { stored in
+                    // Sync can date the same words again, so a note that was read is compared by what it says.
+                    if let asked { return (try? LampLibrary.saysTheSame(stored, asked)) == true }
+                    return modified == nil || stored.lastModified == modified
+                }
+                if kept != nil {
+                    let verse = LampBibleReferenceFormatter.describeRange(from: reference, to: reference)
+                    let message = "The note on \(verse) was changed elsewhere, so it was not deleted."
+                    if let draft, !fromReader { draft.failToDelete(message) } else { model.errorMessage = message }
+                } else if editingSavedNote {
                     draft?.clearAfterDeletion()
                 }
             } catch {
@@ -3584,6 +3628,12 @@ extension LibraryModel {
     func personalNoteLoad(_ reference: Int, token: UUID) -> NoteEditorLoad {
         NoteEditorLoad(reference: reference, token: token, hasNote: hasPersonalNote(for: reference),
                        modified: personalNoteModified[reference])
+    }
+
+    /// When a verse's note in one module last changed, as last read for its chapter.
+    func noteModified(on reference: Int, in moduleID: String) -> Date? {
+        if moduleID == LampPersonalModule.notes.id { return personalNoteModified[reference] }
+        return editableNotesByReference[reference]?.first { LampExactID.same($0.moduleID, moduleID) }?.lastModified
     }
 }
 

@@ -18,7 +18,8 @@ struct ReaderNoteMenu {
         guard studyPane.hasNoteInTarget(reference, in: model) else { return nil }
         let module = studyPane.target(in: model).pickerID(in: model)
         return NoteDeletion(reference: reference, target: NoteTarget(module.string, in: model),
-                            draft: studyPane.noteDraft(on: reference, in: module.string), fromReader: true)
+                            draft: studyPane.noteDraft(on: reference, in: module.string), fromReader: true,
+                            modified: model.noteModified(on: reference, in: module.string))
     }
 
     func requestDeletion(_ reference: Int) {

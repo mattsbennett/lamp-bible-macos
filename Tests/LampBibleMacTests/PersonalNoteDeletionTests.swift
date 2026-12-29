@@ -353,6 +353,41 @@ struct PersonalNoteDeletionTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func theReadersQuestionIsAboutTheNoteAskedOf(inAModule: Bool) async throws {
+        try await withModel { model, pane in
+            var id = personal
+            if inAModule {
+                try await model.createEditableModule(kind: .notes, name: "Study")
+                id = try #require(model.editableNoteModules.first).id
+                pane.chooseNoteModule(id, in: model)
+            }
+            try await saveNote(in: model, at: reference, moduleID: id)
+            let menu = ReaderNoteMenu(studyPane: pane, model: model) { _ in }
+            let asked = try #require(menu.deletion(for: reference))
+            try await model.library.setPersonalVerseNote(reference: reference, moduleID: id, content: "From elsewhere")
+            await asked.confirm(in: model)?.value
+            #expect(try await model.personalNote(for: reference, moduleID: id)?.content == "From elsewhere")
+            #expect(model.errorMessage?.contains("was changed elsewhere, so it was not deleted.") == true)
+            // Asked again, it is about that one.
+            await (try #require(menu.deletion(for: reference))).confirm(in: model)?.value
+            #expect(try await model.personalNote(for: reference, moduleID: id) == nil)
+        }
+    }
+
+    @Test func aNoteOnlyDatedAgainIsDeleted() async throws {
+        try await withModel { model, _ in
+            try await saveNote(in: model, at: reference)
+            let draft = PersonalNoteDraft(reference: reference, target: NoteTarget(personal, in: model))
+            draft.load(try await model.personalNote(for: reference))
+            draft.requestDeletion()
+            try await model.library.setPersonalVerseNote(reference: reference, content: "Light")
+            await NoteDeletion(reference: reference, target: draft.target, draft: draft).confirm(in: model)?.value
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(draft.errorMessage == nil && !draft.isSavedNote)
+        }
+    }
+
     @Test func oldPageCannotWriteIntoTheEmptiedEditor() async throws {
         try await withModel { model, _ in
             try await saveNote(in: model, at: reference)
