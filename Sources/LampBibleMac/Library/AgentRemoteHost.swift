@@ -116,10 +116,11 @@ final class AgentRemoteHost: ObservableObject {
             guard let self, self.listener != nil else { return }
             self.readerTitles[id] = title
         }
-        deletionObserver = OpenReaderChats.deleted.sink { [weak self] id in
+        deletionObserver = OpenReaderChats.deleted.sink { [weak self] ids in
             guard let self else { return }
-            self.readerTitles[id] = nil
-            for peer in Array(self.peers.values) where peer.open?.chat == .reader(id) {
+            for id in ids { self.readerTitles[id] = nil }
+            for peer in Array(self.peers.values) {
+                guard case .reader(let id) = peer.open?.chat, ids.contains(id) else { continue }
                 peer.open = nil
                 self.send(.failed(LampAgentRemoteFailure.notFound, "This chat was deleted on the Mac.",
                                   chatID: id.uuidString), to: peer)

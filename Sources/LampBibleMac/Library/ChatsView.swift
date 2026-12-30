@@ -7,7 +7,8 @@ import LampBibleMacSupport
 import SwiftUI
 
 extension OpenReaderChats {
-    static let deleted = PassthroughSubject<UUID, Never>()
+    /// The chats that went in one delete, all let go of by then.
+    static let deleted = PassthroughSubject<Set<UUID>, Never>()
     static let renamed = PassthroughSubject<(UUID, String), Never>()
 
     /// Notifications and older conversations leave the Reader where it is.
@@ -40,6 +41,15 @@ extension OpenReaderChats {
         UUID(uuidString: id).map(deleting.contains) == true
     }
 
+    /// Closes the chat pane of every tab on a deleted chat, and has the tabs
+    /// forget it.
+    static func close(_ gone: Set<UUID>, in tabs: inout ReaderTabCollection, of pool: ReaderTabPool) {
+        for tab in tabs.tabs where tab.chatID.map(gone.contains) == true {
+            pool.studyPane(for: tab.id)?.closeChat()
+        }
+        tabs.forgetChats(gone)
+    }
+
     /// The chats a delete left where they were.
     struct NotDeleted {
         fileprivate(set) var busy: Set<UUID> = []
@@ -54,8 +64,8 @@ extension OpenReaderChats {
     }
 
     /// Moves chats to the Trash, passing over any that is busy, already being
-    /// deleted, or won't move. All that go are let go of and announced in one
-    /// turn, so a list of chats is read again once however many there are.
+    /// deleted, or won't move. All that go are let go of and then announced
+    /// together, so a list of chats is read again once however many there are.
     static func delete(
         _ ids: Set<UUID>, root: URL, trash: @Sendable @escaping (URL) throws -> Void = moveToTrash
     ) async -> NotDeleted {
@@ -80,13 +90,14 @@ extension OpenReaderChats {
                 }
             }
         }.value
-        for (id, workspace) in going where left.failed[id] == nil {
+        let gone = going.filter { left.failed[$0.key] == nil }
+        for (id, workspace) in gone {
             release(id)
             for provider in AIProviderCLI.allCases {
                 KeptAgentChats.release(provider: provider, workspace: workspace)
             }
-            deleted.send(id)
         }
+        if !gone.isEmpty { deleted.send(Set(gone.keys)) }
         return left
     }
 }
@@ -108,9 +119,9 @@ final class ChatsList {
     private(set) var isDeleting = false
     /// The row a ⇧-click selects from.
     private var lastClicked: UUID?
-    /// Chats deleted since the list was made. An alert that is up may still
-    /// name one.
-    private var gone: Set<UUID> = []
+    /// Chats deleted, and not listed again since. An alert that is up may
+    /// still name one.
+    private(set) var gone: Set<UUID> = []
     private let read: @Sendable (_ root: URL, _ appProviderID: String) -> [Chat]
 
     init(
@@ -124,7 +135,11 @@ final class ChatsList {
     /// Where a chat was reading, for the Reader to go to. Nil until a chat
     /// that has since gone on is read again: it opens where the Reader is,
     /// not back at the passage before.
-    func reading(of chat: Chat) -> LampAgentRemoteReading? { loaded == revision ? chat.reading : nil }
+    func reading(of chat: Chat) -> LampAgentRemoteReading? { isCurrent ? chat.reading : nil }
+
+    /// Whether nothing has happened since `chats` was read that asks for
+    /// another read.
+    var isCurrent: Bool { loaded == revision }
 
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -144,9 +159,9 @@ final class ChatsList {
         reload()
     }
 
-    func remove(_ id: UUID) {
-        gone.insert(id)
-        chats?.removeAll { $0.id == id.uuidString }
+    func remove(_ ids: Set<UUID>) {
+        gone.formUnion(ids)
+        chats?.removeAll { UUID(uuidString: $0.id).map(ids.contains) == true }
         reload()
     }
 
@@ -162,6 +177,9 @@ final class ChatsList {
         guard !Task.isCancelled, revision == ticket else { return }
         chats = rows
         loaded = ticket
+        // Any delete since would have asked for another read, so one listed
+        // here is back from the Trash.
+        gone.subtract(ids(rows))
     }
 
     func rename(_ id: UUID, to title: String, root: URL) async throws {
@@ -239,7 +257,13 @@ extension ChatsList {
         (matches ?? []).filter { $0.updatedAt.map { age.isOver(since: $0, now: now) } == true }
     }
 
-    func select(olderThan age: Age, now: Date) { selection = Set(ids(chats(olderThan: age, now: now))) }
+    /// Selects the chats older than `age` in place of any selected. Not while
+    /// the list waits to be read again: a chat gone on with since would go by
+    /// its old date.
+    func select(olderThan age: Age, now: Date) {
+        guard isCurrent else { return }
+        selection = Set(ids(chats(olderThan: age, now: now)))
+    }
 
     /// What Delete on a row asks about: all that is selected if the row is
     /// part of it, and that chat alone if not.
@@ -247,11 +271,24 @@ extension ChatsList {
         ChatDeletion(chats: isSelected(chat) ? selected : [chat])
     }
 
+    /// Whether all of the chats a question is about have been deleted, which
+    /// leaves nothing to answer.
+    func areGone(_ chats: [Chat]) -> Bool { gone.isSuperset(of: ids(chats)) }
+
+    enum Deletion: Equatable {
+        case done
+        /// Some stayed.
+        case left(ChatFailure)
+        /// Nothing was tried: another delete is under way, and will say how it went.
+        case refused
+    }
+
     /// Deletes what an alert asked about, whatever the list has come to show
-    /// since, and returns what to say of any that stayed.
+    /// since. One delete at a time.
     func delete(
         _ asked: ChatDeletion, root: URL, trash: @Sendable @escaping (URL) throws -> Void = OpenReaderChats.moveToTrash
-    ) async -> ChatFailure? {
+    ) async -> Deletion {
+        guard !isDeleting else { return .refused }
         isDeleting = true
         defer { isDeleting = false }
         let ids = Set(self.ids(asked.chats)).subtracting(gone)
@@ -261,7 +298,7 @@ extension ChatsList {
             rest.subtract(ids.subtracting(left.ids))
             if rest.isEmpty { endSelecting() } else { selection = rest }
         }
-        return ChatFailure(left)
+        return ChatFailure(left).map(Deletion.left) ?? .done
     }
 
     private func forgetUnlisted() {
@@ -324,11 +361,12 @@ struct ChatFailure: Equatable {
 struct ChatsView: View {
     let root: URL
     let open: (UUID, LampAgentRemoteReading?) -> Void
+    var heldKeys = ChatsContent.eventKeys
 
     var body: some View {
         // Another library's chats are a list of their own, with nothing
         // selected or asked about in the one before.
-        ChatsPage(root: root, open: open)
+        ChatsPage(root: root, open: open, heldKeys: heldKeys)
             .id(root)
             .placeChrome {
                 $0.navigationTitle(LampLibraryPlace.chats.displayName)
@@ -340,10 +378,11 @@ struct ChatsView: View {
 struct ChatsPage: View {
     let root: URL
     let open: (UUID, LampAgentRemoteReading?) -> Void
+    let heldKeys: () -> NSEvent.ModifierFlags
     @State var list = ChatsList()
 
     var body: some View {
-        ChatsContent(list: list, root: root, open: open)
+        ChatsContent(list: list, root: root, open: open, heldKeys: heldKeys)
             .placeTask(id: list.revision) { await list.load(root: root) }
             .onReceive(OpenReaderChats.deleted) { list.remove($0) }
             .onReceive(OpenReaderChats.renamed) { _ in list.reload() }
@@ -359,7 +398,8 @@ struct ChatsContent: View {
     let root: URL
     let open: (UUID, LampAgentRemoteReading?) -> Void
     /// The keys held as a row is clicked.
-    var heldKeys: () -> NSEvent.ModifierFlags = { NSApp.currentEvent?.modifierFlags ?? [] }
+    var heldKeys = eventKeys
+    static let eventKeys: () -> NSEvent.ModifierFlags = { NSApp.currentEvent?.modifierFlags ?? [] }
     @State private var renaming: ChatsList.Chat?
     @State private var title = ""
     @State private var deletion: ChatDeletion?
@@ -410,9 +450,9 @@ struct ChatsContent: View {
                 ChatSelectionBar(list: list, count: selected) { deletion = ChatDeletion(chats: list.selected) }
             }
         }
-        .onReceive(OpenReaderChats.deleted) { id in
-            if renaming?.id == id.uuidString { renaming = nil }
-            if deletion?.chats.map(\.id) == [id.uuidString] { deletion = nil }
+        .onChange(of: list.gone) {
+            if let chat = renaming, list.areGone([chat]) { renaming = nil }
+            if let asked = deletion, list.areGone(asked.chats) { deletion = nil }
         }
         .padding(.horizontal, 28)
         .frame(maxWidth: 820)
@@ -426,7 +466,9 @@ struct ChatsContent: View {
         .alert(deletion?.title ?? "Delete Chats?", isPresented: shown($deletion), presenting: deletion) { asked in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
-                Task { failure = await list.delete(asked, root: root) }
+                Task {
+                    if case .left(let why) = await list.delete(asked, root: root) { failure = why }
+                }
             }
         } message: { Text($0.message) }
         .alert(failure?.title ?? "Couldn’t Change Chat", isPresented: shown($failure), presenting: failure) { _ in
@@ -454,6 +496,7 @@ struct ChatsContent: View {
             }
             Button(isSelected && selected > 1 ? ChatDeletion.command(selected) : "Delete…",
                    systemImage: "trash", role: .destructive) { deletion = list.deletion(from: chat) }
+                .disabled(list.isDeleting)
         }
     }
 
@@ -520,7 +563,7 @@ private struct ChatSelectionBar: View {
                 ForEach(ChatsList.ages, id: \.self) { age in
                     let older = list.chats(olderThan: age, now: now).count
                     Button("Older Than \(age.title.capitalized) (\(older))") { list.select(olderThan: age, now: Date()) }
-                        .disabled(older == 0)
+                        .disabled(older == 0 || !list.isCurrent)
                 }
             }
             .lampMenu()

@@ -319,11 +319,7 @@ struct LibraryRootView: View {
         .modifier(OffersMenuAction(key: \.newWritingAction, ofScene: true) { startNewWriting() })
         // A modifier of its own: this body is at the type-checker's limit.
         .modifier(AgentTurnRouteReceiver(showReaderChat: showReaderChat))
-        .onReceive(OpenReaderChats.deleted) { id in
-            guard let tab = readerTabs.tabs.first(where: { $0.chatID == id }) else { return }
-            readerPool.studyPane(for: tab.id)?.closeChat()
-            readerTabs.forgetChats([id])
-        }
+        .onReceive(OpenReaderChats.deleted) { OpenReaderChats.close($0, in: &readerTabs, of: readerPool) }
         .overlay(alignment: .top) {
             if let scope = paletteScope {
                 ZStack(alignment: .top) {

@@ -304,7 +304,7 @@ struct ChatsViewTests {
         #expect(titles(list.selected) == ["Bread"])
         let asked = list.deletion(from: try #require(list.matches?.first))
         #expect(asked.title == "Delete Chat?" && asked.message == "“Bread” will move to the Trash.")
-        #expect(await list.delete(asked, root: libraryRoot, trash: { try FileManager.default.removeItem(at: $0) }) == nil)
+        #expect(await list.delete(asked, root: libraryRoot, trash: { try FileManager.default.removeItem(at: $0) }) == .done)
         #expect(!FileManager.default.fileExists(atPath: workspace(shown).path))
         #expect(FileManager.default.fileExists(atPath: workspace(hidden).path))
         // Still selected, and there to be seen once the search is cleared.
@@ -348,15 +348,20 @@ struct ChatsViewTests {
         // With the alert up, one goes elsewhere, one is hidden and another is ticked.
         let gone = try id("Chat 0", in: list)
         try FileManager.default.removeItem(at: workspace(gone))
-        list.remove(gone)
+        #expect(!list.areGone(asked.chats))
+        list.remove([gone])
+        #expect(!list.areGone(asked.chats) && list.areGone(asked.chats.filter { $0.id == gone.uuidString }))
         list.toggle(try id("Chat 3", in: list))
         list.search = "chat 3"
         let took = LockedRows<URL>([])
         #expect(await list.delete(asked, root: libraryRoot, trash: { url in
             took.value.append(url)
             try FileManager.default.removeItem(at: url)
-        }) == nil)
+        }) == .done)
         #expect(Set(took.value.map(\.lastPathComponent)) == Set(asked.chats.map(\.id)).subtracting([gone.uuidString]))
+        list.remove(Set(asked.chats.compactMap { UUID(uuidString: $0.id) }))
+        // Nothing is left to ask about.
+        #expect(list.areGone(asked.chats))
         await list.load(root: libraryRoot)
         #expect(titles(list.chats ?? []) == ["Chat 3"])
         #expect(titles(list.selected) == ["Chat 3"])
@@ -370,6 +375,9 @@ struct ChatsViewTests {
         await list.load(root: libraryRoot)
         list.startSelecting()
         list.selectAll()
+        // Open in tabs: one that goes and one that won't.
+        for id in [free[0], stuck] { try #require(OpenReaderChats.take(id, libraryRootURL: libraryRoot)) }
+        defer { for id in [free[0], stuck] { OpenReaderChats.release(id) } }
         KeptAgentChats.beginTurn(in: workspace(busy))
         let trash: @Sendable (URL) throws -> Void = { url in
             if url.lastPathComponent == stuck.uuidString {
@@ -378,28 +386,34 @@ struct ChatsViewTests {
             try FileManager.default.removeItem(at: url)
         }
         var announced: [Set<UUID>] = []
-        let watching = OpenReaderChats.deleted.sink { id in
-            // All are held off until the last has been announced.
-            if free.contains(id) { announced.append(OpenReaderChats.deleting.intersection(free + [busy, stuck])) }
+        let watching = OpenReaderChats.deleted.sink { ids in
+            announced.append(ids)
+            // Those that went are let go of, and nothing takes one up yet.
+            #expect(OpenReaderChats.inUse.isDisjoint(with: ids) && OpenReaderChats.deleting.isSuperset(of: ids))
         }
         defer { watching.cancel() }
-        let failure = await list.delete(ChatDeletion(chats: list.selected), root: libraryRoot, trash: trash)
+        let outcome = await list.delete(ChatDeletion(chats: list.selected), root: libraryRoot, trash: trash)
         KeptAgentChats.endTurn(in: workspace(busy))
-        #expect(failure == ChatFailure(title: "Couldn’t Delete 2 Chats", message: """
+        #expect(outcome == .left(ChatFailure(title: "Couldn’t Delete 2 Chats", message: """
             1 chat is busy. Wait for it to finish before deleting it.
 
             1 chat couldn’t move to the Trash. It is locked.
-            """))
-        #expect(announced == Array(repeating: Set(free + [stuck]), count: 2))
+            """)))
+        #expect(announced == [Set(free)])
+        #expect(OpenReaderChats.inUse.contains(stuck))
+        #expect(FileManager.default.fileExists(atPath: workspace(stuck).path))
         #expect(OpenReaderChats.deleting.isDisjoint(with: free + [busy, stuck]))
         #expect(!list.isDeleting)
         await list.load(root: libraryRoot)
         #expect(titles(list.chats ?? []) == ["Stuck", "Busy"])
         #expect(titles(list.selected) == ["Stuck", "Busy"])
+        // Nothing is announced where nothing went.
+        #expect(await OpenReaderChats.delete([stuck], root: libraryRoot, trash: trash).ids == [stuck])
+        #expect(announced.count == 1)
         // Once they can go, nothing is left to select.
         #expect(await list.delete(ChatDeletion(chats: list.selected), root: libraryRoot, trash: {
             try FileManager.default.removeItem(at: $0)
-        }) == nil)
+        }) == .done)
         #expect(!list.isSelecting)
     }
 
@@ -412,24 +426,138 @@ struct ChatsViewTests {
             reads.value.append(rows.count)
             return rows
         })
-        let page = ChatsWindow(ChatsPage(root: libraryRoot, open: { _, _ in }, list: list))
+        let page = ChatsWindow(ChatsPage(root: libraryRoot, open: { _, _ in }, heldKeys: { [] }, list: list))
         defer { page.close() }
         try await page.settle("the list is read") { list.chats?.count == 30 }
         try await page.settle("that read is counted") { !reads.value.isEmpty }
         let before = reads.value.count
+        var announced: [Set<UUID>] = []
+        let watching = OpenReaderChats.deleted.sink { announced.append($0) }
+        defer { watching.cancel() }
         list.startSelecting()
         list.selectAll()
         list.toggle(try id("Chat 0", in: list))
+        let asked = Set(list.selected.compactMap { UUID(uuidString: $0.id) })
         _ = await list.delete(ChatDeletion(chats: list.selected), root: libraryRoot, trash: {
             try FileManager.default.removeItem(at: $0)
         })
         try await page.settle("the list is read again") { reads.value.count > before }
         await page.turn(20)
-        // Another suite's chat may end a turn meanwhile, which is a read too.
-        let after = reads.value.dropFirst(before)
-        #expect(after.count <= 3 && after.allSatisfy { $0 == 1 }, "\(reads.value)")
+        #expect(reads.value.dropFirst(before).allSatisfy { $0 == 1 }, "\(reads.value)")
+        // Announced once, and once is one read asked for.
+        #expect(asked.count == 29 && announced == [asked])
+        let revision = list.revision
+        list.remove(asked)
+        #expect(list.revision == revision + 1)
         #expect(titles(list.chats ?? []) == ["Chat 0"])
         #expect(!list.isSelecting)
+    }
+
+    /// Holds a read back until the test lets it go.
+    private func heldList(_ rows: LockedRows<ChatsList.Chat>) -> (list: ChatsList, begun: AsyncStream<Void>, letGo: DispatchSemaphore) {
+        let (begun, begin) = AsyncStream.makeStream(of: Void.self)
+        let letGo = DispatchSemaphore(value: 0)
+        return (ChatsList(read: { _, _ in
+            begin.yield()
+            letGo.wait()
+            return rows.value
+        }), begun, letGo)
+    }
+
+    @Test func anAgeWaitsForTheListToBeReadAgain() async throws {
+        let now = Date(timeIntervalSince1970: 1_797_000_000), old = now - 400 * 86_400
+        let chat = UUID()
+        let stays = Self.row("stays", updatedAt: old)
+        let rows = LockedRows([Self.row("goes on", updatedAt: old, id: chat), stays])
+        let (list, begun, letGo) = heldList(rows)
+        letGo.signal()
+        await list.load(root: libraryRoot)
+        list.startSelecting()
+        #expect(list.isCurrent && list.chats(olderThan: .oneYear, now: now).count == 2)
+
+        // Gone on with just now, which the list has yet to read.
+        rows.value = [Self.row("goes on", updatedAt: now, id: chat), stays]
+        list.reload()
+        #expect(!list.isCurrent)
+        list.select(olderThan: .oneYear, now: now)
+        #expect(list.selected.isEmpty)
+        let load = Task { await list.load(root: libraryRoot) }
+        var reads = begun.makeAsyncIterator()
+        for _ in 0..<2 { await reads.next() }
+        list.select(olderThan: .oneYear, now: now)
+        #expect(list.selected.isEmpty)
+        letGo.signal()
+        await load.value
+        #expect(list.isCurrent)
+        list.select(olderThan: .oneYear, now: now)
+        #expect(titles(list.selected) == ["stays"])
+    }
+
+    @Test func aChatPutBackFromTheTrashCanBeDeletedAgain() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try chat("Back again", at: nil, day: 1), folder = workspace(id)
+        let trash = root.appendingPathComponent("Trash", isDirectory: true)
+        let move: @Sendable (URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: trash) }
+        let list = ChatsList()
+        let watching = OpenReaderChats.deleted.sink { list.remove($0) }
+        defer { watching.cancel() }
+        await list.load(root: libraryRoot)
+        let asked = ChatDeletion(chats: try #require(list.chats))
+        #expect(await list.delete(asked, root: libraryRoot, trash: move) == .done)
+        await list.load(root: libraryRoot)
+        #expect(list.chats?.isEmpty == true && list.areGone(asked.chats))
+
+        try FileManager.default.moveItem(at: trash, to: folder)
+        list.reload()
+        await list.load(root: libraryRoot)
+        #expect(titles(list.chats ?? []) == ["Back again"] && !list.areGone(asked.chats))
+        #expect(await list.delete(asked, root: libraryRoot, trash: move) == .done)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(FileManager.default.fileExists(atPath: trash.path))
+    }
+
+    @Test func aSecondDeleteIsRefusedWhileOneIsUnderWay() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try chat("First", at: nil, day: 1), second = try chat("Second", at: nil, day: 2)
+        let list = ChatsList()
+        await list.load(root: libraryRoot)
+        func asking(_ id: UUID) -> ChatDeletion { ChatDeletion(chats: (list.chats ?? []).filter { $0.id == id.uuidString }) }
+        let (begun, begin) = AsyncStream.makeStream(of: Void.self)
+        let letGo = DispatchSemaphore(value: 0)
+        let one = asking(first), other = asking(second)
+        let deleting = Task {
+            await list.delete(one, root: libraryRoot, trash: { _ in
+                begin.yield()
+                letGo.wait()
+                throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "It is locked."])
+            })
+        }
+        var moves = begun.makeAsyncIterator()
+        await moves.next()
+        let move: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+        #expect(list.isDeleting)
+        #expect(await list.delete(other, root: libraryRoot, trash: move) == .refused)
+        #expect(list.isDeleting && FileManager.default.fileExists(atPath: workspace(second).path))
+        letGo.signal()
+        #expect(await deleting.value == .left(ChatFailure(
+            title: "Couldn’t Delete 1 Chat", message: "1 chat couldn’t move to the Trash. It is locked."
+        )))
+        #expect(await list.delete(other, root: libraryRoot, trash: move) == .done)
+    }
+
+    @Test func everyTabOnADeletedChatClosesItAndForgetsIt() throws {
+        let gone = [UUID(), UUID()], kept = UUID()
+        var tabs = ReaderTabCollection()
+        let pool = ReaderTabPool()
+        pool.claimFirst(for: tabs.selectedID, plan: .constant(nil))
+        for (index, chat) in (gone + [kept]).enumerated() {
+            if index > 0 { pool.show(tabs.addBlank()) }
+            tabs.updateSelected(chatID: chat)
+            pool.currentStudyPane.column = .chat
+        }
+        OpenReaderChats.close(Set(gone), in: &tabs, of: pool)
+        #expect(tabs.tabs.map(\.chatID) == [nil, nil, kept])
+        #expect(tabs.tabs.map { pool.studyPane(for: $0.id)?.column } == [.study, .study, .chat])
     }
 
     // MARK: - In a window
@@ -479,7 +607,8 @@ struct ChatsViewTests {
         struct Page: View {
             let place: ChatsPlace
             let open: (UUID) -> Void
-            var body: some View { ChatsView(root: place.root) { id, _ in open(id) } }
+            // The application's last event may be another suite's, with keys held.
+            var body: some View { ChatsView(root: place.root, open: { id, _ in open(id) }, heldKeys: { [] }) }
         }
         try chat("The same chat", at: nil, day: 1)
         let other = root.appendingPathComponent("Other", isDirectory: true)
@@ -526,7 +655,8 @@ struct ChatsViewTests {
             for dark in [false, true] {
                 try await EditableModuleListsTests().capture(
                     // The app's accent, which a test process doesn't have.
-                    ChatsContent(list: list, root: libraryRoot, open: { _, _ in }).tint(Color(nsColor: NSColor(LampColorRole.accent.color))),
+                    ChatsContent(list: list, root: libraryRoot, open: { _, _ in }, heldKeys: { [] })
+                        .tint(Color(nsColor: NSColor(LampColorRole.accent.color))),
                     size: CGSize(width: width, height: 480), dark: dark,
                     to: output.appendingPathComponent("\(name)\(dark ? "-dark" : "").png"))
             }
