@@ -795,6 +795,12 @@ final class AgentRemoteHost: ObservableObject {
         }
     }
 
+    /// When a reader chat was last used, read from its folder now by the clock
+    /// `summaries` lists it by.
+    nonisolated static func lastUse(ofReaderChat id: UUID, root: URL) -> LampAgentRemoteHosting.LastUse {
+        LampAgentRemoteHosting.lastUse(ofReaderChat: id, libraryRootURL: root, providers: providers)
+    }
+
     /// Every reader chat and writing chat, newest first: what Chats and a
     /// paired device both list. All workspace reads, including model
     /// choices, run on the calling worker.

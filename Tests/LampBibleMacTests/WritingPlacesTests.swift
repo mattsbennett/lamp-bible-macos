@@ -464,6 +464,28 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    /// Read here while another window has it, it is edited here once that one
+    /// lets it go, which nobody asked to see the assistant of by then.
+    @Test func aWritingAskedForWithItsAssistantButReadHereForgetsTheAssistant() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let window = WritingWindow(library), other = WritingWindow(library)
+            defer { window.close(); other.close() }
+            _ = try await open(id, in: other)
+            window.requested = WritingDestination(id: LampExactID(id), showsAssistant: true)
+            library.recording.paneStages = []
+            window.enter()
+            try await reach("the writing is read here") {
+                window.requested == nil && library.recording.paneStages.last == .editor
+            }
+            #expect(window.editor == nil && library.assistants == 0)
+            try await leave(other, id)
+            try await reach("it is edited here") { window.isMounted && window.editor?.writingID == id }
+            window.layOut()
+            #expect(window.editor?.showsAssistant() == false && library.assistants == 0)
+        }
+    }
+
     @Test func aWritingAskedForWithItsAssistantLeavesADraftAsAnyRequestDoes() async throws {
         try await withLibrary { library in
             let id = try await library.add("A")

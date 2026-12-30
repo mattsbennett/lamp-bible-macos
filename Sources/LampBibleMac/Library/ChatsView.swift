@@ -53,44 +53,78 @@ extension OpenReaderChats {
     /// The chats a delete left where they were.
     struct NotDeleted {
         fileprivate(set) var busy: Set<UUID> = []
+        /// Used after they were chosen.
+        fileprivate(set) var used: Set<UUID> = []
+        /// Those whose last use couldn't be read.
+        fileprivate(set) var unreadable: Set<UUID> = []
+        /// Not kept: these had gone already.
+        fileprivate(set) var missing: Set<UUID> = []
         /// Why each of the others couldn't be moved.
         fileprivate(set) var failed: [UUID: String] = [:]
 
-        var ids: Set<UUID> { busy.union(failed.keys) }
+        var ids: Set<UUID> { busy.union(used).union(unreadable).union(failed.keys) }
     }
 
     nonisolated static let moveToTrash: @Sendable (URL) throws -> Void = {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }
 
-    /// Moves chats to the Trash, passing over any that is busy, already being
-    /// deleted, or won't move. All that go are let go of and then announced
-    /// together, so a list of chats is read again once however many there are.
+    private enum Outcome {
+        case moved, missing, used, unreadable, failed(String)
+    }
+
+    /// Moves chats to the Trash, each only as it was when it was chosen: one
+    /// whose folder has another date for its last use than its row had is
+    /// kept. So is one that is busy, already being deleted, can't be read or
+    /// won't move. One that has gone already is passed over. All that go are
+    /// let go of and then announced together, so a list of chats is read again
+    /// once however many there are.
+    ///
+    /// No question can come between a chat's check and its move. From
+    /// `deleting` on, no turn begins in it, from a pane or a device; one begun
+    /// before makes it busy; and nothing is awaited between the two.
     static func delete(
-        _ ids: Set<UUID>, root: URL, trash: @Sendable @escaping (URL) throws -> Void = moveToTrash
+        _ chosen: [ListedReaderChat], root: URL, trash: @Sendable @escaping (URL) throws -> Void = moveToTrash
     ) async -> NotDeleted {
         var left = NotDeleted()
-        var going: [UUID: URL] = [:]
-        for id in ids {
-            let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: root, chatID: id)
-            if !KeptAgentChats.isBusy(in: workspace), deleting.insert(id).inserted {
-                going[id] = workspace
+        var going: [UUID: (workspace: URL, lastUse: Date?)] = [:]
+        for chat in chosen {
+            let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: root, chatID: chat.id)
+            if !KeptAgentChats.isBusy(in: workspace), deleting.insert(chat.id).inserted {
+                going[chat.id] = (workspace, chat.lastUse)
             } else {
-                left.busy.insert(id)
+                left.busy.insert(chat.id)
             }
         }
         defer { deleting.subtract(going.keys) }
-        left.failed = await Task.detached { [going] in
-            going.compactMapValues { workspace in
-                do {
-                    try trash(workspace)
-                    return nil
-                } catch {
-                    return error.localizedDescription
+        let outcomes = await Task.detached { [going] in
+            var outcomes: [UUID: Outcome] = [:]
+            for (id, chat) in going {
+                switch AgentRemoteHost.lastUse(ofReaderChat: id, root: root) {
+                case .missing: outcomes[id] = .missing
+                case .unreadable: outcomes[id] = .unreadable
+                case .at(let date) where date != chat.lastUse: outcomes[id] = .used
+                case .at:
+                    do {
+                        try trash(chat.workspace)
+                        outcomes[id] = .moved
+                    } catch {
+                        outcomes[id] = .failed(error.localizedDescription)
+                    }
                 }
             }
+            return outcomes
         }.value
-        let gone = going.filter { left.failed[$0.key] == nil }
+        var gone: [UUID: URL] = [:]
+        for (id, outcome) in outcomes {
+            switch outcome {
+            case .moved: gone[id] = going[id]?.workspace
+            case .missing: left.missing.insert(id)
+            case .used: left.used.insert(id)
+            case .unreadable: left.unreadable.insert(id)
+            case .failed(let reason): left.failed[id] = reason
+            }
+        }
         for (id, workspace) in gone {
             release(id)
             for provider in AIProviderCLI.allCases {
@@ -119,6 +153,9 @@ struct ListedReaderChat: Identifiable, Equatable, Sendable {
 
     var title: String { summary.title }
     var passage: String? { summary.subtitle }
+    /// When it was last used, as it was listed: how a chat that is chosen is
+    /// told from the same one gone on with since.
+    var lastUse: Date? { summary.updatedAt }
 }
 
 /// A writing's one chat, whichever providers it was had with, as Chats lists
@@ -127,6 +164,9 @@ struct ListedWritingChat: Equatable, Sendable {
     let writingID: String
     let title: String
     let summary: LampAgentRemoteChatSummary
+
+    /// Whether the writing is the person's own, not an installed module's.
+    var isEditable: Bool { summary.acceptsMessages }
 
     init?(_ summary: LampAgentRemoteChatSummary) {
         guard summary.kind == LampAgentRemoteChatSummary.writing, let writingID = summary.writingID else { return nil }
@@ -225,14 +265,19 @@ final class ChatsList {
         didSet { defaults.set(filter.rawValue, forKey: ChatFilter.settingKey) }
     }
     private(set) var chats: [ListedChat]? {
-        didSet { forgetUnlisted() }
+        didSet { forgetChanged() }
     }
     private(set) var revision = 0
     /// The revision `chats` was read at.
     private var loaded: Int?
-    /// The chats ticked, those a search hides among them. Nil while chats
-    /// aren't being selected.
-    private(set) var selection: Set<UUID>?
+    /// The chats ticked, those a search hides among them, each with when it was
+    /// last used as it was listed then. Nil while chats aren't being selected.
+    private var ticked: [UUID: Date?]? {
+        didSet { if oldValue == nil, ticked != nil { askedWriting = nil } }
+    }
+    /// The click on a writing's row that is waiting on the library. Forgotten
+    /// as selecting begins, which was asked for later.
+    @ObservationIgnored private var askedWriting: UUID?
     private(set) var isDeleting = false
     /// The row a ⇧-click selects from.
     private(set) var lastClicked: UUID?
@@ -242,8 +287,9 @@ final class ChatsList {
     /// Whether the library had read its writings when `chats` was read, and
     /// so whether one that shows no writing chats is right to.
     private var knewWritings = false
-    /// The writings' names last read or heard of. Nil before the first read.
-    @ObservationIgnored private var names: [LampExactID: String]?
+    /// What the rows show of the writings, as last read or heard of. Nil
+    /// before the first read.
+    @ObservationIgnored private var writings: [LampExactID: LampAgentRemoteHosting.Writing]?
     @ObservationIgnored private let defaults: UserDefaults
     private let read: Read
 
@@ -306,19 +352,23 @@ final class ChatsList {
         reload()
     }
 
-    /// Reads again once a writing is made, renamed or deleted. Its words
-    /// aren't listed, so an autosave, which publishes every writing, asks
-    /// for nothing.
-    func writingsChanged(_ writings: [LampDevotional]) {
-        guard let names else { return }
-        let now = Self.names(of: writings)
-        guard now != names else { return }
-        self.names = now
+    /// Reads again once a writing is made, renamed or deleted, or an installed
+    /// one stands in its place. Its words aren't listed, so an autosave, which
+    /// publishes every writing, asks for nothing.
+    func writingsChanged(_ changed: [LampDevotional]) {
+        guard let writings else { return }
+        let now = AgentRemoteHost.listed(changed)
+        guard now != writings else { return }
+        self.writings = now
         reload()
     }
 
-    private static func names(of writings: [LampDevotional]) -> [LampExactID: String] {
-        AgentRemoteHost.listed(writings).mapValues(\.title)
+    /// Notes a click on a writing's row, and returns whether it still stands
+    /// each time it is asked.
+    func askForWriting() -> () -> Bool {
+        let mine = UUID()
+        askedWriting = mine
+        return { self.askedWriting == mine }
     }
 
     func remove(_ ids: Set<UUID>) {
@@ -333,7 +383,7 @@ final class ChatsList {
         let ticket = revision
         let sources = AgentRemoteHost.ChatSources(root: root, writings: writings.list)
         let knowsWritings = writings.readState != .reading
-        names = Self.names(of: writings.list)
+        self.writings = AgentRemoteHost.listed(writings.list)
         let scan = Task.detached(priority: .userInitiated) { [read] in read(sources).compactMap(ListedChat.init) }
         let rows = await withTaskCancellationHandler {
             await scan.value
@@ -363,20 +413,22 @@ extension ChatsList {
     /// The ages Settings offers to keep chats for.
     static let ages = Age.allCases.filter { $0.days != nil }
 
-    var isSelecting: Bool { selection != nil }
+    var isSelecting: Bool { ticked != nil }
+
+    var selection: Set<UUID>? { ticked.map { Set($0.keys) } }
 
     /// What is both selected and shown, which is all that counts and all that
     /// Delete takes.
     var selected: [ListedReaderChat] { readerMatches.filter(isSelected) }
 
-    func isSelected(_ chat: ListedReaderChat) -> Bool { selection?.contains(chat.id) == true }
+    func isSelected(_ chat: ListedReaderChat) -> Bool { ticked?.keys.contains(chat.id) == true }
 
     func startSelecting() {
-        if selection == nil { selection = [] }
+        if ticked == nil { ticked = [:] }
     }
 
     func endSelecting() {
-        selection = nil
+        ticked = nil
         lastClicked = nil
     }
 
@@ -395,26 +447,33 @@ extension ChatsList {
     }
 
     func toggle(_ id: UUID) {
-        var ids = selection ?? []
-        if ids.remove(id) == nil { ids.insert(id) }
-        selection = ids
+        if ticked?.keys.contains(id) == true {
+            ticked?.removeValue(forKey: id)
+        } else {
+            tick(readers.filter { $0.id == id })
+        }
         lastClicked = id
     }
 
     /// Adds the rows from the last one clicked to this one, or this one alone
     /// where that row isn't shown.
     private func selectThrough(_ id: UUID) {
-        let rows = readerMatches.map(\.id)
-        guard let end = rows.firstIndex(of: id) else { return }
-        let start = lastClicked.flatMap { rows.firstIndex(of: $0) } ?? end
-        selection = (selection ?? []).union(rows[min(start, end)...max(start, end)])
+        let rows = readerMatches
+        guard let end = rows.firstIndex(where: { $0.id == id }) else { return }
+        let start = lastClicked.flatMap { last in rows.firstIndex { $0.id == last } } ?? end
+        tick(rows[min(start, end)...max(start, end)])
         lastClicked = id
     }
 
     /// Adds every reader chat shown, and keeps those a search hides.
-    func selectAll() { selection = (selection ?? []).union(readerMatches.map(\.id)) }
+    func selectAll() { tick(readerMatches) }
 
-    func selectNone() { selection = [] }
+    func selectNone() { ticked = [:] }
+
+    /// The one way a chat is ticked: as it is listed now.
+    private func tick(_ chats: some Sequence<ListedReaderChat>) {
+        ticked = (ticked ?? [:]).merging(chats.map { ($0.id, $0.lastUse) }) { _, now in now }
+    }
 
     /// The reader chats shown that were last active longer ago than `age`.
     /// One with no date never is.
@@ -427,7 +486,8 @@ extension ChatsList {
     /// its old date.
     func select(olderThan age: Age, now: Date) {
         guard isCurrent else { return }
-        selection = Set(chats(olderThan: age, now: now).map(\.id))
+        ticked = [:]
+        tick(chats(olderThan: age, now: now))
     }
 
     /// What Delete on a row asks about: all that is selected if the row is
@@ -456,21 +516,31 @@ extension ChatsList {
         guard !isDeleting else { return .refused }
         isDeleting = true
         defer { isDeleting = false }
-        let ids = Set(asked.chats.map(\.id)).subtracting(gone)
+        let chosen = asked.chats.filter { !gone.contains($0.id) }
+        let ids = Set(chosen.map(\.id))
         let tookSelected = selection?.isDisjoint(with: ids) == false
-        let left = await OpenReaderChats.delete(ids, root: root, trash: trash)
-        if tookSelected, var rest = selection {
-            rest.subtract(ids.subtracting(left.ids))
-            if rest.isEmpty { endSelecting() } else { selection = rest }
+        let left = await OpenReaderChats.delete(chosen, root: root, trash: trash)
+        // One used since is no longer the chat that was chosen.
+        let settled = ids.subtracting(left.ids).union(left.used)
+        if tookSelected, let ticked {
+            let rest = ticked.filter { !settled.contains($0.key) }
+            if rest.isEmpty { endSelecting() } else { self.ticked = rest }
         }
+        // Nothing has told the list of these.
+        if !left.used.isEmpty || !left.missing.isEmpty { reload() }
         return ChatFailure(left).map(Deletion.left) ?? .done
     }
 
-    private func forgetUnlisted() {
-        guard let selection, let chats else { return }
-        let readers = chats.compactMap { $0.reader?.id }
-        let listed = selection.intersection(readers)
-        if readers.isEmpty { endSelecting() } else if listed != selection { self.selection = listed }
+    private var readers: [ListedReaderChat] { (chats ?? []).compactMap(\.reader) }
+
+    /// Unticks each chat that has left the list or been used since it was
+    /// ticked.
+    private func forgetChanged() {
+        guard let ticked, chats != nil else { return }
+        let readers = readers
+        let listed = Dictionary(readers.map { ($0.id, $0.lastUse) }) { first, _ in first }
+        let same = ticked.filter { listed[$0.key] == .some($0.value) }
+        if readers.isEmpty { endSelecting() } else if same.count != ticked.count { self.ticked = same }
     }
 }
 
@@ -488,25 +558,30 @@ final class ListedWritingOpening {
     /// - Parameters:
     ///   - isWanted: whether Chats is still where the person is.
     ///   - show: shows the writing, as any route to one does.
-    /// - Returns: false where the writing has gone.
+    /// - Returns: false where the writing has gone, or the library couldn't
+    ///   say. An installed copy of the person's own writing isn't it.
     func open(
-        _ writingID: String, in model: LibraryModel, isWanted: () -> Bool, show: (WritingDestination) -> Void
+        _ chat: ListedWritingChat, in model: LibraryModel, isWanted: () -> Bool, show: (WritingDestination) -> Void
     ) async -> Bool {
         let mine = UUID()
         asked = mine
-        let isOwn = await model.listsOwnWriting(writingID)
-        // As the list stands after that wait. An installed module's writing
-        // is read, and isn't the library's to ask about.
-        let row = WritingEditorLoad.row(writingID, in: model).flatMap { $0.isEditable == isOwn ? $0 : nil }
+        // An installed module's writing isn't the library's to ask about.
+        if chat.isEditable {
+            guard await model.listsOwnWriting(chat.writingID) else { return false }
+        }
+        // As the list stands after that wait.
+        let row = model.devotionals.first { $0.isEditable == chat.isEditable && LampExactID.same($0.id, chat.writingID) }
         guard let row else { return false }
         guard asked == mine, isWanted() else { return true }
         asked = nil
-        show(WritingDestination(id: LampExactID(row.id), module: LampExactID(row.moduleID), showsAssistant: true))
+        show(WritingDestination(
+            id: LampExactID(row.id), module: LampExactID(row.moduleID), showsAssistant: row.isEditable
+        ))
         return true
     }
 }
 
-/// The chats an alert asks about, fixed as it opens.
+/// The chats an alert asks about, fixed as it opens, each as it was chosen.
 struct ChatDeletion {
     let chats: [ListedReaderChat]
 
@@ -543,6 +618,16 @@ struct ChatFailure: Equatable {
         case 0: break
         case 1: reasons.append("1 chat is busy. Wait for it to finish before deleting it.")
         case let busy: reasons.append("\(busy) chats are busy. Wait for them to finish before deleting them.")
+        }
+        switch left.used.count {
+        case 0: break
+        case 1: reasons.append("1 chat was kept, because it was used after you chose it.")
+        case let used: reasons.append("\(used) chats were kept, because they were used after you chose them.")
+        }
+        switch left.unreadable.count {
+        case 0: break
+        case 1: reasons.append("1 chat was kept, because Lamp couldn’t read when it was last used.")
+        case let unread: reasons.append("\(unread) chats were kept, because Lamp couldn’t read when they were last used.")
         }
         // Each reason names its own chat's folder, so one stands for them all.
         if let reason = left.failed.values.min() {
@@ -615,9 +700,9 @@ struct ChatsContent: View {
     @State private var deletion: ChatDeletion?
     @State private var failure: ChatFailure?
 
-    /// Opens a writing by its id, if that is still wanted once the library has
+    /// Opens a chat's writing, if that is still wanted once the library has
     /// been asked for it. False where the writing has gone.
-    typealias OpenWriting = @MainActor (_ writingID: String, _ isWanted: () -> Bool) async -> Bool
+    typealias OpenWriting = @MainActor (_ chat: ListedWritingChat, _ isWanted: () -> Bool) async -> Bool
 
     static let eventKeys: () -> NSEvent.ModifierFlags = { keys(of: NSApp.currentEvent) }
 
@@ -741,11 +826,11 @@ struct ChatsContent: View {
             }
     }
 
-    /// A row whose writing has gone is read away. Chats being selected by then
-    /// were asked for later.
+    /// A row whose writing has gone is read away.
     private func open(_ chat: ListedWritingChat) {
+        let isWanted = list.askForWriting()
         Task {
-            if await !openWriting(chat.writingID, { !list.isSelecting }) { list.reload() }
+            if await !openWriting(chat, isWanted) { list.reload() }
         }
     }
 

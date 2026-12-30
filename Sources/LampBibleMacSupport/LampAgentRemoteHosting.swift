@@ -132,15 +132,7 @@ public enum LampAgentRemoteHosting {
             chat, continuing, title: opening.map { ReaderChatWorkspaceStore.label($0) } ?? "New Chat",
             writing: writing, isRunning: isRunning
         )
-        // Activity spans providers. Exclude steers from the clock as well as
-        // the preview, since the device never sees them.
-        let latest = transcripts.compactMap { item -> (Date, AgentChatTranscript)? in
-            var visible = item.transcript
-            guard !visible.messages.isEmpty else { return nil }
-            let hidden = visible.steerIDs
-            if !hidden.isEmpty { visible.messages.removeAll { hidden.contains($0.id) } }
-            return (visible.lastActivity, visible)
-        }.max { $0.0 < $1.0 }
+        let latest = latest(of: transcripts.map(\.transcript))
         summary.updatedAt = latest?.0
         if writing == nil, let latest, let reading = ReaderChatWorkspaceStore.reading(in: latest.1) {
             summary.reading = reading
@@ -153,6 +145,45 @@ public enum LampAgentRemoteHosting {
         }
         summary.preview = messages.last.map { ReaderChatWorkspaceStore.label($0.text, limit: 140) }
         return summary
+    }
+
+    /// The conversation used last, and when. Activity spans providers. Steers
+    /// are left out of the clock, as of the preview, since the device never
+    /// sees them.
+    private static func latest(of transcripts: [AgentChatTranscript]) -> (Date, AgentChatTranscript)? {
+        transcripts.compactMap { transcript -> (Date, AgentChatTranscript)? in
+            var visible = transcript
+            guard !visible.messages.isEmpty else { return nil }
+            let hidden = visible.steerIDs
+            if !hidden.isEmpty { visible.messages.removeAll { hidden.contains($0.id) } }
+            return (visible.lastActivity, visible)
+        }.max { $0.0 < $1.0 }
+    }
+
+    /// What a reader chat's folder says of when the chat was last used.
+    public enum LastUse: Equatable, Sendable {
+        /// The date its summary is listed with. Nil where nothing is said in
+        /// it any more.
+        case at(Date?)
+        /// A transcript is there that can't be read, or there is none.
+        case unreadable
+        /// The chat has gone.
+        case missing
+    }
+
+    /// Reads one reader chat again, by the clock `readSummaries` lists it by.
+    public static func lastUse(ofReaderChat id: UUID, libraryRootURL: URL, providers: [Provider]) -> LastUse {
+        let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: libraryRootURL, chatID: id)
+        guard FileManager.default.fileExists(atPath: workspace.path) else { return .missing }
+        var transcripts: [AgentChatTranscript] = []
+        for provider in providers {
+            switch AgentChatTranscriptStore.read(providerID: provider.id, in: workspace) {
+            case .missing: continue
+            case .unreadable: return .unreadable
+            case .transcript(let transcript): transcripts.append(transcript)
+            }
+        }
+        return transcripts.isEmpty ? .unreadable : .at(latest(of: transcripts)?.0)
     }
 
     /// A chat with nothing in it yet: one a phone has just started.

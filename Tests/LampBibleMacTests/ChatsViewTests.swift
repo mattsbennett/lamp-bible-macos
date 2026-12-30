@@ -179,16 +179,20 @@ struct ChatsViewTests {
         let folder = workspace(id)
         let trash = root.appendingPathComponent("Trash", isDirectory: true)
         let move: @Sendable (URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: trash) }
+        let list = ChatsList(defaults: defaults.defaults)
+        await list.load(root: libraryRoot)
+        let chosen = (list.chats ?? []).compactMap(\.reader)
+        try #require(chosen.map(\.id) == [id])
         KeptAgentChats.beginTurn(in: folder)
-        #expect(await OpenReaderChats.delete([id], root: libraryRoot, trash: move).busy == [id])
+        #expect(await OpenReaderChats.delete(chosen, root: libraryRoot, trash: move).busy == [id])
         KeptAgentChats.endTurn(in: folder)
         OpenReaderChats.deleting.insert(id)
-        #expect(await OpenReaderChats.delete([id], root: libraryRoot, trash: move).busy == [id])
+        #expect(await OpenReaderChats.delete(chosen, root: libraryRoot, trash: move).busy == [id])
         #expect(OpenReaderChats.deleting.remove(id) == id)
         #expect(FileManager.default.fileExists(atPath: folder.path))
         try #require(OpenReaderChats.take(id, libraryRootURL: libraryRoot))
         defer { OpenReaderChats.release(id) }
-        #expect(await OpenReaderChats.delete([id], root: libraryRoot, trash: move).ids.isEmpty)
+        #expect(await OpenReaderChats.delete(chosen, root: libraryRoot, trash: move).ids.isEmpty)
         #expect(!OpenReaderChats.inUse.contains(id))
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(AgentChatTranscriptStore.load(providerID: "codex", in: trash).messages.first?.text == "Question")
@@ -393,7 +397,8 @@ struct ChatsViewTests {
         #expect(titles(list.chats) == ["Stuck", "Busy"])
         #expect(titles(list.selected) == ["Stuck", "Busy"])
         // Nothing is announced where nothing went.
-        #expect(await OpenReaderChats.delete([stuck], root: libraryRoot, trash: trash).ids == [stuck])
+        let last = list.selected.filter { $0.id == stuck }
+        #expect(await OpenReaderChats.delete(last, root: libraryRoot, trash: trash).ids == [stuck])
         #expect(announced.count == 1)
         // Once they can go, nothing is left to select.
         #expect(await list.delete(ChatDeletion(chats: list.selected), root: libraryRoot, trash: {
@@ -501,6 +506,138 @@ struct ChatsViewTests {
         #expect(await list.delete(asked, root: libraryRoot, trash: move) == .done)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(FileManager.default.fileExists(atPath: trash.path))
+    }
+
+    // MARK: - Used after it was chosen
+
+    /// Where the chats a test deletes go.
+    private func bin() throws -> @Sendable (URL) throws -> Void {
+        let trash = root.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        return { try FileManager.default.moveItem(at: $0, to: trash.appendingPathComponent(UUID().uuidString)) }
+    }
+
+    private func isThere(_ id: UUID) -> Bool { FileManager.default.fileExists(atPath: workspace(id).path) }
+
+    private static let keptOne = ChatsList.Deletion.left(ChatFailure(
+        title: "Couldn’t Delete 1 Chat", message: "1 chat was kept, because it was used after you chose it."
+    ))
+
+    @Test func howeverAChatWasTickedOneUsedSinceIsNotDeleted() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trash = try bin(), now = Date(timeIntervalSince1970: 1_797_000_000)
+        let ways: [(String, (ChatsList, [UUID]) -> Void)] = [
+            ("clicks", { list, ids in for id in ids { _ = list.click(id, holding: .command) } }),
+            ("a range", { list, ids in
+                _ = list.click(ids[0], holding: .command)
+                _ = list.click(ids[1], holding: .shift)
+            }),
+            ("All", { list, _ in list.selectAll() }),
+            ("an age", { list, _ in list.select(olderThan: .oneYear, now: now) }),
+        ]
+        for (way, tick) in ways {
+            for isReadAgain in [false, true] {
+                let used = try chat("Used", at: nil, day: -900), left = try chat("Left", at: nil, day: -800)
+                let list = ChatsList(defaults: defaults.defaults)
+                await list.load(root: libraryRoot)
+                tick(list, [used, left])
+                #expect(list.selection == [used, left], "\(way)")
+                // Gone on with in another window.
+                try chat("Used again", at: nil, day: -1, id: used)
+                if isReadAgain {
+                    await list.load(root: libraryRoot)
+                    #expect(list.selection == [left], "\(way)")
+                }
+                let asked = ChatDeletion(chats: list.selected)
+                let outcome = await list.delete(asked, root: libraryRoot, trash: trash)
+                #expect(outcome == (isReadAgain ? .done : Self.keptOne), "\(way)")
+                #expect(isThere(used) && !isThere(left), "\(way)")
+                #expect(AgentChatTranscriptStore.load(providerID: "codex", in: workspace(used)).messages.first?.text == "Used again")
+                // Not ticked any longer, and to be listed with its new date.
+                #expect(!list.isSelecting && list.isCurrent == isReadAgain, "\(way)")
+                try FileManager.default.removeItem(at: workspace(used))
+            }
+        }
+    }
+
+    @Test func aChatUsedWhileTheAlertIsUpIsKept() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trash = try bin(), id = try chat("Asked about", at: nil, day: 1)
+        let list = ChatsList(defaults: defaults.defaults)
+        await list.load(root: libraryRoot)
+        // From its own menu, nothing being selected.
+        let asked = list.deletion(from: try #require(list.chats?.first?.reader))
+        try chat("Used", at: nil, day: 2, id: id)
+        // Though the list has it as it is now.
+        await list.load(root: libraryRoot)
+        #expect(await list.delete(asked, root: libraryRoot, trash: trash) == Self.keptOne)
+        #expect(isThere(id) && !OpenReaderChats.deleting.contains(id))
+        // Undone or begun anew, it isn't what was chosen either, whichever
+        // way its date goes.
+        await list.load(root: libraryRoot)
+        let again = list.deletion(from: try #require(list.chats?.first?.reader))
+        try chat("Earlier", at: nil, day: 0, id: id)
+        #expect(await list.delete(again, root: libraryRoot, trash: trash) == Self.keptOne)
+        try AgentChatTranscriptStore.save(.init(startedAt: Date(timeIntervalSince1970: 1_797_000_000)), providerID: "codex", in: workspace(id))
+        #expect(await list.delete(again, root: libraryRoot, trash: trash) == Self.keptOne)
+        #expect(isThere(id))
+        // Chosen as it is, it goes.
+        try chat("Used", at: nil, day: 2, id: id)
+        await list.load(root: libraryRoot)
+        let last = list.deletion(from: try #require(list.chats?.first?.reader))
+        // A name is no use of it.
+        try await list.rename(id, to: "Named", root: libraryRoot)
+        #expect(await list.delete(last, root: libraryRoot, trash: trash) == .done)
+        #expect(!isThere(id))
+    }
+
+    @Test func onlyTheChatsStillAsTheyWereChosenGo() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trash = try bin()
+        let going = try (1...3).map { try chat("Going \($0)", at: nil, day: $0) }
+        let used = try chat("Used", at: nil, day: 4), damaged = try chat("Damaged", at: nil, day: 5)
+        let halfRead = try chat("Half read", at: nil, day: 6), elsewhere = try chat("Gone elsewhere", at: nil, day: 7)
+        // New Chat with a provider it was once had with isn't counted by the
+        // list, and so isn't a use of it.
+        try AgentChatTranscriptStore.save(
+            .init(startedAt: .distantFuture), providerID: AgentChatWireProvider.claude.rawValue, in: workspace(going[0])
+        )
+        let list = ChatsList(defaults: defaults.defaults)
+        await list.load(root: libraryRoot)
+        list.selectAll()
+        #expect(list.selection?.count == 7)
+        #expect(list.selected.first { $0.id == going[0] }?.lastUse == Date(timeIntervalSince1970: 1_797_000_000 + 86_400 + 60))
+        let asked = ChatDeletion(chats: list.selected)
+
+        try chat("Used", at: nil, day: 8, id: used)
+        try Data("not a transcript".utf8).write(to: AgentChatTranscriptStore.url(providerID: "codex", in: workspace(damaged)))
+        try Data("nor this".utf8).write(to: AgentChatTranscriptStore.url(providerID: "claude", in: workspace(halfRead)))
+        try FileManager.default.removeItem(at: workspace(elsewhere))
+        #expect(await list.delete(asked, root: libraryRoot, trash: trash) == .left(ChatFailure(
+            title: "Couldn’t Delete 3 Chats", message: """
+                1 chat was kept, because it was used after you chose it.
+
+                2 chats were kept, because Lamp couldn’t read when they were last used.
+                """
+        )))
+        #expect(going.allSatisfy { !isThere($0) } && [used, damaged, halfRead].allSatisfy(isThere))
+        #expect(list.selection == [damaged, halfRead] && !list.isCurrent)
+        #expect(OpenReaderChats.deleting.isDisjoint(with: asked.chats.map(\.id)))
+    }
+
+    @Test func aChatThatHadGoneIsPassedOverInSilence() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trash = try bin(), id = try chat("Gone", at: nil, day: 1)
+        let list = ChatsList(defaults: defaults.defaults)
+        await list.load(root: libraryRoot)
+        list.selectAll()
+        try FileManager.default.removeItem(at: workspace(id))
+        #expect(await list.delete(ChatDeletion(chats: list.selected), root: libraryRoot, trash: trash) == .done)
+        #expect(!list.isCurrent && !list.isSelecting)
+        // One whose folder is there, with no transcript in it, hasn't gone.
+        #expect(AgentRemoteHost.lastUse(ofReaderChat: id, root: libraryRoot) == .missing)
+        try FileManager.default.createDirectory(at: workspace(id), withIntermediateDirectories: true)
+        #expect(AgentRemoteHost.lastUse(ofReaderChat: id, root: libraryRoot) == .unreadable)
     }
 
     @Test func aSecondDeleteIsRefusedWhileOneIsUnderWay() async throws {
@@ -748,9 +885,12 @@ struct ChatsViewTests {
         var held: NSEvent.ModifierFlags = [], opened = 0
         let page = ChatsWindow(ChatsContent(
             list: list, root: libraryRoot, open: { _, _ in opened += 1 },
-            openWriting: { id, isWanted in
-                asked.append(id)
-                if selects { list.startSelecting() }
+            openWriting: { chat, isWanted in
+                asked.append(chat.writingID)
+                if selects {
+                    list.startSelecting()
+                    list.endSelecting()
+                }
                 stillWanted.append(isWanted())
                 return isThere
             },
@@ -770,7 +910,8 @@ struct ChatsViewTests {
         isThere = false
         try page.click(NSPoint(x: 300, y: 170))
         try await page.settle("the list is to be read again") { !list.isCurrent }
-        // Selecting chats meanwhile was asked for later.
+        // Selecting chats meanwhile was asked for later, whether or not it
+        // is still going on.
         selects = true
         try page.click(NSPoint(x: 300, y: 170))
         try await page.settle("the click asks for the writing") { asked.count == 5 }
@@ -796,20 +937,52 @@ struct ChatsViewTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let (model, opening) = try await opening()
         var shown: [WritingDestination] = []
-        func opens(_ id: String) async -> Bool { await opening.open(id, in: model, isWanted: { true }, show: { shown.append($0) }) }
-        #expect(await opens("lent"))
-        #expect(await opens("psalms"))
+        func opens(_ id: String, isEditable: Bool = true) async throws -> Bool {
+            await opening.open(try listed(id, isEditable), in: model, isWanted: { true }, show: { shown.append($0) })
+        }
+        #expect(try await opens("lent"))
+        #expect(try await opens("psalms", isEditable: false))
         let own = LampExactID(LampPersonalModule.writing.id)
         #expect(shown == [
             WritingDestination(id: LampExactID("lent"), module: own, showsAssistant: true),
-            WritingDestination(id: LampExactID("psalms"), module: LampExactID("installed"), showsAssistant: true),
+            WritingDestination(id: LampExactID("psalms"), module: LampExactID("installed"), showsAssistant: false),
         ])
         // Deleted, and the list not told yet.
         try await model.library.deletePersonalDevotional(id: "advent")
         #expect(model.devotionals.contains { $0.id == "advent" })
-        #expect(await !opens("advent"))
-        #expect(await !opens("never"))
+        #expect(try await !opens("advent"))
+        #expect(try await !opens("never"))
         #expect(shown.count == 2 && !model.devotionals.contains { $0.id == "advent" })
+        // Nor does an installed copy open in the place of one's own.
+        try await model.library.deletePersonalDevotional(id: "lent")
+        #expect(try await !opens("lent"))
+        #expect(shown.count == 2 && model.devotionals.map(\.title) == ["A copy", "Psalms"])
+    }
+
+    @Test func aWritingTheLibraryCantReadIsNotOpened() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A file where the library's folder should be.
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: libraryRoot)
+        let model = LibraryModel(
+            library: LampLibrary(rootURL: libraryRoot), defaults: defaults.defaults, agentApplicationSupportURL: nil
+        )
+        try await model.writings.read(quiet: false) { [writing("lent", "Lent")] }
+        await #expect(throws: (any Error).self) { try await model.library.heldWriting(id: "lent") }
+        var shown = 0
+        let isThere = await ListedWritingOpening().open(
+            try listed("lent"), in: model, isWanted: { true }, show: { _ in shown += 1 }
+        )
+        #expect(!isThere && shown == 0)
+        // Nothing says it has gone.
+        #expect(model.devotionals.map(\.id) == ["lent"])
+    }
+
+    /// The chat of a writing, as its row has it.
+    private func listed(_ id: String, _ isEditable: Bool = true) throws -> ListedWritingChat {
+        var row = Self.writingRow(id, id: id)
+        row.acceptsMessages = isEditable
+        return try #require(ListedWritingChat(row))
     }
 
     @Test func whatIsAskedForLaterComesBeforeAWritingStillBeingLookedFor() async throws {
@@ -817,22 +990,22 @@ struct ChatsViewTests {
         let (model, opening) = try await opening()
         var shown: [String] = [], isWanted = true
         /// Chooses a writing's chat, and does `next` while the library is asked.
-        func choose(_ id: String, then next: () async -> Void) async {
-            let choice = Task { await opening.open(id, in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) }) }
+        func choose(_ id: String, then next: () async throws -> Void) async throws {
+            let choice = Task { await opening.open(try listed(id), in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) }) }
             // The choice has started by the next turn, and waits.
             await Task.yield()
-            await next()
+            try await next()
             // Not one of them has gone.
-            #expect(await choice.value)
+            #expect(try await choice.value)
         }
-        await choose("lent") { await choose("advent") {} }
+        try await choose("lent") { try await choose("advent") {} }
         #expect(shown == ["advent"])
-        await choose("lent") { opening.forget() }
+        try await choose("lent") { opening.forget() }
         #expect(shown == ["advent"])
-        await choose("lent") { isWanted = false }
+        try await choose("lent") { isWanted = false }
         #expect(shown == ["advent"])
         isWanted = true
-        await choose("lent") {}
+        try await choose("lent") {}
         #expect(shown == ["advent", "lent"])
     }
 
@@ -937,6 +1110,11 @@ struct ChatsViewTests {
             #expect(list.revision == revision)
             list.writingsChanged(listed.map { $0.title == "Lent" ? writing("lent", "Holy Week") : $0 })
             #expect(list.revision == revision + 1)
+            // With one's own gone, the copy that has its name is another row.
+            await list.load(root: libraryRoot, writings: try await writings(listed.map { $0.title == "A copy" ? installed("lent", "Lent") : $0 }))
+            #expect(list.isCurrent)
+            list.writingsChanged([installed("lent", "Lent")] + listed.filter { $0.id != "lent" })
+            #expect(!list.isCurrent)
         }
     }
 

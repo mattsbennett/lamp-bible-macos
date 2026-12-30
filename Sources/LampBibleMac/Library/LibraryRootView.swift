@@ -394,6 +394,7 @@ struct LibraryRootView: View {
         .onChange(of: selection) { _, selected in
             revealGroup(for: selected)
             cancelArticleNavigation()
+            listedWritingOpening.forget()
         }
         .onChange(of: workspace.currentLocation) { _, location in
             if hasRestoredReaderTabs, let location {
@@ -923,9 +924,9 @@ struct LibraryRootView: View {
         OpenReaderChats.resume(chat, in: &readerTabs, root: root) { letGoOfChat($0) }
     }
 
-    private func openListedWriting(_ writingID: String, isWanted: () -> Bool) async -> Bool {
+    private func openListedWriting(_ chat: ListedWritingChat, isWanted: () -> Bool) async -> Bool {
         await listedWritingOpening.open(
-            writingID, in: model,
+            chat, in: model,
             isWanted: { aiFeaturesEnabled && selection == .section(.chats) && isWanted() }, show: openWriting
         )
     }

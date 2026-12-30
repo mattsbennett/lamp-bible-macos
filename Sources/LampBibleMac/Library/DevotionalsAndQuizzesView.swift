@@ -2376,6 +2376,9 @@ struct DevotionalsView: View {
             isHeld: WritingChatTurns.isHeld(chosen)
         )
         blockedChoice = choice == .wait || choice == .readOpenElsewhere ? chosen : nil
+        // The read view has no assistant, and the wish doesn't wait for an
+        // editor to come in its place.
+        if choice == .read || choice == .readOpenElsewhere { assistantAsked = nil }
         switch choice {
         case .nothing: showAskedAssistant()
         case .edit:
