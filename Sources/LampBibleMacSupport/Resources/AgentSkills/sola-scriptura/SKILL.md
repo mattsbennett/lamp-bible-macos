@@ -56,8 +56,8 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
    the frame. The bundled `tske` and `crossrefs` are classified as commentary
    modules; use their reference lists freely to locate candidate passages. Their
    headings and explanatory prose remain the compiler's interpretation, not
-   scriptural evidence. Bible dictionaries and handbooks are background, named when
-   cited and never scriptural evidence: see
+   scriptural evidence. The Open Bible Dictionary and the UBS handbooks are
+   background, named when cited; scripture is the evidence: see
    [references/background-sources.md](references/background-sources.md).
 3. **Separate observation, inference and attribution.** Show the further premise
    needed to move from a quotation to the claim. An alternative reading is not
@@ -85,13 +85,11 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
    inferred, and it never overturns a plain statement. For prophecy — its
    fulfilment, the order of its events, or its symbols — also read
    [references/prophecy.md](references/prophecy.md).
-8. **Measure doctrine against Bible Teaching; settle it from the passages.** Where
-   `list_modules` shows `bible_teaching`, read the matching article whenever a
-   doctrinal claim is cited, shared or suggested, including one you are about to
-   make and each one in a writing you audit. Where claim and article differ, say
-   so and settle it from the passages, read for yourself. For each relevant point
-   you dispute, briefly give the article's own reason and answer it. Agreement with
-   it is not support. Follow [references/bible-teaching.md](references/bible-teaching.md).
+8. **Start from Bible Teaching.** Where `list_modules` shows `bible_teaching`,
+   read the matching article for each doctrinal claim you assess or make,
+   including each in a writing you audit. Cite it by title, never as what Lamp
+   teaches. Its conclusion stands until you give a better reading of the
+   passages. Follow [references/bible-teaching.md](references/bible-teaching.md).
 
 ## Research without unnecessary work
 

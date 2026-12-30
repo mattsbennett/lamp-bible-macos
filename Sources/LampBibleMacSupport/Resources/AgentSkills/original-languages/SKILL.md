@@ -22,7 +22,7 @@ interpretation; translators' rendering counts are neither.
 
 In every job, a doctrinal claim cited, shared or suggested, including one the
 reader brings to a parsing question, such as whether γέεννα implies eternal
-punishment, is measured against Bible Teaching and settled from the passages: follow [references/doctrinal-claims.md](references/doctrinal-claims.md).
+punishment, is read against Bible Teaching, whose conclusion stands until a better reading of the passages replaces it: follow [references/doctrinal-claims.md](references/doctrinal-claims.md).
 
 ## Which modules to use
 

@@ -183,9 +183,11 @@ struct SolaScripturaProphecyTests {
     }
 }
 
-/// The owner's rules of 2026-12-26 for Lamp's Bible dictionaries: a doctrinal
-/// claim is measured against Bible Teaching and settled from the passages, and
-/// a background source is named when cited and never scriptural evidence.
+/// The owner's rules for Lamp's Bible dictionaries: a Bible Teaching article
+/// is a compiled account of what all of scripture teaches, whose conclusion
+/// stands until an agent can give a better reading of the same passages
+/// (2026-12-30), and a background source is named when cited and never
+/// scriptural evidence (2026-12-26).
 struct SolaScripturaDictionaryRuleTests {
     private func instructions(_ file: String = "SKILL.md", skill: String = "sola-scriptura") throws -> String {
         try LampBundledSkills.read(name: skill, file: file)
@@ -193,51 +195,80 @@ struct SolaScripturaDictionaryRuleTests {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    @Test func aDoctrinalClaimIsMeasuredAgainstBibleTeachingAndSettledFromThePassages() throws {
+    /// The text with list markers and punctuation taken out, so a check on how
+    /// two conditions are joined doesn't depend on how the list is laid out.
+    private func plain(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\b\d+\."#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[;,:.]"#, with: "", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    @Test func aDoctrinalClaimIsReadAgainstBibleTeaching() throws {
         let text = try instructions()
-        #expect(text.contains(
-            "read the matching article whenever a doctrinal claim is cited, shared or suggested, including one "
-                + "you are about to make and each one in a writing you audit"
-        ))
-        #expect(text.contains("Where claim and article differ, say so and settle it from the passages, read for yourself."))
-        #expect(text.contains("For each relevant point you dispute, briefly give the article's own reason and answer it."))
-        #expect(text.contains("Agreement with it is not support."))
+        #expect(text.contains("shows `bible_teaching`, read the matching article for each doctrinal claim you assess or make"))
         #expect(text.contains("Follow [references/bible-teaching.md](references/bible-teaching.md)"))
 
         let teaching = try instructions("references/bible-teaching.md")
-        #expect(teaching.contains("This applies whatever the reader's tradition."))
         #expect(teaching.contains("one in a source you are reading, and one you are about to make"))
-        #expect(teaching.contains("the article is a check on a claim about it, not the frame for reading it"))
+        #expect(teaching.contains("consult the matching article when the question or your answer raises a doctrinal claim"))
+        #expect(teaching.contains("Read the matching article before the claim goes into your answer, and say where the claim differs from it"))
         #expect(teaching.contains("If `list_modules` doesn't show `bible_teaching`, skip it, and never describe an article from memory."))
         #expect(teaching.contains(#"`search_library` with `kinds: ["dictionary"]` and the same `module_ids` finds words in the body"#))
-        #expect(teaching.contains("Agreement with Bible Teaching is not support."))
-        #expect(teaching.contains("settle it from the passages"))
-        #expect(teaching.contains(#""Bible Teaching says" is never the final reason"#))
-        #expect(teaching.contains("A difference is not by itself a finding."))
-        #expect(teaching.contains(
-            "state the article's conclusion and its reason together, and show which step in that reasoning the passages support or leave open"
-        ))
-        #expect(teaching.contains("If you can't answer its reason, say so."))
-        #expect(teaching.contains("briefly give and assess the article's explanation of it, if it has one"))
-        #expect(teaching.contains("This is fairness to the article, not deference: its explanation can fail."))
-        #expect(teaching.contains("Discuss only disagreements that bear on the question or on the claim being audited."))
-
         #expect(teaching.contains("passing `next` as `from` until `next` is absent"))
         #expect(teaching.contains("Report any part that came back truncated."))
         #expect(teaching.contains("Reuse an article already read in this task"))
         #expect(teaching.contains("doesn't start a fresh check of every claim it makes in passing"))
+        #expect(teaching.contains("Discuss only differences that bear on the question"))
 
         let audit = try instructions("references/auditing-writing.md")
         #expect(audit.contains("read the matching article for each doctrinal claim and measure the claim against it"))
+    }
+
+    /// An article's conclusion is the starting reading, and an agent that
+    /// disputes it has to give a reading meeting every condition together; a
+    /// weaker verse is a remark about that verse, and an audit's finding is a
+    /// gap the passages show, not a missing account of the doctrine. Each
+    /// clause keeps its verb and its polarity, so a reversal fails here.
+    @Test func anArticleStandsUntilABetterReadingReplacesIt() throws {
+        let text = try instructions()
+        #expect(text.contains("Cite it by title, never as what Lamp teaches"))
+        #expect(text.contains("Its conclusion stands until you give a better reading of the passages"))
+
+        let teaching = try instructions("references/bible-teaching.md")
+        for clause in [
+            "Cite one by its title",
+            "never as what Lamp teaches, believes or holds",
+            "Its conclusion is the starting reading",
+            "applies only when you dispute an article's conclusion",
+            "weak or unsupported, give an alternative reading",
+            "accounts for every passage the article rests on",
+            "stays consistent with the conclusions of the other Bible Teaching articles",
+            "answers the article's own reasons and its treatment of the principal objections to its conclusion",
+            "Without that reading, it stands",
+            "Label it as a remark about that passage",
+            "and say what else the conclusion rests on",
+            "\"Bible Teaching says\" is never the reason",
+            "Report a finding only where the passages expose a gap",
+            "needs no alternative account of the doctrine",
+        ] {
+            #expect(teaching.contains(clause), "missing: \(clause)")
+        }
+        // The conditions hold together, and the reading may contradict
+        // neither scripture nor itself.
+        #expect(plain(teaching).contains("creates no contradiction with scripture or within itself"))
+        #expect(plain(teaching).contains("within itself and answers the article's own reasons"))
+        for retired in ["a source like any other", "Lamp wrote"] {
+            #expect(!teaching.contains(retired), "still says: \(retired)")
+        }
+
         let falsePositives = try instructions("references/false-positives.md")
-        #expect(falsePositives.contains(
-            "is not a finding for that reason, and one that agrees with it is not cleared"
-        ))
+        #expect(falsePositives.contains("is not a finding for that reason, and one that agrees with it is not cleared"))
+        #expect(falsePositives.contains("report a finding only where the passages expose a gap"))
     }
 
     @Test func backgroundSourcesAreNamedWhenCitedAndNeverScripturalEvidence() throws {
         let text = try instructions()
-        #expect(text.contains("Bible dictionaries and handbooks are background, named when cited and never scriptural evidence"))
+        #expect(text.contains("The Open Bible Dictionary and the UBS handbooks are background, named when cited; scripture is the evidence"))
         #expect(text.contains("[references/background-sources.md](references/background-sources.md)"))
         #expect(text.contains("`search_dictionary` matches their headwords only"))
         #expect(text.contains("Where an identification or background bears on the question, start from the Open Bible Dictionary"))

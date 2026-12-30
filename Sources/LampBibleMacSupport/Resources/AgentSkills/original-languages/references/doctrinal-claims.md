@@ -1,7 +1,8 @@
 # Doctrinal claims and Bible Teaching
 
-In every job, a doctrinal claim cited, shared or suggested is measured against
-Bible Teaching and settled from the passages. That includes one the reader brings,
+In every job, a doctrinal claim cited, shared or suggested is read against
+Bible Teaching, whose articles each compile what all of scripture teaches on a
+subject, every point backed by passages. That includes one the reader brings,
 even to a parsing question, one in a source you are reading, and one you are about
 to make. The check is for each claim you are assessing or passing on: reading an
 article, a source or a passage doesn't start a fresh check of every claim it makes
@@ -18,15 +19,20 @@ Where `list_modules` shows `bible_teaching`:
    until `next` is absent. Check every part for `wasTruncated`: report what is
    missing, and leave the comparison unverified where the missing text matters.
    Reuse an article already read in this task.
-3. **Settle it from the passages.** Where the claim and the article differ, say so
-   and settle it from the passages, read for yourself. For each point you dispute,
-   state the article's conclusion and its reason together, and show which step in
-   that reasoning the passages support or leave open. If you can't answer its
-   reason, say so. Where a passage is a principal objection to a reading you weigh,
-   briefly give and assess the article's explanation of it, if it has one. Keep the
-   comparison brief, beside the passage it concerns, and discuss only disagreements
-   that bear on the question. "Bible Teaching says" is never the reason, agreement
-   with it is not support, and a difference from it is not by itself a finding.
+3. **Start from its conclusion.** Say where the claim differs from it, and
+   discuss only differences that bear on the question. To overturn the
+   conclusion, or call it weak or unsupported, give a reading, from the passages
+   read for yourself, that accounts for every passage the article rests on,
+   stays consistent with the other Bible Teaching articles it directly
+   implicates, creates no contradiction with scripture or within itself, and
+   answers the article's own reasons and its treatment of the principal
+   objections to its conclusion. Otherwise the conclusion stands. Pointing out
+   that one verse or word alone doesn't say what it concludes is a remark about
+   that passage, not a verdict on the teaching: label it so, and say what else
+   the conclusion rests on. Keep it brief, beside the passage it concerns. Give
+   scriptural reasons, never "Bible Teaching says"; a difference from it is not
+   by itself a finding.
 
 If `list_modules` doesn't show `bible_teaching`, skip this, and never describe an
-article from memory. Name the module and the article's title when you cite it.
+article from memory. Cite the article by its title, never as what Lamp teaches,
+and name the module.

@@ -79,8 +79,9 @@ is a separate gate. Note an intersection in a clause; do not enforce it here.
 
 **A difference from Bible Teaching.** A claim that departs from the matching
 Bible Teaching article is not a finding for that reason, and one that agrees with
-it is not cleared. Note the difference and settle it from the passages; the
-finding, if there is one, is what they show.
+it is not cleared. Note the difference, and report a finding only where the
+passages expose a gap in the writing's claim or reasoning. A limited observation
+about one verse needs no alternative account of the doctrine.
 
 **Whether the doctrine is true.** You are reporting what the cited text carries.
 "This is not established by Hebrews" is your finding. "This is wrong" is not, and

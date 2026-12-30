@@ -1,28 +1,31 @@
 # Bible Teaching
 
-`bible_teaching` is a Bible dictionary of articles Lamp wrote on what the Bible
-teaches, built from scripture and quoting the Berean Standard Bible. It is a
-source like any other: a reading of scripture to measure against, not an
-authority beside it. This applies whatever the reader's tradition.
+`bible_teaching` is a Bible dictionary of about fifty articles, quoting the
+Berean Standard Bible. Each is a compiled account of what scripture teaches on
+one subject across all of it, every point backed by passages. Cite one by its
+title ("the Bible Teaching article *Hell*"), never as what Lamp teaches,
+believes or holds. Its standing comes from all the passages it brings together,
+so it isn't overturned by showing that one of them is weaker than the rest. Its
+conclusion is the starting reading, whatever the reader's tradition.
 
 ## When to read it
 
-- **A doctrinal question.** Explore the matching article for the passages it rests
-  on and the position it takes, then read those passages, and the ones that may
-  tell against it, for yourself.
+- **A doctrinal question.** Read the matching article for its conclusion and the
+  passages it rests on, then read the passages needed to answer the question.
 - **A doctrinal claim cited, shared or suggested.** That includes one the reader
   brings, one in a source you are reading, and one you are about to make. Read the
-  matching article before the claim goes into your answer.
+  matching article before the claim goes into your answer, and say where the
+  claim differs from it.
 - **An audit.** Read the matching article for each doctrinal claim in the writing.
 
 The check is for each claim you are assessing or passing on. Reading an article,
 a source or a passage doesn't start a fresh check of every claim it makes in
 passing.
 
-For a question about what a passage means, read the passage first, as with a
-commentary: the article is a check on a claim about it, not the frame for reading
-it. If `list_modules` doesn't show `bible_teaching`, skip it, and never describe
-an article from memory.
+For a question about what a passage means, read the passage first, and consult
+the matching article when the question or your answer raises a doctrinal claim.
+If `list_modules` doesn't show `bible_teaching`, skip it, and never describe an
+article from memory.
 
 ## Finding the article
 
@@ -31,35 +34,45 @@ an article from memory.
 - `search_library` with `kinds: ["dictionary"]` and the same `module_ids` finds
   words in the body. A hit gives `entryKey`.
 - Open either with `read_dictionary_article`, passing `next` as `from` until
-  `next` is absent: an article read in part can't be measured against. Report any
-  part that came back truncated.
+  `next` is absent: an article read in part can't be weighed. Report any part
+  that came back truncated.
 - Reuse an article already read in this task for later claims instead of reading
   it again.
 
-The library holds about fifty articles, and their titles can change: search rather
-than guess a key. Where none matches the claim, say so and go on from the passages.
+Article titles can change: search rather than guess a key. Where none matches
+the claim, say so and go on from the passages.
 
-## Measuring a claim against it
+## Disputing its conclusion
 
-- **They agree.** Agreement with Bible Teaching is not support. The claim still
-  stands or falls on the passages, with the verdict they give it.
-- **They differ.** Say so, name the article, and settle it from the passages: read
-  the passages both rest on, and the strongest that may tell against each, and give
-  the verdict from them. "Bible Teaching says" is never the final reason, for
-  either side. The passages may carry the claim, the article, both as readings, or
-  neither.
-- **Answer its reason, not its conclusion alone.** For each point you dispute, state
-  the article's conclusion and its reason together, and show which step in that
-  reasoning the passages support or leave open. If you can't answer its reason, say
-  so.
-- **Weigh its account of the principal objections.** Where a passage is a principal
-  objection to a reading you weigh, briefly give and assess the article's
-  explanation of it, if it has one. This is fairness to the article, not deference:
-  its explanation can fail.
-- **Keep the comparison brief**, beside the passage it concerns. Discuss only
-  disagreements that bear on the question or on the claim being audited.
-- **A difference is not by itself a finding.** In an audit, a claim that departs
-  from the article is a finding only when the passages show the gap.
+The full test below applies only when you dispute an article's conclusion, not
+each time you consult one.
+
+- **It stands until a better reading replaces it.** To overturn it, or call it
+  weak or unsupported, give an alternative reading, built from the passages read
+  for yourself, that:
+  1. accounts for every passage the article rests on, not only the convenient
+     ones;
+  2. stays consistent with the conclusions of the other Bible Teaching articles
+     the proposed reading directly implicates, found by search as above;
+  3. creates no contradiction, with scripture or within itself; and
+  4. answers the article's own reasons and its treatment of the principal
+     objections to its conclusion.
+- **Without that reading, it stands.** Don't call the article unsupported, weak
+  or one view among others because a passage or a step looks thin to you.
+- **A remark about one passage stays small.** Pointing out that one verse alone
+  doesn't say what the article concludes is close reading, and allowed. Label it
+  as a remark about that passage, not a verdict on the teaching, and say what
+  else the conclusion rests on.
+- **Scripture decides.** "Bible Teaching says" is never the reason, for or
+  against a claim: give the passages. An alternative is judged by the same
+  passages the article brings together.
+- **Keep it brief**, beside the passage it concerns. Discuss only differences that
+  bear on the question or on the claim being audited.
+- **In an audit,** note where a claim departs from the article. Report a finding
+  only where the passages expose a gap in the writing's claim or reasoning: quote
+  them and explain the gap. A limited observation about one verse needs no
+  alternative account of the doctrine. A claim that agrees with the article is
+  still checked against its own citations.
 
 Name the module and the article's title when you cite it. Don't give a
 `lampbible://` link: the reader can find the article by its title.

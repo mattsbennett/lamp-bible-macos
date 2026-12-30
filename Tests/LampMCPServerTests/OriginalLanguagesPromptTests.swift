@@ -115,10 +115,10 @@ struct OriginalLanguagesPromptTests {
                 + "and that lexicon's `module_ids`, and reconcile the entries before quoting a range. Keep the "
                 + "occurrence's own key for counts."
         ))
+        #expect(skill.contains("In every job, a doctrinal claim cited, shared or suggested"))
+        #expect(skill.contains("including one the reader brings to a parsing question"))
         #expect(skill.contains(
-            "In every job, a doctrinal claim cited, shared or suggested, including one the reader brings to a parsing "
-                + "question, such as whether γέεννα implies eternal punishment, is measured against Bible Teaching and "
-                + "settled from the passages"
+            "is read against Bible Teaching, whose conclusion stands until a better reading of the passages replaces it"
         ))
         #expect(skill.contains(
             "Where the dictionary form lists several, as `ἄρρην, ἄρσην` (G730) does, compare and search each separately."
@@ -201,15 +201,25 @@ struct OriginalLanguagesPromptTests {
         #expect(doctrine.contains("\"eternal punishment\" is in the body of Hell, not a headword"))
         #expect(doctrine.contains("passing `next` as `from` until `next` is absent"))
         #expect(doctrine.contains("leave the comparison unverified where the missing text matters"))
-        #expect(doctrine.contains(
-            "\"Bible Teaching says\" is never the reason, agreement with it is not support, and a difference from it is "
-                + "not by itself a finding."
-        ))
-        #expect(doctrine.contains(
-            "state the article's conclusion and its reason together, and show which step in that reasoning the passages support or leave open"
-        ))
-        #expect(doctrine.contains("briefly give and assess the article's explanation of it, if it has one"))
-        #expect(doctrine.contains("discuss only disagreements that bear on the question"))
+        for clause in [
+            "suggested is read against Bible Teaching",
+            "Start from its conclusion",
+            "Say where the claim differs from it",
+            "discuss only differences that bear on the question",
+            "weak or unsupported, give a reading",
+            "accounts for every passage the article rests on",
+            "stays consistent with the other Bible Teaching articles",
+            "creates no contradiction with scripture or within itself",
+            "and answers the article's own reasons and its treatment of the principal objections to its conclusion",
+            "Otherwise the conclusion stands",
+            "is a remark about that passage, not a verdict on the teaching",
+            "and say what else the conclusion rests on",
+            "a difference from it is not by itself a finding",
+            "never \"Bible Teaching says\"",
+            "Cite the article by its title, never as what Lamp teaches",
+        ] {
+            #expect(doctrine.contains(clause), "missing: \(clause)")
+        }
         #expect(doctrine.contains("If `list_modules` doesn't show `bible_teaching`, skip this"))
 
         let choices = words(try LampBundledSkills.read(name: "original-languages", file: "references/translator-choices.md"))
