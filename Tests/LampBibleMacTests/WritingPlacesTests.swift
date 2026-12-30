@@ -397,6 +397,111 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    /// As a chat's row in Chats asks: the assistant shows whatever Writing
+    /// had when it was asked for, and only for that writing.
+    @Test func aWritingAskedForWithItsAssistantShowsIt() async throws {
+        try await withLibrary { library in
+            let first = try await library.add("A"), second = try await library.add("B")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            @MainActor func ask(_ id: String, assistant: Bool = true) {
+                window.requested = WritingDestination(id: LampExactID(id), showsAssistant: assistant)
+            }
+            @MainActor func assistantOpens(_ when: String) async throws {
+                try await reach("the assistant opens \(when)") {
+                    window.places.list.layout.assistantIsOpen && library.assistants == 1 && window.editor?.showsAssistant() == true
+                }
+            }
+            // Writing not shown yet.
+            ask(first)
+            _ = try await comeBack(to: window)
+            try await assistantOpens("with the editor")
+            #expect(window.editor?.writingID == first && window.requested == nil)
+
+            // Left, and asked for before its editor has let it go.
+            window.leave()
+            window.layOut()
+            #expect(WritingChatTurns.isHeld(first))
+            ask(first)
+            _ = try await comeBack(to: window)
+            try await assistantOpens("once the editor before has gone")
+
+            // There already, without its assistant.
+            try await leave(window, first)
+            let there = try await open(first, in: window)
+            #expect(!there.showsAssistant())
+            let editors = window.opened.count
+            ask(first)
+            window.show()
+            try await assistantOpens("in the editor there")
+            #expect(window.opened.count == editors && window.requested == nil)
+
+            // There still, with another chosen a moment before.
+            try await leave(window, first)
+            _ = try await open(first, in: window)
+            let before = window.opened.count
+            ask(second, assistant: false)
+            window.show()
+            window.layOut()
+            try #require(window.requested == nil && window.opened.count == before)
+            ask(first)
+            window.show()
+            try await assistantOpens("in the editor that never went")
+            #expect(window.opened.count == before, "\(window.opened)")
+
+            // Another there, first asked for alone.
+            window.forgetEditor()
+            ask(second, assistant: false)
+            window.show()
+            try await reach("the second is open") { window.isMounted && window.editor?.writingID == second }
+            try await reach("no assistant is left") { library.assistants == 0 && !window.places.list.layout.assistantIsOpen }
+            #expect(window.editor?.showsAssistant() == false)
+            window.forgetEditor()
+            ask(first)
+            window.show()
+            try await reach("the first is open") { window.isMounted && window.editor?.writingID == first }
+            try await assistantOpens("in another writing's place")
+        }
+    }
+
+    @Test func aWritingAskedForWithItsAssistantLeavesADraftAsAnyRequestDoes() async throws {
+        try await withLibrary { library in
+            let id = try await library.add("A")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            window.newWriting = DevotionalEditorRequest()
+            _ = try await comeBack(to: window)
+            let page = try #require(window.page)
+            try await holdingReports(of: page) {
+                await type("A draft", in: page)
+                window.forgetEditor()
+                window.requested = WritingDestination(id: LampExactID(id), showsAssistant: true)
+                window.show()
+                try await reach("the writing is open") { window.isMounted && window.editor?.writingID == id }
+                try await reach("the draft is saved") { library.model.devotionals.count == 2 }
+            }
+            try await reach("the assistant opens") { library.assistants == 1 && window.editor?.showsAssistant() == true }
+            #expect(library.model.devotionals.first { $0.id != id }?.content.hasPrefix("A draft") == true)
+        }
+    }
+
+    @Test func aWritingAskedForWithItsAssistantOpensWithoutItWhereAIIsOff() async throws {
+        try await withLibrary { library in
+            library.temporary.defaults.set(false, forKey: AIFeatures.key)
+            let id = try await library.add("A")
+            let window = WritingWindow(library)
+            defer { window.close() }
+            window.requested = WritingDestination(id: LampExactID(id), showsAssistant: true)
+            let editor = try await comeBack(to: window)
+            #expect(!editor.showsAssistant())
+            window.requested = WritingDestination(id: LampExactID(id), showsAssistant: true)
+            window.show()
+            try await reach("the request is taken") { window.requested == nil }
+            window.layOut()
+            #expect(!editor.showsAssistant() && library.assistants == 0 && !window.places.list.layout.assistantIsOpen)
+        }
+    }
+
     /// Asked by a row or a control drawn before: the editor asks its own state.
     @Test func anEditorDoesOnlyWhatItCanNow() async throws {
         try await withLibrary { library in

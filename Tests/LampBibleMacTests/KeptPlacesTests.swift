@@ -265,8 +265,8 @@ struct KeptPlacesTests {
         let column = CGSize(width: 900, height: 700)
         for (name, page) in [
             ("commentaries", AnyView(CommentariesView(shelf: LampCommentaryShelf([])) { _, _ in })),
-            ("chats", AnyView(ChatsContent(list: none, root: root) { _, _ in })),
-            ("chats searched", AnyView(ChatsContent(list: unmatched, root: root) { _, _ in })),
+            ("chats", AnyView(ChatsContent(list: none, root: root, open: { _, _ in }, openWriting: { _, _ in true }))),
+            ("chats searched", AnyView(ChatsContent(list: unmatched, root: root, open: { _, _ in }, openWriting: { _, _ in true }))),
         ] {
             var size: CGSize?
             let view = NSHostingView(rootView: PlacesLayout {

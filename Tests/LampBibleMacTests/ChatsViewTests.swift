@@ -412,7 +412,7 @@ struct ChatsViewTests {
             return rows
         })
         let page = ChatsWindow(ChatsPage(
-            root: libraryRoot, writings: LibraryWritings(), open: { _, _ in }, heldKeys: { [] }, list: list
+            root: libraryRoot, writings: LibraryWritings(), open: { _, _ in }, openWriting: { _, _ in true }, heldKeys: { [] }, list: list
         ))
         defer { page.close() }
         try await page.settle("the list is read") { list.chats?.count == 30 }
@@ -744,13 +744,17 @@ struct ChatsViewTests {
 
     @Test func aWritingsRowOpensItWithItsAssistantWhateverKeysAreHeld() async throws {
         let list = await list([Self.row("Reader"), Self.writingRow("Writing", id: "a/b")])
-        let routes = NotificationCenter()
-        var asked: [AgentTurnRoute?] = []
-        let watching = routes.publisher(for: .lampShowAgentTurn).sink { asked.append($0.object as? AgentTurnRoute) }
-        defer { watching.cancel() }
+        var asked: [String] = [], isThere = true, selects = false, stillWanted: [Bool] = []
         var held: NSEvent.ModifierFlags = [], opened = 0
         let page = ChatsWindow(ChatsContent(
-            list: list, root: libraryRoot, open: { _, _ in opened += 1 }, heldKeys: { held }, notifications: routes
+            list: list, root: libraryRoot, open: { _, _ in opened += 1 },
+            openWriting: { id, isWanted in
+                asked.append(id)
+                if selects { list.startSelecting() }
+                stillWanted.append(isWanted())
+                return isThere
+            },
+            heldKeys: { held }
         ))
         defer { page.close() }
         await page.turn(5)
@@ -760,14 +764,82 @@ struct ChatsViewTests {
             try await page.settle("the click asks for the writing") { asked.count > count }
             await page.turn(3)
         }
-        #expect(asked == Array(repeating: .writing("a/b"), count: 3))
-        #expect(opened == 0 && !list.isSelecting)
+        #expect(asked == ["a/b", "a/b", "a/b"])
+        #expect(opened == 0 && !list.isSelecting && list.isCurrent)
+        // One that has gone is read away.
+        isThere = false
+        try page.click(NSPoint(x: 300, y: 170))
+        try await page.settle("the list is to be read again") { !list.isCurrent }
+        // Selecting chats meanwhile was asked for later.
+        selects = true
+        try page.click(NSPoint(x: 300, y: 170))
+        try await page.settle("the click asks for the writing") { asked.count == 5 }
+        #expect(stillWanted == [true, true, true, true, false])
+    }
+
+    /// A library with one of the person's own writings and one of an
+    /// installed module's, and what choosing their chats has shown.
+    private func opening() async throws -> (model: LibraryModel, opening: ListedWritingOpening) {
+        let model = try await library().model
+        _ = try await model.savePersonalDevotional(writing("lent", "Lent", "One."))
+        _ = try await model.savePersonalDevotional(writing("advent", "Advent", "One."))
+        let own = model.devotionals
+        try await model.writings.read(quiet: false) { [installed("lent", "A copy"), installed("psalms", "Psalms")] + own }
+        return (model, ListedWritingOpening())
+    }
+
+    private nonisolated func installed(_ id: String, _ title: String) -> LampDevotional {
+        LampDevotional(id: id, moduleID: "installed", moduleName: "Installed", title: title, content: "", isEditable: false)
+    }
+
+    @Test func aWritingsChatOpensTheWritingOnlyWhileItIsThere() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, opening) = try await opening()
+        var shown: [WritingDestination] = []
+        func opens(_ id: String) async -> Bool { await opening.open(id, in: model, isWanted: { true }, show: { shown.append($0) }) }
+        #expect(await opens("lent"))
+        #expect(await opens("psalms"))
+        let own = LampExactID(LampPersonalModule.writing.id)
+        #expect(shown == [
+            WritingDestination(id: LampExactID("lent"), module: own, showsAssistant: true),
+            WritingDestination(id: LampExactID("psalms"), module: LampExactID("installed"), showsAssistant: true),
+        ])
+        // Deleted, and the list not told yet.
+        try await model.library.deletePersonalDevotional(id: "advent")
+        #expect(model.devotionals.contains { $0.id == "advent" })
+        #expect(await !opens("advent"))
+        #expect(await !opens("never"))
+        #expect(shown.count == 2 && !model.devotionals.contains { $0.id == "advent" })
+    }
+
+    @Test func whatIsAskedForLaterComesBeforeAWritingStillBeingLookedFor() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, opening) = try await opening()
+        var shown: [String] = [], isWanted = true
+        /// Chooses a writing's chat, and does `next` while the library is asked.
+        func choose(_ id: String, then next: () async -> Void) async {
+            let choice = Task { await opening.open(id, in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) }) }
+            // The choice has started by the next turn, and waits.
+            await Task.yield()
+            await next()
+            // Not one of them has gone.
+            #expect(await choice.value)
+        }
+        await choose("lent") { await choose("advent") {} }
+        #expect(shown == ["advent"])
+        await choose("lent") { opening.forget() }
+        #expect(shown == ["advent"])
+        await choose("lent") { isWanted = false }
+        #expect(shown == ["advent"])
+        isWanted = true
+        await choose("lent") {}
+        #expect(shown == ["advent", "lent"])
     }
 
     @Test func theRowThatStartsSelectingStaysInView() async throws {
         let rows = (0..<20).map { Self.writingRow("Writing \($0)", id: "\($0)") } + (0..<20).map { Self.row("Reader \($0)") }
         let list = await list(rows)
-        let page = ChatsWindow(ChatsContent(list: list, root: libraryRoot, open: { _, _ in }, heldKeys: { .command }))
+        let page = ChatsWindow(ChatsContent(list: list, root: libraryRoot, open: { _, _ in }, openWriting: { _, _ in true }, heldKeys: { .command }))
         defer { page.close() }
         /// Where the list's rows are, once all of them have a place.
         func rowHeight() -> CGFloat { ((page.scroll?.documentView?.frame.height ?? 0) - 6) / CGFloat(list.matches?.count ?? 1) }
@@ -807,7 +879,7 @@ struct ChatsViewTests {
     }
 
     private func page(_ model: LibraryModel, _ list: ChatsList) -> ChatsPage {
-        ChatsPage(root: libraryRoot, writings: model.writings, open: { _, _ in }, heldKeys: { [] }, list: list)
+        ChatsPage(root: libraryRoot, writings: model.writings, open: { _, _ in }, openWriting: { _, _ in true }, heldKeys: { [] }, list: list)
     }
 
     @Test func anAutosavedWritingNeitherReadsNorDrawsTheListAndANameDoes() async throws {
@@ -828,7 +900,7 @@ struct ChatsViewTests {
         let redraws = LockedRows<Int>([])
         withObservationTracking {
             _ = page.body
-            _ = ChatsContent(list: list, root: libraryRoot, open: { _, _ in }).body
+            _ = ChatsContent(list: list, root: libraryRoot, open: { _, _ in }, openWriting: { _, _ in true }).body
         } onChange: { redraws.value.append(1) }
         let published = model.writings.revision
         for words in ["Two.", "Three.", "Four."] {
@@ -847,10 +919,126 @@ struct ChatsViewTests {
         #expect(list.revision == revision + 2)
     }
 
+    @Test func aWritingAndAnInstalledCopyOfItAreOneChatThePersonsOwn() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let composed = "caf\u{e9}", decomposed = "cafe\u{301}"
+        for id in ["lent", composed, decomposed, "psalms"] { try ask("Asked", in: id, day: 1) }
+        let own = [writing("lent", "Lent"), writing(composed, "Composed"), writing(decomposed, "Decomposed")]
+        let copies = [installed("lent", "A copy"), installed("psalms", "Psalms")]
+        for listed in [copies + own, own + copies] {
+            let list = ChatsList(defaults: defaults.defaults)
+            await list.load(root: libraryRoot, writings: try await writings(listed))
+            #expect(titles(list.chats).sorted() == ["Composed", "Decomposed", "Lent", "Psalms"])
+            // Only one's own can be asked anything.
+            #expect(list.chats?.filter { !$0.summary.acceptsMessages }.map(\.title) == ["Psalms"])
+            // And the copy's name is no reason to read them again.
+            let revision = list.revision
+            list.writingsChanged(listed.map { $0.title == "A copy" ? installed("lent", "Another") : $0 })
+            #expect(list.revision == revision)
+            list.writingsChanged(listed.map { $0.title == "Lent" ? writing("lent", "Holy Week") : $0 })
+            #expect(list.revision == revision + 1)
+        }
+    }
+
+    /// The age of a chat goes by when it was last spoken in, so one gone on
+    /// with in another window can't wait for its reply to count.
+    @Test func aQuestionAnUndoAndNewChatReachTheListAtOnce() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = try chat("Old", at: nil, day: -10_000), then = Date(timeIntervalSince1970: 1_797_000_000 - 9_900 * 86_400)
+        let (model, list, reads) = try await library()
+        let place = ChatsPlace(libraryRoot)
+        struct Kept: View {
+            let place: ChatsPlace
+            let page: ChatsPage
+            var body: some View { page.environment(\.isPlaceShown, place.isShown) }
+        }
+        let window = ChatsWindow(Kept(place: place, page: page(model, list)))
+        defer { window.close() }
+        try await window.settle("the list is read") { list.isCurrent }
+        list.select(olderThan: .twoWeeks, now: then)
+        #expect(list.selection == [old])
+        list.selectNone()
+        // Nothing is read while the place is out of view, so the list stays
+        // as the change leaves it.
+        place.isShown = false
+        await window.turn(5)
+
+        let asking = workspace(old).standardizedFileURL.path
+        var changes = 0, ends = 0
+        let watching = [
+            NotificationCenter.default.publisher(for: .lampChatConversationChanged)
+                .sink { if ($0.object as? URL)?.standardizedFileURL.path == asking { changes += 1 } },
+            NotificationCenter.default.publisher(for: .lampChatTurnFinished)
+                .sink { if ($0.object as? AgentChatTurnEnd)?.workspace.standardizedFileURL.path == asking { ends += 1 } },
+        ]
+        defer { watching.forEach { $0.cancel() } }
+        let assistant = NativeAgentChatModel(provider: .codex, workspace: workspace(old), mode: .writing)
+        assistant.load()
+        let finish = root.appendingPathComponent("finish")
+        assistant.executableForTesting = try longReply(until: finish).path
+        assistant.isAIFeaturesOn = { true }
+        let sending = Task { await assistant.send("Go on", contextualPrompt: "Go on", inConversation: assistant.conversationID) }
+        try await waitUntil { assistant.arrivingReply.contains("word 60") }
+        await window.turn(5)
+        // Said once, though the reply has come in sixty pieces.
+        #expect(assistant.isRunning && changes == 1 && ends == 0)
+        #expect(!list.isCurrent)
+        list.select(olderThan: .twoWeeks, now: then)
+        #expect(list.selection == [])
+
+        // Read before the reply has ended, the chat is no longer old.
+        let before = reads.value.count
+        place.isShown = true
+        try await window.settle("the list is read during the reply") { reads.value.count > before && list.isCurrent }
+        #expect(assistant.isRunning)
+        list.select(olderThan: .twoWeeks, now: then)
+        #expect(list.selection == [] && titles(list.chats) == ["Old"])
+        try Data().write(to: finish)
+        #expect(await sending.value)
+        #expect(changes == 1 && ends == 1)
+
+        try await window.settle("the reply's end is read") { list.isCurrent }
+        let question = try #require(assistant.messages.last { $0.isSender })
+        var revision = list.revision
+        #expect(assistant.revert(turns: [question.id]))
+        #expect(!assistant.revert(turns: [question.id]))
+        try await window.settle("the undo is heard") { list.revision > revision && list.isCurrent }
+        #expect(changes == 2 && list.revision == revision + 1)
+        revision = list.revision
+        assistant.clearConversation()
+        try await window.settle("New Chat is heard") { list.revision > revision && list.isCurrent }
+        #expect(changes == 3 && list.revision == revision + 1 && ends == 1)
+        #expect(list.chats?.isEmpty == true)
+    }
+
+    /// Codex's app server, faked: a reply of sixty pieces that ends once
+    /// `finish` is there.
+    private func longReply(until finish: URL) throws -> URL {
+        let script = root.appendingPathComponent("codex")
+        try [
+            "#!/bin/sh",
+            #"[ "$1" = "app-server" ] || exit 0"#,
+            #"read -r l; echo '{"id":1,"result":{}}'"#,
+            #"read -r l"#,
+            #"read -r l; echo '{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":false,"excludeSlashTmp":false},"approvalPolicy":"on-request"}}'"#,
+            #"read -r l; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
+            #"i=1; while [ $i -le 60 ]; do echo "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"m1\",\"delta\":\"word $i \"}}"; i=$((i+1)); done"#,
+            // Not left waiting by a test that ended early.
+            "while [ ! -f '\(finish.path)' ]; do kill -0 $PPID && [ -d '\(root.path)' ] || exit 1; sleep 0.05; done",
+            #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
+            #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
+            #"while read -r l; do :; done; exit 0"#,
+        ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return script
+    }
+
     @Test func aLibraryWithNoWritingsStopsTheWaitForThem() async throws {
         let list = ChatsList(defaults: defaults.defaults, read: { _ in [] }), writings = LibraryWritings()
         let window = ChatsWindow(ChatsPage(
-            root: libraryRoot, writings: writings, open: { _, _ in }, heldKeys: { [] }, list: list
+            root: libraryRoot, writings: writings, open: { _, _ in }, openWriting: { _, _ in true }, heldKeys: { [] }, list: list
         ))
         defer { window.close() }
         try await window.settle("the list is read") { list.isCurrent }
@@ -927,7 +1115,7 @@ struct ChatsViewTests {
         var opened: [UUID] = []
         var held: NSEvent.ModifierFlags = []
         let page = ChatsWindow(ChatsContent(
-            list: list, root: libraryRoot, open: { id, _ in opened.append(id) }, heldKeys: { held }
+            list: list, root: libraryRoot, open: { id, _ in opened.append(id) }, openWriting: { _, _ in true }, heldKeys: { held }
         ))
         defer { page.close() }
         let ids = rows.compactMap { UUID(uuidString: $0.id) }
@@ -967,7 +1155,7 @@ struct ChatsViewTests {
             let place: ChatsPlace
             let open: (UUID) -> Void
             // The application's last event may be another suite's, with keys held.
-            var body: some View { ChatsView(root: place.root, writings: place.writings, open: { id, _ in open(id) }, heldKeys: { [] }) }
+            var body: some View { ChatsView(root: place.root, writings: place.writings, open: { id, _ in open(id) }, openWriting: { _, _ in true }, heldKeys: { [] }) }
         }
         try chat("The same chat", at: nil, day: 1)
         let other = root.appendingPathComponent("Other", isDirectory: true)
@@ -1020,7 +1208,7 @@ struct ChatsViewTests {
             for dark in [false, true] {
                 try await EditableModuleListsTests().capture(
                     // The app's accent, which a test process doesn't have.
-                    ChatsContent(list: shown ?? list, root: libraryRoot, open: { _, _ in }, heldKeys: { [] })
+                    ChatsContent(list: shown ?? list, root: libraryRoot, open: { _, _ in }, openWriting: { _, _ in true }, heldKeys: { [] })
                         .tint(Color(nsColor: NSColor(LampColorRole.accent.color))),
                     size: CGSize(width: width, height: 480), dark: dark,
                     to: output.appendingPathComponent("\(name)\(dark ? "-dark" : "").png"))

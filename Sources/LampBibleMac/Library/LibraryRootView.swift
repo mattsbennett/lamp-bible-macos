@@ -86,6 +86,7 @@ struct LibraryRootView: View {
     /// it. Cleared by that view once taken, so returning later does not jump
     /// back to it.
     @State private var requestedWriting: WritingDestination?
+    @State private var listedWritingOpening = ListedWritingOpening()
     /// How this window left Writing, whose views last only while it is the
     /// section shown (`LibraryPlaceStack.keeps`).
     @State private var writingPlaces = WritingPlaces()
@@ -922,7 +923,15 @@ struct LibraryRootView: View {
         OpenReaderChats.resume(chat, in: &readerTabs, root: root) { letGoOfChat($0) }
     }
 
+    private func openListedWriting(_ writingID: String, isWanted: () -> Bool) async -> Bool {
+        await listedWritingOpening.open(
+            writingID, in: model,
+            isWanted: { aiFeaturesEnabled && selection == .section(.chats) && isWanted() }, show: openWriting
+        )
+    }
+
     private func openListedChat(_ chat: UUID, reading: LampAgentRemoteReading?) {
+        listedWritingOpening.forget()
         guard aiFeaturesEnabled, hasRestoredReaderTabs, !OpenReaderChats.deleting.contains(chat) else { return }
         if OpenReaderChats.inUse.contains(chat) {
             // Bring the owning tab forward, even if it's in another window.
@@ -1879,7 +1888,7 @@ struct LibraryRootView: View {
             }
         case .chats:
             if aiFeaturesEnabled {
-                ChatsView(root: model.library.rootURL, writings: model.writings, open: openListedChat)
+                ChatsView(root: model.library.rootURL, writings: model.writings, open: openListedChat, openWriting: openListedWriting)
                     .disabled(!hasRestoredReaderTabs)
             }
         case .bibles:
@@ -2248,6 +2257,7 @@ extension LibraryRootView {
 
     fileprivate func go(to route: LibraryRoute) {
         cancelArticleNavigation()
+        listedWritingOpening.forget()
         switch route {
         case .passage(let start, let end, let translationID, let placement):
             guard let translation = translationID ?? workspace.referenceTranslation(in: model) else { return }
@@ -2476,11 +2486,22 @@ extension LibraryRootView {
 
     // MARK: Palette rows
 
-    private func openWriting(_ destination: WritingDestination) {
-        if Self.isOpenElsewhere(destination, in: model.devotionals, from: studyPane) {
-            OpenWritingEditors.bringForward(destination.id.string)
-            return
+    /// Brings forward the writing where another window than the one with
+    /// `pane` has it open, with its assistant if that was asked for. False
+    /// where none has.
+    static func showOpenElsewhere(
+        _ destination: WritingDestination, in writings: [LampDevotional], from pane: StudyPaneState
+    ) -> Bool {
+        guard isOpenElsewhere(destination, in: writings, from: pane) else { return false }
+        OpenWritingEditors.bringForward(destination.id.string)
+        if destination.showsAssistant {
+            NotificationCenter.default.post(name: .lampShowWritingAssistant, object: destination.id.string)
         }
+        return true
+    }
+
+    private func openWriting(_ destination: WritingDestination) {
+        if Self.showOpenElsewhere(destination, in: model.devotionals, from: studyPane) { return }
         requestedWriting = destination
         select(.devotionals)
     }

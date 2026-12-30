@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import LampCore
+import LampModuleKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -614,11 +615,21 @@ final class AgentRemoteHost: ObservableObject {
     }
 
     private func writing(_ id: String) -> LampDevotional? {
-        libraryModel?.devotionals.first { $0.id == id }
+        libraryModel.flatMap { WritingEditorLoad.row(id, in: $0) }
     }
 
     private static func listed(_ writing: LampDevotional) -> LampAgentRemoteHosting.Writing {
         .init(id: writing.id, title: writing.title, isEditable: writing.isEditable)
+    }
+
+    /// The writings chats are listed by, one for each id. An installed module
+    /// can hold a copy of one of the person's own writings, under its id and
+    /// so with the same chat: the chat is their own writing's, which is also
+    /// what opens (`WritingEditorLoad.row`).
+    static func listed(_ writings: [LampDevotional]) -> [LampExactID: LampAgentRemoteHosting.Writing] {
+        Dictionary(writings.map { (LampExactID($0.id), listed($0)) }) { first, next in
+            next.isEditable && !first.isEditable ? next : first
+        }
     }
 
     private func transcripts(in workspace: URL) -> [LampAgentRemoteHosting.ProviderTranscript] {
@@ -778,7 +789,7 @@ final class AgentRemoteHost: ObservableObject {
 
         @MainActor init(root: URL, writings: [LampDevotional]) {
             self.root = root
-            self.writings = writings.map(AgentRemoteHost.listed)
+            self.writings = Array(AgentRemoteHost.listed(writings).values)
             readerProvider = ReaderChatTurns.appProviderID
             writingProvider = AgentRemoteHost.writingAppProviderID
         }

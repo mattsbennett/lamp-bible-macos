@@ -84,6 +84,24 @@ extension TipTapReviewMarksPageTests {
         }
     }
 
+    @Test func aWritingOpenElsewhereIsBroughtForwardWithItsAssistantIfAskedFor() async throws {
+        let id = "elsewhere-\(UUID().uuidString)", pane = StudyPaneState()
+        var asked = 0
+        let watching = NotificationCenter.default.publisher(for: .lampShowWritingAssistant)
+            .sink { if $0.object as? String == id { asked += 1 } }
+        defer { watching.cancel() }
+        func isShown(assistant: Bool) -> Bool {
+            LibraryRootView.showOpenElsewhere(
+                WritingDestination(id: LampExactID(id), showsAssistant: assistant), in: [], from: pane
+            )
+        }
+        #expect(!isShown(assistant: true) && asked == 0)
+        try await withEditor(of: id) { window in
+            #expect(isShown(assistant: false) && window.broughtForward == 1 && asked == 0)
+            #expect(isShown(assistant: true) && window.broughtForward == 2 && asked == 1)
+        }
+    }
+
     /// An editor's window that isn't drawing it is still the one that has it.
     @Test func aLinkFindsAnEditorItsWindowIsNotDrawing() async throws {
         let id = "hidden-\(UUID().uuidString)", link = LampMacLink.writing(id).url.absoluteString

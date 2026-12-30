@@ -318,7 +318,7 @@ final class ChatsList {
     }
 
     private static func names(of writings: [LampDevotional]) -> [LampExactID: String] {
-        Dictionary(writings.map { (LampExactID($0.id), $0.title) }) { first, _ in first }
+        AgentRemoteHost.listed(writings).mapValues(\.title)
     }
 
     func remove(_ ids: Set<UUID>) {
@@ -474,6 +474,38 @@ extension ChatsList {
     }
 }
 
+/// Opens the writing of a chat chosen in Chats, once the library has been
+/// asked whether it still holds it: an editor sent to one it doesn't would
+/// start an empty new one.
+@MainActor
+final class ListedWritingOpening {
+    /// The choice waiting on the library, until something else is asked for.
+    private var asked: UUID?
+
+    /// Something else was asked for, and comes first.
+    func forget() { asked = nil }
+
+    /// - Parameters:
+    ///   - isWanted: whether Chats is still where the person is.
+    ///   - show: shows the writing, as any route to one does.
+    /// - Returns: false where the writing has gone.
+    func open(
+        _ writingID: String, in model: LibraryModel, isWanted: () -> Bool, show: (WritingDestination) -> Void
+    ) async -> Bool {
+        let mine = UUID()
+        asked = mine
+        let isOwn = await model.listsOwnWriting(writingID)
+        // As the list stands after that wait. An installed module's writing
+        // is read, and isn't the library's to ask about.
+        let row = WritingEditorLoad.row(writingID, in: model).flatMap { $0.isEditable == isOwn ? $0 : nil }
+        guard let row else { return false }
+        guard asked == mine, isWanted() else { return true }
+        asked = nil
+        show(WritingDestination(id: LampExactID(row.id), module: LampExactID(row.moduleID), showsAssistant: true))
+        return true
+    }
+}
+
 /// The chats an alert asks about, fixed as it opens.
 struct ChatDeletion {
     let chats: [ListedReaderChat]
@@ -526,12 +558,13 @@ struct ChatsView: View {
     let root: URL
     let writings: LibraryWritings
     let open: (UUID, LampAgentRemoteReading?) -> Void
+    let openWriting: ChatsContent.OpenWriting
     var heldKeys = ChatsContent.eventKeys
 
     var body: some View {
         // Another library's chats are a list of their own, with nothing
         // selected or asked about in the one before.
-        ChatsPage(root: root, writings: writings, open: open, heldKeys: heldKeys)
+        ChatsPage(root: root, writings: writings, open: open, openWriting: openWriting, heldKeys: heldKeys)
             .id(root)
             .placeChrome {
                 $0.navigationTitle(LampLibraryPlace.chats.displayName)
@@ -545,11 +578,12 @@ struct ChatsPage: View {
     let root: URL
     let writings: LibraryWritings
     let open: (UUID, LampAgentRemoteReading?) -> Void
+    let openWriting: ChatsContent.OpenWriting
     let heldKeys: () -> NSEvent.ModifierFlags
     @State var list = ChatsList()
 
     var body: some View {
-        ChatsContent(list: list, root: root, open: open, heldKeys: heldKeys)
+        ChatsContent(list: list, root: root, open: open, openWriting: openWriting, heldKeys: heldKeys)
             .placeTask(id: list.revision) { await list.load(root: root, writings: writings) }
             .onReceive(OpenReaderChats.deleted) { list.remove($0) }
             .onReceive(OpenReaderChats.renamed) { _ in list.reload() }
@@ -558,12 +592,12 @@ struct ChatsPage: View {
             .onReceive(Self.changes) { list.changed(in: $0, root: root) }
     }
 
-    /// The workspace of each chat whose reply ends, that is cleared or whose
+    /// The workspace of each chat a person changes, whose reply ends or whose
     /// model is chosen.
     private static let changes = Publishers.Merge3(
         NotificationCenter.default.publisher(for: .lampChatTurnFinished)
             .map { ($0.object as? AgentChatTurnEnd)?.workspace.standardizedFileURL.path },
-        NotificationCenter.default.publisher(for: .lampChatCleared)
+        NotificationCenter.default.publisher(for: .lampChatConversationChanged)
             .map { ($0.object as? URL)?.standardizedFileURL.path },
         NotificationCenter.default.publisher(for: AgentChatChoicesStore.saved).map { $0.object as? String }
     ).receive(on: DispatchQueue.main)
@@ -573,14 +607,17 @@ struct ChatsContent: View {
     @Bindable var list: ChatsList
     let root: URL
     let open: (UUID, LampAgentRemoteReading?) -> Void
+    let openWriting: OpenWriting
     /// The keys held as a row is clicked.
     var heldKeys = eventKeys
-    /// Where a writing to open is asked for.
-    var notifications = NotificationCenter.default
     @State private var renaming: ListedReaderChat?
     @State private var title = ""
     @State private var deletion: ChatDeletion?
     @State private var failure: ChatFailure?
+
+    /// Opens a writing by its id, if that is still wanted once the library has
+    /// been asked for it. False where the writing has gone.
+    typealias OpenWriting = @MainActor (_ writingID: String, _ isWanted: () -> Bool) async -> Bool
 
     static let eventKeys: () -> NSEvent.ModifierFlags = { keys(of: NSApp.currentEvent) }
 
@@ -704,10 +741,12 @@ struct ChatsContent: View {
             }
     }
 
-    /// As a clicked notification of its reply does: in the window that has
-    /// the writing, if one does, with its assistant showing.
+    /// A row whose writing has gone is read away. Chats being selected by then
+    /// were asked for later.
     private func open(_ chat: ListedWritingChat) {
-        notifications.post(name: .lampShowAgentTurn, object: AgentTurnRoute.writing(chat.writingID))
+        Task {
+            if await !openWriting(chat.writingID, { !list.isSelecting }) { list.reload() }
+        }
     }
 
     private func row(_ chat: ListedReaderChat, selected: Int) -> some View {

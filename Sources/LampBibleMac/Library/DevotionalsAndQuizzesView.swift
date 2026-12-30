@@ -621,6 +621,8 @@ struct WritingDestination: Equatable {
     /// yet (`holdUntilMade`): one of its own for each click, so a click's
     /// wait never takes for its own a later click on the same link.
     var waitToken: UUID?
+    /// Asked for by its chat, which is in its assistant.
+    var showsAssistant = false
     /// Leaving Writing remembers the writing shown there over a link that
     /// waits, as it would over no request at all.
     var waitsToBeMade: Bool { waitToken != nil }
@@ -744,6 +746,9 @@ struct DevotionalsView: View {
     /// for an editor to let it go or a bar to lift. Only it is opened when
     /// that ends; a row the list is passing over waits its turn.
     @State private var blockedChoice: String?
+    /// The writing asked for with its assistant, until its editor is told to
+    /// show it. That editor may not have been made yet.
+    @State private var assistantAsked: LampExactID?
     /// The writing the pane's editor last had open, kept past the editor:
     /// the editor can go before this section does, and its id with it.
     @State private var lastPaneWritingID: String?
@@ -864,6 +869,16 @@ struct DevotionalsView: View {
         returned = nil
         choose(destination.id.string)
         requestedWriting = nil
+        assistantAsked = destination.showsAssistant ? destination.id : nil
+        if opening.frame.stage == .editor { showAskedAssistant() }
+    }
+
+    /// Has the pane's own editor show its assistant, where that is the
+    /// writing asked for with it.
+    private func showAskedAssistant() {
+        guard let asked = assistantAsked, let id = paneWritingID, LampExactID(id) == asked else { return }
+        assistantAsked = nil
+        NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
     }
 
     /// Shows the writing Writing was left with, whether or not the list, as
@@ -2202,6 +2217,7 @@ struct DevotionalsView: View {
            filteredDevotionals.first(where: { LampExactID.same($0.id, chosen) })?.isEditable == true { return }
         blockedChoice = nil
         if chosen != nil {
+            assistantAsked = nil
             editorFocus.resignFirstResponderInside()
             pendingDraft = nil
             #if DEBUG
@@ -2226,6 +2242,7 @@ struct DevotionalsView: View {
         editorFocus.resignFirstResponderInside()
         pendingDraft = request
         blockedChoice = nil
+        assistantAsked = nil
         openingWriting = nil
         selection = nil
         opening.request()
@@ -2360,10 +2377,13 @@ struct DevotionalsView: View {
         )
         blockedChoice = choice == .wait || choice == .readOpenElsewhere ? chosen : nil
         switch choice {
-        case .nothing: return
+        case .nothing: showAskedAssistant()
         case .edit:
             openElsewhere = nil
-            editing = DevotionalEditorRequest(opening: chosen, replacing: editing)
+            var request = DevotionalEditorRequest(opening: chosen, replacing: editing)
+            request.opensAgentPane = assistantAsked == key
+            assistantAsked = nil
+            editing = request
         case .readOpenElsewhere:
             openElsewhere = chosen
             editing = nil

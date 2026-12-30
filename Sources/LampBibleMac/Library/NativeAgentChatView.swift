@@ -4168,7 +4168,7 @@ final class NativeAgentChatModel: ObservableObject {
         // waiting. The save reports failure rather than throwing, so
         // completing regardless could take a message off the queue that a
         // full disk had kept out of the transcript — gone from both.
-        let written = persistTranscript()
+        let written = saveChange()
         // The one check: a turn sent with full access launches only if the
         // save holds its question and mark, and the chat still holds the
         // conversation the turn was decided in. A failed save keeps them out;
@@ -4483,7 +4483,7 @@ final class NativeAgentChatModel: ObservableObject {
         if !queued.isEmpty { changeQueue { $0 = AgentChatQueue() } }
         errorMessage = nil
         continuityNotice = nil
-        if persistTranscript() { NotificationCenter.default.post(name: .lampChatCleared, object: workspace) }
+        saveChange()
     }
 
     private struct RunOutcome {
@@ -5793,7 +5793,7 @@ final class NativeAgentChatModel: ObservableObject {
         // without it the conversation reads as older than before, and a
         // clear from another Mac then wins or loses by merge order alone.
         show(base.removing(turns: names, at: Date()))
-        return persistTranscript()
+        return saveChange()
     }
 
     /// Whether undoing this turn is something that can be done now.
@@ -5842,6 +5842,15 @@ final class NativeAgentChatModel: ObservableObject {
                 date: message.date
             )
         }
+    }
+
+    /// Saves what a person did to the conversation, and says so once it is
+    /// saved. A turn's end is said by `AgentChatTurnEnd` instead.
+    @discardableResult
+    private func saveChange() -> Bool {
+        guard persistTranscript() else { return false }
+        NotificationCenter.default.post(name: .lampChatConversationChanged, object: workspace)
+        return true
     }
 
     /// `endingRun`: at a turn's end, the conversation it was launched with
@@ -7210,9 +7219,10 @@ extension Notification.Name {
     /// A reply in any of Lamp's chats has finished, a writing's Terminal
     /// turn included. The object is an `AgentChatTurnEnd`.
     static let lampChatTurnFinished = Notification.Name("lampChatTurnFinished")
-    /// New Chat put a conversation away and began another in its place. The
-    /// object is the chat's workspace.
-    static let lampChatCleared = Notification.Name("lampChatCleared")
+    /// A person changed a chat's saved conversation: their question is in it,
+    /// a turn was undone, or New Chat began another. Nothing is said of a
+    /// reply as it arrives. The object is the chat's workspace.
+    static let lampChatConversationChanged = Notification.Name("lampChatConversationChanged")
 }
 
 /// A reply finished in one of Lamp's chats: what Lamp needs to take in a
