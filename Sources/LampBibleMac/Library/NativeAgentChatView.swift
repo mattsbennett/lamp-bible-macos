@@ -6641,8 +6641,13 @@ struct NativeAgentChatView: View {
         .onChange(of: newChatAsked?.wrappedValue == true) { _, asked in
             guard asked else { return }
             newChatAsked?.wrappedValue = false
-            guard canStartNewChat else { return }
-            guard let openNewChat else { return showingClearConfirmation = true }
+            guard let openNewChat else {
+                if canStartNewChat { showingClearConfirmation = true }
+                return
+            }
+            // The host's list asks during a reply too, which goes on without
+            // its pane. A chat with nothing said in it is a new one already.
+            guard !model.messages.isEmpty, model.sendingPlaceholder.isEmpty else { return }
             if !draft.isEmpty { wordsForNewChat?.wrappedValue = draft }
             openNewChat()
         }
@@ -6777,7 +6782,7 @@ struct NativeAgentChatView: View {
     /// Not left while a message is on its way to it, which would be sent to
     /// a chat no pane shows.
     private var canStartNewChat: Bool {
-        !model.messages.isEmpty && !model.isRunning && !(openNewChat != nil && isPreparing)
+        !model.messages.isEmpty && !model.isRunning && (openNewChat == nil || model.sendingPlaceholder.isEmpty)
     }
 
     /// Whether the header has a button to show.

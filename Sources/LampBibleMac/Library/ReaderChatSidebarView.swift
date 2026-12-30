@@ -195,6 +195,10 @@ struct ReaderChatSidebarView: View {
         )
     }
 
+    /// Whether this chat is on screen, to answer New Chat: not while it is
+    /// made ready, nor where that failed.
+    private var showsChat: Bool { configuration?.readerChatID == chatID }
+
     /// What the chat can reach, in the words the setting uses.
     private var moduleAccessDescription: String {
         guard moduleAccessEnabled else { return "Module access is off in AI & Agents settings" }
@@ -252,7 +256,7 @@ struct ReaderChatSidebarView: View {
                 Button("New Chat", systemImage: ChatSymbol.newChat) { newChatAsked = true }
                     .labelStyle(.iconOnly)
                     .buttonStyle(ChatControlButtonStyle())
-                    .disabled(!canStartNewChat)
+                    .disabled(!canStartNewChat || !showsChat)
                     .help("Start a new chat, and keep this one in the list")
                 Button("Start a Writing", systemImage: "square.and.pencil") {
                     offerWriting(upTo: nil)
@@ -274,7 +278,7 @@ struct ReaderChatSidebarView: View {
                         libraryRootURL: libraryModel.library.rootURL
                     ) { chosen in
                         isChoosingChat = false
-                        if chosen == nil, canStartNewChat { newChatAsked = true } else { resume(chosen) }
+                        if chosen == nil, showsChat { newChatAsked = true } else { resume(chosen) }
                     }
                 }
             }
@@ -357,7 +361,7 @@ struct ReaderChatSidebarView: View {
             // when its tab moves to another chat, and a chat mounted with the
             // last one's configuration would hand its helper the wrong chat
             // — a writing asked for in it would take that other conversation.
-            if let configuration, configuration.readerChatID == chatID {
+            if let configuration, showsChat {
                 NativeAgentChatView(
                     provider: provider,
                     workspace: workspace,
@@ -692,8 +696,6 @@ struct ReaderChatSidebarView: View {
             preparationError = nil
         } catch {
             preparationError = error.localizedDescription
-            // No chat is shown to say otherwise.
-            canStartNewChat = false
         }
         // The reader's own skills chosen for reader chats, which are copied
         // on the workspace files' owner, so not before the pane can mount.
