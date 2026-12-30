@@ -897,6 +897,16 @@ final class ReaderTextView: LampTextView {
         return CharacterSet.whitespacesAndNewlines.contains(scalar)
     }
 
+    /// On macOS 15 a text view passes over a click left of where its text
+    /// starts, which is where the note icons are, and the click goes to the
+    /// page behind it. Later versions claim the click themselves, so a test
+    /// there can't fail without this.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let hit = super.hitTest(point) { return hit }
+        let local = convert(point, from: superview)
+        return !isHidden && bounds.contains(local) && icon(at: local) != nil ? self : nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         // Here rather than in the margin view: SwiftUI hands a click anywhere
         // in the text view to the text view, never asking its subviews.
