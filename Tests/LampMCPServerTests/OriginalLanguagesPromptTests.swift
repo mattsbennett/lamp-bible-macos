@@ -232,6 +232,34 @@ struct OriginalLanguagesPromptTests {
         #expect(!choices.contains("as `sola-scriptura`'s background-sources.md says"))
     }
 
+    /// Without `sola-scriptura`, the Summary of Bible Teaching still serves
+    /// only to find the articles that bear on a claim, by its fixed key and
+    /// from its titles to each article's key, with the old search where it is
+    /// absent or names no matching article; the articles are cited and weighed,
+    /// a summary line is never support, and a difference is reported with the
+    /// article followed. Each clause keeps its verb, its "only" and its "never".
+    @Test func theSummaryIsAMapAndTheArticlesGovern() throws {
+        let rule = [
+            "Cite and weigh those articles, and never use a summary line as support for a claim",
+            "Where a line and its article differ, follow the article and report the difference",
+        ]
+        let skill = words(try LampBundledSkills.read(name: "original-languages"))
+        for clause in ["Where the module holds a Summary of Bible Teaching, use it only to find the articles that bear on a claim"] + rule {
+            #expect(skill.contains(clause), "missing: \(clause)")
+        }
+
+        let doctrine = words(try LampBundledSkills.read(name: "original-languages", file: "references/doctrinal-claims.md"))
+        for clause in [
+            #"`read_dictionary_article` with `module_id: "bible_teaching"` and `key: "summary-of-bible-teaching"` opens Summary of Bible Teaching"#,
+            ". Use it only to find the articles that bear on a claim",
+            #"Its Articles lines and closing See also line give titles, not keys: search each relevant title with `search_dictionary`, using `module_ids: ["bible_teaching"]`, and pass the matching entry's `key` to `read_dictionary_article`"#,
+            "If the summary is absent or doesn't identify a matching article, search headwords and article text",
+            "Where no article matches the claim, say so and go on from the passages",
+        ] + rule {
+            #expect(doctrine.contains(clause), "missing: \(clause)")
+        }
+    }
+
     /// The bundled Greek `LXX` is tagged by Lamp's own program, unchecked,
     /// and English `Brenton` is not; no skill file may call the Greek untagged.
     @Test func theSeptuagintsTaggingIsCheckedNotAssumed() throws {

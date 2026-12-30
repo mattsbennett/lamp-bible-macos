@@ -22,7 +22,7 @@ interpretation; translators' rendering counts are neither.
 
 In every job, a doctrinal claim cited, shared or suggested, including one the
 reader brings to a parsing question, such as whether γέεννα implies eternal
-punishment, is read against Bible Teaching, whose conclusion stands until a better reading of the passages replaces it: follow [references/doctrinal-claims.md](references/doctrinal-claims.md).
+punishment, is read against Bible Teaching, whose conclusion stands until a better reading of the passages replaces it: follow [references/doctrinal-claims.md](references/doctrinal-claims.md). Where the module holds a *Summary of Bible Teaching*, use it only to find the articles that bear on a claim. Cite and weigh those articles, and never use a summary line as support for a claim. Where a line and its article differ, follow the article and report the difference.
 
 ## Which modules to use
 

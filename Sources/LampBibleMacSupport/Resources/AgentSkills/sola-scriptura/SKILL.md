@@ -89,7 +89,11 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
    read the matching article for each doctrinal claim you assess or make,
    including each in a writing you audit. Cite it by title, never as what Lamp
    teaches. Its conclusion stands until you give a better reading of the
-   passages. Follow [references/bible-teaching.md](references/bible-teaching.md).
+   passages. Where the module holds a *Summary of Bible Teaching*, use it only
+   to find the articles that bear on a claim. Cite and weigh those articles, and
+   never use a summary line as support for a claim. Where a line and its article
+   differ, follow the article and report the difference. Follow
+   [references/bible-teaching.md](references/bible-teaching.md).
 
 ## Research without unnecessary work
 

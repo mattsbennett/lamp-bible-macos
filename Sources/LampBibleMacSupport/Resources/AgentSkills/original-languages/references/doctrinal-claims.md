@@ -10,11 +10,25 @@ in passing. This file is enough to do that whether or not `sola-scriptura` is on
 
 Where `list_modules` shows `bible_teaching`:
 
-1. **Find the matching article.** `search_dictionary` with
-   `module_ids: ["bible_teaching"]` matches headwords only. `search_library` with
+1. **Find the matching article.** `read_dictionary_article` with
+   `module_id: "bible_teaching"` and `key: "summary-of-bible-teaching"` opens
+   *Summary of Bible Teaching*: a short account of each main teaching, with
+   selected passages and an Articles line naming the articles that explain it,
+   and a closing See also line naming the rest. Use it only to find the
+   articles that bear on a claim. Cite and weigh those articles, and never use
+   a summary line as support for a claim. Where a line and its article differ,
+   follow the article and report the difference. Its Articles lines and closing
+   See also line give titles, not keys: search each relevant title with
+   `search_dictionary`, using `module_ids: ["bible_teaching"]`, and pass the
+   matching entry's `key` to `read_dictionary_article`. If the summary is absent
+   or doesn't identify a matching article, search headwords and article text.
+   An older or imported copy of the module may lack it, and then its key isn't
+   found. `search_dictionary` with `module_ids: ["bible_teaching"]`
+   matches headwords only. `search_library` with
    `kinds: ["dictionary"]` and the same `module_ids` finds words in an article's
    body and gives its `entryKey`: "eternal punishment" is in the body of *Hell*,
-   not a headword.
+   not a headword. Where no article matches the claim, say so and go on from the
+   passages.
 2. **Read all of it.** Call `read_dictionary_article`, passing `next` as `from`
    until `next` is absent. Check every part for `wasTruncated`: report what is
    missing, and leave the comparison unverified where the missing text matters.

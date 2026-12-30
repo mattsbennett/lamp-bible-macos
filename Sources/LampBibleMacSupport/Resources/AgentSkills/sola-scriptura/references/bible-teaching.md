@@ -29,6 +29,22 @@ article from memory.
 
 ## Finding the article
 
+- **The summary only finds articles.** `read_dictionary_article` with
+  `module_id: "bible_teaching"` and `key: "summary-of-bible-teaching"` opens
+  *Summary of Bible Teaching*: a short account of each main teaching, with
+  selected passages and an Articles line naming the articles that explain it,
+  and a closing See also line naming the rest. Use it only to find the articles
+  that bear on a claim, including the other articles a proposed reading would
+  directly implicate. Cite and weigh those articles, and never use a summary
+  line as support for a claim: a line carries neither the passages an article
+  brings together nor its answers to objections. Where a line and its article
+  differ, follow the article and report the difference.
+- **From a title to its article.** Its Articles lines and closing See also line
+  give titles, not keys: search each relevant title with `search_dictionary`,
+  using `module_ids: ["bible_teaching"]`, and pass the matching entry's `key`
+  to `read_dictionary_article`. If the summary is absent or doesn't identify a
+  matching article, search headwords and article text as below. An older or
+  imported copy of the module may lack it, and then its key isn't found.
 - `search_dictionary` with `module_ids: ["bible_teaching"]` matches an article's
   headword, such as "Justification".
 - `search_library` with `kinds: ["dictionary"]` and the same `module_ids` finds
@@ -39,8 +55,9 @@ article from memory.
 - Reuse an article already read in this task for later claims instead of reading
   it again.
 
-Article titles can change: search rather than guess a key. Where none matches
-the claim, say so and go on from the passages.
+The summary's key stays fixed, but article titles can change: search rather
+than guess an article's key. Where none matches the claim, say so and go on
+from the passages.
 
 ## Disputing its conclusion
 
@@ -53,7 +70,8 @@ each time you consult one.
   1. accounts for every passage the article rests on, not only the convenient
      ones;
   2. stays consistent with the conclusions of the other Bible Teaching articles
-     the proposed reading directly implicates, found by search as above;
+     the proposed reading directly implicates, found through the summary or by
+     search as above;
   3. creates no contradiction, with scripture or within itself; and
   4. answers the article's own reasons and its treatment of the principal
      objections to its conclusion.

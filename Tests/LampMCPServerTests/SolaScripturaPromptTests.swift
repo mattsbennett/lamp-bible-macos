@@ -266,6 +266,37 @@ struct SolaScripturaDictionaryRuleTests {
         #expect(falsePositives.contains("report a finding only where the passages expose a gap"))
     }
 
+    /// The Summary of Bible Teaching, opened by its fixed key, serves only to
+    /// find the articles that bear on a claim: its titles lead through
+    /// search_dictionary to each article's key, and where the summary is absent
+    /// or names no matching article, the search goes on as before. The articles
+    /// are cited and weighed, a summary line is never support, and where a line
+    /// and its article differ the article is followed and the difference
+    /// reported (2026-12-30). Each clause keeps its verb, its "only" and its
+    /// "never", so a reversal fails here.
+    @Test func theSummaryIsAMapAndTheArticlesGovern() throws {
+        let rule = [
+            "Cite and weigh those articles, and never use a summary line as support for a claim",
+            "Where a line and its article differ, follow the article and report the difference",
+        ]
+        let text = try instructions()
+        for clause in ["Where the module holds a Summary of Bible Teaching, use it only to find the articles that bear on a claim"] + rule {
+            #expect(text.contains(clause), "missing: \(clause)")
+        }
+
+        let teaching = try instructions("references/bible-teaching.md")
+        for clause in [
+            #"`read_dictionary_article` with `module_id: "bible_teaching"` and `key: "summary-of-bible-teaching"` opens Summary of Bible Teaching"#,
+            ". Use it only to find the articles that bear on a claim",
+            "including the other articles a proposed reading would directly implicate",
+            #"Its Articles lines and closing See also line give titles, not keys: search each relevant title with `search_dictionary`, using `module_ids: ["bible_teaching"]`, and pass the matching entry's `key` to `read_dictionary_article`"#,
+            "If the summary is absent or doesn't identify a matching article, search headwords and article text",
+            "found through the summary or by search as above",
+        ] + rule {
+            #expect(teaching.contains(clause), "missing: \(clause)")
+        }
+    }
+
     @Test func backgroundSourcesAreNamedWhenCitedAndNeverScripturalEvidence() throws {
         let text = try instructions()
         #expect(text.contains("The Open Bible Dictionary and the UBS handbooks are background, named when cited; scripture is the evidence"))
