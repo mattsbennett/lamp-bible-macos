@@ -39,6 +39,9 @@ struct ReaderChatSidebarView: View {
     let resume: (UUID?) -> Void
     /// Whether anything has been said in this chat, and no reply is running.
     @State private var canStartNewChat = false
+    @State private var newChatAsked = false
+    /// Typed in the chat a new one was started from, and not sent.
+    @State private var wordsForNewChat: String?
     @State private var forkError: String?
     /// A writing about to be started from this chat, while the reader
     /// confirms it.
@@ -246,7 +249,7 @@ struct ReaderChatSidebarView: View {
             HStack(spacing: 2) {
                 setupToggle
                 // The list's New Chat: the conversation left is kept there.
-                Button("New Chat", systemImage: ChatSymbol.newChat) { resume(nil) }
+                Button("New Chat", systemImage: ChatSymbol.newChat) { newChatAsked = true }
                     .labelStyle(.iconOnly)
                     .buttonStyle(ChatControlButtonStyle())
                     .disabled(!canStartNewChat)
@@ -271,7 +274,7 @@ struct ReaderChatSidebarView: View {
                         libraryRootURL: libraryModel.library.rootURL
                     ) { chosen in
                         isChoosingChat = false
-                        resume(chosen)
+                        if chosen == nil, canStartNewChat { newChatAsked = true } else { resume(chosen) }
                     }
                 }
             }
@@ -390,7 +393,8 @@ struct ReaderChatSidebarView: View {
                 // The setup row names the provider and whether it is
                 // connected, so the chat's own header does not say it again.
                 .identityShownByHost()
-                .newChatShownByHost { canStartNewChat = $0 }
+                .newChatShownByHost(asked: $newChatAsked) { canStartNewChat = $0 }
+                .newChatOpenedByHost(words: $wordsForNewChat) { resume(nil) }
                 .hiddenByHost(isHidden)
                 .onConnectionChanged { state in providerConnection = state }
                 // Named by the passage the tab is on, and led back to by
@@ -688,6 +692,8 @@ struct ReaderChatSidebarView: View {
             preparationError = nil
         } catch {
             preparationError = error.localizedDescription
+            // No chat is shown to say otherwise.
+            canStartNewChat = false
         }
         // The reader's own skills chosen for reader chats, which are copied
         // on the workspace files' owner, so not before the pane can mount.

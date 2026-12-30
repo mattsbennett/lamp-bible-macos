@@ -3887,7 +3887,7 @@ final class NativeAgentChatModel: ObservableObject {
         let stored = AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace)
         waiting.removeAlreadySaid(in: stored)
         // And anything written to a conversation that has since been put
-        // away somewhere else. A New Chat here throws the queue away; one
+        // away somewhere else. Clearing it here throws the queue away; one
         // that arrives through sync had nothing here to throw it away, so
         // the messages were drained into a conversation they were never
         // written to.
@@ -5985,6 +5985,9 @@ struct NativeAgentChatView: View {
     /// `newChatShownByHost(asked:available:)`.
     private var newChatAsked: Binding<Bool>?
     private var newChatAvailable: ((Bool) -> Void)?
+    /// See `newChatOpenedByHost(words:open:)`.
+    private var openNewChat: (() -> Void)?
+    private var wordsForNewChat: Binding<String?>?
     /// A writing's title by its identifier, for the line a turn leaves when
     /// it asked Lamp to open one, and whether the library holds it, for the
     /// line's button; see `writingTitles(_:lists:)`.
@@ -6638,7 +6641,15 @@ struct NativeAgentChatView: View {
         .onChange(of: newChatAsked?.wrappedValue == true) { _, asked in
             guard asked else { return }
             newChatAsked?.wrappedValue = false
-            if canStartNewChat { showingClearConfirmation = true }
+            guard canStartNewChat else { return }
+            guard let openNewChat else { return showingClearConfirmation = true }
+            if !draft.isEmpty { wordsForNewChat?.wrappedValue = draft }
+            openNewChat()
+        }
+        .onAppear {
+            guard let words = wordsForNewChat?.wrappedValue else { return }
+            wordsForNewChat?.wrappedValue = nil
+            draft = NativeAgentChatModel.merging(words, into: draft)
         }
         .onChange(of: canStartNewChat, initial: true) { _, can in newChatAvailable?(can) }
         .confirmationDialog(
@@ -6750,17 +6761,24 @@ struct NativeAgentChatView: View {
         return copy
     }
 
-    /// The same, for a host whose New Chat leaves this conversation as it is
-    /// and shows another, so it asks nothing here.
-    func newChatShownByHost(available: @escaping (Bool) -> Void) -> NativeAgentChatView {
+    /// For a host whose New Chat leaves this conversation as it is and shows
+    /// another: once asked, it is told to, and nothing is confirmed or
+    /// cleared here. What is typed and not sent goes along: the host keeps it
+    /// in `words` for the chat it shows next, which puts it in its field.
+    func newChatOpenedByHost(words: Binding<String?>, open: @escaping () -> Void) -> NativeAgentChatView {
         var copy = self
-        copy.newChatAvailable = available
+        copy.wordsForNewChat = words
+        copy.openNewChat = open
         return copy
     }
 
-    private var hostShowsNewChat: Bool { newChatAvailable != nil }
+    private var hostShowsNewChat: Bool { newChatAsked != nil }
 
-    private var canStartNewChat: Bool { !model.messages.isEmpty && !model.isRunning }
+    /// Not left while a message is on its way to it, which would be sent to
+    /// a chat no pane shows.
+    private var canStartNewChat: Bool {
+        !model.messages.isEmpty && !model.isRunning && !(openNewChat != nil && isPreparing)
+    }
 
     /// Whether the header has a button to show.
     private var headerHasActions: Bool {

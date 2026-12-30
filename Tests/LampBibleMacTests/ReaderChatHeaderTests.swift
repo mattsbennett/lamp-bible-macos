@@ -9,9 +9,29 @@ import Testing
 /// chat list's suite, whose tests run one at a time: both say that the
 /// provider is connected.
 extension LampChatListTests {
+    /// The window's part: a tab that goes to the chat it is told to.
+    @MainActor private final class Tab: ObservableObject {
+        @Published var chat: UUID
+        var moves: [UUID?] = []
+        init(_ chat: UUID) { self.chat = chat }
+    }
+
+    private struct ReaderPane: View {
+        @ObservedObject var tab: Tab
+        let reader: ReaderWorkspace
+        var body: some View {
+            ReaderChatSidebarView(
+                chatID: tab.chat, isHidden: false, resume: { tab.moves.append($0); tab.chat = $0 ?? UUID() },
+                backTo: .tool(.notes), close: {}, reader: reader
+            )
+        }
+    }
+
     /// A chat something was said in had a header row of its own, under the
     /// pane's two, holding only New Chat, which cleared the conversation.
-    @Test func aChatSaidInHasNoHeaderRowOfItsOwn() async throws {
+    /// New Chat is in the pane's header, keeps the conversation, and takes
+    /// along what was typed.
+    @Test func aReadersNewChatIsInTheHeaderAndKeepsEverything() async throws {
         let temporary = TemporaryDefaults("lamp.chat-header.")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         NativeAgentChatView.connectionForTesting = .connected
@@ -24,6 +44,18 @@ extension LampChatListTests {
         }
         let model = LibraryModel(library: LampLibrary(rootURL: root), defaults: temporary.defaults,
                                  agentApplicationSupportURL: nil)
+        // A chat takes a message only beside an open chapter.
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try await model.library.install(from: ModuleMediaFixture.translation(id: "ONE", in: root))
+        await model.refreshNow()
+        let reader = ReaderWorkspace()
+        reader.start(model: model, at: ReaderLocation(
+            translationID: "ONE", bookNumber: 43, chapterNumber: 1, verseReference: nil))
+        while let read = reader.chapterRead {
+            await read.value
+            if reader.chapterRead == read { break }
+        }
+
         let chat = UUID()
         let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: root, chatID: chat)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -31,16 +63,13 @@ extension LampChatListTests {
             ChatPaneHost.conversation(turns: 1), providerID: AIProviderCLI.codex.rawValue, in: workspace)
 
         for dark in [false, true] {
-            var moved: [UUID?] = []
+            let tab = Tab(chat)
             let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 640),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let host = NSHostingView(rootView: ReaderChatSidebarView(
-                chatID: chat, isHidden: false, resume: { moved.append($0) }, backTo: .tool(.notes), close: {},
-                reader: ReaderWorkspace()
-            )
+            let host = NSHostingView(rootView: ReaderPane(tab: tab, reader: reader)
             .environmentObject(model)
             .defaultAppStorage(temporary.defaults)
             .environment(\.accessibilityEnabled, true))
@@ -62,7 +91,7 @@ extension LampChatListTests {
             }
             // The transcript is read on another thread, so there is no
             // number of passes it comes within: the time limit is the bound.
-            while list() == nil { await pass() }
+            while list() == nil { try Task.checkCancellation(); await pass() }
             for _ in 0..<5 { await pass() }
 
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -80,13 +109,21 @@ extension LampChatListTests {
             // controls is 30 points more.
             #expect(above > LampMetrics.paneHeaderHeight && above < LampMetrics.paneHeaderHeight + 45, "\(above)")
 
-            // One New Chat, which goes to another chat and leaves this one
-            // as it was.
+            // One New Chat, which goes to another chat, with what was typed,
+            // and leaves this one as it was.
+            func field() -> NSTextField? { all(host).lazy.compactMap { $0 as? NSTextField }.last { $0.isEditable } }
+            #expect(window.makeFirstResponder(try #require(field())))
+            try #require(window.firstResponder as? NSTextView).insertText("And Romans 9?", replacementRange: NSRange(location: 0, length: 0))
+            for _ in 0..<5 { await pass() }
             let buttons = SpokenElement.all(in: host).filter { $0.name == "New Chat" }
             #expect(buttons.count == 1)
             try #require(buttons.first).press()
             for _ in 0..<5 { await pass() }
-            #expect(moved == [nil])
+            #expect(tab.moves == [nil])
+            // The new chat, once it is drawn in this one's place.
+            while list() != nil || field() == nil { try Task.checkCancellation(); await pass() }
+            for _ in 0..<20 { await pass() }
+            #expect(field()?.stringValue == "And Romans 9?")
             #expect(AgentChatTranscriptStore.load(providerID: AIProviderCLI.codex.rawValue, in: workspace).messages.count == 2)
         }
     }
