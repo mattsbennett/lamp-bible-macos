@@ -1899,6 +1899,12 @@ final class StreamingAgentMessage: ObservableObject, Equatable {
     static func == (left: StreamingAgentMessage, right: StreamingAgentMessage) -> Bool { left === right }
 }
 
+enum ChatSymbol {
+    /// Not the pencil, which is a writing's: the reader's chat offers both,
+    /// side by side.
+    static let newChat = "plus.bubble"
+}
+
 /// One thing the chat's header says that isn't an error.
 struct ChatHeaderNotice: Identifiable, Equatable {
     let id: String
@@ -6744,7 +6750,15 @@ struct NativeAgentChatView: View {
         return copy
     }
 
-    private var hostShowsNewChat: Bool { newChatAsked != nil }
+    /// The same, for a host whose New Chat leaves this conversation as it is
+    /// and shows another, so it asks nothing here.
+    func newChatShownByHost(available: @escaping (Bool) -> Void) -> NativeAgentChatView {
+        var copy = self
+        copy.newChatAvailable = available
+        return copy
+    }
+
+    private var hostShowsNewChat: Bool { newChatAvailable != nil }
 
     private var canStartNewChat: Bool { !model.messages.isEmpty && !model.isRunning }
 
@@ -6941,7 +6955,7 @@ struct NativeAgentChatView: View {
                                  stopsTheReply: model.turnOffStopsTheReply) { askToChangeFullAccess() }
             }
             if !hostShowsNewChat {
-                Button("New Chat", systemImage: "square.and.pencil") {
+                Button("New Chat", systemImage: ChatSymbol.newChat) {
                     showingClearConfirmation = true
                 }
                 .labelStyle(.iconOnly)

@@ -37,6 +37,8 @@ struct ReaderChatSidebarView: View {
     /// Puts this tab on another chat, or on a new one for nil. The window
     /// owns the move, since it is the tab's chat that changes.
     let resume: (UUID?) -> Void
+    /// Whether anything has been said in this chat, and no reply is running.
+    @State private var canStartNewChat = false
     @State private var forkError: String?
     /// A writing about to be started from this chat, while the reader
     /// confirms it.
@@ -243,6 +245,12 @@ struct ReaderChatSidebarView: View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
                 setupToggle
+                // The list's New Chat: the conversation left is kept there.
+                Button("New Chat", systemImage: ChatSymbol.newChat) { resume(nil) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(ChatControlButtonStyle())
+                    .disabled(!canStartNewChat)
+                    .help("Start a new chat, and keep this one in the list")
                 Button("Start a Writing", systemImage: "square.and.pencil") {
                     offerWriting(upTo: nil)
                 }
@@ -255,7 +263,7 @@ struct ReaderChatSidebarView: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(ChatControlButtonStyle())
-                .help("Start a new chat, or go back to one")
+                .help("Go back to an earlier chat, or start a new one")
                 .popover(isPresented: $isChoosingChat, arrowEdge: .bottom) {
                     ReaderChatChooser(
                         current: chatID,
@@ -382,6 +390,7 @@ struct ReaderChatSidebarView: View {
                 // The setup row names the provider and whether it is
                 // connected, so the chat's own header does not say it again.
                 .identityShownByHost()
+                .newChatShownByHost { canStartNewChat = $0 }
                 .hiddenByHost(isHidden)
                 .onConnectionChanged { state in providerConnection = state }
                 // Named by the passage the tab is on, and led back to by
@@ -791,7 +800,7 @@ private struct ReaderChatChooser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { pick(nil) } label: {
-                Label("New Chat", systemImage: "plus.bubble")
+                Label("New Chat", systemImage: ChatSymbol.newChat)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)

@@ -46,7 +46,11 @@ enum AgentModuleAccessPreferences {
         )
     }
 
+    /// What stands for the helper in a test, whose process has none beside it.
+    static var helperForTesting: URL?
+
     static var mcpHelperExecutableURL: URL? {
+        if let helperForTesting { return helperForTesting }
         let bundled = Bundle.main.bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Helpers", isDirectory: true)

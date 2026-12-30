@@ -2422,7 +2422,7 @@ struct DevotionalAgentWorkspaceView: View {
                     .help(HandOffTerminalNotice.showChatHelp(from: waitingHandOffSource))
             }
             if sessionMode == .native, sessionIsMounted {
-                Button("New Chat", systemImage: "square.and.pencil") { newChatAsked = true }
+                Button("New Chat", systemImage: ChatSymbol.newChat) { newChatAsked = true }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .disabled(!chatCanStartNew)
