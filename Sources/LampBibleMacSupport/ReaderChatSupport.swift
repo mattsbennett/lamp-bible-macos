@@ -321,6 +321,12 @@ public enum ReaderChatWorkspaceStore {
             }
         }
 
+        /// Whether a conversation last spoken in at `date` is older than this.
+        public func isOver(since date: Date, now: Date) -> Bool {
+            guard let days else { return false }
+            return now.timeIntervalSince(date) > Double(days) * 24 * 60 * 60
+        }
+
         public var title: String {
             switch self {
             case .twoWeeks: "Two weeks"
@@ -639,8 +645,7 @@ public enum ReaderChatWorkspaceStore {
                 // cannot date, and the answer to not knowing is to keep it.
                 return !chat.holdsTranscript
             }
-            guard let days = retention.days else { return false }
-            return now.timeIntervalSince(lastSpoken) > Double(days) * 24 * 60 * 60
+            return retention.isOver(since: lastSpoken, now: now)
         }
         .map(\.id)
     }
