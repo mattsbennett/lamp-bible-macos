@@ -6646,8 +6646,8 @@ struct NativeAgentChatView: View {
                 return
             }
             // The host's list asks during a reply too, which goes on without
-            // its pane. A chat with nothing said in it is a new one already.
-            guard !model.messages.isEmpty, model.sendingPlaceholder.isEmpty else { return }
+            // its pane, and where only another provider has been spoken to.
+            guard model.sendingPlaceholder.isEmpty else { return }
             if !draft.isEmpty { wordsForNewChat?.wrappedValue = draft }
             openNewChat()
         }
