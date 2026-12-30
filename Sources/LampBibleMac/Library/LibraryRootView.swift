@@ -1879,7 +1879,7 @@ struct LibraryRootView: View {
             }
         case .chats:
             if aiFeaturesEnabled {
-                ChatsView(root: model.library.rootURL, open: openListedChat)
+                ChatsView(root: model.library.rootURL, writings: model.writings, open: openListedChat)
                     .disabled(!hasRestoredReaderTabs)
             }
         case .bibles:

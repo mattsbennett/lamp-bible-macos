@@ -4483,7 +4483,7 @@ final class NativeAgentChatModel: ObservableObject {
         if !queued.isEmpty { changeQueue { $0 = AgentChatQueue() } }
         errorMessage = nil
         continuityNotice = nil
-        persistTranscript()
+        if persistTranscript() { NotificationCenter.default.post(name: .lampChatCleared, object: workspace) }
     }
 
     private struct RunOutcome {
@@ -5240,9 +5240,6 @@ final class NativeAgentChatModel: ObservableObject {
         // its pane: closed while the agent was answering, the pane is not
         // there to hear the turn end, and a writing the reply asked for
         // would wait for the next launch.
-        if case .reader = mode {
-            NotificationCenter.default.post(name: .lampReaderChatTurnFinished, object: workspace)
-        }
         if let asker = writingOpenAsker {
             // A stopped turn, or one the AI switch went off during, opens
             // nothing; what it asked to start is still made, and its line
@@ -7210,11 +7207,12 @@ private func readableCLIError(in output: String) -> String? {
 }
 
 extension Notification.Name {
-    /// A reader chat's reply has finished. The object is the chat's workspace.
-    static let lampReaderChatTurnFinished = Notification.Name("lampReaderChatTurnFinished")
     /// A reply in any of Lamp's chats has finished, a writing's Terminal
     /// turn included. The object is an `AgentChatTurnEnd`.
     static let lampChatTurnFinished = Notification.Name("lampChatTurnFinished")
+    /// New Chat put a conversation away and began another in its place. The
+    /// object is the chat's workspace.
+    static let lampChatCleared = Notification.Name("lampChatCleared")
 }
 
 /// A reply finished in one of Lamp's chats: what Lamp needs to take in a

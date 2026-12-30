@@ -132,28 +132,24 @@ public enum LampAgentRemoteHosting {
             chat, continuing, title: opening.map { ReaderChatWorkspaceStore.label($0) } ?? "New Chat",
             writing: writing, isRunning: isRunning
         )
-        if writing == nil {
-            // Activity spans providers. Exclude steers from the clock as
-            // well as the preview, since the device never sees them.
-            let latest = transcripts.compactMap { item -> (Date, AgentChatTranscript)? in
-                var visible = item.transcript
-                guard !visible.messages.isEmpty else { return nil }
-                let hidden = visible.steerIDs
-                if !hidden.isEmpty { visible.messages.removeAll { hidden.contains($0.id) } }
-                return (visible.lastActivity, visible)
-            }.max { $0.0 < $1.0 }
-            summary.updatedAt = latest?.0
-            if let latest, let reading = ReaderChatWorkspaceStore.reading(in: latest.1) {
-                summary.reading = reading
-                if let verse = reading.verse {
-                    summary.subtitle = LampBibleReferenceFormatter.describeRange(from: verse, to: verse)
-                } else if let chapter = reading.chapter {
-                    let parts = LampBibleReferenceFormatter.components(of: chapter)
-                    summary.subtitle = "\(LampBibleReferenceFormatter.bookName(parts.book)) \(parts.chapter)"
-                }
+        // Activity spans providers. Exclude steers from the clock as well as
+        // the preview, since the device never sees them.
+        let latest = transcripts.compactMap { item -> (Date, AgentChatTranscript)? in
+            var visible = item.transcript
+            guard !visible.messages.isEmpty else { return nil }
+            let hidden = visible.steerIDs
+            if !hidden.isEmpty { visible.messages.removeAll { hidden.contains($0.id) } }
+            return (visible.lastActivity, visible)
+        }.max { $0.0 < $1.0 }
+        summary.updatedAt = latest?.0
+        if writing == nil, let latest, let reading = ReaderChatWorkspaceStore.reading(in: latest.1) {
+            summary.reading = reading
+            if let verse = reading.verse {
+                summary.subtitle = LampBibleReferenceFormatter.describeRange(from: verse, to: verse)
+            } else if let chapter = reading.chapter {
+                let parts = LampBibleReferenceFormatter.components(of: chapter)
+                summary.subtitle = "\(LampBibleReferenceFormatter.bookName(parts.book)) \(parts.chapter)"
             }
-        } else {
-            summary.updatedAt = messages.last?.date
         }
         summary.preview = messages.last.map { ReaderChatWorkspaceStore.label($0.text, limit: 140) }
         return summary
@@ -213,6 +209,7 @@ public enum LampAgentRemoteHosting {
         appProviderID: String
     ) -> [(workspace: URL, summary: LampAgentRemoteChatSummary)] {
         writings.compactMap { writing in
+            guard !Task.isCancelled else { return nil }
             let workspace = LampWritingWorkspace.url(libraryRootURL: libraryRootURL, writingID: writing.id)
             guard FileManager.default.fileExists(atPath: workspace.path) else { return nil }
             let transcripts = providers.map {

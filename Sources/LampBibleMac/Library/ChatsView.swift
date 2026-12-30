@@ -102,12 +102,129 @@ extension OpenReaderChats {
     }
 }
 
+/// A reader chat, as Chats lists it.
+///
+/// Selecting and deleting take these and nothing else. A writing's chat lies
+/// in one folder with the writing's sources and saved versions, so there is
+/// no way to say one there.
+struct ListedReaderChat: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let summary: LampAgentRemoteChatSummary
+
+    init?(_ summary: LampAgentRemoteChatSummary) {
+        guard summary.kind == LampAgentRemoteChatSummary.reader, let id = UUID(uuidString: summary.id) else { return nil }
+        self.id = id
+        self.summary = summary
+    }
+
+    var title: String { summary.title }
+    var passage: String? { summary.subtitle }
+}
+
+/// A writing's one chat, whichever providers it was had with, as Chats lists
+/// it: by the writing.
+struct ListedWritingChat: Equatable, Sendable {
+    let writingID: String
+    let title: String
+    let summary: LampAgentRemoteChatSummary
+
+    init?(_ summary: LampAgentRemoteChatSummary) {
+        guard summary.kind == LampAgentRemoteChatSummary.writing, let writingID = summary.writingID else { return nil }
+        self.writingID = writingID
+        // The summary's own title is what was first asked.
+        title = summary.subtitle ?? summary.title
+        self.summary = summary
+    }
+}
+
+enum ListedChat: Identifiable, Equatable, Sendable {
+    case reader(ListedReaderChat)
+    case writing(ListedWritingChat)
+
+    /// The two kinds are named apart: a writing may have any id, a reader
+    /// chat's included.
+    enum ID: Hashable {
+        case reader(UUID)
+        case writing(LampExactID)
+    }
+
+    /// Nil for a kind Chats doesn't list.
+    init?(_ summary: LampAgentRemoteChatSummary) {
+        if let chat = ListedReaderChat(summary) {
+            self = .reader(chat)
+        } else if let chat = ListedWritingChat(summary) {
+            self = .writing(chat)
+        } else {
+            return nil
+        }
+    }
+
+    var id: ID {
+        switch self {
+        case .reader(let chat): .reader(chat.id)
+        case .writing(let chat): .writing(LampExactID(chat.writingID))
+        }
+    }
+
+    var reader: ListedReaderChat? {
+        if case .reader(let chat) = self { chat } else { nil }
+    }
+
+    var title: String {
+        switch self {
+        case .reader(let chat): chat.title
+        case .writing(let chat): chat.title
+        }
+    }
+
+    var summary: LampAgentRemoteChatSummary {
+        switch self {
+        case .reader(let chat): chat.summary
+        case .writing(let chat): chat.summary
+        }
+    }
+
+    /// Whether a search finds it, by the names its row shows.
+    func isFound(by term: String) -> Bool {
+        title.localizedStandardContains(term) || reader?.passage?.localizedStandardContains(term) == true
+    }
+}
+
+/// Which chats are listed.
+enum ChatFilter: String, CaseIterable {
+    case all, reader, writing
+
+    static let settingKey = "library.chats.filter"
+
+    /// The one last chosen. All where none was, or it isn't one of these.
+    static func chosen(in defaults: UserDefaults) -> Self {
+        defaults.string(forKey: settingKey).flatMap(Self.init) ?? .all
+    }
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .reader: "Reader"
+        case .writing: "Writing"
+        }
+    }
+
+    func takes(_ chat: ListedChat) -> Bool {
+        switch (self, chat) {
+        case (.all, _), (.reader, .reader), (.writing, .writing): true
+        case (.reader, .writing), (.writing, .reader): false
+        }
+    }
+}
+
 @MainActor @Observable
 final class ChatsList {
-    typealias Chat = LampAgentRemoteChatSummary
-
     var search = ""
-    private(set) var chats: [Chat]? {
+    /// The kinds listed, but for while chats are being selected.
+    var filter: ChatFilter {
+        didSet { defaults.set(filter.rawValue, forKey: ChatFilter.settingKey) }
+    }
+    private(set) var chats: [ListedChat]? {
         didSet { forgetUnlisted() }
     }
     private(set) var revision = 0
@@ -118,24 +235,33 @@ final class ChatsList {
     private(set) var selection: Set<UUID>?
     private(set) var isDeleting = false
     /// The row a ⇧-click selects from.
-    private var lastClicked: UUID?
+    private(set) var lastClicked: UUID?
     /// Chats deleted, and not listed again since. An alert that is up may
     /// still name one.
     private(set) var gone: Set<UUID> = []
-    private let read: @Sendable (_ root: URL, _ appProviderID: String) -> [Chat]
+    /// Whether the library had read its writings when `chats` was read, and
+    /// so whether one that shows no writing chats is right to.
+    private var knewWritings = false
+    /// The writings' names last read or heard of. Nil before the first read.
+    @ObservationIgnored private var names: [LampExactID: String]?
+    @ObservationIgnored private let defaults: UserDefaults
+    private let read: Read
+
+    typealias Read = @Sendable (AgentRemoteHost.ChatSources) -> [LampAgentRemoteChatSummary]
 
     init(
-        read: @escaping @Sendable (_ root: URL, _ appProviderID: String) -> [Chat] = {
-            AgentRemoteHost.readerSummaries(root: $0, appProviderID: $1).map(\.summary)
-        }
+        defaults: UserDefaults = .standard,
+        read: @escaping Read = { AgentRemoteHost.summaries(of: $0).map(\.summary) }
     ) {
+        self.defaults = defaults
         self.read = read
+        filter = ChatFilter.chosen(in: defaults)
     }
 
     /// Where a chat was reading, for the Reader to go to. Nil until a chat
     /// that has since gone on is read again: it opens where the Reader is,
     /// not back at the passage before.
-    func reading(of chat: Chat) -> LampAgentRemoteReading? { isCurrent ? chat.reading : nil }
+    func reading(of chat: ListedReaderChat) -> LampAgentRemoteReading? { isCurrent ? chat.summary.reading : nil }
 
     /// Whether nothing has happened since `chats` was read that asks for
     /// another read.
@@ -143,32 +269,72 @@ final class ChatsList {
 
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    var matches: [Chat]? {
-        let term = query
-        guard !term.isEmpty else { return chats }
-        return chats?.filter {
-            $0.title.localizedStandardContains(term) || $0.subtitle?.localizedStandardContains(term) == true
-        }
+    /// The filter in force: while chats are being selected, only those that
+    /// can be are listed.
+    var shownFilter: ChatFilter { isSelecting ? .reader : filter }
+
+    var hasReaderChats: Bool { chats?.contains { $0.reader != nil } == true }
+
+    /// The chats shown.
+    var matches: [ListedChat]? {
+        let term = query, kinds = shownFilter
+        return chats?.filter { kinds.takes($0) && (term.isEmpty || $0.isFound(by: term)) }
+    }
+
+    /// Of the chats shown, those that can be selected.
+    private var readerMatches: [ListedReaderChat] { (matches ?? []).compactMap(\.reader) }
+
+    /// Whether none are shown only because they are still to be read.
+    var isWaiting: Bool {
+        guard let matches else { return true }
+        return matches.isEmpty && !knewWritings && shownFilter != .reader
+    }
+
+    /// What there is none of, where not one chat is listed. Nil where there
+    /// are chats and the search finds none.
+    var missing: ChatFilter? {
+        guard let chats, !chats.isEmpty else { return .all }
+        return chats.contains(where: shownFilter.takes) ? nil : shownFilter
     }
 
     func reload() { revision += 1 }
 
-    func choicesSaved(_ note: Notification, root: URL) {
-        let directory = ReaderChatWorkspaceStore.directory(libraryRootURL: root).standardizedFileURL
-        guard let path = note.object as? String, path.hasPrefix(directory.path + "/") else { return }
+    /// Reads again for a change in one of this library's chats.
+    func changed(in workspace: String?, root: URL) {
+        let folders = [ReaderChatWorkspaceStore.directory(libraryRootURL: root), LampWritingWorkspace.root(libraryRootURL: root)]
+        guard let workspace, folders.contains(where: { workspace.hasPrefix($0.standardizedFileURL.path + "/") }) else { return }
         reload()
+    }
+
+    /// Reads again once a writing is made, renamed or deleted. Its words
+    /// aren't listed, so an autosave, which publishes every writing, asks
+    /// for nothing.
+    func writingsChanged(_ writings: [LampDevotional]) {
+        guard let names else { return }
+        let now = Self.names(of: writings)
+        guard now != names else { return }
+        self.names = now
+        reload()
+    }
+
+    private static func names(of writings: [LampDevotional]) -> [LampExactID: String] {
+        Dictionary(writings.map { (LampExactID($0.id), $0.title) }) { first, _ in first }
     }
 
     func remove(_ ids: Set<UUID>) {
         gone.formUnion(ids)
-        chats?.removeAll { UUID(uuidString: $0.id).map(ids.contains) == true }
+        chats?.removeAll { $0.reader.map { ids.contains($0.id) } == true }
         reload()
     }
 
-    func load(root: URL) async {
+    /// Asks for the writings only here, and never as a view draws: every
+    /// autosave of one publishes them all.
+    func load(root: URL, writings: LibraryWritings) async {
         let ticket = revision
-        let provider = ReaderChatTurns.appProviderID
-        let scan = Task.detached(priority: .userInitiated) { [read] in read(root, provider) }
+        let sources = AgentRemoteHost.ChatSources(root: root, writings: writings.list)
+        let knowsWritings = writings.readState != .reading
+        names = Self.names(of: writings.list)
+        let scan = Task.detached(priority: .userInitiated) { [read] in read(sources).compactMap(ListedChat.init) }
         let rows = await withTaskCancellationHandler {
             await scan.value
         } onCancel: {
@@ -176,10 +342,11 @@ final class ChatsList {
         }
         guard !Task.isCancelled, revision == ticket else { return }
         chats = rows
+        knewWritings = knowsWritings
         loaded = ticket
         // Any delete since would have asked for another read, so one listed
         // here is back from the Trash.
-        gone.subtract(ids(rows))
+        gone.subtract(rows.compactMap { $0.reader?.id })
     }
 
     func rename(_ id: UUID, to title: String, root: URL) async throws {
@@ -189,7 +356,7 @@ final class ChatsList {
     }
 }
 
-/// Selecting chats, and deleting those selected.
+/// Selecting reader chats, and deleting those selected.
 extension ChatsList {
     typealias Age = ReaderChatWorkspaceStore.Retention
 
@@ -200,11 +367,9 @@ extension ChatsList {
 
     /// What is both selected and shown, which is all that counts and all that
     /// Delete takes.
-    var selected: [Chat] { (matches ?? []).filter(isSelected) }
+    var selected: [ListedReaderChat] { readerMatches.filter(isSelected) }
 
-    func isSelected(_ chat: Chat) -> Bool {
-        UUID(uuidString: chat.id).map { selection?.contains($0) == true } ?? false
-    }
+    func isSelected(_ chat: ListedReaderChat) -> Bool { selection?.contains(chat.id) == true }
 
     func startSelecting() {
         if selection == nil { selection = [] }
@@ -215,8 +380,8 @@ extension ChatsList {
         lastClicked = nil
     }
 
-    /// Takes a click on a row, and says whether it opens the chat: a plain
-    /// one does, unless chats are being selected.
+    /// Takes a click on a reader chat's row, and says whether it opens the
+    /// chat: a plain one does, unless chats are being selected.
     func click(_ id: UUID, holding modifiers: NSEvent.ModifierFlags) -> Bool {
         if modifiers.contains(.shift) {
             selectThrough(id)
@@ -239,22 +404,22 @@ extension ChatsList {
     /// Adds the rows from the last one clicked to this one, or this one alone
     /// where that row isn't shown.
     private func selectThrough(_ id: UUID) {
-        let rows = ids(matches ?? [])
+        let rows = readerMatches.map(\.id)
         guard let end = rows.firstIndex(of: id) else { return }
         let start = lastClicked.flatMap { rows.firstIndex(of: $0) } ?? end
         selection = (selection ?? []).union(rows[min(start, end)...max(start, end)])
         lastClicked = id
     }
 
-    /// Adds every chat shown, and keeps those a search hides.
-    func selectAll() { selection = (selection ?? []).union(ids(matches ?? [])) }
+    /// Adds every reader chat shown, and keeps those a search hides.
+    func selectAll() { selection = (selection ?? []).union(readerMatches.map(\.id)) }
 
     func selectNone() { selection = [] }
 
-    /// The chats shown that were last active longer ago than `age`. One with
-    /// no date never is.
-    func chats(olderThan age: Age, now: Date) -> [Chat] {
-        (matches ?? []).filter { $0.updatedAt.map { age.isOver(since: $0, now: now) } == true }
+    /// The reader chats shown that were last active longer ago than `age`.
+    /// One with no date never is.
+    func chats(olderThan age: Age, now: Date) -> [ListedReaderChat] {
+        readerMatches.filter { $0.summary.updatedAt.map { age.isOver(since: $0, now: now) } == true }
     }
 
     /// Selects the chats older than `age` in place of any selected. Not while
@@ -262,18 +427,18 @@ extension ChatsList {
     /// its old date.
     func select(olderThan age: Age, now: Date) {
         guard isCurrent else { return }
-        selection = Set(ids(chats(olderThan: age, now: now)))
+        selection = Set(chats(olderThan: age, now: now).map(\.id))
     }
 
     /// What Delete on a row asks about: all that is selected if the row is
     /// part of it, and that chat alone if not.
-    func deletion(from chat: Chat) -> ChatDeletion {
+    func deletion(from chat: ListedReaderChat) -> ChatDeletion {
         ChatDeletion(chats: isSelected(chat) ? selected : [chat])
     }
 
     /// Whether all of the chats a question is about have been deleted, which
     /// leaves nothing to answer.
-    func areGone(_ chats: [Chat]) -> Bool { gone.isSuperset(of: ids(chats)) }
+    func areGone(_ chats: [ListedReaderChat]) -> Bool { gone.isSuperset(of: chats.map(\.id)) }
 
     enum Deletion: Equatable {
         case done
@@ -291,7 +456,7 @@ extension ChatsList {
         guard !isDeleting else { return .refused }
         isDeleting = true
         defer { isDeleting = false }
-        let ids = Set(self.ids(asked.chats)).subtracting(gone)
+        let ids = Set(asked.chats.map(\.id)).subtracting(gone)
         let tookSelected = selection?.isDisjoint(with: ids) == false
         let left = await OpenReaderChats.delete(ids, root: root, trash: trash)
         if tookSelected, var rest = selection {
@@ -303,16 +468,15 @@ extension ChatsList {
 
     private func forgetUnlisted() {
         guard let selection, let chats else { return }
-        let listed = selection.intersection(ids(chats))
-        if chats.isEmpty { endSelecting() } else if listed != selection { self.selection = listed }
+        let readers = chats.compactMap { $0.reader?.id }
+        let listed = selection.intersection(readers)
+        if readers.isEmpty { endSelecting() } else if listed != selection { self.selection = listed }
     }
-
-    private func ids(_ chats: [Chat]) -> [UUID] { chats.compactMap { UUID(uuidString: $0.id) } }
 }
 
 /// The chats an alert asks about, fixed as it opens.
 struct ChatDeletion {
-    let chats: [ChatsList.Chat]
+    let chats: [ListedReaderChat]
 
     var title: String { chats.count == 1 ? "Delete Chat?" : "Delete \(chats.count) Chats?" }
     var message: String {
@@ -360,37 +524,49 @@ struct ChatFailure: Equatable {
 
 struct ChatsView: View {
     let root: URL
+    let writings: LibraryWritings
     let open: (UUID, LampAgentRemoteReading?) -> Void
     var heldKeys = ChatsContent.eventKeys
 
     var body: some View {
         // Another library's chats are a list of their own, with nothing
         // selected or asked about in the one before.
-        ChatsPage(root: root, open: open, heldKeys: heldKeys)
+        ChatsPage(root: root, writings: writings, open: open, heldKeys: heldKeys)
             .id(root)
             .placeChrome {
                 $0.navigationTitle(LampLibraryPlace.chats.displayName)
-                    .navigationSubtitle(LampLibraryPlace.chats.subtitle ?? "")
+                    // The place's own words are the iPhone's, which lists reader chats alone.
+                    .navigationSubtitle("Reader and writing chats")
             }
     }
 }
 
 struct ChatsPage: View {
     let root: URL
+    let writings: LibraryWritings
     let open: (UUID, LampAgentRemoteReading?) -> Void
     let heldKeys: () -> NSEvent.ModifierFlags
     @State var list = ChatsList()
 
     var body: some View {
         ChatsContent(list: list, root: root, open: open, heldKeys: heldKeys)
-            .placeTask(id: list.revision) { await list.load(root: root) }
+            .placeTask(id: list.revision) { await list.load(root: root, writings: writings) }
             .onReceive(OpenReaderChats.deleted) { list.remove($0) }
             .onReceive(OpenReaderChats.renamed) { _ in list.reload() }
-            .onReceive(NotificationCenter.default.publisher(for: .lampReaderChatTurnFinished)
-                .receive(on: DispatchQueue.main)) { _ in list.reload() }
-            .onReceive(NotificationCenter.default.publisher(for: AgentChatChoicesStore.saved)
-                .receive(on: DispatchQueue.main)) { list.choicesSaved($0, root: root) }
+            .onReceive(writings.changes) { list.writingsChanged($0) }
+            .onChange(of: writings.readState) { list.reload() }
+            .onReceive(Self.changes) { list.changed(in: $0, root: root) }
     }
+
+    /// The workspace of each chat whose reply ends, that is cleared or whose
+    /// model is chosen.
+    private static let changes = Publishers.Merge3(
+        NotificationCenter.default.publisher(for: .lampChatTurnFinished)
+            .map { ($0.object as? AgentChatTurnEnd)?.workspace.standardizedFileURL.path },
+        NotificationCenter.default.publisher(for: .lampChatCleared)
+            .map { ($0.object as? URL)?.standardizedFileURL.path },
+        NotificationCenter.default.publisher(for: AgentChatChoicesStore.saved).map { $0.object as? String }
+    ).receive(on: DispatchQueue.main)
 }
 
 struct ChatsContent: View {
@@ -399,50 +575,69 @@ struct ChatsContent: View {
     let open: (UUID, LampAgentRemoteReading?) -> Void
     /// The keys held as a row is clicked.
     var heldKeys = eventKeys
-    static let eventKeys: () -> NSEvent.ModifierFlags = { NSApp.currentEvent?.modifierFlags ?? [] }
-    @State private var renaming: ChatsList.Chat?
+    /// Where a writing to open is asked for.
+    var notifications = NotificationCenter.default
+    @State private var renaming: ListedReaderChat?
     @State private var title = ""
     @State private var deletion: ChatDeletion?
     @State private var failure: ChatFailure?
 
+    static let eventKeys: () -> NSEvent.ModifierFlags = { keys(of: NSApp.currentEvent) }
+
+    /// The keys held at a click. None for any other event: the application's
+    /// last one may be a key pressed long before a press that isn't a click,
+    /// VoiceOver's for one.
+    static func keys(of event: NSEvent?) -> NSEvent.ModifierFlags {
+        switch event?.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged: event?.modifierFlags ?? []
+        default: []
+        }
+    }
+
     var body: some View {
         let selected = list.isSelecting ? list.selected.count : 0
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            ChatsHeader {
                 search
-                if list.chats?.isEmpty == false { selectButton }
+                LampSegmentedPicker(
+                    "Chats shown",
+                    selection: Binding(get: { list.shownFilter }, set: { list.filter = $0 }),
+                    items: ChatFilter.allCases.map { .init(id: $0, title: $0.title) }
+                )
+                .disabled(list.isSelecting)
+                if list.hasReaderChats { selectButton }
             }
-            .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 18)
             Divider()
-            if let rows = list.matches {
-                if rows.isEmpty {
-                    Group {
-                        if list.query.isEmpty {
-                            ContentUnavailableView(
-                                "No Chats", systemImage: LampLibraryPlace.chats.systemImage,
-                                description: Text("Open Chat in Reader to ask about a passage.")
-                            )
-                        } else {
-                            ContentUnavailableView.search(text: list.query)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
+            if list.isWaiting {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let rows = list.matches, !rows.isEmpty {
+                ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(rows) { chat in
-                                if let id = UUID(uuidString: chat.id) {
-                                    row(chat, id: id, selected: selected)
+                                VStack(spacing: 0) {
+                                    switch chat {
+                                    case .reader(let reader): row(reader, selected: selected)
+                                    case .writing(let writing): row(writing)
+                                    }
                                     Divider()
                                 }
                             }
                         }
                         .padding(.top, 6)
                     }
+                    // Another kind starts at its newest.
+                    .id(list.filter)
+                    // The writing chats above the row that was clicked go as
+                    // selecting starts, which moves it up, out of view.
+                    .onChange(of: list.isSelecting) {
+                        guard let clicked = list.lastClicked, list.selection?.contains(clicked) == true else { return }
+                        scroll.scrollTo(ListedChat.ID.reader(clicked))
+                    }
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                nothing.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // Under the list, so that no row moves as it comes and goes.
             if list.isSelecting {
@@ -476,12 +671,51 @@ struct ChatsContent: View {
         } message: { Text($0.message) }
     }
 
-    private func row(_ chat: ChatsList.Chat, id: UUID, selected: Int) -> some View {
+    @ViewBuilder private var nothing: some View {
+        switch list.missing {
+        case nil:
+            ContentUnavailableView.search(text: list.query)
+        case .all:
+            ContentUnavailableView(
+                "No Chats", systemImage: LampLibraryPlace.chats.systemImage,
+                description: Text("Ask about a passage with Chat in Reader, or about a writing with its Assistant.")
+            )
+        case .reader:
+            ContentUnavailableView(
+                "No Reader Chats", systemImage: LampLibraryPlace.reader.systemImage,
+                description: Text("Ask about a passage with Chat in Reader.")
+            )
+        case .writing:
+            ContentUnavailableView(
+                "No Writing Chats", systemImage: LampLibraryPlace.writing.systemImage,
+                description: Text("Ask about a writing with its Assistant.")
+            )
+        }
+    }
+
+    /// A writing's chat only opens: what else can be done with one is done
+    /// in the writing.
+    private func row(_ chat: ListedWritingChat) -> some View {
+        Button { open(chat) } label: { ChatRow(chat: .writing(chat), query: list.query, isSelected: nil) }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the writing")
+            .contextMenu {
+                Button("Open Writing", systemImage: LampLibraryPlace.writing.systemImage) { open(chat) }
+            }
+    }
+
+    /// As a clicked notification of its reply does: in the window that has
+    /// the writing, if one does, with its assistant showing.
+    private func open(_ chat: ListedWritingChat) {
+        notifications.post(name: .lampShowAgentTurn, object: AgentTurnRoute.writing(chat.writingID))
+    }
+
+    private func row(_ chat: ListedReaderChat, selected: Int) -> some View {
         let isSelected = list.isSelected(chat)
         return Button {
-            if list.click(id, holding: heldKeys()) { open(id, list.reading(of: chat)) }
+            if list.click(chat.id, holding: heldKeys()) { open(chat.id, list.reading(of: chat)) }
         } label: {
-            ChatRow(chat: chat, query: list.query, isSelected: list.isSelecting ? isSelected : nil)
+            ChatRow(chat: .reader(chat), query: list.query, isSelected: list.isSelecting ? isSelected : nil)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -492,7 +726,7 @@ struct ChatsContent: View {
                 renaming = chat
             }
             Button(isSelected ? "Deselect" : "Select", systemImage: isSelected ? "circle" : "checkmark.circle") {
-                list.toggle(id)
+                list.toggle(chat.id)
             }
             Button(isSelected && selected > 1 ? ChatDeletion.command(selected) : "Delete…",
                    systemImage: "trash", role: .destructive) { deletion = list.deletion(from: chat) }
@@ -508,7 +742,7 @@ struct ChatsContent: View {
         } else {
             Button("Select") { list.startSelecting() }
                 .buttonStyle(.lampSecondary)
-                .help("Select chats to delete")
+                .help("Select reader chats to delete")
         }
     }
 
@@ -516,10 +750,9 @@ struct ChatsContent: View {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
     }
 
-    private func rename(_ chat: ChatsList.Chat, to name: String) {
-        guard let id = UUID(uuidString: chat.id) else { return }
+    private func rename(_ chat: ListedReaderChat, to name: String) {
         Task {
-            do { try await list.rename(id, to: name, root: root) }
+            do { try await list.rename(chat.id, to: name, root: root) }
             catch { failure = ChatFailure(title: "Couldn’t Change Chat", message: error.localizedDescription) }
         }
     }
@@ -536,9 +769,58 @@ struct ChatsContent: View {
         }
         .padding(.vertical, 7)
         .padding(.horizontal, 10)
-        // As tall as the button beside it.
+        // As tall as what is beside it.
         .frame(maxHeight: .infinity)
         .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}
+
+/// The search field, the kinds and Select on one line. Where that would cut
+/// the words in the search field, the kinds go on a line of their own.
+private struct ChatsHeader: Layout {
+    private static let spacing: CGFloat = 10
+    /// What the search field's words take, with its symbol and its margins.
+    private static let searchWidth: CGFloat = 220
+
+    private struct Lines {
+        var isOne: Bool
+        /// The width the search field shares its line with, and that line's height.
+        var beside: CGFloat
+        var height: CGFloat
+        var filter: CGSize
+        var button: CGSize?
+    }
+
+    private func lines(in width: CGFloat, _ subviews: Subviews) -> Lines {
+        let filter = subviews[1].sizeThatFits(.unspecified)
+        let button = subviews.count > 2 ? subviews[2].sizeThatFits(.unspecified) : nil
+        let beside = button.map { $0.width + Self.spacing } ?? 0
+        let isOne = width - beside - filter.width - Self.spacing >= Self.searchWidth
+        return Lines(
+            isOne: isOne, beside: isOne ? beside + filter.width + Self.spacing : beside,
+            height: max(filter.height, button?.height ?? 0), filter: filter, button: button
+        )
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? Self.searchWidth
+        let lines = lines(in: width, subviews)
+        return CGSize(width: width, height: lines.isOne ? lines.height : lines.height + Self.spacing + lines.filter.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let lines = lines(in: bounds.width, subviews)
+        let middle = bounds.minY + lines.height / 2
+        let search = max(0, bounds.width - lines.beside)
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: search, height: lines.height))
+        if lines.isOne {
+            subviews[1].place(at: CGPoint(x: bounds.minX + search + Self.spacing, y: middle), anchor: .leading, proposal: .unspecified)
+        } else {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading, proposal: .unspecified)
+        }
+        if lines.button != nil {
+            subviews[2].place(at: CGPoint(x: bounds.maxX, y: middle), anchor: .trailing, proposal: .unspecified)
+        }
     }
 }
 
@@ -580,11 +862,13 @@ private struct ChatSelectionBar: View {
 }
 
 private struct ChatRow: View {
-    let chat: ChatsList.Chat
+    let chat: ListedChat
     let query: String
     /// Nil while chats aren't being selected.
     let isSelected: Bool?
     @State private var hovered = false
+
+    private var summary: LampAgentRemoteChatSummary { chat.summary }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -605,23 +889,31 @@ private struct ChatRow: View {
                 HStack(spacing: 8) {
                     // Short of room, the model is cut first and the passage last.
                     Group {
-                        if let passage = chat.subtitle {
-                            marked(passage).foregroundStyle(Color.lampLink)
-                        } else {
-                            Text("No saved passage")
+                        switch chat {
+                        case .reader(let reader):
+                            if let passage = reader.passage {
+                                marked(passage).foregroundStyle(Color.lampLink)
+                            } else {
+                                Text("No saved passage")
+                            }
+                        case .writing:
+                            HStack(spacing: 4) {
+                                Image(systemName: LampLibraryPlace.writing.systemImage).accessibilityHidden(true)
+                                Text(LampLibraryPlace.writing.displayName)
+                            }
                         }
                     }
                     .layoutPriority(2)
                     Text("·")
-                    Text(chat.providerName).layoutPriority(1)
+                    Text(summary.providerName).layoutPriority(1)
                     Text("·")
-                    Text(chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? "Default model")
+                    Text(summary.model.flatMap { $0.isEmpty ? nil : $0 } ?? "Default model")
                         .truncationMode(.middle)
                 }
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if let date = chat.updatedAt {
+            if let date = summary.updatedAt {
                 Text(date, format: .dateTime.month(.abbreviated).day().year().hour().minute())
                     .accessibilityLabel("Last active \(date.formatted())")
             }

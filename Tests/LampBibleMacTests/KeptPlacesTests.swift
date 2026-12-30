@@ -256,9 +256,10 @@ struct KeptPlacesTests {
         let root = FileManager.default.temporaryDirectory.appending(path: "empty-place-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let none = ChatsList(), unmatched = ChatsList()
-        await none.load(root: root)
-        await unmatched.load(root: root)
+        let none = ChatsList(), unmatched = ChatsList(), writings = LibraryWritings()
+        try await writings.read(quiet: false) { [] }
+        await none.load(root: root, writings: writings)
+        await unmatched.load(root: root, writings: writings)
         unmatched.search = "grace"
         #expect(none.matches?.isEmpty == true && unmatched.matches?.isEmpty == true)
         let column = CGSize(width: 900, height: 700)

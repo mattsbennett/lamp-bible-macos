@@ -768,41 +768,55 @@ final class AgentRemoteHost: ObservableObject {
         ), in: workspace)
     }
 
-    /// Both the Library and a paired device use this list. All workspace
-    /// reads, including model choices, run on the calling worker.
-    nonisolated static func readerSummaries(
-        root: URL, appProviderID: String
-    ) -> [(workspace: URL, summary: LampAgentRemoteChatSummary)] {
-        LampAgentRemoteHosting.readSummaries(
-            libraryRootURL: root, providers: providers, appProviderID: appProviderID
-        ).map { (workspace: $0.workspace, summary: withChoices($0.summary, in: $0.workspace)) }
+    /// What a library's chats are read by, as it stood when the read was
+    /// asked for: the read itself is off the main thread.
+    struct ChatSources: Sendable {
+        let root: URL
+        let writings: [LampAgentRemoteHosting.Writing]
+        fileprivate let readerProvider: String
+        fileprivate let writingProvider: String
+
+        @MainActor init(root: URL, writings: [LampDevotional]) {
+            self.root = root
+            self.writings = writings.map(AgentRemoteHost.listed)
+            readerProvider = ReaderChatTurns.appProviderID
+            writingProvider = AgentRemoteHost.writingAppProviderID
+        }
     }
 
-    /// Every reader chat and writing chat, newest first, read off the main
-    /// thread, with whether a reply is running in each added from the live
-    /// models here.
+    /// Every reader chat and writing chat, newest first: what Chats and a
+    /// paired device both list. All workspace reads, including model
+    /// choices, run on the calling worker.
+    nonisolated static func summaries(of sources: ChatSources) -> [(workspace: URL, summary: LampAgentRemoteChatSummary)] {
+        let readers = LampAgentRemoteHosting.readSummaries(
+            libraryRootURL: sources.root, providers: providers, appProviderID: sources.readerProvider
+        )
+        let writings = LampAgentRemoteHosting.readWritingSummaries(
+            libraryRootURL: sources.root, writings: sources.writings, providers: providers,
+            appProviderID: sources.writingProvider
+        )
+        return (readers + writings)
+            .map { (workspace: $0.workspace, summary: withChoices($0.summary, in: $0.workspace)) }
+            .sorted {
+                ($0.summary.updatedAt ?? .distantPast, $0.summary.id) > ($1.summary.updatedAt ?? .distantPast, $1.summary.id)
+            }
+    }
+
+    /// Every chat, with whether a reply is running in each added from the
+    /// live models here.
     private func list(for peer: Peer, requestID: UUID?) async {
         guard let root = libraryRootURL else {
             send(.chats([], requestID: requestID), to: peer)
             return
         }
-        let providers = Self.providers, readerProvider = ReaderChatTurns.appProviderID
-        let writingProvider = Self.writingAppProviderID
-        let writings = (libraryModel?.devotionals ?? []).map(Self.listed)
-        let read = await Task.detached(priority: .userInitiated) {
-            let readers = Self.readerSummaries(root: root, appProviderID: readerProvider)
-            let writingChats = LampAgentRemoteHosting.readWritingSummaries(
-                libraryRootURL: root, writings: writings, providers: providers, appProviderID: writingProvider
-            ).map { (workspace: $0.workspace, summary: Self.withChoices($0.summary, in: $0.workspace)) }
-            return readers + writingChats
-        }.value
+        let sources = ChatSources(root: root, writings: libraryModel?.devotionals ?? [])
+        let read = await Task.detached(priority: .userInitiated) { Self.summaries(of: sources) }.value
         guard isConnected(peer) else { return }
         let summaries = read.map { item -> LampAgentRemoteChatSummary in
             var summary = item.summary
             summary.isRunning = KeptAgentChats.isRunning(in: item.workspace)
             return summary
         }
-        .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
         send(.chats(summaries, requestID: requestID), to: peer)
     }
 
