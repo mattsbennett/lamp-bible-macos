@@ -968,7 +968,7 @@ private struct ChatSelectionBar: View {
                 let now = Date()
                 ForEach(ChatsList.ages, id: \.self) { age in
                     let older = list.chats(olderThan: age, now: now).count
-                    Button("Older Than \(age.title.capitalized) (\(older))") { list.select(olderThan: age, now: Date()) }
+                    Button("Older Than \(age.title.capitalized) (\(older))") { list.select(olderThan: age, now: now) }
                         .disabled(older == 0 || !list.isCurrent)
                 }
             }
