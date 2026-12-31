@@ -653,8 +653,7 @@ struct ChatsView: View {
             .id(root)
             .placeChrome {
                 $0.navigationTitle(LampLibraryPlace.chats.displayName)
-                    // The place's own words are the iPhone's, which lists reader chats alone.
-                    .navigationSubtitle("Reader and writing chats")
+                    .navigationSubtitle(LampLibraryPlace.chats.subtitle ?? "")
             }
     }
 }
