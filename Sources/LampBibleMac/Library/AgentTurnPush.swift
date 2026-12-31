@@ -76,9 +76,8 @@ final class AgentTurnPush {
         var save: @Sendable (CKRecord) async throws -> Void
         /// Deletes at most a hundred records, saying how each went.
         var delete: @Sendable ([CKRecord.ID]) async throws -> [CKRecord.ID: Result<Void, any Error>]
-        /// The records of these devices, those from before `date` alone
-        /// where there is one.
-        var records: @Sendable (_ devices: [String], _ date: Date?) async throws -> [CKRecord.ID]
+        /// The records of these devices.
+        var records: @Sendable (_ devices: [String]) async throws -> [CKRecord.ID]
     }
 
     /// This app's own, writing to iCloud where the signature allows it.
@@ -88,23 +87,28 @@ final class AgentTurnPush {
     private let defaults: UserDefaults
     private let isOn: @MainActor () -> Bool
     private let showsReply: @MainActor () -> Bool
+    private let now: () -> Date
+    private let pause: @MainActor (Duration) async -> Void
 
     init(
         store: Store?, defaults: UserDefaults = .standard,
         isOn: @escaping @MainActor () -> Bool = { AIFeatures.isEnabledNow && !KeptAgentChats.isQuitting },
-        showsReply: @escaping @MainActor () -> Bool = { AgentTurnNotifications.showsReplyNow }
+        showsReply: @escaping @MainActor () -> Bool = { AgentTurnNotifications.showsReplyNow },
+        now: @escaping () -> Date = { Date() },
+        pause: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.store = store
         self.defaults = defaults
         self.isOn = isOn
         self.showsReply = showsReply
+        self.now = now
+        self.pause = pause
     }
 
-    private var sweptThisLaunch = false
     /// Every save and deletion in the order asked for, one after another. Two
     /// turns in one chat ending close together would otherwise race, and
     /// a whole-record save ignores change tags, so the older could land
-    /// last; and a sweep could delete a record refreshed after it looked.
+    /// last; and a deletion could take a record saved after it was asked for.
     private(set) var tail: Task<Void, Never>?
     /// The latest turn end asked for, by record. A writing turn's push waits
     /// on its collect, in which a later turn of the same chat can end and be
@@ -133,34 +137,48 @@ final class AgentTurnPush {
         let name = Self.recordName(for: ended)
         if let latest = latestEnd[name], latest >= ended.endedAt { return }
         latestEnd[name] = ended.endedAt
-        inLine { [self] store in
-            guard await isSubscribed(ended.deviceID, store) else { return }
-            // Made now, not when asked for: the setting for the reply's
-            // words is read as it stands when the record is written, so one
-            // turned off while this waited is honoured.
-            guard stillAllowed(), isOn() else { return }
-            await save(Self.record(for: ended, showsReply: showsReply()), store)
-        }
-        clearPending()
+        // Made as it is saved, not when asked for: the setting for the
+        // reply's words is read as it stands when the record is written, so
+        // one turned off while this waited is honoured.
+        write(name, for: ended.deviceID, keptFor: 24 * 60 * 60, while: { [self] in
+            latestEnd[name] == ended.endedAt && stillAllowed()
+        }) { [self] in Self.record(for: ended, showsReply: showsReply()) }
+        takeAway()
     }
 
-    // MARK: - Whether the phone wants to be told
-
-    /// Whether the phone paired as `deviceID` has notifications on, which it
-    /// says by a subscription to the records that name it.
+    /// Saves a record in the line, if the phone wants to be told and it is
+    /// still `allowed`. A look or a save that fails is tried again after each
+    /// of `pauses`, out of the line meanwhile, and then given up.
     ///
-    /// Looked for just before each save and never remembered, so a phone
-    /// that has turned them on or off is heard at once. Where the
-    /// subscriptions can't be read, nothing is saved: a save would fail for
-    /// the same reasons, and a record nobody is told of is what this avoids.
-    private func isSubscribed(_ deviceID: String, _ store: Store) async -> Bool {
-        do {
-            if Self.names(deviceID, in: try await store.subscriptions()) { return true }
-            Self.log.notice("turn push not saved: no notifications wanted by \(deviceID, privacy: .public)")
-        } catch {
-            Self.log.error("turn push not saved, subscriptions not read: \(error.localizedDescription, privacy: .public)")
+    /// The phone paired as `device` says that it wants telling by a
+    /// subscription to the records that name it, kept while its notifications
+    /// are on. That is looked for just before each save and never remembered,
+    /// so a phone that has turned them on or off is heard at once.
+    private func write(
+        _ name: String, for device: String, keptFor kept: TimeInterval,
+        pauses: ArraySlice<Duration> = [.seconds(5), .seconds(15), .seconds(40)],
+        while allowed: @escaping @MainActor () -> Bool, _ record: @escaping @MainActor () -> CKRecord
+    ) {
+        inLine { [self] store in
+            guard isOn(), allowed() else { return }
+            do {
+                guard Self.names(device, in: try await store.subscriptions()) else {
+                    Self.log.notice("turn push not saved: no notifications wanted by \(device, privacy: .public)")
+                    return
+                }
+                guard isOn(), allowed() else { return }
+                // Listed first, so that one saved as Lamp quits is taken away.
+                due[name] = now().timeIntervalSince1970 + kept
+                try await store.save(record())
+            } catch {
+                Self.log.error("turn push \(name, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
+                guard let next = pauses.first else { return }
+                Task {
+                    await pause(next)
+                    write(name, for: device, keptFor: kept, pauses: pauses.dropFirst(), while: allowed, record)
+                }
+            }
         }
-        return false
     }
 
     /// Whether one of these subscriptions is to records naming the device.
@@ -220,7 +238,7 @@ final class AgentTurnPush {
         /// As the phone shows the chat.
         var title: String
         var providerName: String
-        /// When it began to wait, which the sweep reads as `endedAt`.
+        /// When it began to wait, saved as `endedAt`.
         var began: Date
         /// The wait's own id.
         var waitID = UUID()
@@ -275,72 +293,92 @@ final class AgentTurnPush {
     /// only while the device may still be told (`stillWaiting`).
     func tellWaiting(_ waiting: Waiting, stillWaiting: @escaping @MainActor () -> Bool) {
         guard store != nil, isOn() else { return }
-        // Put on the list before it is saved, so a crash after the save
-        // still has it deleted on the next launch; kept from the list's
-        // retries while it lasts in this one.
+        // Due to go from the start, so a crash after the save still has it
+        // deleted on the next launch; `activeWaits` keeps it while it lasts
+        // in this one.
         let name = Self.waitRecordName(deviceID: waiting.deviceID, chatID: waiting.chat.id)
         activeWaits[name, default: []].insert(waiting.waitID)
-        inLine { [self] store in
-            guard await isSubscribed(waiting.deviceID, store), stillWaiting(), isOn() else { return }
-            // Listed in the line, just before it is saved: an older delete
-            // ahead of it in the line can't take the entry away.
-            PendingClears.add(name, in: defaults)
-            await save(Self.record(for: waiting), store)
-        }
-        clearPending()
+        write(name, for: waiting.deviceID, keptFor: 0, while: { [self] in
+            activeWaits[name]?.contains(waiting.waitID) == true && stillWaiting()
+        }) { Self.record(for: waiting) }
+        takeAway()
     }
 
     /// Takes the wait's record away, once nothing waits: it tells nothing,
     /// and an alert already shown stays until the phone sees the chat again.
     ///
     /// The phone takes a wait's alert away only once it finds the record gone,
-    /// so a record left behind keeps an alert up for a wait long over: a
-    /// delete that fails, or is cut short by a quit, is kept on a list and
-    /// tried again with the next push and as remote chats start.
+    /// so a record left behind keeps an alert up for a wait long over.
     ///
     /// `waitID`: the wait that ended. Another still lasting under the same
     /// name (a second turn of the phone's in the writing) keeps the record.
     func clearWaiting(deviceID: String, chatID: String, waitID: UUID?) {
-        guard store != nil else { return }
         let name = Self.waitRecordName(deviceID: deviceID, chatID: chatID)
         if let waitID { activeWaits[name]?.remove(waitID) }
         if activeWaits[name]?.isEmpty == true { activeWaits[name] = nil }
-        guard activeWaits[name] == nil else { return }
-        PendingClears.add(name, in: defaults)
-        clearPending()
+        takeAway()
     }
 
-    /// Takes away every record of these devices, which this Mac no longer
-    /// tells anything: forgotten, or chats from paired devices turned off.
-    /// Kept on a list and tried again as a wait's deletion is, since nothing
-    /// sweeps the records of a device this Mac has forgotten.
-    func clear(devices: [String]) {
-        guard store != nil, !devices.isEmpty else { return }
-        for device in devices { PendingClears.add(device, in: defaults, key: PendingClears.devicesKey) }
-        clearPending()
+    // MARK: - Taking records away
+
+    /// The records this Mac has written and not yet taken away, by name, each
+    /// with the time from which it is to go: a day after a turn's end, at
+    /// once for a wait. A name is put here before its record is saved, and
+    /// taken off once a delete by that name has succeeded, so what to delete
+    /// is known with no query, across launches, whatever the paired devices.
+    private var due: [String: Double] {
+        get { defaults.dictionary(forKey: "agent.turnPush.written") as? [String: Double] ?? [:] }
+        set { if newValue != due { defaults.set(newValue, forKey: "agent.turnPush.written") } }
     }
 
-    /// Deletes what is on the lists, in the line, keeping what couldn't be
-    /// deleted. A record already gone is done.
-    func clearPending() {
-        guard store != nil, !PendingClears.names(in: defaults).isEmpty
-                || !PendingClears.names(in: defaults, key: PendingClears.devicesKey).isEmpty else { return }
+    /// Those to go now. Not a wait told in this launch and not over.
+    private var dueNow: [String] {
+        let now = now().timeIntervalSince1970
+        return due.filter { $0.value <= now && activeWaits[$0.key] == nil }.keys.sorted()
+    }
+
+    /// Waits told in this launch and not over.
+    private var activeWaits: [String: Set<UUID>] = [:]
+
+    /// Takes away every record written for this device, or for any: it is
+    /// forgotten, or chats from paired devices are turned off.
+    func clear(device: String? = nil) {
+        var listed = due
+        for name in listed.keys where device.map({ name.hasPrefix("turn.\($0).") || name.hasPrefix("wait.\($0).") }) ?? true {
+            listed[name] = 0
+            activeWaits[name] = nil
+        }
+        due = listed
+        takeAway()
+    }
+
+    /// Deletes, in the line, what is to go by then: a name saved again
+    /// meanwhile has a new time and stays. What couldn't be deleted stays
+    /// listed, and is tried again with the next push, a change of settings
+    /// and the next launch.
+    func takeAway() {
+        guard !dueNow.isEmpty else { return }
         inLine { [self] store in
-            let names = PendingClears.names(in: defaults).filter { activeWaits[$0] == nil }
-            for name in await delete(names.map { CKRecord.ID(recordName: $0) }, store) {
-                PendingClears.remove(name.recordName, in: defaults)
-            }
-            for device in PendingClears.names(in: defaults, key: PendingClears.devicesKey) {
-                do {
-                    // With those saved in this launch by name: a query can
-                    // answer from before the last save.
-                    let saved = latestEnd.keys.filter { $0.hasPrefix("turn.\(device).") }.map { CKRecord.ID(recordName: $0) }
-                    let ids = Set(try await store.records([device], nil) + saved)
-                    guard await delete(Array(ids), store).count == ids.count else { continue }
-                    PendingClears.remove(device, in: defaults, key: PendingClears.devicesKey)
-                } catch {
-                    Self.log.error("turn pushes of \(device, privacy: .public) not cleared: \(error.localizedDescription, privacy: .public)")
-                }
+            for id in await delete(dueNow.map { CKRecord.ID(recordName: $0) }, store) { due[id.recordName] = nil }
+        }
+    }
+
+    /// Lists, to go now, what an earlier Lamp wrote for these devices without
+    /// listing it. Looked for by a query, until one has succeeded, and never
+    /// again.
+    func listEarlier(devices: [String]) {
+        let listed = "agent.turnPush.earlierListed"
+        guard !devices.isEmpty, !defaults.bool(forKey: listed) else { return }
+        inLine { [self] store in
+            guard !defaults.bool(forKey: listed) else { return }
+            do {
+                for id in try await store.records(devices) where due[id.recordName] == nil { due[id.recordName] = 0 }
+                defaults.set(true, forKey: listed)
+                // That Lamp's own list, of waits: all among those found.
+                defaults.removeObject(forKey: "agent.turnPush.waitsToClear")
+                takeAway()
+            } catch {
+                Self.log.error("earlier turn pushes not looked for: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -369,71 +407,11 @@ final class AgentTurnPush {
         return gone
     }
 
-    /// Waits told in this launch and not over, whose records the list's
-    /// retries leave alone.
-    private var activeWaits: [String: Set<UUID>] = [:]
-
-    /// What is still to delete, kept across launches: wait records by name,
-    /// and under `devicesKey` the devices none of whose records is to stay.
-    enum PendingClears {
-        nonisolated static let key = "agent.turnPush.waitsToClear"
-        nonisolated static let devicesKey = "agent.turnPush.devicesToClear"
-        nonisolated private static let lock = NSLock()
-
-        nonisolated static func names(in defaults: UserDefaults, key: String = key) -> [String] {
-            lock.lock()
-            defer { lock.unlock() }
-            return defaults.stringArray(forKey: key) ?? []
-        }
-
-        nonisolated static func add(_ name: String, in defaults: UserDefaults, key: String = key) {
-            lock.lock()
-            defer { lock.unlock() }
-            var names = defaults.stringArray(forKey: key) ?? []
-            if !names.contains(name) { names.append(name) }
-            defaults.set(names, forKey: key)
-        }
-
-        nonisolated static func remove(_ name: String, in defaults: UserDefaults, key: String = key) {
-            lock.lock()
-            defer { lock.unlock() }
-            var names = defaults.stringArray(forKey: key) ?? []
-            names.removeAll { $0 == name }
-            defaults.set(names, forKey: key)
-        }
-    }
-
-    private func save(_ record: CKRecord, _ store: Store) async {
-        do {
-            try await store.save(record)
-        } catch {
-            Self.log.error("turn push \(record.recordID.recordName, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     static func outcomeName(_ outcome: AgentTurnNotifications.Outcome) -> String {
         switch outcome {
         case .replied: "replied"
         case .stoppedByLamp: "stopped"
         case .failed, .notice: "failed"
-        }
-    }
-
-    /// Takes away records older than a day, once a launch, as this Mac first
-    /// reads the devices paired with it. Overwriting keeps one per chat and
-    /// phone already; this is for chats gone. Run in the line with the
-    /// saves, so no save of this Mac's lands between its looking and its
-    /// deleting, and only over this Mac's own phones, so no other Mac's
-    /// either.
-    func sweep(devices: [String]) {
-        guard store != nil, !devices.isEmpty, !sweptThisLaunch else { return }
-        sweptThisLaunch = true
-        inLine { [self] store in
-            do {
-                _ = await delete(try await store.records(devices, Date().addingTimeInterval(-24 * 60 * 60)), store)
-            } catch {
-                Self.log.error("turn push sweep failed: \(error.localizedDescription, privacy: .public)")
-            }
         }
     }
 }
@@ -450,11 +428,9 @@ extension AgentTurnPush.Store {
                 for result in saved.values { _ = try result.get() }
             },
             delete: { try await database.modifyRecords(saving: [], deleting: $0).deleteResults },
-            records: { devices, date in
-                let predicate = date.map {
-                    NSPredicate(format: "endedAt < %@ AND deviceID IN %@", $0 as NSDate, devices)
-                } ?? NSPredicate(format: "deviceID IN %@", devices)
-                let query = CKQuery(recordType: AgentTurnPush.recordType, predicate: predicate)
+            records: { devices in
+                let query = CKQuery(
+                    recordType: AgentTurnPush.recordType, predicate: NSPredicate(format: "deviceID IN %@", devices))
                 var (found, next) = try await database.records(matching: query, desiredKeys: [])
                 while let cursor = next {
                     let more = try await database.records(continuingMatchFrom: cursor, desiredKeys: [])

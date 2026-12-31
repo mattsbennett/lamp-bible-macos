@@ -69,7 +69,7 @@ extension LampChatListTests {
     @MainActor private final class Mac {
         let host: AgentRemoteHost
         let model: LibraryModel
-        let database = FakePushStore()
+        let database: FakePushStore
         let push: AgentTurnPush
         private(set) var saved: LampAgentRemoteRememberedHost
         var isSwitchedOn: Bool { get { box.value } set { box.value = newValue } }
@@ -77,7 +77,9 @@ extension LampChatListTests {
         @MainActor private final class Box { var value = true }
         private let box = Box()
 
-        init(root: URL, defaults: UserDefaults) async throws {
+        init(root: URL, defaults: UserDefaults, database: FakePushStore = FakePushStore(), isSwitchedOn: Bool = true) async throws {
+            self.database = database
+            box.value = isSwitchedOn
             let trust = LampAgentRemoteTrustStore(storage: LampPresentationRemoteTrustMemory())
             let paired = trust.pair(name: "Phone")
             saved = LampAgentRemoteRememberedHost(
@@ -89,7 +91,7 @@ extension LampChatListTests {
             model = LibraryModel(library: LampLibrary(rootURL: root), defaults: defaults, agentApplicationSupportURL: nil)
             await model.refreshNow()
             host.attach(model) {}
-            try await waitUntil { !self.host.devices.isEmpty }
+            if isSwitchedOn { try await waitUntil { !self.host.devices.isEmpty } }
         }
 
         func phone() async throws -> Phone {
@@ -199,31 +201,40 @@ extension LampChatListTests {
         }
     }
 
+    /// A writing whose chat, with Codex, has had `turns`: its id, its
+    /// workspace, that chat and one with Claude, which nothing should reach.
+    private func writing(
+        in mac: Mac, turns: Int, codex: String
+    ) async throws -> (id: String, workspace: URL, chat: NativeAgentChatModel, other: NativeAgentChatModel) {
+        let id = UUID().uuidString
+        _ = try await mac.model.library.savePersonalDevotional(LampDevotional(
+            id: id, moduleID: "personal-devotionals", moduleName: "My Writing", title: "Grace", category: nil,
+            seriesName: nil, content: "Grace alone.", mediaJSON: nil, isEditable: true))
+        await mac.model.refreshNow()
+        let workspace = LampWritingWorkspace.url(libraryRootURL: mac.model.library.rootURL, writingID: id)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try AgentChatTranscriptStore.save(ChatPaneHost.conversation(turns: turns), providerID: "codex", in: workspace)
+        var choices = AgentChatChoicesStore.load(in: workspace)
+        choices.set("codex", for: AgentChatChoices.providerKey)
+        try AgentChatChoicesStore.save(choices, in: workspace)
+        let chat = WritingChatTurns.model(provider: .codex, workspace: workspace)
+        chat.load()
+        chat.executableForTesting = codex
+        chat.isAIFeaturesOn = { true }
+        let other = WritingChatTurns.model(provider: .claude, workspace: workspace)
+        other.executableForTesting = "/usr/bin/false"
+        return (id, workspace, chat, other)
+    }
+
     /// A writing's chat is with one provider. A phone that names another,
     /// not knowing of the chat, is told whose it is and sent the list that
-    /// has it, and nothing is asked.
-    @Test func aFirstQuestionForAnotherProviderIsRefusedByName() async throws {
+    /// has it, and nothing is asked. The same where it has opened the chat
+    /// since, as one can while its question is made ready.
+    @Test(arguments: [false, true]) func aFirstQuestionForAnotherProviderIsRefusedByName(isOpen: Bool) async throws {
         try await withHelper { base, temporary in
-            let root = base.appendingPathComponent("Library")
             let codex = try fakeCodex(in: base)
-            let mac = try await Mac(root: root, defaults: temporary.defaults)
-            let id = UUID().uuidString
-            _ = try await mac.model.library.savePersonalDevotional(LampDevotional(
-                id: id, moduleID: "personal-devotionals", moduleName: "My Writing", title: "Grace", category: nil,
-                seriesName: nil, content: "Grace alone.", mediaJSON: nil, isEditable: true))
-            await mac.model.refreshNow()
-            let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: id)
-            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-            try AgentChatTranscriptStore.save(ChatPaneHost.conversation(turns: 1), providerID: "codex", in: workspace)
-            var choices = AgentChatChoicesStore.load(in: workspace)
-            choices.set("codex", for: AgentChatChoices.providerKey)
-            try AgentChatChoicesStore.save(choices, in: workspace)
-            let chat = WritingChatTurns.model(provider: .codex, workspace: workspace)
-            chat.load()
-            chat.executableForTesting = codex.path
-            chat.isAIFeaturesOn = { true }
-            let other = WritingChatTurns.model(provider: .claude, workspace: workspace)
-            other.executableForTesting = "/usr/bin/false"
+            let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
+            let (id, workspace, chat, other) = try await writing(in: mac, turns: 1, codex: codex.path)
 
             let phone = try await mac.phone()
             func ask(_ provider: String) -> (UUID, LampAgentRemoteMessage) {
@@ -232,56 +243,108 @@ extension LampChatListTests {
                     .init(kind: LampAgentRemoteChatSummary.writing, provider: provider, writingID: id, firstMessage: "Shorten it"),
                     requestID: request))
             }
+            if isOpen {
+                let opened = UUID()
+                phone.say(.openChat(LampAgentRemoteHosting.Chat.writing(id).id, requestID: opened))
+                try await waitUntil { phone.answers(to: opened).contains { $0.snapshot != nil } }
+            }
             let (refused, question) = ask("claude")
             phone.say(question)
             try await waitUntil { !phone.answers(to: refused).isEmpty }
             let answer = try #require(phone.answers(to: refused).first)
             try #require(answer.kind == .failed)
             #expect(answer.errorMessage?.contains("already has a chat with Codex") == true, "\(String(describing: answer.errorMessage))")
-            // Codes a phone puts words of its own to, which would not say it.
-            #expect(![LampAgentRemoteFailure.busy, LampAgentRemoteFailure.notAllowed, LampAgentRemoteFailure.needsSetup,
-                      LampAgentRemoteFailure.notFound, LampAgentRemoteFailure.aiOff].contains(answer.errorCode))
+            #expect(answer.errorCode == LampAgentRemoteFailure.otherProvider)
             // After the refusal, and not the list a phone asks for as it connects.
             try await waitUntil { phone.heard.last?.kind == .chats }
             #expect(phone.heard.last?.requestID == nil && phone.heard.last?.chats?.map(\.writingID) == [id])
             #expect(chat.messages.count == 2 && other.messages.isEmpty)
 
-            // Naming the one it has goes on in it.
+            // Naming the one it has goes on in it, and the snapshot that says
+            // so names the start, which a phone waits for.
             let (taken, same) = ask("codex")
             phone.say(same)
             try await waitUntil { codex.turns() == 1 && !chat.isRunning || phone.answers(to: taken).contains { $0.kind == .failed } }
             #expect(chat.messages.contains { $0.id == taken }, "\(phone.answers(to: taken).compactMap(\.errorMessage))")
+            #expect(phone.answers(to: taken).contains { $0.kind == .snapshot })
             try await waitUntil { KeptAgentChats.turnsInHand(in: workspace) == 0 }
         }
     }
 
+    enum End { case forgotten, turnedOff, foundOff }
+
     /// Forgetting the phone, or turning chats from devices off, takes its
-    /// records out of iCloud.
-    @Test(arguments: [false, true]) func aPhoneNoLongerServedLeavesNoRecords(forgotten: Bool) async throws {
+    /// records out of iCloud; and so does finding them off at launch, where
+    /// a quit came first and no device has been read.
+    @Test(arguments: [End.forgotten, .turnedOff, .foundOff]) func aPhoneNoLongerServedLeavesNoRecords(_ end: End) async throws {
         try await withHelper { base, temporary in
-            let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
+            let root = base.appendingPathComponent("Library")
+            let mac = try await Mac(root: root, defaults: temporary.defaults)
             let phone = try await mac.phone()
-            mac.database.put("its", device: mac.saved.deviceID, endedAt: .distantFuture)
-            mac.database.put("another's", device: "another", endedAt: .distantFuture)
-            if forgotten {
+            mac.database.turnOn([mac.saved.deviceID, "another"])
+            for device in [mac.saved.deviceID, "another"] {
+                mac.push.tell(.init(
+                    deviceID: device, chat: .writing("a"), turnID: UUID(), title: "Talk", subtitle: "",
+                    outcome: .replied("Grace."), endedAt: Date())) { true }
+            }
+            await mac.push.tail?.value
+            #expect(mac.database.records.count == 2)
+            switch end {
+            case .forgotten:
                 mac.host.forget(try #require(mac.host.devices.first))
-            } else {
+                #expect(phone.isCut)
+            case .turnedOff:
                 mac.isSwitchedOn = false
                 mac.host.followSettings()
+                #expect(phone.isCut)
+            case .foundOff:
+                let next = try await Mac(root: root, defaults: temporary.defaults, database: mac.database, isSwitchedOn: false)
+                await next.push.tail?.value
+                #expect(next.host.devices.isEmpty)
             }
-            #expect(phone.isCut)
             await mac.push.tail?.value
-            #expect(mac.database.records == ["another's"])
+            #expect(mac.database.records == (end == .forgotten ? ["turn.another.writing:a"] : []))
         }
     }
 
-    /// Old records go as the Mac begins to serve devices, no turn having
-    /// ended.
-    @Test func servingDevicesSweepsTheirOldRecords() async throws {
+    /// What an earlier Lamp wrote is looked for as the Mac first serves
+    /// devices, and not at the next launch, which takes away a wait that the
+    /// last one was quit in.
+    @Test func servingDevicesTakesAwayWhatWasLeft() async throws {
         try await withHelper { base, temporary in
-            let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
+            let root = base.appendingPathComponent("Library")
+            let mac = try await Mac(root: root, defaults: temporary.defaults)
             await mac.push.tail?.value
             #expect(mac.database.calls == ["records"])
+            mac.database.turnOn(["phone"])
+            mac.push.tellWaiting(.init(
+                deviceID: "phone", chat: .writing("a"), title: "Talk", providerName: "Codex", began: Date())) { true }
+            await mac.push.tail?.value
+            #expect(mac.database.records == ["wait.phone.writing:a"])
+            let next = try await Mac(root: root, defaults: temporary.defaults, database: mac.database)
+            await next.push.tail?.value
+            #expect(mac.database.records.isEmpty)
+            #expect(mac.database.calls.filter { $0 == "records" }.count == 1)
+        }
+    }
+
+    /// A long chat's snapshot names its latest questions, and an old one sent
+    /// again besides, which is still known for one already asked.
+    @Test func aLongChatNamesItsLatestQuestions() async throws {
+        try await withHelper { base, temporary in
+            let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
+            let (id, _, chat, _) = try await writing(in: mac, turns: 70, codex: "/usr/bin/false")
+            let questions = chat.messages.filter(\.isSender).map(\.id)
+            let chatID = LampAgentRemoteHosting.Chat.writing(id).id
+            let phone = try await mac.phone()
+            let opened = UUID(), old = try #require(questions.first)
+            phone.say(.openChat(chatID, requestID: opened))
+            try await waitUntil { !phone.answers(to: opened).isEmpty }
+            #expect(phone.answers(to: opened).first?.snapshot?.askedBy?.map(\.requestID) == Array(questions.suffix(64)))
+            phone.say(.send("Question 0 about this section?", to: chatID, requestID: old))
+            try await waitUntil { !phone.answers(to: old).isEmpty }
+            #expect(phone.answers(to: old).first?.snapshot?.askedBy?.map(\.requestID) == questions.suffix(64) + [old])
+            #expect(chat.messages.count == 140)
         }
     }
 

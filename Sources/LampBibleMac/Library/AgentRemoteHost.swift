@@ -163,9 +163,6 @@ final class AgentRemoteHost: ObservableObject {
     }
 
     func followSettings() {
-        // Waits whose records a failed delete or a quit left, whether or not
-        // remote chats are on now: the phone keeps their alerts until then.
-        push.clearPending()
         if isAllowed { start() } else { stop() }
         // Library access may have changed: the open chats' helpers read their
         // policy file on every call, so it is rewritten now, not at the next
@@ -197,7 +194,7 @@ final class AgentRemoteHost: ObservableObject {
                     }
                     self.knownHostSecret = secret
                     self.canKeepPairings = readable
-                    self.push.sweep(devices: self.devices.map(\.id))
+                    self.push.listEarlier(devices: self.devices.map(\.id))
                     self.closeUntrusted()
                 }
             }
@@ -229,7 +226,7 @@ final class AgentRemoteHost: ObservableObject {
         devices.removeAll { $0.id == device.id }
         closeUntrusted()
         stopRuns(of: device.id)
-        push.clear(devices: [device.id])
+        push.clear(device: device.id)
         let id = device.id
         changeTrust { $0.forget(deviceID: id) }
     }
@@ -250,9 +247,9 @@ final class AgentRemoteHost: ObservableObject {
     // MARK: Listening
 
     private func start() {
+        // What a failed delete or a quit left, and what is a day old.
+        push.takeAway()
         guard !isServing else { return }
-        // Waits whose records a failed delete or a quit left behind.
-        push.clearPending()
         refreshDevices()
         // Snapshots are synchronous. Read the titles off the main actor,
         // keeping any rename made while the directory was being read.
@@ -328,6 +325,9 @@ final class AgentRemoteHost: ObservableObject {
         pathMonitor?.cancel()
         pathMonitor = nil
         tailnetAddresses = []
+        // Whether or not it was serving: what an earlier launch wrote is
+        // listed, and goes too.
+        push.clear()
         guard isServing || !peers.isEmpty else { return }
         listener?.cancel()
         listener = nil
@@ -338,7 +338,6 @@ final class AgentRemoteHost: ObservableObject {
             revoke(peer, reason: "Chats from this Mac are turned off.", code: LampAgentRemoteFailure.aiOff)
         }
         for device in Array(runs.keys) { stopRuns(of: device) }
-        push.clear(devices: devices.map(\.id))
         status = .off
         connectedNames = []
     }
@@ -956,7 +955,7 @@ final class AgentRemoteHost: ObservableObject {
     /// changes in it.
     ///
     /// `asked`: a question this chat has had, which the snapshot names though
-    /// it was put to another provider or has been undone since.
+    /// it is an old one, was put to another provider or has been undone since.
     private func follow(
         _ open: OpenChat, summary: LampAgentRemoteChatSummary, for peer: Peer, requestID: UUID?, asked: UUID? = nil
     ) -> OpenChat {
@@ -1026,8 +1025,9 @@ final class AgentRemoteHost: ObservableObject {
             failure: failure,
             // A device's question has its request's id for its own (`run`), so
             // each names itself; one asked on the Mac names no request any
-            // device made.
-            askedBy: Dictionary(messages.filter(\.isSender).map { ($0.id, $0.id) }) { $1 },
+            // device made. The latest alone: a snapshot has a size it must
+            // stay under, and one asked about is named besides (`follow`).
+            askedBy: Dictionary(messages.filter(\.isSender).suffix(64).map { ($0.id, $0.id) }) { $1 },
             approvals: approvals,
             provider: provider
         )
@@ -1337,10 +1337,6 @@ final class AgentRemoteHost: ObservableObject {
         }
     }
 
-    /// The failure of a first question naming another provider than its
-    /// writing's chat has. A device shows the words of a code it doesn't know.
-    private static let otherProvider = "other-provider"
-
     private func startChat(_ message: LampAgentRemoteMessage, from peer: Peer) async {
         guard let newChat = message.newChat,
               [LampAgentRemoteChatSummary.reader, LampAgentRemoteChatSummary.writing].contains(newChat.kind) else {
@@ -1382,14 +1378,8 @@ final class AgentRemoteHost: ObservableObject {
                   )
             else { return }
         }
-        // A writing has one chat: asking again goes on in it.
-        if let open = peer.open, open.chat == chat {
-            await run(
-                first, reading: newChat.reading, selection: newChat.selection, writingRevision: newChat.writingRevision,
-                writingDigest: newChat.writingDigest, in: open, requestID: message.requestID, peer: peer
-            )
-            return
-        }
+        // A writing has one chat: asking again goes on in it, one this device
+        // already has open included, answered as any start is.
         let workspace = workspace(of: chat, root: root)
         if case .writing(let id) = chat { WritingActivity.identify(workspace, as: id) }
         // Before anything is written in it: a writing a Claude Terminal
@@ -1440,7 +1430,7 @@ final class AgentRemoteHost: ObservableObject {
             let has = continuingProvider(for: chat, in: workspace)
             if !isNew, let chosen, chosen != has {
                 send(.failed(
-                    Self.otherProvider,
+                    LampAgentRemoteFailure.otherProvider,
                     "This writing already has a chat with \(has.shortName) on your Mac. Try again to ask \(has.shortName) there.",
                     requestID: message.requestID, chatID: chat.id
                 ), to: peer)

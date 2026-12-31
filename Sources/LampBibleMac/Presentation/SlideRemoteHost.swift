@@ -209,7 +209,8 @@ final class LampPresentationRemoteHost: ObservableObject {
     @MainActor static func keepTelling(
         _ tell: () -> Void, pause: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
     ) async {
-        while (try? await pause()) != nil { tell() }
+        // Cancelled as a pause ends, the pause doesn't say so.
+        while (try? await pause()) != nil, !Task.isCancelled { tell() }
     }
 
     private func handleListenerState(_ state: NWListener.State, listener: NWListener) {
@@ -353,7 +354,9 @@ final class LampPresentationRemoteHost: ObservableObject {
         case .command:
             guard peer.isAuthorized, let command = message.command else { return }
             DispatchQueue.main.async { [weak self] in
-                self?.commandHandler?(command)
+                // Forgotten on the main queue, perhaps since this was sent.
+                guard let self, queue.sync(execute: { peer.isAuthorized }) else { return }
+                commandHandler?(command)
             }
         case .ping:
             send(.init(kind: .pong), to: peer)

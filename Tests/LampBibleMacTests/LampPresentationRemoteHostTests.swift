@@ -79,6 +79,8 @@ import Testing
         try returned.pair()
         #expect(returned.kinds == [.accepted])
 
+        // On its way to the main queue as the remote is forgotten there.
+        try returned.send(.command(.init(action: .next)))
         let record = try #require(trust.remotes().first { $0.deviceCode == returned.code })
         host.forget(record)
         #expect(lost.isClosed && returned.isClosed && !kept.isClosed)
@@ -142,15 +144,18 @@ import Testing
     }
 
     /// The presenter's own second-by-second telling ends with its task: told
-    /// once more, the host would keep the state it has just let go of.
-    @MainActor @Test func aPresenterThatHasGoneTellsNothingMore() async {
+    /// once more, the host would keep the state it has just let go of. So
+    /// too where the pause was over before the task was cancelled.
+    @MainActor @Test(arguments: [true, false]) func aPresenterThatHasGoneTellsNothingMore(pauseThrows: Bool) async {
         var pauses = 0
         var told = 0
         await Task { @MainActor in
             await LampPresentationRemoteHost.keepTelling({ told += 1 }, pause: {
                 pauses += 1
+                // A pause that says nothing of it, were it not looked at.
+                guard pauses < 5 else { throw CancellationError() }
                 if pauses == 3 { withUnsafeCurrentTask { $0?.cancel() } }
-                try Task.checkCancellation()
+                if pauseThrows { try Task.checkCancellation() }
             })
         }.value
         #expect(told == 2)

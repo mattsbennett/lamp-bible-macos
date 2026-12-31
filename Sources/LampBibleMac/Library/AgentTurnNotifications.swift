@@ -212,9 +212,11 @@ struct AgentTurnNotificationSettings: View {
                 phone asked.
 
                 The start of the reply is shown in this Mac’s \
-                notifications and in those on your paired iPhone and \
-                iPad. With it off, they leave out the reply, what went \
-                wrong, and a reader chat’s title.
+                notifications, and sent through iCloud to your paired \
+                iPhone and iPad. With it off, both leave out the reply, \
+                what went wrong, and a reader chat’s title. The iPhone and \
+                iPad have their own “Show the start of the reply” setting \
+                for what they show.
                 """
             )
             .font(.caption)
