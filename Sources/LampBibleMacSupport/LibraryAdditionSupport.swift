@@ -94,7 +94,8 @@ public enum LampLibraryAddition {
     }
 
     /// What to tell someone who has just installed modules, or nil when
-    /// nothing was installed.
+    /// nothing was installed. `writings` is what `sharedWritingAdded` said of
+    /// each one added with them.
     ///
     /// Installing used to say nothing at all when it worked. The module
     /// appearing in the library is the proof, but it is not where the person
@@ -102,16 +103,18 @@ public enum LampLibraryAddition {
     public static func installSummary(
         _ installed: [LampInstalledModule],
         media: MediaTally = MediaTally(),
+        writings: [String] = [],
         notModules: [URL] = [],
         unknownEntries: Int = 0
     ) -> String? {
-        guard !installed.isEmpty else { return nil }
-        var sentence = installed.count == 1
-            ? "Installed \(quoted(installed[0].name)), \(installed[0].kind.additionDescription)."
-            : "Installed \(installed.count) modules: \(list(installed.map(\.name)))."
-        for line in media.sentences {
-            sentence += " " + line
+        guard !installed.isEmpty || !writings.isEmpty else { return nil }
+        var sentences = writings
+        if !installed.isEmpty {
+            sentences.append(installed.count == 1
+                ? "Installed \(quoted(installed[0].name)), \(installed[0].kind.additionDescription)."
+                : "Installed \(installed.count) modules: \(list(installed.map(\.name))).")
         }
+        var sentence = (sentences + media.sentences).joined(separator: " ")
         if !notModules.isEmpty {
             let names = list(notModules.map(\.lastPathComponent))
             sentence += notModules.count == 1
@@ -124,6 +127,45 @@ public enum LampLibraryAddition {
                 : " \(unknownEntries) items need a newer Lamp."
         }
         return sentence
+    }
+
+    /// What to say of a writing added from a shared file.
+    public static func sharedWritingAdded(_ title: String, mediaFiles: Int) -> String {
+        "Added \(quoted(title.isEmpty ? "Untitled" : title)) to My Writing."
+            + (mediaFiles == 0 ? "" : mediaFiles == 1 ? " 1 media file added." : " \(mediaFiles) media files added.")
+    }
+
+    /// What someone should know of it that opening it doesn't show, or nil.
+    public static func sharedWritingNote(mediaLeftOut: Int, alreadyHere: Bool) -> String? {
+        var sentences: [String] = []
+        if mediaLeftOut > 0 {
+            sentences.append(mediaLeftOut == 1
+                ? "1 of its media files wasn’t in the file, so it shows without it."
+                : "\(mediaLeftOut) of its media files weren’t in the file, so it shows without them.")
+        }
+        if alreadyHere {
+            sentences.append("You already have this writing, so this one was added as a copy. Yours wasn’t changed.")
+        }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+    }
+
+    /// What to say before a writing goes to a file, or nil where nothing
+    /// needs saying. The phone reads the whole file into memory.
+    public static func sharedWritingCaution(
+        _ title: String, missing: Int, mediaBytes: Int64, locale: Locale = .current
+    ) -> String? {
+        let name = quoted(title.isEmpty ? "Untitled" : title)
+        var sentences: [String] = []
+        if missing > 0 {
+            sentences.append(missing == 1
+                ? "\(name) names 1 picture or recording that isn’t on this Mac. The file will go without it."
+                : "\(name) names \(missing) pictures or recordings that aren’t on this Mac. The file will go without them.")
+        }
+        if mediaBytes > 250_000_000 {
+            let size = mediaBytes.formatted(.byteCount(style: .file).locale(locale))
+            sentences.append("\(name) has \(size) of media files. An iPhone may not be able to open a file this large.")
+        }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 
     /// What became of the media files (pictures and recordings) the
@@ -218,9 +260,9 @@ public enum LampLibraryAddition {
 
     /// What to say when `file` could not be installed.
     ///
-    /// Bundles are unpacked before any module is installed. For individual
-    /// modules, core refuses the first three before writing anything, so they say
-    /// the file wasn't added, and that it changed nothing: only that file,
+    /// Bundles are unpacked before any module is installed. For a file by
+    /// itself, core refuses all but the last before writing anything, so they
+    /// say it wasn't added or opened, and that it changed nothing: only that file,
     /// since others chosen with it may have gone in. Any other error may
     /// come after some writes (the database in, the module file not), so it
     /// says only that installing couldn't finish, with core's sentence.
@@ -236,6 +278,14 @@ public enum LampLibraryAddition {
 
     public static func installFailure(_ error: Error, fileName: String) -> String {
         let name = quoted(fileName)
+        if let error = error as? LampWritingShareFile.ReadError {
+            let problem = switch error {
+            case .notAWriting: "isn’t a Lamp module or a shared writing"
+            case .damaged: "is damaged and can’t be opened"
+            case .tooLarge: "is too large for Lamp to open"
+            }
+            return "\(name) \(problem). This file changed nothing in your library."
+        }
         switch error as? LampLibraryError {
         case .invalidModuleMedia(let reason)?:
             return """

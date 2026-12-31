@@ -509,35 +509,47 @@ struct WritingOutput {
                   stored.moduleID == LampPersonalModule.writing.id,
                   let window = window() else { return }
             do {
-                let document = try await model.library.personalDevotionalDocument(id: stored.id)
-                // Read again after, whole: the same writing then means the
-                // module is of the copy the editors said was in. Its date
-                // alone is kept to the second.
-                let now = try await model.library.devotional(moduleID: stored.moduleID, id: stored.id)
-                guard now == stored else {
-                    model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
-                        + "so it was not exported. Try again."
-                    return
+                let offer = try await model.library.sharedWritingOffer(id: stored.id)
+                if let caution = LampLibraryAddition.sharedWritingCaution(
+                    stored.title, missing: offer.missing, mediaBytes: offer.mediaBytes
+                ) {
+                    let answer = await Self.exportAlert(stored.title, caution: caution).beginSheetModal(for: window)
+                    guard answer == .alertFirstButtonReturn else { return }
                 }
                 let panel = NSSavePanel()
                 panel.title = "Export Writing"
-                panel.nameFieldStringValue = document.suggestedModuleFilename
+                panel.nameFieldStringValue = offer.suggestedFilename
                 panel.allowedContentTypes = [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
                 panel.canCreateDirectories = true
                 // On the writing's own window: the key window, after the
                 // wait, may be another.
                 guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
-                _ = try await Task.detached(priority: .userInitiated) {
-                    try LampModuleCompiler().compile(
-                        data: document.jsonData,
-                        sourceFilename: document.suggestedJSONFilename,
-                        destinationURL: destinationURL
-                    )
-                }.value
+                // Read again, whole, with its media: the file is then of the
+                // copy the editors said was in and of what the alert said.
+                // Its date alone is kept to the second.
+                let now = try await model.library.devotional(moduleID: stored.moduleID, id: stored.id)
+                guard now == stored, try await model.library.sharedWritingOffer(id: stored.id) == offer else {
+                    model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
+                        + "so it was not exported. Try again."
+                    return
+                }
+                try await model.library.exportSharedWriting(id: stored.id, to: destinationURL)
+            } catch LampWritingShareFile.ReadError.tooLarge {
+                model.errorMessage = "\u{201C}\(stored.title)\u{201D} has more media than one file can hold, "
+                    + "so it was not exported."
             } catch {
                 model.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    static func exportAlert(_ title: String, caution: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Export \u{201C}\(title.isEmpty ? "Untitled" : title)\u{201D}?"
+        alert.informativeText = caution
+        alert.addButton(withTitle: "Export Anyway")
+        alert.addButton(withTitle: "Cancel")
+        return alert
     }
 }
 

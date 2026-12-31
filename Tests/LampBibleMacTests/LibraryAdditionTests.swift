@@ -226,6 +226,66 @@ struct LibraryAdditionTests {
         #expect(try Data(contentsOf: mine) == Data("mine".utf8))
     }
 
+    // MARK: - A shared writing
+
+    @Test func aSharedWritingIsNamedWithItsMedia() {
+        typealias A = LampLibraryAddition
+        #expect(A.sharedWritingAdded("Dawn", mediaFiles: 0) == "Added “Dawn” to My Writing.")
+        #expect(A.sharedWritingAdded("Dawn", mediaFiles: 1) == "Added “Dawn” to My Writing. 1 media file added.")
+        #expect(A.sharedWritingAdded("", mediaFiles: 3) == "Added “Untitled” to My Writing. 3 media files added.")
+    }
+
+    @Test func aSharedWritingSaysWhatItLacksAndThatItIsACopy() {
+        typealias A = LampLibraryAddition
+        let copy = "You already have this writing, so this one was added as a copy. Yours wasn’t changed."
+        #expect(A.sharedWritingNote(mediaLeftOut: 0, alreadyHere: false) == nil)
+        #expect(A.sharedWritingNote(mediaLeftOut: 1, alreadyHere: false)
+            == "1 of its media files wasn’t in the file, so it shows without it.")
+        #expect(A.sharedWritingNote(mediaLeftOut: 2, alreadyHere: false)
+            == "2 of its media files weren’t in the file, so it shows without them.")
+        #expect(A.sharedWritingNote(mediaLeftOut: 0, alreadyHere: true) == copy)
+        #expect(A.sharedWritingNote(mediaLeftOut: 2, alreadyHere: true)
+            == "2 of its media files weren’t in the file, so it shows without them. " + copy)
+    }
+
+    @Test func anExportSaysWhatItWillLackAndThatItIsLarge() {
+        func caution(_ missing: Int, _ bytes: Int64, title: String = "Dawn") -> String? {
+            LampLibraryAddition.sharedWritingCaution(
+                title, missing: missing, mediaBytes: bytes, locale: Locale(identifier: "en_US"))
+        }
+        #expect(caution(0, 250_000_000) == nil)
+        #expect(caution(1, 0) == "“Dawn” names 1 picture or recording that isn’t on this Mac. The file will go without it.")
+        let missing = "“Dawn” names 2 pictures or recordings that aren’t on this Mac. The file will go without them."
+        #expect(caution(2, 0) == missing)
+        let large = "“Dawn” has 412 MB of media files. An iPhone may not be able to open a file this large."
+        #expect(caution(0, 412_000_000) == large)
+        #expect(caution(2, 412_000_000) == missing + " " + large)
+        #expect(caution(1, 0, title: "")?.hasPrefix("“Untitled” names") == true)
+    }
+
+    @Test func writingsAndModulesAddedTogetherAreBothSaid() {
+        #expect(
+            LampLibraryAddition.installSummary(
+                [module("The Bible Companion", kind: .plan)], media: tally(added: 1),
+                writings: ["Added “Dawn” to My Writing."], notModules: [url("nasb.usfm")]
+            )?.hasPrefix("""
+                Added “Dawn” to My Writing. Installed “The Bible Companion”, a reading plan. 1 media file added. \
+                “nasb.usfm” isn’t a Lamp module
+                """) == true
+        )
+        #expect(LampLibraryAddition.installSummary([], writings: ["Added “Dawn” to My Writing."])
+            == "Added “Dawn” to My Writing.")
+    }
+
+    @Test(arguments: [
+        (LampWritingShareFile.ReadError.notAWriting, "isn’t a Lamp module or a shared writing"),
+        (.damaged, "is damaged and can’t be opened"), (.tooLarge, "is too large for Lamp to open"),
+    ])
+    func aFileThatIsNoWritingSaysNothingChanged(error: LampWritingShareFile.ReadError, problem: String) {
+        #expect(LampLibraryAddition.installFailure(error, file: url("Dawn.lamp"))
+            == "“Dawn.lamp” \(problem). This file changed nothing in your library.")
+    }
+
     // MARK: - When it fails
 
     @Test func thenewRefusalsAreSaidInWords() {

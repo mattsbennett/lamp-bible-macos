@@ -58,7 +58,7 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Portable iCloud Drive/folder and WebDAV sync for modules, settings, notes, highlights/themes, writings, media, and user-authored writing workspace files
 - A menu-bar Today surface as the native Mac equivalent of the iOS widget
 
-Personal study data can be imported and exported as canonical JSON or `.lamp` files. Module Studio builds and installs all nine module kinds.
+Personal study data can be imported and exported as canonical JSON or `.lamp` files. One writing exports with its pictures and recordings as the phone's shared-writing `.lamp`, and opening such a file adds a new writing to My Writing. Module Studio builds and installs all nine module kinds.
 
 On the **Modules** page, you can create, rename and delete notes and writing
 modules. In the Notes tool, use **Write in** to choose My Notes or a notes

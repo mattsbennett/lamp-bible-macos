@@ -585,8 +585,10 @@ struct LibraryRootView: View {
         case .section(let section):
             select(LibrarySection(link: section))
         case .moduleFile(let url):
-            model.install([url])
-            select(.modules)
+            // A shared writing is shown once it is in, not Modules.
+            let isWriting = LampWritingShareFile.isOne(url)
+            model.install([url]) { go(to: .writing($0, module: nil)) }
+            if !isWriting { select(.modules) }
         case .dataFile(let url):
             model.openDataFile(url)
         }

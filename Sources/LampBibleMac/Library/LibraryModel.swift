@@ -908,7 +908,9 @@ final class LibraryModel: ObservableObject {
     }
 
     /// Installs finished `.lamp` modules, loose or inside `.lampbundle` files,
-    /// and says what it installed.
+    /// adds the writings among the loose ones to My Writing, and says what it
+    /// did. `openWriting` is called with the ID of each writing, once the
+    /// library lists it.
     ///
     /// A file that is not a module is not turned away over its extension: a
     /// Bible in another format, chosen here rather than in the Bible
@@ -916,7 +918,8 @@ final class LibraryModel: ObservableObject {
     /// not something the file has to agree with.
     @discardableResult
     func install(
-        _ urls: [URL], temporaryDirectory: URL = FileManager.default.temporaryDirectory
+        _ urls: [URL], temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        openWriting: @escaping (String) -> Void = { _ in }
     ) -> Task<Void, Never>? {
         switch LampLibraryAddition.route(urls) {
         case .readBible(let url):
@@ -930,7 +933,7 @@ final class LibraryModel: ObservableObject {
             // the later ones while the first installs: they wait their turn
             // rather than being dropped.
             waitingInstalls.append(ModuleInstallRequest(
-                files: lampURLs, others: others, temporaryDirectory: temporaryDirectory
+                files: lampURLs, others: others, temporaryDirectory: temporaryDirectory, openWriting: openWriting
             ))
             return installWaitingModules()
         }
@@ -995,6 +998,7 @@ final class LibraryModel: ObservableObject {
         /// Called once with what was installed and what stopped the rest,
         /// after the library is read again.
         var finished: ([LampInstalledModule], String?) -> Void = { _, _ in }
+        var openWriting: (String) -> Void = { _ in }
     }
 
     private var waitingInstalls: [ModuleInstallRequest] = []
@@ -1023,10 +1027,15 @@ final class LibraryModel: ObservableObject {
             var finished: [() -> Void] = []
             while !waitingInstalls.isEmpty {
                 var changedAny = false
+                var addedWriting = false
                 while !waitingInstalls.isEmpty {
                     let request = waitingInstalls.removeFirst()
                     let result = await installModules(request)
-                    finished.append { request.finished(result.installed, result.failure) }
+                    finished.append {
+                        request.finished(result.installed, result.failure)
+                        result.writings.forEach(request.openWriting)
+                    }
+                    if !result.writings.isEmpty { addedWriting = true }
                     if let summary = result.summary {
                         summaries.append(summary)
                         changedAny = true
@@ -1036,6 +1045,9 @@ final class LibraryModel: ObservableObject {
                     if let failure = result.failure { failures.append(failure) }
                 }
                 if changedAny { await refreshLibrary() }
+                // Writings are listed after the rest, and one is opened by
+                // its row.
+                if addedWriting { await restOfTheLibrary?.value }
             }
             if !failures.isEmpty { errorMessage = failures.joined(separator: "\n\n") }
             // Said even when one of several modules failed: what was
@@ -1050,12 +1062,15 @@ final class LibraryModel: ObservableObject {
         return task
     }
 
-    /// Installs one request's modules, and says what it installed, nil for
-    /// nothing, and what stopped it. The caller reads the library again.
+    /// Installs one request's modules and adds its writings, by whose IDs the
+    /// caller opens them. Says what it did, nil for nothing, and what stopped
+    /// it or needs knowing. The caller reads the library again.
     private func installModules(
         _ request: ModuleInstallRequest
-    ) async -> (installed: [LampInstalledModule], summary: String?, failure: String?) {
+    ) async -> (installed: [LampInstalledModule], writings: [String], summary: String?, failure: String?) {
         var installed: [LampInstalledModule] = []
+        var writings: [(id: String, added: String)] = []
+        var notes: [String] = []
         // What became of the pictures a module carried inside it,
         // which core places before the module goes in.
         var media = LampLibraryAddition.MediaTally()
@@ -1073,6 +1088,19 @@ final class LibraryModel: ObservableObject {
             unknownEntries = unpacked.unknownEntries
             for url in unpacked.files {
                 current = unpacked.displayName(for: url)
+                if request.download == nil, request.files.contains(url),
+                   await Task.detached(operation: { LampWritingShareFile.isOne(url) }).value {
+                    let addition = try await library.addSharedWriting(from: url)
+                    let added = LampLibraryAddition.sharedWritingAdded(
+                        addition.writing.title, mediaFiles: addition.mediaAdded)
+                    writings.append((addition.writing.id, added))
+                    if let note = LampLibraryAddition.sharedWritingNote(
+                        mediaLeftOut: addition.mediaLeftOut, alreadyHere: addition.alreadyHere
+                    ) {
+                        notes.append(added + " " + note)
+                    }
+                    continue
+                }
                 let installation: LampModuleInstallation
                 if let download = request.download {
                     guard let new = try await install(url, from: download, begin: request.begin) else { continue }
@@ -1110,14 +1138,16 @@ final class LibraryModel: ObservableObject {
             await installController?.makeInstalledModulesEditable(library: library)
         }
         if case .pictures = request.download {
-            guard let name = installed.first?.name else { return (installed, nil, failure) }
+            guard let name = installed.first?.name else { return (installed, [], nil, failure) }
             // The offer has gone from the page by now, so pictures left out
             // are said where the reader is.
-            return (installed, Self.picturesSummary(name, media: media), Self.picturesLeftOut(name, media: media))
+            return (installed, [], Self.picturesSummary(name, media: media), Self.picturesLeftOut(name, media: media))
         }
-        return (installed, LampLibraryAddition.installSummary(
-            installed, media: media, notModules: request.others, unknownEntries: unknownEntries
-        ), failure)
+        if let failure { notes.append(failure) }
+        return (installed, writings.map(\.id), LampLibraryAddition.installSummary(
+            installed, media: media, writings: writings.map(\.added),
+            notModules: request.others, unknownEntries: unknownEntries
+        ), notes.isEmpty ? nil : notes.joined(separator: "\n\n"))
     }
 
     /// Nil, and nothing changed, where one is held by now or `begin` says no.
