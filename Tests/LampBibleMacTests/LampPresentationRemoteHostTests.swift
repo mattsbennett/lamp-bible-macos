@@ -97,6 +97,21 @@ import Testing
         #expect(kept.kinds == [.accepted, .state])
     }
 
+    /// Its connection gone before it is forgotten, with a command from it
+    /// still on its way to the main queue.
+    @MainActor @Test func aForgottenRemoteThatHadGoneIsNotObeyed() async throws {
+        let (host, trust) = host()
+        var commands: [LampPresentationRemoteCommand] = []
+        host.commandHandler = { commands.append($0) }
+        let remote = try Remote(host, code: host.pairingCode)
+        try remote.pair()
+        try remote.send(.command(.init(action: .next)))
+        host.queue.sync { host.remove(remote.peer) }
+        host.forget(try #require(trust.remotes().first))
+        await mainTurn()
+        #expect(commands.isEmpty)
+    }
+
     /// The QR it read, or its own code, and a connection it had already
     /// opened under either: none lets it back in.
     @MainActor @Test(arguments: [false, true]) func aForgottenRemoteDoesNotComeBack(all: Bool) async throws {

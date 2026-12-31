@@ -194,7 +194,7 @@ final class AgentRemoteHost: ObservableObject {
                     }
                     self.knownHostSecret = secret
                     self.canKeepPairings = readable
-                    self.push.listEarlier(devices: self.devices.map(\.id))
+                    self.push.know(self.devices.map(\.id))
                     self.closeUntrusted()
                 }
             }
@@ -1220,6 +1220,7 @@ final class AgentRemoteHost: ObservableObject {
             send(.failed(LampAgentRemoteFailure.busy, "Wait for the reply to finish, then change who answers.", requestID: message.requestID, chatID: chatID), to: peer)
             return
         }
+        guard keepsWords(in: workspace, of: chat, choosing: change.provider, requestID: message.requestID, peer: peer) else { return }
         do {
             try applyChoices(change, for: chat, in: workspace)
         } catch LampAgentRemoteHosting.ChoiceRefusal.unusableName {
@@ -1240,6 +1241,22 @@ final class AgentRemoteHost: ObservableObject {
         for other in peers.values where other !== peer && other.open?.chat == chat && isConnected(other) {
             refollow(chat, for: other, requestID: nil)
         }
+    }
+
+    /// Whether a device's choice of provider leaves alone what is typed and
+    /// not sent in the chat on this Mac, having said why not where it
+    /// doesn't: a pane that changes provider starts with an empty field.
+    private func keepsWords(
+        in workspace: URL, of chat: LampAgentRemoteHosting.Chat, choosing provider: String?, requestID: UUID?, peer: Peer
+    ) -> Bool {
+        guard let provider, provider != continuingProvider(for: chat, in: workspace).rawValue,
+              KeptAgentChats.hasUnsentWords(in: workspace) else { return true }
+        send(.failed(
+            LampAgentRemoteFailure.unsentWords,
+            "There are words you haven’t sent in this chat on your Mac. Send or delete them there, then try again.",
+            requestID: requestID, chatID: chat.id
+        ), to: peer)
+        return false
     }
 
     private static func choices(of summary: LampAgentRemoteChatSummary) -> [String?] {
@@ -1437,6 +1454,8 @@ final class AgentRemoteHost: ObservableObject {
                 await list(for: peer, requestID: nil)
                 return
             }
+            guard keepsWords(in: workspace, of: chat, choosing: chosen?.rawValue, requestID: message.requestID, peer: peer)
+            else { return }
             if isNew, chosen != nil || !isWriting {
                 let provider = chosen
                     ?? AIProviderCLI(rawValue: Self.appProviderID(for: chat)) ?? .codex

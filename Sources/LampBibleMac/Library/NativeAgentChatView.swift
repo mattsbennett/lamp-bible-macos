@@ -3220,6 +3220,11 @@ enum KeptAgentChats {
         models["\(provider.rawValue)|\(workspace.standardizedFileURL.path)"]
     }
 
+    /// Whether a pane shows words not sent to any provider in this workspace.
+    static func hasUnsentWords(in workspace: URL) -> Bool {
+        AIProviderCLI.allCases.contains { existing(provider: $0, workspace: workspace)?.hasUnsentWords == true }
+    }
+
     /// Whether a reply is arriving in any provider's chat on this workspace.
     static func isRunning(in workspace: URL) -> Bool {
         AIProviderCLI.allCases.contains { existing(provider: $0, workspace: workspace)?.isRunning == true }
@@ -3598,6 +3603,9 @@ final class NativeAgentChatModel: ObservableObject {
     func stopShowing(for token: AnyHashable) {
         panes[token] = nil
     }
+
+    /// Whether a pane showing this chat has words typed and not sent.
+    var hasUnsentWords: Bool { panes.values.contains { $0.hasUnsentWords } }
 
     /// Whether anyone is looking at this chat now, asked as its turn ends.
     private var isWatched: Bool { panes.values.contains { $0.isWatched } }
@@ -6522,6 +6530,7 @@ struct NativeAgentChatView: View {
         }
         .reportsVisibility(to: visibility)
         .onChange(of: isHiddenByHost, initial: true) { _, hidden in visibility.isHiddenByHost = hidden }
+        .onChange(of: draft.contains { !$0.isWhitespace }, initial: true) { _, has in visibility.hasUnsentWords = has }
         .onAppear {
             loadSavedPermissions()
             loadChatGrants()

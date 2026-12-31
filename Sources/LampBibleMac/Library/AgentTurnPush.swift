@@ -110,6 +110,11 @@ final class AgentTurnPush {
     /// a whole-record save ignores change tags, so the older could land
     /// last; and a deletion could take a record saved after it was asked for.
     private(set) var tail: Task<Void, Never>?
+    /// Done once every save now waiting to be tried again has been.
+    private(set) var retries: Task<Void, Never>?
+    /// Goes up as records are cleared: a save asked for before that isn't
+    /// made after it, though the person has allowed them again since.
+    private var clearings = 0
     /// The latest turn end asked for, by record. A writing turn's push waits
     /// on its collect, in which a later turn of the same chat can end and be
     /// pushed first; the line keeps the order asked for, not the order the
@@ -153,30 +158,38 @@ final class AgentTurnPush {
     /// The phone paired as `device` says that it wants telling by a
     /// subscription to the records that name it, kept while its notifications
     /// are on. That is looked for just before each save and never remembered,
-    /// so a phone that has turned them on or off is heard at once.
+    /// so a phone that has turned them on or off is heard at once. Finding
+    /// none is believed the second time: the phone may be saving it now.
     private func write(
-        _ name: String, for device: String, keptFor kept: TimeInterval,
+        _ name: String, for device: String, keptFor kept: TimeInterval, since asked: Int? = nil,
         pauses: ArraySlice<Duration> = [.seconds(5), .seconds(15), .seconds(40)],
         while allowed: @escaping @MainActor () -> Bool, _ record: @escaping @MainActor () -> CKRecord
     ) {
+        let asked = asked ?? clearings
         inLine { [self] store in
-            guard isOn(), allowed() else { return }
+            guard asked == clearings, isOn(), allowed() else { return }
             do {
-                guard Self.names(device, in: try await store.subscriptions()) else {
-                    Self.log.notice("turn push not saved: no notifications wanted by \(device, privacy: .public)")
+                let isWanted = Self.names(device, in: try await store.subscriptions())
+                guard asked == clearings, isOn(), allowed() else { return }
+                if isWanted {
+                    // Listed first, so that one saved as Lamp quits is taken
+                    // away; kept longer only once it is known to be saved.
+                    if due[name] == nil { due[name] = 0 }
+                    try await store.save(record())
+                    if kept > 0, asked == clearings { due[name] = now().timeIntervalSince1970 + kept }
                     return
                 }
-                guard isOn(), allowed() else { return }
-                // Listed first, so that one saved as Lamp quits is taken away.
-                due[name] = now().timeIntervalSince1970 + kept
-                try await store.save(record())
+                Self.log.notice("turn push not saved: no notifications wanted by \(device, privacy: .public)")
+                if pauses.startIndex > 0 { return }
             } catch {
                 Self.log.error("turn push \(name, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
-                guard let next = pauses.first else { return }
-                Task {
-                    await pause(next)
-                    write(name, for: device, keptFor: kept, pauses: pauses.dropFirst(), while: allowed, record)
-                }
+            }
+            guard let next = pauses.first else { return }
+            retries = Task { [others = retries] in
+                await pause(next)
+                write(name, for: device, keptFor: kept, since: asked, pauses: pauses.dropFirst(), while: allowed, record)
+                await tail?.value
+                await others?.value
             }
         }
     }
@@ -325,7 +338,7 @@ final class AgentTurnPush {
     /// with the time from which it is to go: a day after a turn's end, at
     /// once for a wait. A name is put here before its record is saved, and
     /// taken off once a delete by that name has succeeded, so what to delete
-    /// is known with no query, across launches, whatever the paired devices.
+    /// is known at once, across launches, with no query.
     private var due: [String: Double] {
         get { defaults.dictionary(forKey: "agent.turnPush.written") as? [String: Double] ?? [:] }
         set { if newValue != due { defaults.set(newValue, forKey: "agent.turnPush.written") } }
@@ -340,11 +353,32 @@ final class AgentTurnPush {
     /// Waits told in this launch and not over.
     private var activeWaits: [String: Set<UUID>] = [:]
 
+    /// The devices whose records are looked for (`lookUp`): 0 for one paired
+    /// with this Mac, else when it was forgotten.
+    private var devices: [String: Double] {
+        get { defaults.dictionary(forKey: "agent.turnPush.devices") as? [String: Double] ?? [:] }
+        set { if newValue != devices { defaults.set(newValue, forKey: "agent.turnPush.devices") } }
+    }
+
+    /// The devices paired with this Mac, as they are read.
+    func know(_ paired: [String]) {
+        guard store != nil else { return }
+        devices.merge(paired.map { ($0, 0) }) { known, _ in known }
+        takeAway()
+    }
+
+    nonisolated private static func isName(_ name: String, of device: String) -> Bool {
+        name.hasPrefix("turn.\(device).") || name.hasPrefix("wait.\(device).")
+    }
+
     /// Takes away every record written for this device, or for any: it is
     /// forgotten, or chats from paired devices are turned off.
     func clear(device: String? = nil) {
+        guard store != nil else { return }
+        clearings += 1
+        if let device { devices[device] = now().timeIntervalSince1970 }
         var listed = due
-        for name in listed.keys where device.map({ name.hasPrefix("turn.\($0).") || name.hasPrefix("wait.\($0).") }) ?? true {
+        for name in listed.keys where device.map({ Self.isName(name, of: $0) }) ?? true {
             listed[name] = 0
             activeWaits[name] = nil
         }
@@ -357,30 +391,35 @@ final class AgentTurnPush {
     /// listed, and is tried again with the next push, a change of settings
     /// and the next launch.
     func takeAway() {
-        guard !dueNow.isEmpty else { return }
+        guard !dueNow.isEmpty || isLookUpDue else { return }
         inLine { [self] store in
+            if isLookUpDue { await lookUp(store) }
             for id in await delete(dueNow.map { CKRecord.ID(recordName: $0) }, store) { due[id.recordName] = nil }
         }
     }
 
-    /// Lists, to go now, what an earlier Lamp wrote for these devices without
-    /// listing it. Looked for by a query, until one has succeeded, and never
-    /// again.
-    func listEarlier(devices: [String]) {
-        let listed = "agent.turnPush.earlierListed"
-        guard !devices.isEmpty, !defaults.bool(forKey: listed) else { return }
-        inLine { [self] store in
-            guard !defaults.bool(forKey: listed) else { return }
-            do {
-                for id in try await store.records(devices) where due[id.recordName] == nil { due[id.recordName] = 0 }
-                defaults.set(true, forKey: listed)
-                // That Lamp's own list, of waits: all among those found.
-                defaults.removeObject(forKey: "agent.turnPush.waitsToClear")
-                takeAway()
-            } catch {
-                Self.log.error("earlier turn pushes not looked for: \(error.localizedDescription, privacy: .public)")
+    private var isLookUpDue: Bool {
+        !devices.isEmpty && now().timeIntervalSince1970 >= defaults.double(forKey: "agent.turnPush.nextLookUp")
+    }
+
+    /// Lists, to go now, every record of this Mac's devices that isn't
+    /// listed: what a Lamp that kept no list wrote, or one that crashed. Once
+    /// a day, and ten minutes after one that failed. A forgotten device is
+    /// looked for until a day has passed and nothing of its is found.
+    private func lookUp(_ store: Store) async {
+        let day: Double = 24 * 60 * 60, start = now().timeIntervalSince1970
+        var next = start + 10 * 60
+        do {
+            let found = try await store.records(Array(devices.keys)).map(\.recordName)
+            for name in found where due[name] == nil { due[name] = 0 }
+            devices = devices.filter { device, forgotten in
+                forgotten == 0 || start < forgotten + day || found.contains { Self.isName($0, of: device) }
             }
+            next = start + day
+        } catch {
+            Self.log.error("turn pushes not looked for: \(error.localizedDescription, privacy: .public)")
         }
+        defaults.set(next, forKey: "agent.turnPush.nextLookUp")
     }
 
     /// Deletes records in batches CloudKit takes, so a backlog left by a long

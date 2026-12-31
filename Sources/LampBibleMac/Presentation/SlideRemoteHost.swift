@@ -77,11 +77,7 @@ final class LampPresentationRemoteHost: ObservableObject {
 
     /// Ends the connections `ends` picks. On `queue`.
     private func end(where ends: (Peer) -> Bool) {
-        for peer in peers.values.filter(ends) {
-            // What has already arrived from it is not acted on either.
-            peer.isAuthorized = false
-            remove(peer)
-        }
+        peers.values.filter(ends).forEach(remove)
     }
 
     /// A new code for the QR: a remote forgotten may hold the last one. Those
@@ -176,8 +172,7 @@ final class LampPresentationRemoteHost: ObservableObject {
         listener = nil
         queue.async { [weak self] in
             guard let self else { return }
-            self.peers.values.forEach { $0.close() }
-            self.peers.removeAll()
+            self.end { _ in true }
             DispatchQueue.main.async {
                 self.connectedClientNames = []
                 self.status = .stopped
@@ -380,7 +375,9 @@ final class LampPresentationRemoteHost: ObservableObject {
         peer.write(frame)
     }
 
-    private func remove(_ peer: Peer) {
+    /// What has already arrived from it is not acted on either.
+    func remove(_ peer: Peer) {
+        peer.isAuthorized = false
         peers.removeValue(forKey: ObjectIdentifier(peer))
         peer.close()
         publishConnectedPeers()

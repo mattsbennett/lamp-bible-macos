@@ -85,7 +85,9 @@ extension LampChatListTests {
             saved = LampAgentRemoteRememberedHost(
                 id: "mac", name: "Mac", deviceID: paired.credential.deviceID, deviceKey: paired.credential.deviceKey,
                 hostSecret: paired.hostSecret, pairedAt: Date())
-            push = AgentTurnPush(store: database.store, defaults: defaults, isOn: { true }, showsReply: { true })
+            push = AgentTurnPush(
+                store: database.store, defaults: defaults, isOn: { true }, showsReply: { true },
+                now: { Date(timeIntervalSince1970: 1_000_000) }, pause: { _ in })
             host = AgentRemoteHost(
                 trust: trust, push: push, usesNetwork: false, isAIOn: { true }, isSwitchedOn: { [box] in box.value })
             model = LibraryModel(library: LampLibrary(rootURL: root), defaults: defaults, agentApplicationSupportURL: nil)
@@ -271,6 +273,64 @@ extension LampChatListTests {
         }
     }
 
+    /// Words typed in a chat on the Mac and not sent stay there: a phone's
+    /// first question, or its pick, can't move the chat to another provider
+    /// under them, and can once they have gone.
+    @Test(arguments: [false, true]) func aPhoneLeavesWordsTypedOnTheMac(hasChat: Bool) async throws {
+        try await withHelper { base, temporary in
+            let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
+            let (id, workspace, _, _) = try await writing(in: mac, turns: hasChat ? 1 : 0, codex: "/usr/bin/false")
+            NativeAgentChatView.connectionForTesting = .connected
+            defer { NativeAgentChatView.connectionForTesting = nil }
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 640),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let pane = NSHostingView(rootView: NativeAgentChatView(provider: .codex, workspace: workspace)
+                .frame(width: 420, height: 640).defaultAppStorage(temporary.defaults))
+            window.contentView = pane
+            window.showOffScreen()
+            func field(_ view: NSView) -> NSTextField? {
+                (view as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? view.subviews.lazy.compactMap(field).first
+            }
+            try await waitUntil {
+                pane.layoutSubtreeIfNeeded()
+                return field(pane) != nil
+            }
+            @MainActor func type(_ text: String) throws {
+                #expect(window.makeFirstResponder(try #require(field(pane))))
+                let editor = try #require(window.firstResponder as? NSTextView)
+                editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            }
+            func provider() -> String? { AgentChatChoicesStore.load(in: workspace).value(for: AgentChatChoices.providerKey) }
+            try type("Shorten the first")
+            try await waitUntil { KeptAgentChats.hasUnsentWords(in: workspace) }
+
+            let phone = try await mac.phone()
+            let chatID = LampAgentRemoteHosting.Chat.writing(id).id, refused = UUID(), taken = UUID()
+            func ask(_ request: UUID) -> LampAgentRemoteMessage {
+                .startChat(.init(kind: LampAgentRemoteChatSummary.writing, provider: "claude", writingID: id, firstMessage: "Hi"),
+                           requestID: request)
+            }
+            phone.say(hasChat ? .setChoices(.init(provider: "claude"), for: chatID, requestID: refused) : ask(refused))
+            try await waitUntil { !phone.answers(to: refused).isEmpty }
+            let answer = try #require(phone.answers(to: refused).first)
+            #expect(answer.errorCode == LampAgentRemoteFailure.unsentWords)
+            #expect(answer.errorMessage?.contains("words you haven’t sent") == true)
+            #expect(provider() == "codex" && field(pane)?.stringValue == "Shorten the first")
+            // A pick that is taken is remembered for the app, whose settings
+            // aren't a test's to write.
+            guard !hasChat else { return }
+
+            try type("")
+            try await waitUntil { !KeptAgentChats.hasUnsentWords(in: workspace) }
+            phone.say(ask(taken))
+            try await waitUntil { !phone.answers(to: taken).isEmpty }
+            #expect(provider() == "claude")
+            try await waitUntil { KeptAgentChats.turnsInHand(in: workspace) == 0 }
+        }
+    }
+
     enum End { case forgotten, turnedOff, foundOff }
 
     /// Forgetting the phone, or turning chats from devices off, takes its
@@ -307,9 +367,9 @@ extension LampChatListTests {
         }
     }
 
-    /// What an earlier Lamp wrote is looked for as the Mac first serves
-    /// devices, and not at the next launch, which takes away a wait that the
-    /// last one was quit in.
+    /// What isn't listed is looked for as the Mac first serves devices, and
+    /// not at the next launch that day, which takes away a wait that the last
+    /// one was quit in.
     @Test func servingDevicesTakesAwayWhatWasLeft() async throws {
         try await withHelper { base, temporary in
             let root = base.appendingPathComponent("Library")
