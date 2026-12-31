@@ -205,20 +205,6 @@ public enum CommentaryReturnReason: Equatable, Sendable {
 /// (`LampModuleRevision`), under the name this app's code calls it.
 public typealias CommentaryModuleRevision = LampModuleRevision
 
-public extension LampModuleRevision {
-    /// The file at `url` as it stands now, read by `stat` rather than from a
-    /// URL's cached resource values; nil where it cannot be read.
-    init?(fileAt url: URL) {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let modified = attributes[.modificationDate] as? Date else { return nil }
-        self.init(
-            size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
-            modified: modified,
-            fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        )
-    }
-}
-
 /// The one identity of a front-matter read, the entry's and a page's alike:
 /// the commentary by its id's bytes, the book, the section (none for the
 /// entry, or the book's top), and the installed file's revision. Another of

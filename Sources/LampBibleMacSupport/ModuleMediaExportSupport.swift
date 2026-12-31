@@ -177,32 +177,34 @@ public enum LampExportWithMedia {
     /// What the sheet says of a Markdown export.
     public static let markdownDescription = "A readable text version. Pictures and recordings aren’t included."
 
-    /// What the sheet says of writings going out as Markdown with their
-    /// pictures and recordings beside it.
-    public static func markdownDescription(
-        of folder: LampLibrary.MarkdownFolder, locale: Locale = .autoupdatingCurrent
-    ) -> String {
-        guard folder.mediaCount > 0 else { return markdownDescription }
-        let files = folder.mediaCount == 1 ? "media file" : "\(number(folder.mediaCount, locale)) media files"
-        let description = "A readable text version, as a folder: one Markdown file with its \(files) beside it."
-        guard folder.missing > 0 else { return description }
-        return description + (folder.missing == 1
-            ? " 1 media file can’t be found on this Mac and will be left out."
-            : " \(number(folder.missing, locale)) media files can’t be found on this Mac and will be left out.")
+    /// The same of a collection of writings.
+    public static let writingsMarkdownDescription = """
+        A readable text version. Writings that show pictures or recordings go out as a folder, with those files \
+        beside their Markdown.
+        """
+
+    /// What the panel says as the person chooses where writings go as
+    /// Markdown, once that is made: a folder, or a file, which needs no words
+    /// unless it lacks something.
+    public static func markdownMessage(_ built: LampBuiltExport, locale: Locale = .autoupdatingCurrent) -> String {
+        ((built.isFolder ? ["Lamp makes a folder named “\(built.url.lastPathComponent)” here."] : []) + leftOut(built, locale))
+            .joined(separator: " ")
     }
 
-    /// What the panel says as the person chooses where that folder goes.
-    public static func markdownFolderMessage(_ folder: LampLibrary.MarkdownFolder) -> String {
-        "Lamp makes a folder named “\(folder.name)” here."
-    }
-
-    /// What the sheet says once it is made, by the name it got and what went in.
+    /// What the sheet says once it is in place, by the name it got.
     public static func exported(
-        folderAt url: URL, _ folder: LampLibrary.MarkdownFolder, locale: Locale = .autoupdatingCurrent
+        _ built: LampBuiltExport, at url: URL, locale: Locale = .autoupdatingCurrent
     ) -> String {
-        "Exported the folder “\(url.lastPathComponent)”." + (folder.missing == 0 ? "" : folder.missing == 1
-            ? " 1 media file couldn’t be found and was left out."
-            : " \(number(folder.missing, locale)) media files couldn’t be found and were left out.")
+        (["Exported \(built.isFolder ? "the folder " : "")“\(url.lastPathComponent)”."] + leftOut(built, locale))
+            .joined(separator: " ")
+    }
+
+    private static func leftOut(_ built: LampBuiltExport, _ locale: Locale) -> [String] {
+        switch built.missing {
+        case 0: []
+        case 1: ["1 media file couldn’t be used and is left out."]
+        default: ["\(number(built.missing, locale)) media files couldn’t be used and are left out."]
+        }
     }
 
     /// What the sheet says once writings have been exported and some name a
@@ -212,7 +214,9 @@ public enum LampExportWithMedia {
         guard !faults.isEmpty else { return nil }
         let more = faults.count - 3
         return (["Exported “\(name)”."] + faults.prefix(3).map(\.leftOut)
-            + (more > 0 ? [more == 1 ? "1 more writing is missing a picture." : "\(more) more writings are missing pictures."] : []))
+            + (more > 0 ? [more == 1
+                ? "1 more writing has a picture that couldn’t be used."
+                : "\(more) more writings have pictures that couldn’t be used."] : []))
             .joined(separator: "\n")
     }
 
@@ -312,6 +316,9 @@ public enum LampExportWithMedia {
             running = export
             failed = nil
         }
+
+        /// The person chose no place for it.
+        public mutating func cancel() { running = nil }
 
         /// A plain export ended, with nothing to say or by its own alert.
         public mutating func endPlain() {

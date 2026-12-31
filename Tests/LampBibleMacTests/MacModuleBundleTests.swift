@@ -163,7 +163,7 @@ struct MacModuleBundleTests {
             let translation = try LampTranslationImporter().read(usfm)
             let importing = try #require(model.importTranslation(
                 PendingTranslationImport(sourceName: "43-JHN.usfm", translation: translation),
-                name: "Mine", abbreviation: "MINE", language: "en"
+                name: "Mine", abbreviation: "MINE", language: "en", replacing: nil
             ))
             #expect(model.isImporting)
             #expect(model.install([module], temporaryDirectory: root) == nil)

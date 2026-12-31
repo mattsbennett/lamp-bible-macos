@@ -250,25 +250,22 @@ struct ModuleMediaExportTests {
     }
 
     @Test(arguments: [
-        (12, 0, "A readable text version, as a folder: one Markdown file with its 12 media files beside it.", ""),
-        (1, 1, """
-            A readable text version, as a folder: one Markdown file with its media file beside it. \
-            1 media file can’t be found on this Mac and will be left out.
-            """, " 1 media file couldn’t be found and was left out."),
-        (1_200, 3, """
-            A readable text version, as a folder: one Markdown file with its 1,200 media files beside it. \
-            3 media files can’t be found on this Mac and will be left out.
-            """, " 3 media files couldn’t be found and were left out."),
-        (0, 2, "A readable text version. Pictures and recordings aren’t included.",
-         " 2 media files couldn’t be found and were left out."),
+        (0, ""), (1, "1 media file couldn’t be used and is left out."),
+        (3_000, "3,000 media files couldn’t be used and are left out."),
     ])
-    func aMarkdownFolderSaysWhatItHolds(files: Int, missing: Int, before: String, after: String) {
-        let folder = LampLibrary.MarkdownFolder(name: "My Writing", mediaCount: files, missing: missing)
-        #expect(LampExportWithMedia.markdownDescription(of: folder, locale: Self.en) == before)
-        #expect(LampExportWithMedia.markdownFolderMessage(folder) == "Lamp makes a folder named “My Writing” here.")
-        #expect(LampExportWithMedia.exported(
-            folderAt: URL(fileURLWithPath: "/tmp/My Writing 2"), folder, locale: Self.en
-        ) == "Exported the folder “My Writing 2”." + after)
+    func writingsAsMarkdownSayWhatTheyLack(missing: Int, words: String) {
+        func built(_ name: String, isFolder: Bool) -> LampBuiltExport {
+            LampBuiltExport(url: URL(fileURLWithPath: "/tmp/x/\(name)"), isFolder: isFolder, mediaCount: 1, missing: missing, size: 0)
+        }
+        let (folder, file) = (built("My Writing", isFolder: true), built("My Writing.md", isFolder: false))
+        let after = words.isEmpty ? "" : " " + words
+        #expect(LampExportWithMedia.markdownMessage(folder, locale: Self.en)
+            == "Lamp makes a folder named “My Writing” here." + after)
+        #expect(LampExportWithMedia.markdownMessage(file, locale: Self.en) == words)
+        #expect(LampExportWithMedia.exported(folder, at: URL(fileURLWithPath: "/tmp/My Writing 2"), locale: Self.en)
+            == "Exported the folder “My Writing 2”." + after)
+        #expect(LampExportWithMedia.exported(file, at: URL(fileURLWithPath: "/tmp/W.md"), locale: Self.en)
+            == "Exported “W.md”." + after)
     }
 
     // MARK: - A real export, installed elsewhere

@@ -20,22 +20,16 @@ struct TranslationUnlockRequest: Identifiable {
 /// Shows what was found in a Bible file and asks what to call the translation.
 struct TranslationImportSheet: View {
     let pending: PendingTranslationImport
-    let installed: [LampInstalledModule]
-    let onImport: (_ name: String, _ abbreviation: String, _ language: String) -> Void
+    @ObservedObject var model: LibraryModel
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var abbreviation: String
     @State private var language: String
 
-    init(
-        pending: PendingTranslationImport,
-        installed: [LampInstalledModule],
-        onImport: @escaping (_ name: String, _ abbreviation: String, _ language: String) -> Void
-    ) {
+    init(pending: PendingTranslationImport, model: LibraryModel) {
         self.pending = pending
-        self.installed = installed
-        self.onImport = onImport
+        self.model = model
         _name = State(initialValue: pending.translation.suggestedName ?? "")
         _abbreviation = State(initialValue: pending.translation.suggestedAbbreviation ?? "")
         _language = State(initialValue: pending.translation.language ?? "en")
@@ -43,6 +37,8 @@ struct TranslationImportSheet: View {
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedAbbreviation: String { abbreviation.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var installed: [LampInstalledModule] { model.modules }
 
     private var destination: LampTranslationImportDestination {
         LampTranslationImporter.destination(abbreviation: trimmedAbbreviation, installed: installed)
@@ -125,7 +121,9 @@ struct TranslationImportSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(.lampSecondary)
                 Button(destination.replacedModuleID == nil ? "Import" : "Replace") {
-                    onImport(trimmedName, trimmedAbbreviation, language)
+                    model.importTranslation(
+                        pending, name: trimmedName, abbreviation: trimmedAbbreviation, language: language,
+                        replacing: replacing.flatMap { model.translationRevision(of: $0.id) })
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)

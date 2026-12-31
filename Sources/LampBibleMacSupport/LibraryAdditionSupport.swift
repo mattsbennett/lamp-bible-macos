@@ -167,48 +167,51 @@ public enum LampLibraryAddition {
         func described(_ edition: LampModuleReplacementQuestion.Edition) -> String {
             edition.name + (edition.version.map { ", version \($0)" } ?? "")
         }
-        func age(_ question: LampModuleReplacementQuestion, older: String, newer: String, unknown: String) -> String {
-            switch question.fileAge {
-            case .older: older
-            case .newer: newer
-            case .unknown: unknown
-            }
-        }
         if questions.count == 1, let question = questions.first {
             var lines = [
                 "Installed: " + (question.installed.map(described) ?? "a copy Lamp can’t open"),
                 "This file: " + described(question.file),
             ]
             if question.installed != nil {
-                lines.append(age(question, older: "This file is older.", newer: "This file is newer.",
-                                 unknown: "Lamp can’t tell which is newer."))
+                switch question.fileAge {
+                case .older: lines.append("This file is older.")
+                case .newer: lines.append("This file is newer.")
+                case .unknown: lines.append("Lamp can’t tell which is newer.")
+                }
             }
             return ReplacementPrompt(
                 title: "Replace \(quoted(name(question)))?", message: lines.joined(separator: "\n"),
                 replace: "Replace", keep: "Keep Installed")
         }
+        // Several files can be of one module.
+        let modules = Set(questions.map { LampExactID($0.moduleID) }).count
+        // What can't be told is said once, below.
+        let told = questions.contains { $0.installed != nil && $0.fileAge != .unknown }
+        let untold = questions.contains { $0.installed != nil && $0.fileAge == .unknown }
         // A series can hold more than an alert has room for.
         let listed = questions.count > 10 ? 9 : questions.count
-        var lines = questions.prefix(listed).map { question in
-            name(question) + ": " + (question.installed == nil ? "the installed copy can’t be opened" : age(
-                question, older: "this file is older", newer: "this file is newer",
-                unknown: "can’t tell which is newer"))
+        var lines = questions.prefix(listed).map { question -> String in
+            guard question.installed != nil else { return name(question) + ": the installed copy can’t be opened" }
+            switch question.fileAge {
+            case .older: return name(question) + ": this file is older"
+            case .newer: return name(question) + ": this file is newer"
+            case .unknown: return name(question)
+            }
         }
         if listed < questions.count { lines.append("And \(questions.count - listed) more") }
+        if untold { lines += ["", told ? "Lamp can’t tell whether the others are newer." : "Lamp can’t tell which are newer."] }
         return ReplacementPrompt(
-            title: "Replace \(questions.count) installed modules?", message: lines.joined(separator: "\n"),
-            replace: "Replace All", keep: "Keep All Installed")
+            title: modules == 1 ? "Replace \(quoted(name(questions[0])))?" : "Replace \(modules) installed modules?",
+            message: lines.joined(separator: "\n"), replace: "Replace All", keep: "Keep All Installed")
     }
 
-    /// What to say of a writing that wasn't exported.
-    public static func sharedWritingExportFailure(_ error: Error, title: String, file: String?) -> String {
+    /// What to say of a writing, or a collection as Markdown, that wasn't exported.
+    public static func exportFailure(_ error: Error, title: String, file: String?) -> String {
         let name = quoted(title.isEmpty ? "Untitled" : title)
         switch error {
         case LampWritingShareFile.ReadError.tooLarge:
             return "\(name) has more media than one file can hold, so it was not exported."
-        case LampWritingShareFile.WriteError.changed:
-            return "\(name) changed as it was being exported, so it was not exported. Try again."
-        case LampWritingShareFile.WriteError.taken:
+        case LampBuiltExport.PlaceError.taken:
             return "Something else is now named \(quoted(file ?? "")) where \(name) was going, so it was not exported. Try again."
         default:
             return error.localizedDescription
@@ -216,6 +219,7 @@ public enum LampLibraryAddition {
     }
 
     /// What to say before a writing that shows media is shared as Markdown.
+    /// `canExport` where Export… would send every one.
     public static func markdownShareCaution(_ title: String, canExport: Bool) -> String {
         "Markdown carries \(quoted(title.isEmpty ? "Untitled" : title)) without its pictures and recordings."
             + (canExport ? " Export… sends those too." : "")
@@ -224,18 +228,18 @@ public enum LampLibraryAddition {
     /// What to say before a writing goes to a file, or nil where nothing
     /// needs saying. The phone reads the whole file into memory.
     public static func sharedWritingCaution(
-        _ title: String, missing: Int, mediaBytes: Int64, locale: Locale = .current
+        _ title: String, missing: Int, fileSize: Int64, locale: Locale = .current
     ) -> String? {
         let name = quoted(title.isEmpty ? "Untitled" : title)
         var sentences: [String] = []
         if missing > 0 {
             sentences.append(missing == 1
-                ? "\(name) names 1 picture or recording that isn’t on this Mac. The file will go without it."
-                : "\(name) names \(missing) pictures or recordings that aren’t on this Mac. The file will go without them.")
+                ? "1 picture or recording in \(name) couldn’t be used. The file will go without it."
+                : "\(missing) pictures or recordings in \(name) couldn’t be used. The file will go without them.")
         }
-        if mediaBytes > 250_000_000 {
-            let size = mediaBytes.formatted(.byteCount(style: .file).locale(locale))
-            sentences.append("\(name) has \(size) of media files. An iPhone may not be able to open a file this large.")
+        if fileSize > 250_000_000 {
+            let size = fileSize.formatted(.byteCount(style: .file).locale(locale))
+            sentences.append("The file is \(size). An iPhone may not be able to open one this large.")
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }

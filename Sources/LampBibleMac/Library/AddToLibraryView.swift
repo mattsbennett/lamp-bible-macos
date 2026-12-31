@@ -209,9 +209,7 @@ struct AddToLibraryView: View {
             }
         }
         .sheet(item: $model.pendingTranslationImport) { pending in
-            TranslationImportSheet(pending: pending, installed: model.modules) { name, abbreviation, language in
-                model.importTranslation(pending, name: name, abbreviation: abbreviation, language: language)
-            }
+            TranslationImportSheet(pending: pending, model: model)
         }
         .fileImporter(
             isPresented: $showingStudyDataImporter,

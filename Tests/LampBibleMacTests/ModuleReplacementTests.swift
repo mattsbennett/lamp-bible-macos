@@ -91,22 +91,57 @@ struct ModuleReplacementTests {
         }
     }
 
-    /// The import sheet warns of a Bible it knows of. One it doesn't know of asks.
-    @Test(arguments: [true, false])
-    func aBibleImportedOverOneInstalledAsksUnlessTheSheetDid(isListed: Bool) async throws {
+    /// The file changed between the question and the copy kept for its answer.
+    @Test func aFileThatChangedSinceItWasReadIsNotHeld() async throws {
         try await withLibrary { model, root in
-            let usfm = root.appendingPathComponent("43-JHN.usfm")
-            try Data("\\id JHN\n\\h John\n\\c 1\n\\p\n\\v 1 In the beginning was the Word\n".utf8).write(to: usfm)
+            try await model.library.install(from: bible("BIB", chapters: 1, in: root))
+            let outcome = try await model.library.installAsking(from: bible("BIB", chapters: 2, in: root))
+            guard case .asks(let question) = outcome else { throw CocoaError(.featureUnsupported) }
+            let other = try bible("BIB", chapters: 3, in: root)
+            await #expect(throws: LibraryModel.ModuleReplacement.FileChanged.self) {
+                try await model.hold(other, for: question, in: root)
+            }
+            #expect(model.pendingModuleReplacements.isEmpty)
+            #expect(try held(in: root).isEmpty)
+        }
+    }
+
+    private enum Meanwhile: CaseIterable, Sendable { case nothing, anotherEdition, installedUnseen }
+
+    /// Pressed in the import sheet itself: its Replace is for the edition it
+    /// named, and any other asks.
+    @Test(arguments: Meanwhile.allCases)
+    private func theImportSheetReplacesOnlyTheBibleItNamed(meanwhile: Meanwhile) async throws {
+        try await withLibrary { model, root in
+            let osis = root.appendingPathComponent("John.xml")
+            try Data("""
+                <osis><osisText osisIDWork="MINE"><header><work osisWork="MINE"><title>Mine</title></work></header>\
+                <div type="book" osisID="John"><chapter osisID="John.1"><verse osisID="John.1.1">In the beginning.\
+                </verse></chapter></div></osisText></osis>
+                """.utf8).write(to: osis)
             let pending = PendingTranslationImport(
-                sourceName: "43-JHN.usfm", translation: try LampTranslationImporter().read(usfm))
+                sourceName: "John.xml", translation: try LampTranslationImporter().read(osis))
+            #expect(pending.translation.suggestedAbbreviation == "MINE")
             let id = LampTranslationImporter.destination(abbreviation: "MINE", installed: []).moduleID
-            try await model.library.install(from: bible(id, chapters: 2, in: root))
-            if isListed { await model.refreshNow() }
-            await model.importTranslation(pending, name: "Mine", abbreviation: "MINE", language: "en")?.value
-            #expect(model.errorMessage == nil && !model.isImporting)
-            #expect(try await chapters(id, in: model) == (isListed ? 1 : 2))
-            #expect((model.translationImportMessage != nil) == isListed)
-            try #require(model.pendingModuleReplacements.map(\.question.moduleID) == (isListed ? [] : [id]))
+            if meanwhile != .installedUnseen {
+                try await model.library.install(from: bible(id, chapters: 2, in: root))
+                await model.refreshNow()
+            }
+            let sheet = NSHostingView(rootView: TranslationImportSheet(pending: pending, model: model))
+            try await withWindow(sheet) { window in
+                // As sync installs one, before the list is read again.
+                if meanwhile != .nothing { try await model.library.install(from: bible(id, chapters: 3, in: root)) }
+                let enter = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+                try await waitUntil(window) { window.performKeyEquivalent(with: enter) || model.isImporting }
+                try await waitUntil(window) { !model.isImporting }
+            }
+            #expect(model.errorMessage == nil)
+            let isAsked = meanwhile != .nothing
+            #expect(try await chapters(id, in: model) == (isAsked ? 3 : 1))
+            #expect((model.translationImportMessage == nil) == isAsked)
+            try #require(model.pendingModuleReplacements.map(\.question.moduleID) == (isAsked ? [id] : []))
             await model.answerModuleReplacements(model.pendingModuleReplacements.map(\.id), replace: true)?.value
             #expect(try await chapters(id, in: model) == 1)
         }
@@ -132,12 +167,16 @@ struct ModuleReplacementTests {
     }
 
     private func withAlert(_ model: LibraryModel, _ check: (NSWindow) async throws -> Void) async throws {
+        try await withWindow(NSHostingView(
+            rootView: Color.clear.frame(width: 500, height: 400).modifier(AsksBeforeReplacingModules(model: model))), check)
+    }
+
+    private func withWindow(_ view: NSView, _ check: (NSWindow) async throws -> Void) async throws {
         let window = NSWindow(
             contentRect: NSRect(x: -10_000, y: -10_000, width: 500, height: 400),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(
-            rootView: Color.clear.frame(width: 500, height: 400).modifier(AsksBeforeReplacingModules(model: model)))
+        window.contentView = view
         window.showOffScreen()
         defer {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -200,7 +239,13 @@ struct ModuleReplacementTests {
                     model.errorMessage = nil
                     try await waitUntil(first) { buttons(first).count == 2 && buttons(second).count == 2 }
                     try press("Replace", in: first)
-                    try await waitUntil(second) { first.attachedSheet == nil && second.attachedSheet == nil }
+                    try await waitUntil(second) {
+                        first.attachedSheet == nil && second.attachedSheet == nil && !model.isImporting
+                            && model.modules.first?.coveredBooks[43] == 2
+                    }
+                    #expect(model.errorMessage == nil && model.pendingModuleReplacements.isEmpty)
+                    #expect(try await chapters("A", in: model) == 2)
+                    #expect(try held(in: root).isEmpty)
                 }
             }
         }
@@ -236,24 +281,37 @@ struct ModuleReplacementTests {
 
     @Test func severalAreListed() {
         let here = Question.Edition(name: "Atlas", version: nil)
-        let prompt = LampLibraryAddition.replacementPrompt(for: [
-            question("x", installed: here, age: .older), question("x", installed: here, age: .newer),
-            question("x", installed: here), question("Maps", installed: nil),
-        ])
-        #expect(prompt.title == "Replace 4 installed modules?")
-        #expect(prompt.message == """
+        func prompt(_ questions: Question...) -> LampLibraryAddition.ReplacementPrompt {
+            LampLibraryAddition.replacementPrompt(for: questions)
+        }
+        let some = prompt(
+            question("a", installed: here, age: .older), question("b", installed: here, age: .newer),
+            question("c", installed: here), question("Maps", installed: nil))
+        #expect(some.title == "Replace 4 installed modules?")
+        #expect(some.message == """
             Atlas: this file is older
             Atlas: this file is newer
-            Atlas: can’t tell which is newer
+            Atlas
             Maps: the installed copy can’t be opened
+
+            Lamp can’t tell whether the others are newer.
             """)
-        #expect(prompt.replace == "Replace All" && prompt.keep == "Keep All Installed")
+        #expect(some.replace == "Replace All" && some.keep == "Keep All Installed")
+        #expect(prompt(question("a", installed: here), question("b", installed: .init(name: "Notes", version: nil))).message
+            == "Atlas\nNotes\n\nLamp can’t tell which are newer.")
+        #expect(prompt(question("a", installed: here, age: .older), question("b", installed: nil)).message
+            == "Atlas: this file is older\nb: the installed copy can’t be opened")
+        // Two files for one module.
+        #expect(prompt(question("a", installed: here, age: .older), question("a", installed: here)).title == "Replace “Atlas”?")
+        #expect(prompt(question("a", installed: here), question("a", installed: here), question("b", installed: here)).title
+            == "Replace 2 installed modules?")
     }
 
-    @Test(arguments: [(10, 10, "Atlas: can’t tell which is newer"), (11, 10, "And 2 more")])
+    @Test(arguments: [(10, 10, "Atlas"), (11, 10, "And 2 more")])
     func aLongListIsCutShort(count: Int, lines: Int, last: String) {
         let one = question("x", installed: .init(name: "Atlas", version: nil))
         let message = LampLibraryAddition.replacementPrompt(for: Array(repeating: one, count: count)).message
-        #expect(message.split(separator: "\n").count == lines && message.hasSuffix(last))
+        #expect(message.split(separator: "\n").count == lines + 1)
+        #expect(message.hasSuffix(last + "\n\nLamp can’t tell which are newer."))
     }
 }

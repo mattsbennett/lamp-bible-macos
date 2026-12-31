@@ -1011,6 +1011,10 @@ final class LibraryModel: ObservableObject {
     /// in a folder of its own, since the one chosen may be gone by the time
     /// it's answered.
     struct ModuleReplacement: Identifiable {
+        struct FileChanged: LocalizedError {
+            var errorDescription: String? { "It changed as Lamp was reading it. Try again." }
+        }
+
         let id = UUID()
         let question: LampModuleReplacementQuestion
         let file: URL
@@ -1020,7 +1024,8 @@ final class LibraryModel: ObservableObject {
 
     @Published private(set) var pendingModuleReplacements: [ModuleReplacement] = []
 
-    private func hold(
+    /// Keeps a copy of the file asked about, and of no other.
+    func hold(
         _ url: URL, for question: LampModuleReplacementQuestion, in temporaryDirectory: URL
     ) async throws {
         let folder = temporaryDirectory.appendingPathComponent("lamp-held-install-\(UUID().uuidString)", isDirectory: true)
@@ -1031,6 +1036,7 @@ final class LibraryModel: ObservableObject {
                 defer { scope.end() }
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try FileManager.default.copyItem(at: url.resolvingSymlinksInPath(), to: held.file)
+                guard try question.isAbout(held.file) else { throw ModuleReplacement.FileChanged() }
             }.value
         } catch {
             held.remove()
@@ -1289,12 +1295,14 @@ final class LibraryModel: ObservableObject {
 
     /// Imports a Bible, then the modules opened meanwhile. The task ends
     /// once those are in too; nil while something else is being imported.
+    /// `agreed` is the installed edition the person has said it replaces.
     @discardableResult
     func importTranslation(
         _ pending: PendingTranslationImport,
         name: String,
         abbreviation: String,
-        language: String
+        language: String,
+        replacing agreed: LampModuleRevision?
     ) -> Task<Void, Never>? {
         guard !isImporting else { return nil }
         let destination = LampTranslationImporter.destination(abbreviation: abbreviation, installed: modules)
@@ -1316,11 +1324,7 @@ final class LibraryModel: ObservableObject {
                         language: language
                     )
                 }.value
-                // The person has agreed already to replace the one the sheet named.
-                let outcome: LampModuleInstallOutcome = destination.replacedModuleID == nil
-                    ? try await library.installAsking(from: compiled.outputURL)
-                    : .installed(try await library.installReporting(from: compiled.outputURL))
-                switch outcome {
+                switch try await library.installAsking(from: compiled.outputURL, replacing: agreed) {
                 case .installed(let installation):
                     selectedTranslationID = installation.module.id
                     await refreshLibrary()

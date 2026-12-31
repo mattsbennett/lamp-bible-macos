@@ -250,27 +250,26 @@ struct LibraryAdditionTests {
 
     @Test(arguments: [
         (LampWritingShareFile.ReadError.tooLarge as Error, "“Dawn” has more media than one file can hold, so it was not exported."),
-        (LampWritingShareFile.WriteError.changed, "“Dawn” changed as it was being exported, so it was not exported. Try again."),
-        (LampWritingShareFile.WriteError.taken,
+        (LampBuiltExport.PlaceError.taken,
          "Something else is now named “Dawn.lamp” where “Dawn” was going, so it was not exported. Try again."),
     ])
     func aWritingNotExportedSaysWhy(error: Error, words: String) {
-        #expect(LampLibraryAddition.sharedWritingExportFailure(error, title: "Dawn", file: "Dawn.lamp") == words)
+        #expect(LampLibraryAddition.exportFailure(error, title: "Dawn", file: "Dawn.lamp") == words)
     }
 
     @Test func anExportSaysWhatItWillLackAndThatItIsLarge() {
         func caution(_ missing: Int, _ bytes: Int64, title: String = "Dawn") -> String? {
             LampLibraryAddition.sharedWritingCaution(
-                title, missing: missing, mediaBytes: bytes, locale: Locale(identifier: "en_US"))
+                title, missing: missing, fileSize: bytes, locale: Locale(identifier: "en_US"))
         }
         #expect(caution(0, 250_000_000) == nil)
-        #expect(caution(1, 0) == "“Dawn” names 1 picture or recording that isn’t on this Mac. The file will go without it.")
-        let missing = "“Dawn” names 2 pictures or recordings that aren’t on this Mac. The file will go without them."
+        #expect(caution(1, 0) == "1 picture or recording in “Dawn” couldn’t be used. The file will go without it.")
+        let missing = "2 pictures or recordings in “Dawn” couldn’t be used. The file will go without them."
         #expect(caution(2, 0) == missing)
-        let large = "“Dawn” has 412 MB of media files. An iPhone may not be able to open a file this large."
+        let large = "The file is 412 MB. An iPhone may not be able to open one this large."
         #expect(caution(0, 412_000_000) == large)
         #expect(caution(2, 412_000_000) == missing + " " + large)
-        #expect(caution(1, 0, title: "")?.hasPrefix("“Untitled” names") == true)
+        #expect(caution(1, 0, title: "")?.contains(" in “Untitled” couldn’t") == true)
     }
 
     @Test func sharingAsMarkdownSaysWhatStays() {

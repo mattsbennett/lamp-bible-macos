@@ -99,9 +99,6 @@ struct ModuleExportWizard: View {
     /// The offer of a book's or commentary's media files and the export
     /// running, which outlasts any change to the selection.
     @State private var media = LampExportWithMedia.SheetState()
-    /// What the writings chosen would be as a folder of Markdown, by the
-    /// choice it was read for. Without a folder, reading it failed.
-    @State private var markdownFolder: (choiceID: String, folder: LampLibrary.MarkdownFolder?)?
 
     init(choices: [ModuleExportChoice], initialChoiceID: String?) {
         _choices = State(initialValue: choices)
@@ -129,19 +126,6 @@ struct ModuleExportWizard: View {
     /// only one counted.
     private var dryRunKey: String? {
         LampExportWithMedia.dryRunKey(installed: selectedInstalledModule, format: format)
-    }
-
-    /// The writings chosen, being exported as Markdown.
-    private var markdownFolderKey: String? {
-        guard format == .markdown, let choice = selectedChoice, choice.kind == .devotional else { return nil }
-        return choice.id
-    }
-
-    /// Nil also where they show no pictures or recordings.
-    private var countedFolder: LampLibrary.MarkdownFolder? {
-        guard let markdownFolder, markdownFolder.choiceID == markdownFolderKey,
-              let folder = markdownFolder.folder, folder.mediaCount > 0 else { return nil }
-        return folder
     }
 
     var body: some View {
@@ -196,12 +180,6 @@ struct ModuleExportWizard: View {
                 if !supportsMarkdown { format = .lamp }
             }
             .task(id: dryRunKey) { await countMedia(for: dryRunKey) }
-            .task(id: markdownFolderKey) {
-                guard let key = markdownFolderKey, let choice = selectedChoice else { return }
-                let folder = try? await model.library.markdownFolder(ofWritingsIn: choice.exportIdentifier)
-                guard !Task.isCancelled else { return }
-                markdownFolder = (key, folder)
-            }
 
             Divider()
             HStack(spacing: 8) {
@@ -217,7 +195,7 @@ struct ModuleExportWizard: View {
                 } else {
                     if media.isBusyWithMedia {
                         ProgressView().controlSize(.small)
-                        Text("Exporting with media files…")
+                        Text(media.offerKey == nil ? "Exporting…" : "Exporting with media files…")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -230,8 +208,7 @@ struct ModuleExportWizard: View {
                     }
                     .buttonStyle(.lampProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(selectedChoice == nil || media.isExporting
-                        || markdownFolderKey != nil && markdownFolder?.choiceID != markdownFolderKey)
+                    .disabled(selectedChoice == nil || media.isExporting)
                     .help("Choose where to save the exported module")
                 }
             }
@@ -312,21 +289,15 @@ struct ModuleExportWizard: View {
                 "A lossless copy of the original module, including all metadata, annotations, and structured content."
             }
         case .markdown:
-            countedFolder.map { LampExportWithMedia.markdownDescription(of: $0) } ?? LampExportWithMedia.markdownDescription
+            selectedChoice?.kind == .devotional
+                ? LampExportWithMedia.writingsMarkdownDescription : LampExportWithMedia.markdownDescription
         }
     }
 
     private func chooseDestinationAndExport() {
         guard let choice = selectedChoice else { return }
-        if let countedFolder { return chooseParentAndExport(choice, countedFolder) }
-        let panel = NSSavePanel()
-        panel.title = "Export \(choice.name)"
-        panel.prompt = "Export"
-        panel.nameFieldStringValue = choice.exportIdentifier + (format == .lamp ? ".lamp" : ".md")
-        panel.allowedContentTypes = format == .lamp
-            ? [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
-            : [UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)]
-        panel.canCreateDirectories = true
+        if format == .markdown, choice.kind == .devotional { return exportWritings(choice) }
+        let panel = savePanel(for: choice)
         guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
 
         errorMessage = nil
@@ -355,27 +326,69 @@ struct ModuleExportWizard: View {
 }
 
 extension ModuleExportWizard {
-    /// Writings with pictures or recordings go out as a folder, made in the one chosen.
-    private func chooseParentAndExport(_ choice: ModuleExportChoice, _ folder: LampLibrary.MarkdownFolder) {
-        let panel = NSOpenPanel()
+    private func savePanel(for choice: ModuleExportChoice) -> NSSavePanel {
+        let panel = NSSavePanel()
         panel.title = "Export \(choice.name)"
-        panel.prompt = "Export Here"
-        panel.message = LampExportWithMedia.markdownFolderMessage(folder)
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
+        panel.prompt = "Export"
+        panel.nameFieldStringValue = choice.exportIdentifier + (format == .lamp ? ".lamp" : ".md")
+        panel.allowedContentTypes = format == .lamp
+            ? [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
+            : [UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)]
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        return panel
+    }
 
+    /// Writings go out as Markdown, made whole before the person is asked
+    /// where: a file, or a folder where they show pictures or recordings.
+    private func exportWritings(_ choice: ModuleExportChoice) {
         errorMessage = nil
         media.start(.withMedia)
         Task {
+            var destination: URL?
             do {
-                let made = try await model.library.exportMarkdownFolder(ofWritingsIn: choice.exportIdentifier, into: parent)
-                media.end(.exported(LampExportWithMedia.exported(folderAt: made.url, made.folder)))
+                let built = try await model.library.buildMarkdown(ofWritingsIn: choice.exportIdentifier)
+                defer { built.remove() }
+                let panel: NSSavePanel
+                if built.isFolder {
+                    let open = NSOpenPanel()
+                    open.title = "Export \(choice.name)"
+                    open.prompt = "Export Here"
+                    open.canChooseFiles = false
+                    open.canChooseDirectories = true
+                    open.canCreateDirectories = true
+                    panel = open
+                } else {
+                    panel = savePanel(for: choice)
+                }
+                panel.message = LampExportWithMedia.markdownMessage(built)
+                guard panel.runModal() == .OK, let url = panel.url else { return media.cancel() }
+                destination = url
+                let place = try await built.placeAsChosen(at: url)
+                if built.isFolder || built.missing > 0 {
+                    media.end(.exported(LampExportWithMedia.exported(built, at: place)))
+                } else {
+                    dismiss()
+                }
             } catch {
-                media.end(.failed(error.localizedDescription))
+                media.end(.failed(LampLibraryAddition.exportFailure(
+                    error, title: choice.name, file: destination?.lastPathComponent)))
             }
         }
+    }
+}
+
+extension LampBuiltExport {
+    /// Puts it where a panel has just said: a folder in the one chosen, or a
+    /// file over the one that is there now, about which the panel has asked,
+    /// and over no other. Gives the place it got.
+    @discardableResult
+    func placeAsChosen(at url: URL) async throws -> URL {
+        let there = try? LampFileIdentity(regularFileAt: url)
+        return try await Task.detached(priority: .userInitiated) {
+            if isFolder { return try place(in: url) }
+            try place(at: url, replacing: there)
+            return url
+        }.value
     }
 }
 

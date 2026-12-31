@@ -474,8 +474,8 @@ struct WritingOutput {
             }
             guard let window = window(), let view = window.contentView else { return }
             if shared.showsMedia {
-                let caution = LampLibraryAddition.markdownShareCaution(
-                    shared.title, canExport: Self.canExport(module: shared.moduleID))
+                let canExport = await model.library.canShareAllMedia(of: shared)
+                let caution = LampLibraryAddition.markdownShareCaution(shared.title, canExport: canExport)
                 let alert = Self.alert("Share the words only?", caution, goOn: "Share")
                 guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
             }
@@ -515,9 +515,10 @@ struct WritingOutput {
                   let window = window() else { return }
             var destination: URL?
             do {
-                let offer = try await model.library.sharedWritingOffer(stored)
+                let built = try await model.library.buildSharedWriting(stored)
+                defer { built.remove() }
                 if let caution = LampLibraryAddition.sharedWritingCaution(
-                    stored.title, missing: offer.missing, mediaBytes: offer.mediaBytes
+                    stored.title, missing: built.missing, fileSize: built.size
                 ) {
                     let alert = Self.alert(
                         "Export \u{201C}\(stored.title.isEmpty ? "Untitled" : stored.title)\u{201D}?", caution,
@@ -526,19 +527,16 @@ struct WritingOutput {
                 }
                 let panel = NSSavePanel()
                 panel.title = "Export Writing"
-                panel.nameFieldStringValue = offer.suggestedFilename
+                panel.nameFieldStringValue = built.url.lastPathComponent
                 panel.allowedContentTypes = [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
                 panel.canCreateDirectories = true
                 // On the writing's own window: the key window, after the
                 // wait, may be another.
-                guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
-                destination = destinationURL
-                // The panel has asked about a file that is there now, and
-                // about no other.
-                let replacing = FileManager.default.fileExists(atPath: destinationURL.path)
-                try await model.library.exportSharedWriting(stored, as: offer, to: destinationURL, replacing: replacing)
+                guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
+                destination = url
+                try await built.placeAsChosen(at: url)
             } catch {
-                model.errorMessage = LampLibraryAddition.sharedWritingExportFailure(
+                model.errorMessage = LampLibraryAddition.exportFailure(
                     error, title: stored.title, file: destination?.lastPathComponent)
             }
         }

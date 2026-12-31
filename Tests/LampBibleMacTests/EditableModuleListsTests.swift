@@ -261,9 +261,9 @@ struct EditableModuleListsTests {
                     “Lent” was included, but it links to another writing’s picture, “sun.png”.
                     """)
                 #expect(LampExportWithMedia.exported("A", faults: faults + faults + faults + faults)?
-                    .hasSuffix("\n1 more writing is missing a picture.") == true)
+                    .hasSuffix("\n1 more writing has a picture that couldn’t be used.") == true)
                 #expect(LampExportWithMedia.exported("A", faults: Array(repeating: faults[0], count: 5))?
-                    .hasSuffix("\n2 more writings are missing pictures.") == true)
+                    .hasSuffix("\n2 more writings have pictures that couldn’t be used.") == true)
                 #expect(LampExportWithMedia.exported("A", faults: []) == nil)
                 let id = LampExactID("lent-\(index)")
                 let row = try #require(try LampPersonalWritingFile.rows(inFileAt: file, for: [id])[id])
