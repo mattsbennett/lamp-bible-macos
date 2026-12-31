@@ -1883,6 +1883,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// The chat's New Chat, asked from this pane's header row; see
     /// `NativeAgentChatView.newChatShownByHost(asked:available:)`.
     @State private var newChatAsked = false
+    @State private var typed = ChatsTyped()
     @State private var chatCanStartNew = false
     /// The chat's full access, asked from the same row; see
     /// `NativeAgentChatView.fullAccessShownByHost(asked:state:)`.
@@ -2760,6 +2761,7 @@ struct DevotionalAgentWorkspaceView: View {
                 NativeAgentChatView(
                     provider: selectedProvider,
                     workspace: workspaceURL,
+                    typed: typed[workspaceURL],
                     preparePrompt: { [currentFocus, dismissed = $dismissedFocus, libraryRootURL, devotionalID] message in
                         // The focus as it is now, as the message goes, not
                         // as it was when this pane was last drawn.

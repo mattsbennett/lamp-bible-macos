@@ -1220,7 +1220,6 @@ final class AgentRemoteHost: ObservableObject {
             send(.failed(LampAgentRemoteFailure.busy, "Wait for the reply to finish, then change who answers.", requestID: message.requestID, chatID: chatID), to: peer)
             return
         }
-        guard keepsWords(in: workspace, of: chat, choosing: change.provider, requestID: message.requestID, peer: peer) else { return }
         do {
             try applyChoices(change, for: chat, in: workspace)
         } catch LampAgentRemoteHosting.ChoiceRefusal.unusableName {
@@ -1241,22 +1240,6 @@ final class AgentRemoteHost: ObservableObject {
         for other in peers.values where other !== peer && other.open?.chat == chat && isConnected(other) {
             refollow(chat, for: other, requestID: nil)
         }
-    }
-
-    /// Whether a device's choice of provider leaves alone what is typed and
-    /// not sent in the chat on this Mac, having said why not where it
-    /// doesn't: a pane that changes provider starts with an empty field.
-    private func keepsWords(
-        in workspace: URL, of chat: LampAgentRemoteHosting.Chat, choosing provider: String?, requestID: UUID?, peer: Peer
-    ) -> Bool {
-        guard let provider, provider != continuingProvider(for: chat, in: workspace).rawValue,
-              KeptAgentChats.hasUnsentWords(in: workspace) else { return true }
-        send(.failed(
-            LampAgentRemoteFailure.unsentWords,
-            "There are words you haven’t sent in this chat on your Mac. Send or delete them there, then try again.",
-            requestID: requestID, chatID: chat.id
-        ), to: peer)
-        return false
     }
 
     private static func choices(of summary: LampAgentRemoteChatSummary) -> [String?] {
@@ -1454,8 +1437,6 @@ final class AgentRemoteHost: ObservableObject {
                 await list(for: peer, requestID: nil)
                 return
             }
-            guard keepsWords(in: workspace, of: chat, choosing: chosen?.rawValue, requestID: message.requestID, peer: peer)
-            else { return }
             if isNew, chosen != nil || !isWriting {
                 let provider = chosen
                     ?? AIProviderCLI(rawValue: Self.appProviderID(for: chat)) ?? .codex
@@ -1590,7 +1571,10 @@ final class AgentRemoteHost: ObservableObject {
         waits.end()
         // How it ended, read now: the collecting below waits, and a turn
         // started in that wait, from this Mac or another phone, clears it.
+        // And with it whether chats are allowed as they are now: turned off
+        // in that wait, though on again after it, it is told to nobody.
         let outcome = taken ? open.model.lastTurnOutcome : nil
+        let clearing = push.clearing(of: device)
         let endedAt = Date()
         // A poll part way through saving finishes before the last one looks,
         // or the last would read the writing from before that save.
@@ -1616,7 +1600,7 @@ final class AgentRemoteHost: ObservableObject {
         // trusted. No live connection is asked for; that is the point.
         if let outcome, mayStillPush(to: device) {
             push.tell(
-                pushedEnd(of: open.chat, turn: turn, device: device, outcome: outcome, endedAt: endedAt),
+                pushedEnd(of: open.chat, turn: turn, device: device, outcome: outcome, endedAt: endedAt), since: clearing,
                 stillAllowed: { [weak self] in self?.mayStillPush(to: device) ?? false }
             )
         }

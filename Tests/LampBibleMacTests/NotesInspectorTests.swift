@@ -7,7 +7,7 @@ import Testing
 import WebKit
 @testable import LampBibleMac
 
-private extension LampLibrary {
+extension LampLibrary {
     /// Keeps every other call waiting until the release.
     func hold(until release: DispatchSemaphore, reached: @Sendable () -> Void) {
         reached()

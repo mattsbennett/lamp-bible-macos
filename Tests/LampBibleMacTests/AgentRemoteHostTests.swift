@@ -103,8 +103,9 @@ extension LampChatListTests {
         }
     }
 
-    /// A Codex that notes each turn it is asked for, and answers it at once.
-    private func fakeCodex(in root: URL) throws -> (path: String, turns: () -> Int) {
+    /// A Codex that notes each turn it is asked for, and answers it at once,
+    /// or once there is a file at `mayEnd`.
+    private func fakeCodex(in root: URL, endingOnce mayEnd: URL? = nil) throws -> (path: String, turns: () -> Int) {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let log = root.appendingPathComponent("turns.log"), script = root.appendingPathComponent("codex")
         try [
@@ -121,6 +122,7 @@ extension LampChatListTests {
             "read -r l; echo turn >> '\(log.path)'",
             #"echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
             #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+            mayEnd.map { "while [ ! -e '\($0.path)' ]; do sleep 0.05; done" } ?? ":",
             #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
             #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
             "while read -r l; do :; done; exit 0",
@@ -273,62 +275,124 @@ extension LampChatListTests {
         }
     }
 
-    /// Words typed in a chat on the Mac and not sent stay there: a phone's
-    /// first question, or its pick, can't move the chat to another provider
-    /// under them, and can once they have gone.
-    @Test(arguments: [false, true]) func aPhoneLeavesWordsTypedOnTheMac(hasChat: Bool) async throws {
+    /// A writing's assistant, as its editor shows it.
+    private struct WritingPane: View {
+        let id: String
+        let root: URL
+        @State private var turn: UUID?
+        private var focus: WritingEditorFocus { .init(documentPath: "draft.md", documentName: "Main Prose", isVisual: true) }
+        var body: some View {
+            DevotionalAgentWorkspaceView(
+                libraryRootURL: root, bundledModulesArchiveURL: nil, devotionalID: id, editorToken: UUID(),
+                setupContentsReady: { false }, draft: WritingProse(),
+                recoverySource: .library(root: nil, existingWritingIDs: []), contextDocument: "",
+                editorFocus: focus, currentFocus: { focus }, importDraft: { _ in }, readEditorPage: {},
+                editorWriting: { "" }, chatTurn: $turn, observeCompanions: { _, _ in }
+            )
+        }
+    }
+
+    /// Words typed in a writing's chat on the Mac and not sent stay in each
+    /// window's field, its own, when a phone moves the chat to another
+    /// provider; and go when they are sent.
+    @Test func wordsTypedOnTheMacOutliveAPhonesPick() async throws {
         try await withHelper { base, temporary in
             let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
-            let (id, workspace, _, _) = try await writing(in: mac, turns: hasChat ? 1 : 0, codex: "/usr/bin/false")
+            let (id, workspace, _, claude) = try await writing(in: mac, turns: 0, codex: "/usr/bin/false")
             NativeAgentChatView.connectionForTesting = .connected
             defer { NativeAgentChatView.connectionForTesting = nil }
-            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 640),
-                                  styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            defer { window.close() }
-            let pane = NSHostingView(rootView: NativeAgentChatView(provider: .codex, workspace: workspace)
-                .frame(width: 420, height: 640).defaultAppStorage(temporary.defaults))
-            window.contentView = pane
-            window.showOffScreen()
-            func field(_ view: NSView) -> NSTextField? {
+            let sync = LibrarySyncController(defaults: temporary.defaults, passwords: FakeSyncPasswords().seam)
+            let windows = (0..<2).map { _ in
+                let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 640),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = NSHostingView(rootView: WritingPane(id: id, root: mac.model.library.rootURL)
+                    .frame(width: 480, height: 640).environmentObject(mac.model).environmentObject(sync)
+                    .defaultAppStorage(temporary.defaults))
+                window.showOffScreen()
+                return window
+            }
+            defer { windows.forEach { $0.close() } }
+            @MainActor func field(_ view: NSView) -> NSTextField? {
                 (view as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? view.subviews.lazy.compactMap(field).first
             }
-            try await waitUntil {
-                pane.layoutSubtreeIfNeeded()
-                return field(pane) != nil
+            @MainActor func fields() -> [NSTextField] {
+                windows.compactMap { window in
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    return window.contentView.flatMap(field)
+                }
             }
-            @MainActor func type(_ text: String) throws {
-                #expect(window.makeFirstResponder(try #require(field(pane))))
-                let editor = try #require(window.firstResponder as? NSTextView)
-                editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await waitUntil { fields().count == 2 }
+            for (window, words) in zip(windows, ["Shorten the first", "Lengthen the last"]) {
+                #expect(window.makeFirstResponder(try #require(window.contentView.flatMap(field))))
+                try #require(window.firstResponder as? NSTextView)
+                    .insertText(words, replacementRange: NSRange(location: 0, length: 0))
             }
-            func provider() -> String? { AgentChatChoicesStore.load(in: workspace).value(for: AgentChatChoices.providerKey) }
-            try type("Shorten the first")
-            try await waitUntil { KeptAgentChats.hasUnsentWords(in: workspace) }
+            let before = fields()
 
-            let phone = try await mac.phone()
-            let chatID = LampAgentRemoteHosting.Chat.writing(id).id, refused = UUID(), taken = UUID()
-            func ask(_ request: UUID) -> LampAgentRemoteMessage {
-                .startChat(.init(kind: LampAgentRemoteChatSummary.writing, provider: "claude", writingID: id, firstMessage: "Hi"),
-                           requestID: request)
-            }
-            phone.say(hasChat ? .setChoices(.init(provider: "claude"), for: chatID, requestID: refused) : ask(refused))
-            try await waitUntil { !phone.answers(to: refused).isEmpty }
-            let answer = try #require(phone.answers(to: refused).first)
-            #expect(answer.errorCode == LampAgentRemoteFailure.unsentWords)
-            #expect(answer.errorMessage?.contains("words you haven’t sent") == true)
-            #expect(provider() == "codex" && field(pane)?.stringValue == "Shorten the first")
-            // A pick that is taken is remembered for the app, whose settings
-            // aren't a test's to write.
-            guard !hasChat else { return }
+            let phone = try await mac.phone(), asked = UUID()
+            phone.say(.startChat(
+                .init(kind: LampAgentRemoteChatSummary.writing, provider: "claude", writingID: id, firstMessage: "Hi"),
+                requestID: asked))
+            try await waitUntil { !phone.answers(to: asked).isEmpty }
+            #expect(AgentChatChoicesStore.load(in: workspace).value(for: AgentChatChoices.providerKey) == "claude")
+            // Another field in each window, which is the new pane's.
+            try await waitUntil { zip(before, fields()).allSatisfy { $0 !== $1 } && claude.messages.count > 1 }
+            try #require(fields().map(\.stringValue) == ["Shorten the first", "Lengthen the last"])
 
-            try type("")
-            try await waitUntil { !KeptAgentChats.hasUnsentWords(in: workspace) }
-            phone.say(ask(taken))
-            try await waitUntil { !phone.answers(to: taken).isEmpty }
-            #expect(provider() == "claude")
             try await waitUntil { KeptAgentChats.turnsInHand(in: workspace) == 0 }
+            #expect(windows[0].makeFirstResponder(fields()[0]))
+            try #require(windows[0].firstResponder as? NSTextView).doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await waitUntil { claude.messages.contains { $0.content == .person("Shorten the first") } || claude.queued.count == 1 }
+            try await waitUntil { fields().map(\.stringValue) == ["", "Lengthen the last"] }
+            try await waitUntil { KeptAgentChats.turnsInHand(in: workspace) == 0 && !claude.isRunning }
         }
+    }
+
+    /// Chats turned off and on again after a turn has ended, while the Mac
+    /// takes in what it wrote: that turn is told to nobody, and the next is.
+    @Test func aTurnIsNotToldAcrossBeingTurnedOff() async throws {
+        try await withHelper { base, temporary in
+            let mayEnd = base.appendingPathComponent("may-end")
+            let codex = try fakeCodex(in: base, endingOnce: mayEnd)
+            let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
+            mac.database.turnOn([mac.saved.deviceID])
+            let (id, workspace, chat, _) = try await writing(in: mac, turns: 1, codex: codex.path)
+            let phone = try await mac.phone(), chatID = LampAgentRemoteHosting.Chat.writing(id).id
+            @MainActor func ask(_ request: UUID) {
+                phone.say(.startChat(
+                    .init(kind: LampAgentRemoteChatSummary.writing, provider: "codex", writingID: id, firstMessage: "Shorten it"),
+                    requestID: request))
+            }
+            ask(UUID())
+            try await waitUntil { codex.turns() == 1 }
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            holdNow(mac.model.library, until: release)
+            try Data().write(to: mayEnd)
+            try await waitUntil { chat.lastTurnOutcome != nil && !chat.isRunning }
+            // Its outcome is read as its send returns, in a turn or two of
+            // the main queue; what follows waits for the library.
+            for _ in 0..<50 { await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } } }
+            #expect(KeptAgentChats.turnsInHand(in: workspace) > 0)
+            mac.push.clear()
+            release.signal()
+            try await waitUntil { KeptAgentChats.turnsInHand(in: workspace) == 0 }
+            await mac.push.tail?.value
+            #expect(mac.database.records.isEmpty)
+
+            ask(UUID())
+            try await waitUntil { codex.turns() == 2 && KeptAgentChats.turnsInHand(in: workspace) == 0 }
+            await mac.push.tail?.value
+            #expect(mac.database.records == ["turn.\(mac.saved.deviceID).\(chatID)"])
+        }
+    }
+
+    /// Holds the library before anything else can reach it.
+    private func holdNow(_ library: LampLibrary, until release: DispatchSemaphore) {
+        let reached = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) { await library.hold(until: release) { reached.signal() } }
+        #expect(reached.wait(timeout: .now() + 60) == .success, "The library was never held")
     }
 
     enum End { case forgotten, turnedOff, foundOff }

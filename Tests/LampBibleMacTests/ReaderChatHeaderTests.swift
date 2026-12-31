@@ -30,7 +30,8 @@ extension LampChatListTests {
     /// A chat something was said in had a header row of its own, under the
     /// pane's two, holding only New Chat, which cleared the conversation.
     /// New Chat is in the pane's header, keeps the conversation, and takes
-    /// along what was typed.
+    /// along what was typed, which then stays with that chat, whoever answers
+    /// it, until it is deleted.
     @Test func aReadersNewChatIsInTheHeaderAndKeepsEverything() async throws {
         let temporary = TemporaryDefaults("lamp.chat-header.")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -125,6 +126,31 @@ extension LampChatListTests {
             for _ in 0..<20 { await pass() }
             #expect(field()?.stringValue == "And Romans 9?")
             #expect(AgentChatTranscriptStore.load(providerID: AIProviderCLI.codex.rawValue, in: workspace).messages.count == 2)
+
+            let next = tab.chat, folder = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: root, chatID: next)
+            /// The words of the chat gone to, once its field is another's.
+            func go(to chat: UUID, _ words: String) async throws {
+                let last = field()
+                tab.chat = chat
+                while field() == nil || field() === last { try Task.checkCancellation(); await pass() }
+                for _ in 0..<20 { await pass() }
+                #expect(field()?.stringValue == words)
+            }
+            try await go(to: chat, "")
+            try await go(to: next, "And Romans 9?")
+
+            let last = field()
+            var choices = AgentChatChoicesStore.load(in: folder)
+            choices.set("claude", for: AgentChatChoices.providerKey)
+            try AgentChatChoicesStore.save(choices, in: folder)
+            AgentChatChoicesStore.announceChange(in: folder)
+            while field() == nil || field() === last { try Task.checkCancellation(); await pass() }
+            for _ in 0..<20 { await pass() }
+            #expect(field()?.stringValue == "And Romans 9?")
+
+            try await go(to: chat, "")
+            OpenReaderChats.deleted.send([next])
+            try await go(to: next, "")
         }
     }
 }

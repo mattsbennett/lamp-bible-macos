@@ -15,6 +15,7 @@ final class ChatPaneHost {
     let workspace: URL
     let model: NativeAgentChatModel
     let window: NSWindow
+    let typed = ChatTyped()
     /// Something the chat shows has changed.
     private let changes: AsyncStream<Void>
     private let watching: AnyCancellable
@@ -47,7 +48,7 @@ final class ChatPaneHost {
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: appearance)
-        let chat = NativeAgentChatView(provider: .codex, workspace: workspace, preparePrompt: prepare, forkFromTurn: fork)
+        let chat = NativeAgentChatView(provider: .codex, workspace: workspace, typed: typed, preparePrompt: prepare, forkFromTurn: fork)
             .attachment(attachment, dismiss: nil)
         window.contentView = NSHostingView(rootView: wrap(chat, workspace)
             .frame(width: 420).frame(maxHeight: .infinity)

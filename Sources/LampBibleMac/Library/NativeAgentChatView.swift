@@ -3000,6 +3000,8 @@ struct QueuedMessagesView: View {
     let messages: [AgentChatQueue.Message]
     /// Whether a message has been handed over and can no longer be changed.
     let isReserved: (UUID) -> Bool
+    /// Where an edit is kept until Done.
+    let typed: ChatTyped
     let edit: (UUID, String) -> Void
     let remove: (UUID) -> Void
     let moveUp: (UUID) -> Void
@@ -3022,6 +3024,7 @@ struct QueuedMessagesView: View {
                         sending: isReserved(message.id),
                         canMoveUp: index > 0,
                         way: shown,
+                        unfinished: Bindable(typed).edits[message.id],
                         edit: { edit(message.id, $0) },
                         remove: { remove(message.id) },
                         moveUp: { moveUp(message.id) },
@@ -3042,14 +3045,20 @@ struct QueuedMessageRow: View {
     let canMoveUp: Bool
     /// Steer, or Stop and Send, while a reply runs.
     var way: AgentChatSteering.Way?
+    /// The message as it is being edited; nil when it isn't.
+    @Binding var unfinished: String?
     let edit: (String) -> Void
     let remove: () -> Void
     let moveUp: () -> Void
     var sendNow: () -> Void = {}
 
-    @State private var draft = ""
-    @State private var isEditing = false
     @FocusState private var editing: Bool
+
+    private var isEditing: Bool { unfinished != nil }
+    /// A field may give its words back as it goes, after Done: not an edit.
+    private var draft: Binding<String> {
+        Binding { unfinished ?? "" } set: { if isEditing { unfinished = $0 } }
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -3065,7 +3074,7 @@ struct QueuedMessageRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if isEditing {
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField("Message", text: draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
                     .focused($editing)
@@ -3077,8 +3086,7 @@ struct QueuedMessageRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        draft = message.text
-                        isEditing = true
+                        unfinished = message.text
                         editing = true
                     }
             }
@@ -3117,9 +3125,41 @@ struct QueuedMessageRow: View {
     }
 
     private func commit() {
-        isEditing = false
+        guard let words = unfinished else { return }
+        unfinished = nil
         editing = false
-        edit(draft)
+        edit(words)
+    }
+}
+
+/// What a person has typed in a chat and not sent. The chat's host has it,
+/// so that it is there when the pane is made again, as for another provider;
+/// and only the host, so that two windows on a chat each have their own.
+@MainActor @Observable
+final class ChatTyped {
+    /// In the message field.
+    var words = ""
+    /// Edits of waiting messages, by the message, until Done.
+    var edits: [UUID: String] = [:]
+}
+
+/// What is typed in each chat a host has shown, by its folder.
+@MainActor
+final class ChatsTyped {
+    private var chats: [String: ChatTyped] = [:]
+
+    subscript(workspace: URL) -> ChatTyped {
+        let key = workspace.standardizedFileURL.path
+        if let typed = chats[key] { return typed }
+        let typed = ChatTyped()
+        chats[key] = typed
+        return typed
+    }
+
+    /// Its chat has been deleted.
+    func empty(_ workspace: URL) {
+        self[workspace].words = ""
+        self[workspace].edits = [:]
     }
 }
 
@@ -3218,11 +3258,6 @@ enum KeptAgentChats {
     /// exactly when a pane reopens on a run that outlived it.
     static func existing(provider: AIProviderCLI, workspace: URL) -> NativeAgentChatModel? {
         models["\(provider.rawValue)|\(workspace.standardizedFileURL.path)"]
-    }
-
-    /// Whether a pane shows words not sent to any provider in this workspace.
-    static func hasUnsentWords(in workspace: URL) -> Bool {
-        AIProviderCLI.allCases.contains { existing(provider: $0, workspace: workspace)?.hasUnsentWords == true }
     }
 
     /// Whether a reply is arriving in any provider's chat on this workspace.
@@ -3603,9 +3638,6 @@ final class NativeAgentChatModel: ObservableObject {
     func stopShowing(for token: AnyHashable) {
         panes[token] = nil
     }
-
-    /// Whether a pane showing this chat has words typed and not sent.
-    var hasUnsentWords: Bool { panes.values.contains { $0.hasUnsentWords } }
 
     /// Whether anyone is looking at this chat now, asked as its turn ends.
     private var isWatched: Bool { panes.values.contains { $0.isWatched } }
@@ -6021,7 +6053,11 @@ struct NativeAgentChatView: View {
     /// Shows the writing's Terminal, where the host has one.
     private var showTerminal: (() -> Void)?
     private var isHiddenByHost = false
-    @State private var draft = ""
+    private let typed: ChatTyped
+    private var draft: String {
+        get { typed.words }
+        nonmutating set { typed.words = newValue }
+    }
     /// The settings that stopped an OpenCode turn, for Show in Finder beside
     /// the words.
     @State private var refusedSettings: [URL] = []
@@ -6048,6 +6084,7 @@ struct NativeAgentChatView: View {
     init(
         provider: AIProviderCLI,
         workspace: URL,
+        typed: ChatTyped,
         mode: AgentChatMode = .writing,
         canSend: Bool = true,
         preparePrompt: @escaping (String) async throws -> PreparedPrompt = { ($0, nil) },
@@ -6069,6 +6106,7 @@ struct NativeAgentChatView: View {
         self.onTurnChanged = onTurnChanged
         self.onTurnBoundary = onTurnBoundary
         self.workspaceFolder = workspace
+        self.typed = typed
         // **One model per provider and workspace, for every pane.** A
         // writing pane used to build its own, and the same writing can be
         // open twice — its own window, and that writing opened from the
@@ -6421,6 +6459,7 @@ struct NativeAgentChatView: View {
             QueuedMessagesView(
                 messages: model.queued,
                 isReserved: { model.isReserved($0) },
+                typed: typed,
                 edit: { model.updateQueued($0, text: $1) },
                 remove: { model.removeQueued($0) },
                 moveUp: { model.sendQueuedSooner($0) },
@@ -6449,7 +6488,7 @@ struct NativeAgentChatView: View {
                             )
                         }
                         NativeAgentChatInputView(
-                            message: $draft,
+                            message: Bindable(typed).words,
                             placeholder: model.isRunning ? "\(provider.shortName) is working…" : "Message \(provider.shortName)",
                             isHeld: isHeldByTerminal
                         ) { prompt in
@@ -6530,7 +6569,6 @@ struct NativeAgentChatView: View {
         }
         .reportsVisibility(to: visibility)
         .onChange(of: isHiddenByHost, initial: true) { _, hidden in visibility.isHiddenByHost = hidden }
-        .onChange(of: draft.contains { !$0.isWhitespace }, initial: true) { _, has in visibility.hasUnsentWords = has }
         .onAppear {
             loadSavedPermissions()
             loadChatGrants()
@@ -6663,13 +6701,20 @@ struct NativeAgentChatView: View {
             // The host's list asks during a reply too, which goes on without
             // its pane, and where only another provider has been spoken to.
             guard model.sendingPlaceholder.isEmpty else { return }
-            if !draft.isEmpty { wordsForNewChat?.wrappedValue = draft }
+            if !draft.isEmpty {
+                wordsForNewChat?.wrappedValue = draft
+                draft = ""
+            }
             openNewChat()
         }
         .onAppear {
             guard let words = wordsForNewChat?.wrappedValue else { return }
             wordsForNewChat?.wrappedValue = nil
             draft = NativeAgentChatModel.merging(words, into: draft)
+        }
+        // An edit goes with its message: sent, removed or cleared away.
+        .onChange(of: model.queued.map(\.id)) { old, new in
+            for gone in Set(old).subtracting(new) { typed.edits[gone] = nil }
         }
         .onChange(of: canStartNewChat, initial: true) { _, can in newChatAvailable?(can) }
         .confirmationDialog(

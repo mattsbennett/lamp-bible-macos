@@ -89,13 +89,15 @@ final class AgentTurnPush {
     private let showsReply: @MainActor () -> Bool
     private let now: () -> Date
     private let pause: @MainActor (Duration) async -> Void
+    private let sleep: @MainActor (Duration) async -> Void
 
     init(
         store: Store?, defaults: UserDefaults = .standard,
         isOn: @escaping @MainActor () -> Bool = { AIFeatures.isEnabledNow && !KeptAgentChats.isQuitting },
         showsReply: @escaping @MainActor () -> Bool = { AgentTurnNotifications.showsReplyNow },
         now: @escaping () -> Date = { Date() },
-        pause: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+        pause: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.store = store
         self.defaults = defaults
@@ -103,6 +105,7 @@ final class AgentTurnPush {
         self.showsReply = showsReply
         self.now = now
         self.pause = pause
+        self.sleep = sleep
     }
 
     /// Every save and deletion in the order asked for, one after another. Two
@@ -112,9 +115,12 @@ final class AgentTurnPush {
     private(set) var tail: Task<Void, Never>?
     /// Done once every save now waiting to be tried again has been.
     private(set) var retries: Task<Void, Never>?
-    /// Goes up as records are cleared: a save asked for before that isn't
-    /// made after it, though the person has allowed them again since.
-    private var clearings = 0
+    /// How often each device's records have been cleared, and all of them.
+    private var clearings: [String: Int] = [:], allCleared = 0
+
+    /// Goes up as this device's records are cleared: a save that dates from
+    /// before that isn't made after it, though it is allowed again since.
+    func clearing(of device: String) -> Int { clearings[device, default: 0] + allCleared }
     /// The latest turn end asked for, by record. A writing turn's push waits
     /// on its collect, in which a later turn of the same chat can end and be
     /// pushed first; the line keeps the order asked for, not the order the
@@ -128,16 +134,19 @@ final class AgentTurnPush {
         tail = Task(priority: .utility) {
             await previous?.value
             await work(store)
+            wakeWhenDue()
         }
     }
 
     /// Writes the record, best effort: a Mac not signed in to iCloud, or
     /// offline, leaves the phone to find the reply when it is next opened.
     ///
+    /// `clearing`: what `clearing(of:)` was as the turn ended.
+    ///
     /// `stillAllowed` is asked again once the save's turn in the line comes,
     /// since a slow save ahead of it can outlast the device's trust or the
     /// remote setting.
-    func tell(_ ended: Ended, stillAllowed: @escaping @MainActor () -> Bool) {
+    func tell(_ ended: Ended, since clearing: Int, stillAllowed: @escaping @MainActor () -> Bool) {
         guard store != nil, isOn() else { return }
         let name = Self.recordName(for: ended)
         if let latest = latestEnd[name], latest >= ended.endedAt { return }
@@ -145,7 +154,7 @@ final class AgentTurnPush {
         // Made as it is saved, not when asked for: the setting for the
         // reply's words is read as it stands when the record is written, so
         // one turned off while this waited is honoured.
-        write(name, for: ended.deviceID, keptFor: 24 * 60 * 60, while: { [self] in
+        write(name, for: ended.deviceID, keptFor: 24 * 60 * 60, since: clearing, while: { [self] in
             latestEnd[name] == ended.endedAt && stillAllowed()
         }) { [self] in Self.record(for: ended, showsReply: showsReply()) }
         takeAway()
@@ -159,35 +168,38 @@ final class AgentTurnPush {
     /// subscription to the records that name it, kept while its notifications
     /// are on. That is looked for just before each save and never remembered,
     /// so a phone that has turned them on or off is heard at once. Finding
-    /// none is believed the second time: the phone may be saving it now.
+    /// none is believed the second time (`foundNone`): the phone may be saving
+    /// it now.
     private func write(
-        _ name: String, for device: String, keptFor kept: TimeInterval, since asked: Int? = nil,
+        _ name: String, for device: String, keptFor kept: TimeInterval, since clearing: Int, foundNone: Bool = false,
         pauses: ArraySlice<Duration> = [.seconds(5), .seconds(15), .seconds(40)],
         while allowed: @escaping @MainActor () -> Bool, _ record: @escaping @MainActor () -> CKRecord
     ) {
-        let asked = asked ?? clearings
         inLine { [self] store in
-            guard asked == clearings, isOn(), allowed() else { return }
+            var foundNone = foundNone
+            guard clearing == self.clearing(of: device), isOn(), allowed() else { return }
             do {
                 let isWanted = Self.names(device, in: try await store.subscriptions())
-                guard asked == clearings, isOn(), allowed() else { return }
+                guard clearing == self.clearing(of: device), isOn(), allowed() else { return }
                 if isWanted {
                     // Listed first, so that one saved as Lamp quits is taken
                     // away; kept longer only once it is known to be saved.
                     if due[name] == nil { due[name] = 0 }
                     try await store.save(record())
-                    if kept > 0, asked == clearings { due[name] = now().timeIntervalSince1970 + kept }
+                    if kept > 0, clearing == self.clearing(of: device) { due[name] = now().timeIntervalSince1970 + kept }
                     return
                 }
                 Self.log.notice("turn push not saved: no notifications wanted by \(device, privacy: .public)")
-                if pauses.startIndex > 0 { return }
+                if foundNone { return }
+                foundNone = true
             } catch {
                 Self.log.error("turn push \(name, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
             }
             guard let next = pauses.first else { return }
-            retries = Task { [others = retries] in
+            retries = Task { [foundNone, others = retries] in
                 await pause(next)
-                write(name, for: device, keptFor: kept, since: asked, pauses: pauses.dropFirst(), while: allowed, record)
+                write(name, for: device, keptFor: kept, since: clearing, foundNone: foundNone,
+                      pauses: pauses.dropFirst(), while: allowed, record)
                 await tail?.value
                 await others?.value
             }
@@ -311,7 +323,7 @@ final class AgentTurnPush {
         // in this one.
         let name = Self.waitRecordName(deviceID: waiting.deviceID, chatID: waiting.chat.id)
         activeWaits[name, default: []].insert(waiting.waitID)
-        write(name, for: waiting.deviceID, keptFor: 0, while: { [self] in
+        write(name, for: waiting.deviceID, keptFor: 0, since: clearing(of: waiting.deviceID), while: { [self] in
             activeWaits[name]?.contains(waiting.waitID) == true && stillWaiting()
         }) { Self.record(for: waiting) }
         takeAway()
@@ -375,8 +387,12 @@ final class AgentTurnPush {
     /// forgotten, or chats from paired devices are turned off.
     func clear(device: String? = nil) {
         guard store != nil else { return }
-        clearings += 1
-        if let device { devices[device] = now().timeIntervalSince1970 }
+        if let device {
+            clearings[device, default: 0] += 1
+            devices[device] = now().timeIntervalSince1970
+        } else {
+            allCleared += 1
+        }
         var listed = due
         for name in listed.keys where device.map({ Self.isName(name, of: $0) }) ?? true {
             listed[name] = 0
@@ -388,9 +404,10 @@ final class AgentTurnPush {
 
     /// Deletes, in the line, what is to go by then: a name saved again
     /// meanwhile has a new time and stays. What couldn't be deleted stays
-    /// listed, and is tried again with the next push, a change of settings
-    /// and the next launch.
+    /// listed, and is tried again with the next push, a change of settings,
+    /// the next time something is due and the next launch.
     func takeAway() {
+        wakeWhenDue()
         guard !dueNow.isEmpty || isLookUpDue else { return }
         inLine { [self] store in
             if isLookUpDue { await lookUp(store) }
@@ -398,9 +415,32 @@ final class AgentTurnPush {
         }
     }
 
-    private var isLookUpDue: Bool {
-        !devices.isEmpty && now().timeIntervalSince1970 >= defaults.double(forKey: "agent.turnPush.nextLookUp")
+    /// The time of the next thing due, and what waits for it.
+    private(set) var waking: (at: Double, task: Task<Void, Never>)?
+
+    /// Waits for the next time that a listed record or the look for others is
+    /// due, in place of any wait for another time.
+    private func wakeWhenDue() {
+        let now = now().timeIntervalSince1970
+        let next = (due.values + (devices.isEmpty ? [] : [nextLookUp])).filter { $0 > now }.min()
+        guard next != waking?.at else { return }
+        waking?.task.cancel()
+        waking = next.map { next in
+            (next, Task { [weak self, sleep] in
+                await sleep(.seconds(next - now))
+                guard !Task.isCancelled, let self else { return }
+                waking = nil
+                takeAway()
+            })
+        }
     }
+
+    private var nextLookUp: Double {
+        get { defaults.double(forKey: "agent.turnPush.nextLookUp") }
+        set { defaults.set(newValue, forKey: "agent.turnPush.nextLookUp") }
+    }
+
+    private var isLookUpDue: Bool { !devices.isEmpty && now().timeIntervalSince1970 >= nextLookUp }
 
     /// Lists, to go now, every record of this Mac's devices that isn't
     /// listed: what a Lamp that kept no list wrote, or one that crashed. Once
@@ -408,18 +448,17 @@ final class AgentTurnPush {
     /// looked for until a day has passed and nothing of its is found.
     private func lookUp(_ store: Store) async {
         let day: Double = 24 * 60 * 60, start = now().timeIntervalSince1970
-        var next = start + 10 * 60
         do {
             let found = try await store.records(Array(devices.keys)).map(\.recordName)
             for name in found where due[name] == nil { due[name] = 0 }
             devices = devices.filter { device, forgotten in
                 forgotten == 0 || start < forgotten + day || found.contains { Self.isName($0, of: device) }
             }
-            next = start + day
+            nextLookUp = start + day
         } catch {
             Self.log.error("turn pushes not looked for: \(error.localizedDescription, privacy: .public)")
+            nextLookUp = start + 10 * 60
         }
-        defaults.set(next, forKey: "agent.turnPush.nextLookUp")
     }
 
     /// Deletes records in batches CloudKit takes, so a backlog left by a long

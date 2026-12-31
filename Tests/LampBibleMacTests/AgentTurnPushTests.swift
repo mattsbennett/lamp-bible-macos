@@ -101,6 +101,13 @@ final class FakePushStore: @unchecked Sendable {
     }
 }
 
+extension AgentTurnPush {
+    /// A turn that ended just now.
+    func tell(_ ended: Ended, stillAllowed: @escaping @MainActor () -> Bool) {
+        tell(ended, since: clearing(of: ended.deviceID), stillAllowed: stillAllowed)
+    }
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct AgentTurnPushTests {
     private let phone = "5B0C1C6E-6B0E-4C55-9D5F-0A5B3C1D2E3F"
@@ -110,10 +117,12 @@ final class FakePushStore: @unchecked Sendable {
     /// what the test makes of them.
     private func push(
         _ database: FakePushStore, _ temporary: TemporaryDefaults, showsReply: @escaping @MainActor () -> Bool = { true },
-        now: @escaping () -> Date = { Date(timeIntervalSince1970: 1) }, pause: @escaping @MainActor (Duration) async -> Void = { _ in }
+        now: @escaping () -> Date = { Date(timeIntervalSince1970: 1) }, pause: @escaping @MainActor (Duration) async -> Void = { _ in },
+        sleep: @escaping @MainActor (Duration) async -> Void = { _ in await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
     ) -> AgentTurnPush {
         AgentTurnPush(
-            store: database.store, defaults: temporary.defaults, isOn: { true }, showsReply: showsReply, now: now, pause: pause)
+            store: database.store, defaults: temporary.defaults, isOn: { true }, showsReply: showsReply, now: now,
+            pause: pause, sleep: sleep)
     }
 
     /// Everything asked of the push done, what that asked for in turn
@@ -184,6 +193,23 @@ final class FakePushStore: @unchecked Sendable {
         push.tell(ended(phone, "b")) { true }
         await settle(push)
         #expect(database.records == ["turn.\(phone).writing:b"])
+
+        // Only an answer counts: one look that failed is not one that found
+        // nothing.
+        for (chat, answers) in [("c", ["fails", "none", "on"]), ("d", ["none", "fails", "none", "on"])] {
+            database.turnOff()
+            var left = answers[...]
+            meanwhile = { [phone] in
+                let next = left.popFirst()
+                database.fail(next == "fails" ? ["subscriptions"] : [])
+                if next == "on" { database.turnOn([phone]) }
+            }
+            meanwhile()
+            push.tell(ended(phone, chat)) { true }
+            await settle(push)
+            #expect(left.isEmpty == (chat == "c"))
+        }
+        #expect(database.records == ["turn.\(phone).writing:b", "turn.\(phone).writing:c"])
     }
 
     /// A look at what the phone wants, or a save, that fails is made again:
@@ -385,6 +411,32 @@ final class FakePushStore: @unchecked Sendable {
         #expect(database.records == ["turn.\(phone).writing:a"])
     }
 
+    /// A turn is told only if chats have been allowed since it ended, and a
+    /// device forgotten meanwhile takes no other's with it.
+    @Test func aDeviceForgottenAsATurnIsToldLeavesTheOthersTold() async {
+        let database = FakePushStore(), temporary = TemporaryDefaults("turn-push-")
+        defer { temporary.remove() }
+        let push = push(database, temporary)
+        database.turnOn([phone, tablet])
+        let endedOnPhone = push.clearing(of: phone), endedOnTablet = push.clearing(of: tablet)
+        let hold = database.hold("save")
+        push.tell(ended(tablet, "a"), since: endedOnTablet) { true }
+        await hold.reached()
+        push.clear(device: phone)
+        hold.release()
+        push.tell(ended(phone, "a"), since: endedOnPhone) { true }
+        push.tell(ended(tablet, "b"), since: endedOnTablet) { true }
+        await settle(push)
+        #expect(database.records == ["turn.\(tablet).writing:a", "turn.\(tablet).writing:b"])
+        push.takeAway()
+        await settle(push)
+        #expect(database.records.count == 2)
+        push.clear()
+        push.tell(ended(tablet, "c"), since: endedOnTablet) { true }
+        await settle(push)
+        #expect(database.records.isEmpty)
+    }
+
     /// A deletion still being made as chats are turned on again and a turn
     /// ends: the turn is told after it.
     @Test func aTurnEndingDuringADeletionIsTold() async {
@@ -422,6 +474,65 @@ final class FakePushStore: @unchecked Sendable {
         await settle(push)
         #expect(database.records == ["turn.\(phone).writing:b"])
         #expect(!database.calls.contains("records"))
+    }
+
+    /// With nothing else happening, the push wakes for whatever is next due:
+    /// a record's day, or the look for others; one wait at a time.
+    @Test func whatIsDueGoesWithNothingElseHappening() async throws {
+        let database = FakePushStore(), temporary = TemporaryDefaults("turn-push-")
+        defer { temporary.remove() }
+        let day: Double = 24 * 60 * 60
+        var now = Date(timeIntervalSince1970: day)
+        var sleeps: [Duration] = [], asleep: [CheckedContinuation<Void, Never>] = []
+        let push = push(database, temporary, now: { now }, sleep: { length in
+            sleeps.append(length)
+            await withCheckedContinuation { asleep.append($0) }
+        })
+        func wake() { while let next = asleep.popLast() { next.resume() } }
+        defer { wake() }
+        /// The time it waits for, come.
+        func next(_ time: Double) async throws {
+            let waking = try #require(push.waking)
+            #expect(waking.at == time)
+            now = Date(timeIntervalSince1970: time)
+            var isOver = false
+            Task {
+                await waking.task.value
+                isOver = true
+            }
+            while !isOver {
+                try Task.checkCancellation()
+                wake()
+                await Task.yield()
+            }
+            await settle(push)
+        }
+        database.turnOn([phone])
+        push.know([phone])
+        await settle(push)
+        now += 100
+        push.tell(ended(phone, "a")) { true }
+        await settle(push)
+        try await next(day * 2)
+        #expect(sleeps.first == .seconds(day))
+        #expect(database.calls.filter { $0 == "records" }.count == 2 && database.records.count == 1)
+        try await next(day * 2 + 100)
+        #expect(database.records.isEmpty)
+        database.fail(["records"])
+        try await next(day * 3)
+        try await next(day * 3 + 10 * 60)
+
+        // With nothing left to go, nothing is waited for.
+        let others = TemporaryDefaults("turn-push-")
+        defer { others.remove() }
+        let another = self.push(database, others, now: { now })
+        another.tell(ended(phone, "a")) { true }
+        await settle(another)
+        let waiting = try #require(another.waking)
+        #expect(waiting.at == day * 4 + 10 * 60)
+        another.clear()
+        await settle(another)
+        #expect(another.waking == nil && waiting.task.isCancelled)
     }
 
     /// Once a day, what this Mac's devices have in iCloud and it has no list

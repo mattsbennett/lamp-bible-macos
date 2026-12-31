@@ -243,7 +243,7 @@ struct AgentChatControlRenderTests {
         for width in [320.0, 420.0, 720.0] {
             for way in [AgentChatSteering.Way.steer, .stopAndSend] {
                 let size = try Self.render("queue-\(way == .steer ? "steer" : "stop-and-send")", width: width, QueuedMessagesView(
-                    messages: messages, isReserved: { $0 == messages[1].id }, edit: { _, _ in }, remove: { _ in },
+                    messages: messages, isReserved: { $0 == messages[1].id }, typed: ChatTyped(), edit: { _, _ in }, remove: { _ in },
                     moveUp: { _ in }, way: { _ in way }, sendNow: { _, _ in }
                 ))
                 #expect(abs(size.width - width) < 1, "\(size)")

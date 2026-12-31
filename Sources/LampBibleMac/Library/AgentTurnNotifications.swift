@@ -386,8 +386,6 @@ final class PaneVisibility {
     /// Hidden by its host though still drawn: a writing's chat kept mounted,
     /// unseen, behind its Terminal.
     var isHiddenByHost = false
-    /// Its field has words in it, which go with the pane.
-    var hasUnsentWords = false
 
     var isWatched: Bool {
         guard !isHiddenByHost, NSApp.isActive, let view, let window = view.window,

@@ -40,6 +40,7 @@ struct ReaderChatSidebarView: View {
     /// Whether anything has been said in this chat, and no reply is running.
     @State private var canStartNewChat = false
     @State private var newChatAsked = false
+    @State private var typed = ChatsTyped()
     /// Typed in the chat a new one was started from, and not sent.
     @State private var wordsForNewChat: String?
     @State private var forkError: String?
@@ -365,6 +366,7 @@ struct ReaderChatSidebarView: View {
                 NativeAgentChatView(
                     provider: provider,
                     workspace: workspace,
+                    typed: typed[workspace],
                     mode: .reader(configuration),
                     canSend: context != nil,
                     preparePrompt: { question in
@@ -481,6 +483,11 @@ struct ReaderChatSidebarView: View {
         .onChange(of: chatID) { _, _ in
             prepareWorkspace()
             loadStartedWritings()
+        }
+        .onReceive(OpenReaderChats.deleted) { ids in
+            for id in ids {
+                typed.empty(ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: libraryModel.library.rootURL, chatID: id))
+            }
         }
         .onChange(of: provider) { _, _ in loadChoices() }
         // A skill turned off or on in Settings, here or on another Mac,

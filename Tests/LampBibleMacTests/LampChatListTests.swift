@@ -47,6 +47,67 @@ struct LampChatListTests {
         return abs(left - right) <= 1
     }
 
+    // MARK: What is typed
+
+    @MainActor private final class Remakes: ObservableObject { @Published var count = 0 }
+
+    private struct Remade: View {
+        @ObservedObject var remakes: Remakes
+        let chat: NativeAgentChatView
+        var body: some View {
+            chat.identityShownByHost().id(remakes.count)
+        }
+    }
+
+    /// The message field's words and an unfinished edit of a waiting message
+    /// are there when the pane is made again, as for another provider; the
+    /// edit until Done, or until its message has gone.
+    @Test func whatIsTypedOutlivesItsPane() async throws {
+        let remakes = Remakes()
+        let pane = try Pane(Pane.conversation(turns: 1), wrap: { chat, _ in AnyView(Remade(remakes: remakes, chat: chat)) })
+        defer { pane.close() }
+        try await pane.open()
+        pane.model.holdQueue()
+        let first = try #require(pane.model.enqueue("Then the second")), second = try #require(pane.model.enqueue("And the third"))
+        func fields() -> [NSTextField] {
+            pane.views.compactMap { $0 as? NSTextField }.filter { $0.isEditable && !$0.isDescendant(of: pane.list) }
+        }
+        func type(_ text: String, over words: String) throws {
+            let field = try #require(fields().first { $0.stringValue == words })
+            #expect(pane.window.makeFirstResponder(field))
+            let editor = try #require(pane.window.firstResponder as? NSTextView)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        /// What a click on the message does, which AppKit gives no window
+        /// out of sight.
+        func edit(_ message: UUID, _ words: String) async throws {
+            pane.typed.edits[message] = words
+            try await pane.drawn("its field") { fields().contains { $0.stringValue == words } }
+        }
+        try await edit(first, "Then the second")
+        try type("Then the second verse", over: "Then the second")
+        try type("Shorten it", over: "")
+        await pane.pass(3)
+        #expect(pane.typed.words == "Shorten it" && pane.typed.edits == [first: "Then the second verse"])
+
+        let before = fields()
+        remakes.count += 1
+        try await pane.drawn("the pane made again") { fields().count == 2 && !fields().contains { before.contains($0) } }
+        await pane.pass(3)
+        #expect(Set(fields().map(\.stringValue)) == ["Shorten it", "Then the second verse"])
+        #expect(pane.model.queued.map(\.text) == ["Then the second", "And the third"])
+
+        try type("Then the second verse again", over: "Then the second verse")
+        try #require(pane.window.firstResponder as? NSTextView).doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await pane.drawn("the message as edited") { pane.model.queued.first?.text == "Then the second verse again" }
+        #expect(pane.typed.edits.isEmpty)
+
+        try await edit(second, "And the third")
+        #expect(pane.typed.edits == [second: "And the third"])
+        pane.model.clearConversation()
+        try await pane.drawn("no messages waiting") { pane.typed.edits.isEmpty }
+    }
+
     // MARK: Send
 
     /// The owner's first complaint: nothing in view after Send.
