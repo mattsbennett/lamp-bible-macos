@@ -35,6 +35,8 @@ struct AgentTurnNotificationsTests {
         #expect(AgentTurnNotifications.body(for: .replied("**Yes.**"), showsReply: false) == "Replied.")
         #expect(AgentTurnNotifications.body(for: .failed("Signed out."), showsReply: true)
             == "Couldn\u{2019}t finish: Signed out.")
+        // A failure's words can be a tool's output.
+        #expect(AgentTurnNotifications.body(for: .failed("Signed out."), showsReply: false) == "Couldn\u{2019}t finish.")
     }
 
     @Test func aRouteSurvivesTheNotificationsUserInfo() {
@@ -139,6 +141,26 @@ struct AgentTurnNotificationsTests {
         #expect(record["body"] as? String == "Replied.")
         let written = record.allKeys().compactMap { record[$0] as? String }
         #expect(!written.contains { $0.contains("Secret") })
+        #expect(record["title"] as? String == "Sermon")
+    }
+
+    /// A reader chat's title can be the person's question, and a failure's
+    /// words a tool's output: neither is written, in `summary` either, which
+    /// the phone shows where its own switch is off.
+    @MainActor
+    @Test func withoutTheReplyAllowedNeitherIsTheQuestionNorWhatFailed() {
+        let ended = AgentTurnPush.Ended(
+            deviceID: "phone-1", chat: .reader(UUID()), turnID: UUID(), title: "Reader Chat",
+            subtitle: "Secret question", outcome: .failed("Secret output"), endedAt: Date()
+        )
+        let record = AgentTurnPush.record(for: ended, showsReply: false)
+        #expect(record["title"] as? String == "Reader Chat" && record["subtitle"] as? String == "")
+        #expect(record["body"] as? String == "Couldn\u{2019}t finish.")
+        #expect(!record.allKeys().compactMap { record[$0] as? String }.contains { $0.contains("Secret") })
+        let shown = AgentTurnPush.record(for: ended, showsReply: true)
+        #expect(shown["subtitle"] as? String == "Secret question")
+        #expect(shown["body"] as? String == "Couldn\u{2019}t finish: Secret output")
+        #expect(shown["summary"] as? String == "Couldn\u{2019}t finish.")
     }
 
     @MainActor

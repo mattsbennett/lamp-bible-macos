@@ -83,7 +83,9 @@ enum AgentTurnNotifications {
         AIFeatures.isEnabledNow && UserDefaults.standard.bool(forKey: enabledKey)
     }
 
-    /// On unless turned off: the start of the reply is the useful part.
+    /// On unless turned off: the start of the reply is the useful part. For
+    /// this Mac's notifications and for what a paired phone is told
+    /// (`AgentTurnPush`).
     static var showsReplyNow: Bool {
         UserDefaults.standard.object(forKey: showsReplyKey) as? Bool ?? true
     }
@@ -136,6 +138,8 @@ enum AgentTurnNotifications {
         context.route.notificationIdentifier + ".waiting." + provider
     }
 
+    /// Without `showsReply`, no words but Lamp's own: a failure's can be a
+    /// tool's output.
     static func body(for outcome: Outcome, showsReply: Bool) -> String {
         switch outcome {
         case .replied(let reply):
@@ -144,7 +148,7 @@ enum AgentTurnNotifications {
         case .stoppedByLamp(let reason):
             return reason
         case .failed(let failure):
-            return "Couldn\u{2019}t finish: \(failure)"
+            return showsReply ? "Couldn\u{2019}t finish: \(failure)" : "Couldn\u{2019}t finish."
         case .notice(let notice):
             return notice
         }
@@ -173,6 +177,63 @@ enum AgentTurnNotifications {
         let cut = text.prefix(limit)
         let atWord = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
         return atWord.trimmingCharacters(in: CharacterSet.whitespaces.union(.punctuationCharacters)) + "\u{2026}"
+    }
+}
+
+/// Settings for being told of a finished turn, on this Mac and, for the
+/// words shown, on paired devices.
+struct AgentTurnNotificationSettings: View {
+    @AppStorage(AgentTurnNotifications.enabledKey) private var isEnabled = false
+    @AppStorage(AgentTurnNotifications.showsReplyKey) private var showsReply = true
+    @AppStorage(AgentRemoteHost.enabledKey) private var allowsDevices = false
+    @State private var problem: String?
+
+    var body: some View {
+        Section {
+            Toggle("Notify when a chat finishes a turn", isOn: $isEnabled)
+            .tint(Color.lampAccentMuted)
+            Toggle("Show the start of the reply", isOn: $showsReply)
+            .tint(Color.lampAccentMuted)
+            // A paired device is told whether or not this Mac notifies.
+            .disabled(!isEnabled && !allowsDevices)
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            Text(
+                """
+                When a reader chat or a writing’s assistant finishes \
+                while you are elsewhere, in a chat or in Terminal. \
+                Not for one on screen, one you stopped, or one your \
+                phone asked.
+
+                The start of the reply is shown in this Mac’s \
+                notifications and in those on your paired iPhone and \
+                iPad. With it off, they leave out the reply, what went \
+                wrong, and a reader chat’s title.
+                """
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        // Asked when it is turned on, not at launch. Left on if
+        // refused, so allowing it later in System Settings is all
+        // it takes, as the reading reminder does.
+        .onChange(of: isEnabled, initial: true) { _, isOn in
+            guard isOn else {
+                problem = nil
+                return
+            }
+            Task {
+                let granted = await AgentTurnNotifications.requestAuthorization()
+                problem = granted ? nil
+                    : "Notifications are off for Lamp Bible. Allow them in System Settings ▸ Notifications."
+            }
+        }
     }
 }
 

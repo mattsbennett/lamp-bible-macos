@@ -190,15 +190,12 @@ struct SlidePresentationView: View {
         .task {
             remoteHost.commandHandler = handleRemoteCommand
             remoteHost.start()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                broadcastRemoteState()
-            }
+            await LampPresentationRemoteHost.keepTelling { broadcastRemoteState() }
         }
         .onChange(of: position) { broadcastRemoteState() }
         .onChange(of: isBlack) { broadcastRemoteState() }
         .onChange(of: isClipPaused) { broadcastRemoteState() }
-        .onDisappear { remoteHost.commandHandler = nil }
+        .onDisappear { remoteHost.presentationEnded() }
         .background(SlidePresentationWindowController(handleCommand: handleKeyboardCommand))
     }
 

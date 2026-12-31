@@ -22,7 +22,9 @@ struct AgentRemoteSettingsSection: View {
                 A paired iPhone or iPad can read your reader chats and carry \
                 them on, while Lamp is open on this Mac. The chats run here, \
                 with the same library access as a reader chat in a window, \
-                and nothing passes through anyone else's servers.
+                and go straight between this Mac and the device. A device with \
+                notifications on is told through your iCloud account when a \
+                chat it asked in finishes or waits for your answer.
                 """
             )
             .font(.caption)

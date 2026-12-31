@@ -52,7 +52,13 @@ final class AgentRemoteHost: ObservableObject {
     /// Bonjour cannot tell it: a tailnet carries no multicast.
     @Published private(set) var tailnetAddresses: [LampAgentRemoteAddress] = []
 
-    private let trust = LampAgentRemoteTrustStore()
+    private let trust: LampAgentRemoteTrustStore
+    /// What a phone is told through iCloud.
+    private let push: AgentTurnPush
+    private let isAIOn: @MainActor () -> Bool
+    private let isSwitchedOn: @MainActor () -> Bool
+    /// Off in a test, which joins its devices itself (`join`).
+    private let usesNetwork: Bool
     /// The keychain is read and written here, never on the main thread: a
     /// build signed differently from the one that wrote the item is asked
     /// about it, and the app would stand still behind the prompt.
@@ -78,12 +84,9 @@ final class AgentRemoteHost: ObservableObject {
     /// sleep closes while the turn runs on, so forgetting the device or
     /// turning the host off still stops them — and only them.
     private var runs: [String: [(model: NativeAgentChatModel, turn: UUID)]] = [:]
-    /// The request each question a device sent came with, by the question's
-    /// id, so the events that carry it name it (`LampAgentRemoteChatState
-    /// .askedBy`). The last few only: a question is told moments after it is
-    /// asked, and a device that missed it is sent a snapshot instead.
-    private var askedBy: [UUID: UUID] = [:]
-    private var askedOrder: [UUID] = []
+    /// The questions being made ready to run, by their requests' ids
+    /// (`once`).
+    private var preparing: [UUID: Preparing] = [:]
     private weak var libraryModel: LibraryModel?
 
     private var settingsObserver: AnyCancellable?
@@ -96,9 +99,24 @@ final class AgentRemoteHost: ObservableObject {
     private var loadingTitles: Task<Void, Never>?
     private var pull: (@MainActor () async -> Void)?
 
-    private var isAllowed: Bool {
-        AIFeatures.isEnabledNow && UserDefaults.standard.bool(forKey: Self.enabledKey)
+    init(
+        trust: LampAgentRemoteTrustStore = LampAgentRemoteTrustStore(), push: AgentTurnPush? = nil,
+        usesNetwork: Bool = true, isAIOn: @escaping @MainActor () -> Bool = { AIFeatures.isEnabledNow },
+        isSwitchedOn: @escaping @MainActor () -> Bool = { UserDefaults.standard.bool(forKey: AgentRemoteHost.enabledKey) }
+    ) {
+        self.trust = trust
+        self.push = push ?? .shared
+        self.usesNetwork = usesNetwork
+        self.isAIOn = isAIOn
+        self.isSwitchedOn = isSwitchedOn
     }
+
+    private var isAllowed: Bool { isAIOn() && isSwitchedOn() }
+
+    /// Whether devices are being served: between `start` and `stop`.
+    private var isServing: Bool { usesNetwork ? listener != nil : isServingUnheard }
+    /// Serving with no listener, in a test.
+    private var isServingUnheard = false
 
     /// Given the library at launch, and from then on follows the settings:
     /// on exactly while the AI switch and this host's own are both on.
@@ -114,7 +132,7 @@ final class AgentRemoteHost: ObservableObject {
                 MainActor.assumeIsolated { self?.followSettings() }
             }
         renameObserver = OpenReaderChats.renamed.sink { [weak self] id, title in
-            guard let self, self.listener != nil else { return }
+            guard let self, self.isServing else { return }
             self.readerTitles[id] = title
         }
         deletionObserver = OpenReaderChats.deleted.sink { [weak self] ids in
@@ -144,10 +162,10 @@ final class AgentRemoteHost: ObservableObject {
         followSettings()
     }
 
-    private func followSettings() {
+    func followSettings() {
         // Waits whose records a failed delete or a quit left, whether or not
         // remote chats are on now: the phone keeps their alerts until then.
-        AgentTurnPush.clearPending()
+        push.clearPending()
         if isAllowed { start() } else { stop() }
         // Library access may have changed: the open chats' helpers read their
         // policy file on every call, so it is rewritten now, not at the next
@@ -179,6 +197,7 @@ final class AgentRemoteHost: ObservableObject {
                     }
                     self.knownHostSecret = secret
                     self.canKeepPairings = readable
+                    self.push.sweep(devices: self.devices.map(\.id))
                     self.closeUntrusted()
                 }
             }
@@ -210,6 +229,7 @@ final class AgentRemoteHost: ObservableObject {
         devices.removeAll { $0.id == device.id }
         closeUntrusted()
         stopRuns(of: device.id)
+        push.clear(devices: [device.id])
         let id = device.id
         changeTrust { $0.forget(deviceID: id) }
     }
@@ -230,9 +250,9 @@ final class AgentRemoteHost: ObservableObject {
     // MARK: Listening
 
     private func start() {
-        guard listener == nil else { return }
+        guard !isServing else { return }
         // Waits whose records a failed delete or a quit left behind.
-        AgentTurnPush.clearPending()
+        push.clearPending()
         refreshDevices()
         // Snapshots are synchronous. Read the titles off the main actor,
         // keeping any rename made while the directory was being read.
@@ -243,6 +263,10 @@ final class AgentRemoteHost: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self?.readerTitles.merge(titles) { current, _ in current }
             }
+        }
+        guard usesNetwork else {
+            isServingUnheard = true
+            return
         }
         listen(onLampsPort: true)
         let monitor = NWPathMonitor()
@@ -304,15 +328,17 @@ final class AgentRemoteHost: ObservableObject {
         pathMonitor?.cancel()
         pathMonitor = nil
         tailnetAddresses = []
-        guard listener != nil || !peers.isEmpty else { return }
+        guard isServing || !peers.isEmpty else { return }
         listener?.cancel()
         listener = nil
+        isServingUnheard = false
         for peer in Array(peers.values) {
             // Told why, where it can be, and what it started stopped: the
             // switch went off under it.
             revoke(peer, reason: "Chats from this Mac are turned off.", code: LampAgentRemoteFailure.aiOff)
         }
         for device in Array(runs.keys) { stopRuns(of: device) }
+        push.clear(devices: devices.map(\.id))
         status = .off
         connectedNames = []
     }
@@ -320,9 +346,12 @@ final class AgentRemoteHost: ObservableObject {
     // MARK: A connection
 
     /// One connection: its bytes, and core's account of where its handshake
-    /// stands and what may be done (`LampAgentRemoteHostConnection`).
-    private final class Peer {
-        let connection: NWConnection
+    /// stands and what may be done (`LampAgentRemoteHostConnection`). The
+    /// network is reached only through `write` and `cut`, so that a test can
+    /// stand for a device.
+    final class Peer {
+        let write: (Data) -> Void
+        let cut: () -> Void
         var link: LampAgentRemoteHostConnection
         var name = "Device"
         var open: OpenChat?
@@ -331,8 +360,9 @@ final class AgentRemoteHost: ObservableObject {
 
         var deviceID: String? { link.deviceID }
 
-        init(connection: NWConnection, link: LampAgentRemoteHostConnection) {
-            self.connection = connection
+        init(link: LampAgentRemoteHostConnection, write: @escaping (Data) -> Void, cut: @escaping () -> Void) {
+            self.write = write
+            self.cut = cut
             self.link = link
         }
     }
@@ -372,8 +402,9 @@ final class AgentRemoteHost: ObservableObject {
             connection.cancel()
             return
         }
-        let peer = Peer(connection: connection, link: LampAgentRemoteHostConnection(hostSecret: knownHostSecret))
-        peers[ObjectIdentifier(connection)] = peer
+        let peer = peer(
+            write: { connection.send(content: $0, completion: .contentProcessed { _ in }) }, cut: { connection.cancel() }
+        )
         connection.stateUpdateHandler = { [weak self, weak peer] state in
             MainActor.assumeIsolated {
                 guard let self, let peer else { return }
@@ -384,8 +415,8 @@ final class AgentRemoteHost: ObservableObject {
             }
         }
         connection.start(queue: .main)
-        connection.send(content: peer.link.opening, completion: .contentProcessed { _ in })
-        receive(from: peer)
+        join(peer)
+        receive(on: connection, from: peer)
         Task { [weak self, weak peer] in
             // Measured by the task's own sleep, not the wall clock, which can
             // be set back: still unproven when it wakes, it is closed.
@@ -395,25 +426,38 @@ final class AgentRemoteHost: ObservableObject {
         }
     }
 
-    private func isConnected(_ peer: Peer) -> Bool {
-        peers[ObjectIdentifier(peer.connection)] === peer
+    func peer(write: @escaping (Data) -> Void, cut: @escaping () -> Void) -> Peer {
+        Peer(link: LampAgentRemoteHostConnection(hostSecret: knownHostSecret), write: write, cut: cut)
     }
 
-    private func receive(from peer: Peer) {
-        peer.connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1_024) { [weak self, weak peer] data, _, isComplete, error in
+    /// Takes a connection in, opening its handshake.
+    func join(_ peer: Peer) {
+        peers[ObjectIdentifier(peer)] = peer
+        peer.write(peer.link.opening)
+    }
+
+    private func isConnected(_ peer: Peer) -> Bool {
+        peers[ObjectIdentifier(peer)] === peer
+    }
+
+    /// What a connection has sent.
+    func take(_ data: Data, from peer: Peer) {
+        let effects = peer.link.receive(data, trusted: knownCredentials, revoked: revoked, pairing: &pairing)
+        perform(effects, for: peer)
+    }
+
+    private func receive(on connection: NWConnection, from peer: Peer) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1_024) { [weak self, weak peer] data, _, isComplete, error in
             MainActor.assumeIsolated {
                 guard let self, let peer, self.isConnected(peer) else { return }
                 if let data, !data.isEmpty {
-                    let effects = peer.link.receive(
-                        data, trusted: self.knownCredentials, revoked: self.revoked, pairing: &self.pairing
-                    )
-                    self.perform(effects, for: peer)
+                    self.take(data, from: peer)
                     guard self.isConnected(peer) else { return }
                 }
                 if isComplete || error != nil {
                     self.close(peer)
                 } else {
-                    self.receive(from: peer)
+                    self.receive(on: connection, from: peer)
                 }
             }
         }
@@ -424,7 +468,7 @@ final class AgentRemoteHost: ObservableObject {
         for effect in effects {
             switch effect {
             case .send(let frame):
-                peer.connection.send(content: frame, completion: .contentProcessed { _ in })
+                peer.write(frame)
             case .pairedByCode:
                 mintKey(for: peer)
             case .acceptedDevice(let id):
@@ -463,7 +507,7 @@ final class AgentRemoteHost: ObservableObject {
     /// Whether this peer may still have a turn run for it: connected, its
     /// device still trusted, and the host still allowed.
     private func mayAct(_ peer: Peer) -> Bool {
-        guard isConnected(peer), listener != nil, isAllowed, let id = peer.deviceID else { return false }
+        guard isConnected(peer), isServing, isAllowed, let id = peer.deviceID else { return false }
         return !revoked.contains(id) && devices.contains { $0.id == id }
     }
 
@@ -492,7 +536,11 @@ final class AgentRemoteHost: ObservableObject {
         case .closeChat:
             peer.open = nil
         case .send:
-            track(peer) { await self.send(message, from: peer) }
+            track(peer) {
+                await self.once(message, in: message.chatID.flatMap(LampAgentRemoteHosting.Chat.init(id:)), from: peer) {
+                    await self.send(message, from: peer)
+                }
+            }
         case .cancel:
             guard let open = peer.open, message.chatID == open.id else {
                 send(.failed(LampAgentRemoteFailure.notFound, "That chat isn't open.", requestID: message.requestID), to: peer)
@@ -500,7 +548,10 @@ final class AgentRemoteHost: ObservableObject {
             }
             open.model.cancel()
         case .startChat:
-            track(peer) { await self.startChat(message, from: peer) }
+            let chat = message.newChat.flatMap { Self.chat(startedBy: $0, requestID: message.requestID) }
+            track(peer) {
+                await self.once(message, in: chat, from: peer) { await self.startChat(message, from: peer) }
+            }
         case .getSetup:
             track(peer) { await self.sendSetup(to: peer, requestID: message.requestID) }
         case .setChoices:
@@ -526,7 +577,7 @@ final class AgentRemoteHost: ObservableObject {
         }
         let model = open.model
         // Judged against the model as it is now, not as last told.
-        let now = Self.state(of: model, askedBy: askedBy)
+        let now = Self.state(of: model)
         let outcome = LampAgentRemoteApprovalAnswer.decide(
             decision: message.decision, approvalID: message.approvalID, digest: message.approvalDigest,
             shownTurn: message.turnID, chatID: open.id, currentTurn: now.runningTurn, waiting: now.approvals
@@ -703,7 +754,7 @@ final class AgentRemoteHost: ObservableObject {
     /// the person, and takes it back when it stops (`decisions/0045`): once
     /// per wait, never what it waits on. Cancelled with the turn.
     private func tellsWaits(of open: OpenChat, device: String) -> WaitTelling {
-        let telling = WaitTelling(deviceID: device, chatID: open.chat.id)
+        let telling = WaitTelling(push: push, deviceID: device, chatID: open.chat.id)
         let model = open.model
         let chat = open.chat
         telling.watch = model.$pendingApprovals.map { !$0.isEmpty }.removeDuplicates().sink { [weak self, weak telling] waiting in
@@ -717,13 +768,13 @@ final class AgentRemoteHost: ObservableObject {
                     providerName: model.provider.shortName, began: Date()
                 )
                 telling.current = wait.waitID
-                AgentTurnPush.tellWaiting(wait, stillWaiting: { [weak self, weak telling] in
+                push.tellWaiting(wait, stillWaiting: { [weak self, weak telling] in
                     // This wait, not a later one that began after it ended.
                     telling?.current == wait.waitID && (self?.mayStillPush(to: device) ?? false)
                 })
             case .clear:
                 telling.told = false
-                AgentTurnPush.clearWaiting(deviceID: device, chatID: chat.id, waitID: telling.current)
+                push.clearWaiting(deviceID: device, chatID: chat.id, waitID: telling.current)
                 telling.current = nil
             case .none:
                 break
@@ -735,6 +786,7 @@ final class AgentRemoteHost: ObservableObject {
     /// One turn's telling of its waits, ended with the turn.
     @MainActor
     private final class WaitTelling {
+        let push: AgentTurnPush
         let deviceID: String
         let chatID: String
         var told = false
@@ -742,7 +794,8 @@ final class AgentRemoteHost: ObservableObject {
         var current: UUID?
         var watch: AnyCancellable?
 
-        init(deviceID: String, chatID: String) {
+        init(push: AgentTurnPush, deviceID: String, chatID: String) {
+            self.push = push
             self.deviceID = deviceID
             self.chatID = chatID
         }
@@ -751,7 +804,7 @@ final class AgentRemoteHost: ObservableObject {
         func end() {
             watch?.cancel()
             watch = nil
-            if told { AgentTurnPush.clearWaiting(deviceID: deviceID, chatID: chatID, waitID: current) }
+            if told { push.clearWaiting(deviceID: deviceID, chatID: chatID, waitID: current) }
             told = false
             current = nil
         }
@@ -901,20 +954,29 @@ final class AgentRemoteHost: ObservableObject {
 
     /// Makes a chat the one this peer has open: a snapshot first, then what
     /// changes in it.
-    private func follow(_ open: OpenChat, summary: LampAgentRemoteChatSummary, for peer: Peer, requestID: UUID?) -> OpenChat {
-        open.told = Self.state(of: open.model, askedBy: askedBy)
+    ///
+    /// `asked`: a question this chat has had, which the snapshot names though
+    /// it was put to another provider or has been undone since.
+    private func follow(
+        _ open: OpenChat, summary: LampAgentRemoteChatSummary, for peer: Peer, requestID: UUID?, asked: UUID? = nil
+    ) -> OpenChat {
+        open.told = Self.state(of: open.model)
         open.toldChoices = Self.choices(of: summary)
         peer.open = open
-        send(.snapshot(LampAgentRemoteChatUpdates.snapshot(summary: summary, state: open.told), requestID: requestID), to: peer)
+        var snapshot = LampAgentRemoteChatUpdates.snapshot(summary: summary, state: open.told)
+        if let asked, snapshot.askedBy?.contains(where: { $0.requestID == asked }) != true {
+            snapshot.askedBy = (snapshot.askedBy ?? []) + [.init(messageID: asked, requestID: asked)]
+        }
+        send(.snapshot(snapshot, requestID: requestID), to: peer)
         watch(open, for: peer)
         return open
     }
 
-    private static func state(of model: NativeAgentChatModel, askedBy: [UUID: UUID]) -> LampAgentRemoteChatState {
+    private static func state(of model: NativeAgentChatModel) -> LampAgentRemoteChatState {
         state(
             messages: followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn, steers: model.steerIDs),
             arriving: model.arrivingReply, activity: model.activity,
-            isRunning: model.isRunning, failure: model.errorMessage, askedBy: askedBy,
+            isRunning: model.isRunning, failure: model.errorMessage,
             approvals: model.pendingApprovals, provider: model.provider.rawValue
         )
     }
@@ -945,7 +1007,7 @@ final class AgentRemoteHost: ObservableObject {
 
     private static func state(
         messages: [NativeAgentChatMessage], arriving: String, activity: AgentChatActivity?,
-        isRunning: Bool, failure: String?, askedBy: [UUID: UUID],
+        isRunning: Bool, failure: String?,
         approvals: [AgentToolApprovalRequest], provider: String
     ) -> LampAgentRemoteChatState {
         LampAgentRemoteHosting.state(
@@ -962,7 +1024,10 @@ final class AgentRemoteHost: ObservableObject {
             activity: activity,
             isRunning: isRunning,
             failure: failure,
-            askedBy: askedBy,
+            // A device's question has its request's id for its own (`run`), so
+            // each names itself; one asked on the Mac names no request any
+            // device made.
+            askedBy: Dictionary(messages.filter(\.isSender).map { ($0.id, $0.id) }) { $1 },
             approvals: approvals,
             provider: provider
         )
@@ -989,7 +1054,7 @@ final class AgentRemoteHost: ObservableObject {
                 let next = Self.state(
                     messages: Self.followerMessages(messages, isRunning: isRunning, runningTurn: model.currentTurn, steers: model.steerIDs),
                     arriving: rest.0, activity: activity, isRunning: isRunning, failure: rest.1,
-                    askedBy: self.askedBy, approvals: rest.2, provider: model.provider.rawValue
+                    approvals: rest.2, provider: model.provider.rawValue
                 )
                 if LampAgentRemoteChatUpdates.needsSnapshot(from: open.told, to: next),
                    let summary = self.summary(of: open.chat)
@@ -1202,15 +1267,79 @@ final class AgentRemoteHost: ObservableObject {
 
     /// Follows a chat again under its current choices: a chat cleared on this
     /// Mac while followed has no summary, and is followed as untitled.
-    private func refollow(_ chat: LampAgentRemoteHosting.Chat, for peer: Peer, requestID: UUID?) {
+    private func refollow(_ chat: LampAgentRemoteHosting.Chat, for peer: Peer, requestID: UUID?, asked: UUID? = nil) {
         do {
             let (model, workspace) = try model(for: chat)
             let summary = summary(of: chat) ?? untitled(chat, workspace: workspace, isRunning: model.isRunning)
-            _ = follow(OpenChat(chat: chat, workspace: workspace, model: model), summary: summary, for: peer, requestID: requestID)
+            _ = follow(OpenChat(chat: chat, workspace: workspace, model: model), summary: summary, for: peer, requestID: requestID, asked: asked)
         } catch {
             send(.failed(LampAgentRemoteFailure.needsSetup, error.localizedDescription, requestID: requestID, chatID: chat.id), to: peer)
         }
     }
+
+    // MARK: A question asked twice
+
+    /// A question being made ready to run, and the same one sent again
+    /// meanwhile, waiting to hear what comes of it.
+    private final class Preparing {
+        var waiting: [CheckedContinuation<Void, Never>] = []
+    }
+
+    /// The chat a device's first question goes to: a writing's own, or a new
+    /// reader chat under the request's id, so the same request finds it again.
+    private static func chat(startedBy newChat: LampAgentRemoteNewChat, requestID: UUID?) -> LampAgentRemoteHosting.Chat? {
+        switch newChat.kind {
+        case LampAgentRemoteChatSummary.writing: newChat.writingID.map { .writing($0) }
+        case LampAgentRemoteChatSummary.reader: .reader(requestID ?? UUID())
+        default: nil
+        }
+    }
+
+    /// Runs a device's question once, however often it is sent: a device that
+    /// lost its connection can't tell whether the question arrived. One its
+    /// chat already holds is answered with the chat, which names it.
+    private func once(
+        _ message: LampAgentRemoteMessage, in chat: LampAgentRemoteHosting.Chat?, from peer: Peer, _ run: () async -> Void
+    ) async {
+        guard let question = message.requestID, let chat else { return await run() }
+        // One still being made ready is asked in a moment, or comes to
+        // nothing, and then this one is run.
+        while let first = preparing[question] {
+            await withCheckedContinuation { first.waiting.append($0) }
+        }
+        guard isConnected(peer) else { return }
+        guard !wasAsked(question, in: chat) else {
+            refollow(chat, for: peer, requestID: question, asked: question)
+            return
+        }
+        let own = Preparing()
+        preparing[question] = own
+        defer { if preparing[question] === own { prepared(question) } }
+        await run()
+    }
+
+    /// The question is in its chat, or won't be.
+    private func prepared(_ question: UUID) {
+        preparing.removeValue(forKey: question)?.waiting.forEach { $0.resume() }
+    }
+
+    /// Whether a question is in this chat, or was before it was undone, with
+    /// any provider.
+    private func wasAsked(_ question: UUID, in chat: LampAgentRemoteHosting.Chat) -> Bool {
+        guard let root = libraryRootURL, !OpenReaderChats.isDeleting(chat.id) else { return false }
+        let workspace = workspace(of: chat, root: root)
+        return AIProviderCLI.allCases.contains { provider in
+            if KeptAgentChats.existing(provider: provider, workspace: workspace)?.messages.contains(where: { $0.id == question }) == true {
+                return true
+            }
+            let transcript = AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace)
+            return transcript.messages.contains { $0.id == question } || transcript.removedTurns?.contains(question) == true
+        }
+    }
+
+    /// The failure of a first question naming another provider than its
+    /// writing's chat has. A device shows the words of a code it doesn't know.
+    private static let otherProvider = "other-provider"
 
     private func startChat(_ message: LampAgentRemoteMessage, from peer: Peer) async {
         guard let newChat = message.newChat,
@@ -1233,7 +1362,10 @@ final class AgentRemoteHost: ObservableObject {
             return
         }
         guard let root = libraryRootURL else { return }
-        let chat: LampAgentRemoteHosting.Chat
+        guard let chat = Self.chat(startedBy: newChat, requestID: message.requestID) else {
+            send(.failed(LampAgentRemoteFailure.notFound, "That writing isn't on this Mac.", requestID: message.requestID), to: peer)
+            return
+        }
         if newChat.kind == LampAgentRemoteChatSummary.writing {
             // Refused before anything is fetched for it.
             if let writingID = newChat.writingID,
@@ -1248,15 +1380,7 @@ final class AgentRemoteHost: ObservableObject {
                       writingID, revision: newChat.writingRevision, digest: newChat.writingDigest,
                       requestID: message.requestID, peer: peer
                   )
-            else {
-                if newChat.writingID == nil {
-                    send(.failed(LampAgentRemoteFailure.notFound, "That writing isn't on this Mac.", requestID: message.requestID), to: peer)
-                }
-                return
-            }
-            chat = .writing(writingID)
-        } else {
-            chat = .reader(UUID())
+            else { return }
         }
         // A writing has one chat: asking again goes on in it.
         if let open = peer.open, open.chat == chat {
@@ -1309,6 +1433,20 @@ final class AgentRemoteHost: ObservableObject {
             // would overwrite.
             let isNew = summary(of: chat) == nil && KeptAgentChats.turnsInHand(in: workspace) <= 1
                 && !KeptAgentChats.isRunning(in: workspace)
+            // It has a chat, with another provider than the one named, which
+            // the device didn't know of: the question isn't put to a provider
+            // the person didn't choose. The list tells the device of the
+            // chat, where it can then be sent.
+            let has = continuingProvider(for: chat, in: workspace)
+            if !isNew, let chosen, chosen != has {
+                send(.failed(
+                    Self.otherProvider,
+                    "This writing already has a chat with \(has.shortName) on your Mac. Try again to ask \(has.shortName) there.",
+                    requestID: message.requestID, chatID: chat.id
+                ), to: peer)
+                await list(for: peer, requestID: nil)
+                return
+            }
             if isNew, chosen != nil || !isWriting {
                 let provider = chosen
                     ?? AIProviderCLI(rawValue: Self.appProviderID(for: chat)) ?? .codex
@@ -1416,11 +1554,11 @@ final class AgentRemoteHost: ObservableObject {
         // Again, as the last thing before the send: preparing waited.
         guard admitsTurn(in: open.workspace, running: open.model.isRunning, chatID: open.id, requestID: requestID, peer: peer)
         else { return }
-        // The question's id is chosen here, so the turn is known as this
-        // device's for as long as it runs, and no longer.
-        let turn = UUID()
+        // The question's id is the request's own, which the transcript keeps:
+        // the turn is known as this device's while it runs, and the same
+        // request sent again, even after a relaunch, as one already asked.
+        let turn = requestID ?? UUID()
         runs[device, default: []].append((open.model, turn))
-        if let requestID { remember(requestID, asked: turn) }
         let collecting = collectWhileRunning(open)
         // A wait in it told to this phone; taken back once nothing waits.
         let waits = tellsWaits(of: open, device: device)
@@ -1432,6 +1570,10 @@ final class AgentRemoteHost: ObservableObject {
         // No notification on this Mac when it ends: whoever asked is on the
         // phone, which follows the reply as it arrives. Never with full
         // access, which is granted at the Mac for the Mac's own turns.
+        //
+        // The question is in the chat before this first waits, so one sent
+        // again meanwhile finds it there.
+        if let requestID { prepared(requestID) }
         let taken = await open.model.send(
             text, contextualPrompt: prompt, reading: passage, messageID: turn, inConversation: conversation,
             notifiesWhenDone: false, origin: .device
@@ -1464,10 +1606,9 @@ final class AgentRemoteHost: ObservableObject {
         // and a reply's words must not go to a phone that is no longer
         // trusted. No live connection is asked for; that is the point.
         if let outcome, mayStillPush(to: device) {
-            AgentTurnPush.tell(
+            push.tell(
                 pushedEnd(of: open.chat, turn: turn, device: device, outcome: outcome, endedAt: endedAt),
-                stillAllowed: { [weak self] in self?.mayStillPush(to: device) ?? false },
-                pairedDevices: devices.map(\.id)
+                stillAllowed: { [weak self] in self?.mayStillPush(to: device) ?? false }
             )
         }
         runs[device]?.removeAll { $0.turn == turn }
@@ -1487,7 +1628,7 @@ final class AgentRemoteHost: ObservableObject {
             return false
         }
         guard let refusal = LampAgentRemoteTurnAdmission.refusal(
-            aiOn: AIFeatures.isEnabledNow,
+            aiOn: isAIOn(),
             terminalOpen: AgentTerminalHolds.shared.isHeld(in: workspace),
             running: running
         ) else { return true }
@@ -1666,12 +1807,6 @@ final class AgentRemoteHost: ObservableObject {
         }
     }
 
-    private func remember(_ requestID: UUID, asked question: UUID) {
-        askedBy[question] = requestID
-        askedOrder.append(question)
-        while askedOrder.count > 64 { askedBy[askedOrder.removeFirst()] = nil }
-    }
-
     /// The question with the passage it was asked over, by ids the phone
     /// sent: the notes and highlights are this Mac's own, read under its own
     /// policy. A question with no passage goes as it is.
@@ -1736,8 +1871,8 @@ final class AgentRemoteHost: ObservableObject {
         peer.tasks.values.forEach { $0.cancel() }
         peer.tasks = [:]
         peer.open = nil
-        peers.removeValue(forKey: ObjectIdentifier(peer.connection))
-        peer.connection.cancel()
+        peers.removeValue(forKey: ObjectIdentifier(peer))
+        peer.cut()
         publishConnected()
     }
 
@@ -1748,7 +1883,7 @@ final class AgentRemoteHost: ObservableObject {
 
     private func publishConnected() {
         connectedNames = peers.values.filter { $0.deviceID != nil }.map(\.name).sorted()
-        guard listener != nil else { return }
+        guard isServing else { return }
         if case .failed = status { return }
         status = connectedNames.isEmpty ? .waiting : .connected
     }
