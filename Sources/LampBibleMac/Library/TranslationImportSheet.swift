@@ -49,6 +49,8 @@ struct TranslationImportSheet: View {
     }
 
     var body: some View {
+        // Drawn with the name it goes with, for a press before the next drawing.
+        let agreed = replacing.flatMap { model.listedTranslationRevisions[LampExactID($0.id)] }
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Import \(pending.sourceName)")
@@ -123,7 +125,7 @@ struct TranslationImportSheet: View {
                 Button(destination.replacedModuleID == nil ? "Import" : "Replace") {
                     model.importTranslation(
                         pending, name: trimmedName, abbreviation: trimmedAbbreviation, language: language,
-                        replacing: replacing.flatMap { model.listedTranslationRevisions[LampExactID($0.id)] })
+                        replacing: agreed)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
