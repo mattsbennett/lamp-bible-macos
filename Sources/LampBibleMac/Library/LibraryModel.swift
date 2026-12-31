@@ -208,6 +208,9 @@ final class LibraryModel: ObservableObject {
     /// commentary pane a translation installed again under the same id has
     /// a numbering to read again (`CommentaryNumberings`).
     @Published private(set) var translationRevisions: [LampExactID: CommentaryModuleRevision] = [:]
+    /// Each translation's file as it stood just before `modules` was read, so
+    /// one installed since is never taken for the one listed.
+    private(set) var listedTranslationRevisions: [LampExactID: LampModuleRevision] = [:]
     private var dictionaryCatalogCache: (DictionaryBrowser.Inventory, DictionaryCatalog)?
     @Published private(set) var bookRevisions: [LampExactID: LampModuleRevision] = [:]
     @Published private var dictionaryRevisions: [LampExactID: LampModuleRevision] = [:]
@@ -3579,6 +3582,10 @@ final class LibraryModel: ObservableObject {
         // again.
         var modulesChanged = !quiet
         do {
+            var listedRevisions: [LampExactID: LampModuleRevision] = [:]
+            for file in (try? await library.installedModuleFiles()) ?? [] where file.module.kind == .translation {
+                listedRevisions[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
+            }
             let installed = try await library.installedModules()
             let editable = (try? await library.editableModules()) ?? editableModules
             if editable != editableModules {
@@ -3591,6 +3598,7 @@ final class LibraryModel: ObservableObject {
                 modules = shown
                 modulesChanged = true
             }
+            listedTranslationRevisions = listedRevisions
             modulesLoaded = true
             offeredModuleDownload.stop(ifHeldAmong: installedTranslationIDs)
             pictureDownloads.stop(exceptOffered: offeredPictureEditions)

@@ -123,7 +123,7 @@ struct TranslationImportSheet: View {
                 Button(destination.replacedModuleID == nil ? "Import" : "Replace") {
                     model.importTranslation(
                         pending, name: trimmedName, abbreviation: trimmedAbbreviation, language: language,
-                        replacing: replacing.flatMap { model.translationRevision(of: $0.id) })
+                        replacing: replacing.flatMap { model.listedTranslationRevisions[LampExactID($0.id)] })
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)

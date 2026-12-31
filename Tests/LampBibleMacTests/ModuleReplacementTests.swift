@@ -106,7 +106,7 @@ struct ModuleReplacementTests {
         }
     }
 
-    private enum Meanwhile: CaseIterable, Sendable { case nothing, anotherEdition, installedUnseen }
+    private enum Meanwhile: CaseIterable, Sendable { case nothing, anotherEdition, installedUnseen, anotherAsItWasListed }
 
     /// Pressed in the import sheet itself: its Replace is for the edition it
     /// named, and any other asks.
@@ -125,12 +125,27 @@ struct ModuleReplacementTests {
             let id = LampTranslationImporter.destination(abbreviation: "MINE", installed: []).moduleID
             if meanwhile != .installedUnseen {
                 try await model.library.install(from: bible(id, chapters: 2, in: root))
+                let other = LampLibrary(rootURL: root.appendingPathComponent("Other"))
+                try await other.install(from: bible(id, chapters: 3, in: root))
+                // Read already, and not yet shown.
+                let listing = model.$modules.sink { modules in
+                    guard meanwhile == .anotherAsItWasListed, !modules.isEmpty else { return }
+                    #expect(throws: Never.self) {
+                        for path in try FileManager.default.subpathsOfDirectory(atPath: other.rootURL.path)
+                        where ["lamp", "sqlite"].contains((path as NSString).pathExtension) {
+                            try Data(contentsOf: other.rootURL.appendingPathComponent(path)).write(
+                                to: model.library.rootURL.appendingPathComponent(path), options: .atomic)
+                        }
+                    }
+                }
                 await model.refreshNow()
+                listing.cancel()
+                try #require(model.modules.first { $0.id == id }?.coveredBooks[43] == 2)
             }
             let sheet = NSHostingView(rootView: TranslationImportSheet(pending: pending, model: model))
             try await withWindow(sheet) { window in
                 // As sync installs one, before the list is read again.
-                if meanwhile != .nothing { try await model.library.install(from: bible(id, chapters: 3, in: root)) }
+                if [.anotherEdition, .installedUnseen].contains(meanwhile) { try await model.library.install(from: bible(id, chapters: 3, in: root)) }
                 let enter = try #require(NSEvent.keyEvent(
                     with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                     context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
