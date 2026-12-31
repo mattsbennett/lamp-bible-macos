@@ -41,8 +41,9 @@ struct ReaderChatSidebarView: View {
     @State private var canStartNewChat = false
     @State private var newChatAsked = false
     @State private var typed = ChatsTyped()
-    /// Typed in the chat a new one was started from, and not sent.
-    @State private var wordsForNewChat: String?
+    /// New Chat, from the chat in this folder to the one it started, until
+    /// that is ready to be given the words typed and not sent in the first.
+    @State private var newChat: (from: URL, to: UUID?)?
     @State private var forkError: String?
     /// A writing about to be started from this chat, while the reader
     /// confirms it.
@@ -400,7 +401,10 @@ struct ReaderChatSidebarView: View {
                 // connected, so the chat's own header does not say it again.
                 .identityShownByHost()
                 .newChatShownByHost(asked: $newChatAsked) { canStartNewChat = $0 }
-                .newChatOpenedByHost(words: $wordsForNewChat) { resume(nil) }
+                .newChatOpenedByHost {
+                    newChat = (from: workspace, to: nil)
+                    resume(nil)
+                }
                 .hiddenByHost(isHidden)
                 .onConnectionChanged { state in providerConnection = state }
                 // Named by the passage the tab is on, and led back to by
@@ -480,7 +484,8 @@ struct ReaderChatSidebarView: View {
         // left waiting.
         .task { await libraryModel.takeInRequestedWritings() }
         .onChange(of: libraryModel.startedWritingsRevision) { _, _ in loadStartedWritings() }
-        .onChange(of: chatID) { _, _ in
+        .onChange(of: chatID) { _, chat in
+            if newChat?.to == nil { newChat?.to = chat } else { newChat = nil }
             prepareWorkspace()
             loadStartedWritings()
         }
@@ -701,6 +706,11 @@ struct ReaderChatSidebarView: View {
             )
             self.configuration = configuration
             preparationError = nil
+            if let newChat, newChat.to == chatID {
+                typed[workspace].words = typed[newChat.from].words
+                typed[newChat.from].words = ""
+                self.newChat = nil
+            }
         } catch {
             preparationError = error.localizedDescription
         }

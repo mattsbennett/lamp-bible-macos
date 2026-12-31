@@ -118,11 +118,30 @@ extension AgentTurnPush {
     private func push(
         _ database: FakePushStore, _ temporary: TemporaryDefaults, showsReply: @escaping @MainActor () -> Bool = { true },
         now: @escaping () -> Date = { Date(timeIntervalSince1970: 1) }, pause: @escaping @MainActor (Duration) async -> Void = { _ in },
-        sleep: @escaping @MainActor (Duration) async -> Void = { _ in await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
+        sleeper: Sleeper? = nil
     ) -> AgentTurnPush {
-        AgentTurnPush(
+        let sleeper = sleeper ?? Sleeper()
+        return AgentTurnPush(
             store: database.store, defaults: temporary.defaults, isOn: { true }, showsReply: showsReply, now: now,
-            pause: pause, sleep: sleep)
+            pause: pause, sleep: sleeper.sleep)
+    }
+
+    /// Sleeps until woken, or its task is cancelled.
+    @MainActor private final class Sleeper {
+        private(set) var lengths: [Duration] = []
+        private var asleep: [AsyncStream<Void>.Continuation] = []
+
+        func sleep(_ length: Duration) async {
+            lengths.append(length)
+            let (nap, end) = AsyncStream<Void>.makeStream()
+            asleep.append(end)
+            for await _ in nap {}
+        }
+
+        func wake() {
+            for end in asleep { end.finish() }
+            asleep = []
+        }
     }
 
     /// Everything asked of the push done, what that asked for in turn
@@ -483,13 +502,7 @@ extension AgentTurnPush {
         defer { temporary.remove() }
         let day: Double = 24 * 60 * 60
         var now = Date(timeIntervalSince1970: day)
-        var sleeps: [Duration] = [], asleep: [CheckedContinuation<Void, Never>] = []
-        let push = push(database, temporary, now: { now }, sleep: { length in
-            sleeps.append(length)
-            await withCheckedContinuation { asleep.append($0) }
-        })
-        func wake() { while let next = asleep.popLast() { next.resume() } }
-        defer { wake() }
+        let sleeper = Sleeper(), push = push(database, temporary, now: { now }, sleeper: sleeper)
         /// The time it waits for, come.
         func next(_ time: Double) async throws {
             let waking = try #require(push.waking)
@@ -502,7 +515,7 @@ extension AgentTurnPush {
             }
             while !isOver {
                 try Task.checkCancellation()
-                wake()
+                sleeper.wake()
                 await Task.yield()
             }
             await settle(push)
@@ -514,7 +527,7 @@ extension AgentTurnPush {
         push.tell(ended(phone, "a")) { true }
         await settle(push)
         try await next(day * 2)
-        #expect(sleeps.first == .seconds(day))
+        #expect(sleeper.lengths.first == .seconds(day))
         #expect(database.calls.filter { $0 == "records" }.count == 2 && database.records.count == 1)
         try await next(day * 2 + 100)
         #expect(database.records.isEmpty)
@@ -533,6 +546,36 @@ extension AgentTurnPush {
         another.clear()
         await settle(another)
         #expect(another.waking == nil && waiting.task.isCancelled)
+        await waiting.task.value
+    }
+
+    /// The Mac slept past the time something was due, and other work ends
+    /// before the push wakes for it: it still wakes.
+    @Test func aWakeThatIsDueIsNotPutOff() async throws {
+        let database = FakePushStore(), temporary = TemporaryDefaults("turn-push-")
+        defer { temporary.remove() }
+        var now = Date(timeIntervalSince1970: 0)
+        let sleeper = Sleeper(), push = push(database, temporary, now: { now }, sleeper: sleeper)
+        database.turnOn([phone])
+        push.tell(ended(phone, "a")) { true }
+        await settle(push)
+        now += 100
+        push.tell(ended(phone, "b")) { true }
+        await settle(push)
+        let waking = try #require(push.waking)
+        database.turnOff()
+        let hold = database.hold("subscriptions")
+        push.tell(ended(phone, "c")) { true }
+        await hold.reached()
+        now = Date(timeIntervalSince1970: waking.at)
+        hold.release()
+        await settle(push)
+        #expect(push.waking?.task == waking.task && !waking.task.isCancelled && database.records.count == 2)
+        sleeper.wake()
+        await waking.task.value
+        await settle(push)
+        #expect(database.records == ["turn.\(phone).writing:b"])
+        #expect(push.waking?.at == waking.at + 100)
     }
 
     /// Once a day, what this Mac's devices have in iCloud and it has no list

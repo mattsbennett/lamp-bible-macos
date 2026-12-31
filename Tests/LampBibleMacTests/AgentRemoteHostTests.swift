@@ -103,9 +103,8 @@ extension LampChatListTests {
         }
     }
 
-    /// A Codex that notes each turn it is asked for, and answers it at once,
-    /// or once there is a file at `mayEnd`.
-    private func fakeCodex(in root: URL, endingOnce mayEnd: URL? = nil) throws -> (path: String, turns: () -> Int) {
+    /// A Codex that notes each turn it is asked for, and answers it at once.
+    private func fakeCodex(in root: URL) throws -> (path: String, turns: () -> Int) {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let log = root.appendingPathComponent("turns.log"), script = root.appendingPathComponent("codex")
         try [
@@ -122,7 +121,6 @@ extension LampChatListTests {
             "read -r l; echo turn >> '\(log.path)'",
             #"echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
             #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
-            mayEnd.map { "while [ ! -e '\($0.path)' ]; do sleep 0.05; done" } ?? ":",
             #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
             #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
             "while read -r l; do :; done; exit 0",
@@ -349,50 +347,41 @@ extension LampChatListTests {
         }
     }
 
-    /// Chats turned off and on again after a turn has ended, while the Mac
-    /// takes in what it wrote: that turn is told to nobody, and the next is.
+    /// Chats turned off and on again once a turn's reply is in, while the Mac
+    /// still works on the turn: it is told to nobody, and the next is.
     @Test func aTurnIsNotToldAcrossBeingTurnedOff() async throws {
         try await withHelper { base, temporary in
-            let mayEnd = base.appendingPathComponent("may-end")
-            let codex = try fakeCodex(in: base, endingOnce: mayEnd)
+            let codex = try fakeCodex(in: base)
             let mac = try await Mac(root: base.appendingPathComponent("Library"), defaults: temporary.defaults)
             mac.database.turnOn([mac.saved.deviceID])
             let (id, workspace, chat, _) = try await writing(in: mac, turns: 1, codex: codex.path)
-            let phone = try await mac.phone(), chatID = LampAgentRemoteHosting.Chat.writing(id).id
-            @MainActor func ask(_ request: UUID) {
-                phone.say(.startChat(
+            let chatID = LampAgentRemoteHosting.Chat.writing(id).id
+            @MainActor func ask() async throws {
+                try await mac.phone().say(.startChat(
                     .init(kind: LampAgentRemoteChatSummary.writing, provider: "codex", writingID: id, firstMessage: "Shorten it"),
-                    requestID: request))
+                    requestID: UUID()))
             }
-            ask(UUID())
-            try await waitUntil { codex.turns() == 1 }
-            let release = DispatchSemaphore(value: 0)
-            defer { release.signal() }
-            holdNow(mac.model.library, until: release)
-            try Data().write(to: mayEnd)
-            try await waitUntil { chat.lastTurnOutcome != nil && !chat.isRunning }
-            // Its outcome is read as its send returns, in a turn or two of
-            // the main queue; what follows waits for the library.
-            for _ in 0..<50 { await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } } }
-            #expect(KeptAgentChats.turnsInHand(in: workspace) > 0)
-            mac.push.clear()
-            release.signal()
-            try await waitUntil { KeptAgentChats.turnsInHand(in: workspace) == 0 }
+            var isOnAgain = false
+            chat.beforeLampFilesCheckForTesting = {
+                mac.isSwitchedOn = false
+                mac.host.followSettings()
+                mac.isSwitchedOn = true
+                mac.host.followSettings()
+                try? await waitUntil { !mac.host.devices.isEmpty }
+                isOnAgain = true
+            }
+            try await ask()
+            try await waitUntil { isOnAgain && KeptAgentChats.turnsInHand(in: workspace) == 0 }
+            #expect(chat.lastTurnOutcome == .replied("Done."))
             await mac.push.tail?.value
             #expect(mac.database.records.isEmpty)
 
-            ask(UUID())
+            chat.beforeLampFilesCheckForTesting = nil
+            try await ask()
             try await waitUntil { codex.turns() == 2 && KeptAgentChats.turnsInHand(in: workspace) == 0 }
             await mac.push.tail?.value
             #expect(mac.database.records == ["turn.\(mac.saved.deviceID).\(chatID)"])
         }
-    }
-
-    /// Holds the library before anything else can reach it.
-    private func holdNow(_ library: LampLibrary, until release: DispatchSemaphore) {
-        let reached = DispatchSemaphore(value: 0)
-        Task.detached(priority: .userInitiated) { await library.hold(until: release) { reached.signal() } }
-        #expect(reached.wait(timeout: .now() + 60) == .success, "The library was never held")
     }
 
     enum End { case forgotten, turnedOff, foundOff }

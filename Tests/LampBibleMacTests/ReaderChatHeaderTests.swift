@@ -151,6 +151,31 @@ extension LampChatListTests {
             try await go(to: chat, "")
             OpenReaderChats.deleted.send([next])
             try await go(to: next, "")
+
+            // A new chat that can't be made ready leaves the words where they
+            // were typed, for no other chat to have; tried again, it has them.
+            func newChatThatFails() async throws {
+                while list() == nil { try Task.checkCancellation(); await pass() }
+                for _ in 0..<5 { await pass() }
+                AgentModuleAccessPreferences.helperForTesting = nil
+                try #require(SpokenElement.all(in: host).first { $0.name == "New Chat" }).press()
+                while field() != nil { try Task.checkCancellation(); await pass() }
+                AgentModuleAccessPreferences.helperForTesting = URL(fileURLWithPath: "/usr/bin/true")
+            }
+            try await go(to: chat, "")
+            #expect(window.makeFirstResponder(try #require(field())))
+            try #require(window.firstResponder as? NSTextView).insertText("Or 10?", replacementRange: NSRange(location: 0, length: 0))
+            for _ in 0..<5 { await pass() }
+            try await newChatThatFails()
+            try await go(to: next, "")
+            try await go(to: chat, "Or 10?")
+            try await newChatThatFails()
+            let third = tab.chat
+            try #require(SpokenElement.all(in: host).first { $0.name == "Try Again" }).press()
+            while field() == nil { try Task.checkCancellation(); await pass() }
+            for _ in 0..<20 { await pass() }
+            #expect(tab.chat == third && field()?.stringValue == "Or 10?")
+            try await go(to: chat, "")
         }
     }
 }

@@ -1549,6 +1549,10 @@ final class AgentRemoteHost: ObservableObject {
         // request sent again, even after a relaunch, as one already asked.
         let turn = requestID ?? UUID()
         runs[device, default: []].append((open.model, turn))
+        // Read once, before anything of the turn waits: records cleared at any
+        // time after this, as chats are turned off, leave its end untold,
+        // though they are on again by then.
+        let clearing = push.clearing(of: device)
         let collecting = collectWhileRunning(open)
         // A wait in it told to this phone; taken back once nothing waits.
         let waits = tellsWaits(of: open, device: device)
@@ -1571,10 +1575,7 @@ final class AgentRemoteHost: ObservableObject {
         waits.end()
         // How it ended, read now: the collecting below waits, and a turn
         // started in that wait, from this Mac or another phone, clears it.
-        // And with it whether chats are allowed as they are now: turned off
-        // in that wait, though on again after it, it is told to nobody.
         let outcome = taken ? open.model.lastTurnOutcome : nil
-        let clearing = push.clearing(of: device)
         let endedAt = Date()
         // A poll part way through saving finishes before the last one looks,
         // or the last would read the writing from before that save.

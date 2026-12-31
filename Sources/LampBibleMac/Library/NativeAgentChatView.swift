@@ -6031,9 +6031,8 @@ struct NativeAgentChatView: View {
     /// `newChatShownByHost(asked:available:)`.
     private var newChatAsked: Binding<Bool>?
     private var newChatAvailable: ((Bool) -> Void)?
-    /// See `newChatOpenedByHost(words:open:)`.
+    /// See `newChatOpenedByHost(_:)`.
     private var openNewChat: (() -> Void)?
-    private var wordsForNewChat: Binding<String?>?
     /// A writing's title by its identifier, for the line a turn leaves when
     /// it asked Lamp to open one, and whether the library holds it, for the
     /// line's button; see `writingTitles(_:lists:)`.
@@ -6701,16 +6700,7 @@ struct NativeAgentChatView: View {
             // The host's list asks during a reply too, which goes on without
             // its pane, and where only another provider has been spoken to.
             guard model.sendingPlaceholder.isEmpty else { return }
-            if !draft.isEmpty {
-                wordsForNewChat?.wrappedValue = draft
-                draft = ""
-            }
             openNewChat()
-        }
-        .onAppear {
-            guard let words = wordsForNewChat?.wrappedValue else { return }
-            wordsForNewChat?.wrappedValue = nil
-            draft = NativeAgentChatModel.merging(words, into: draft)
         }
         // An edit goes with its message: sent, removed or cleared away.
         .onChange(of: model.queued.map(\.id)) { old, new in
@@ -6828,11 +6818,9 @@ struct NativeAgentChatView: View {
 
     /// For a host whose New Chat leaves this conversation as it is and shows
     /// another: once asked, it is told to, and nothing is confirmed or
-    /// cleared here. What is typed and not sent goes along: the host keeps it
-    /// in `words` for the chat it shows next, which puts it in its field.
-    func newChatOpenedByHost(words: Binding<String?>, open: @escaping () -> Void) -> NativeAgentChatView {
+    /// cleared here. What is typed and not sent is the host's to take along.
+    func newChatOpenedByHost(_ open: @escaping () -> Void) -> NativeAgentChatView {
         var copy = self
-        copy.wordsForNewChat = words
         copy.openNewChat = open
         return copy
     }

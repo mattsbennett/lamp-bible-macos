@@ -141,7 +141,7 @@ final class AgentTurnPush {
     /// Writes the record, best effort: a Mac not signed in to iCloud, or
     /// offline, leaves the phone to find the reply when it is next opened.
     ///
-    /// `clearing`: what `clearing(of:)` was as the turn ended.
+    /// `clearing`: what `clearing(of:)` was as the turn began.
     ///
     /// `stillAllowed` is asked again once the save's turn in the line comes,
     /// since a slow save ahead of it can outlast the device's trust or the
@@ -419,9 +419,11 @@ final class AgentTurnPush {
     private(set) var waking: (at: Double, task: Task<Void, Never>)?
 
     /// Waits for the next time that a listed record or the look for others is
-    /// due, in place of any wait for another time.
+    /// due, in place of any wait for another time but one that is over and
+    /// has still to take away what it waited for.
     private func wakeWhenDue() {
         let now = now().timeIntervalSince1970
+        if let waking, waking.at <= now { return }
         let next = (due.values + (devices.isEmpty ? [] : [nextLookUp])).filter { $0 > now }.min()
         guard next != waking?.at else { return }
         waking?.task.cancel()
