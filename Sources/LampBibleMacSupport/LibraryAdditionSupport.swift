@@ -136,17 +136,89 @@ public enum LampLibraryAddition {
     }
 
     /// What someone should know of it that opening it doesn't show, or nil.
-    public static func sharedWritingNote(mediaLeftOut: Int, alreadyHere: Bool) -> String? {
+    public static func sharedWritingNote(
+        mediaLeftOut: Int, alreadyHere: Bool, fault: LampWritingPictureFault? = nil
+    ) -> String? {
         var sentences: [String] = []
         if mediaLeftOut > 0 {
             sentences.append(mediaLeftOut == 1
-                ? "1 of its media files wasn’t in the file, so it shows without it."
-                : "\(mediaLeftOut) of its media files weren’t in the file, so it shows without them.")
+                ? "1 of its media files couldn’t be used, so it shows without it."
+                : "\(mediaLeftOut) of its media files couldn’t be used, so it shows without them.")
         }
         if alreadyHere {
             sentences.append("You already have this writing, so this one was added as a copy. Yours wasn’t changed.")
         }
+        if let fault { sentences.append(fault.waitingToSync) }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+    }
+
+    public struct ReplacementPrompt: Equatable, Sendable {
+        public let title: String
+        public let message: String
+        public let replace: String
+        public let keep: String
+    }
+
+    /// What to ask before files replace the modules installed, one or several.
+    public static func replacementPrompt(for questions: [LampModuleReplacementQuestion]) -> ReplacementPrompt {
+        func name(_ question: LampModuleReplacementQuestion) -> String {
+            question.installed?.name ?? question.file.name
+        }
+        func described(_ edition: LampModuleReplacementQuestion.Edition) -> String {
+            edition.name + (edition.version.map { ", version \($0)" } ?? "")
+        }
+        func age(_ question: LampModuleReplacementQuestion, older: String, newer: String, unknown: String) -> String {
+            switch question.fileAge {
+            case .older: older
+            case .newer: newer
+            case .unknown: unknown
+            }
+        }
+        if questions.count == 1, let question = questions.first {
+            var lines = [
+                "Installed: " + (question.installed.map(described) ?? "a copy Lamp can’t open"),
+                "This file: " + described(question.file),
+            ]
+            if question.installed != nil {
+                lines.append(age(question, older: "This file is older.", newer: "This file is newer.",
+                                 unknown: "Lamp can’t tell which is newer."))
+            }
+            return ReplacementPrompt(
+                title: "Replace \(quoted(name(question)))?", message: lines.joined(separator: "\n"),
+                replace: "Replace", keep: "Keep Installed")
+        }
+        // A series can hold more than an alert has room for.
+        let listed = questions.count > 10 ? 9 : questions.count
+        var lines = questions.prefix(listed).map { question in
+            name(question) + ": " + (question.installed == nil ? "the installed copy can’t be opened" : age(
+                question, older: "this file is older", newer: "this file is newer",
+                unknown: "can’t tell which is newer"))
+        }
+        if listed < questions.count { lines.append("And \(questions.count - listed) more") }
+        return ReplacementPrompt(
+            title: "Replace \(questions.count) installed modules?", message: lines.joined(separator: "\n"),
+            replace: "Replace All", keep: "Keep All Installed")
+    }
+
+    /// What to say of a writing that wasn't exported.
+    public static func sharedWritingExportFailure(_ error: Error, title: String, file: String?) -> String {
+        let name = quoted(title.isEmpty ? "Untitled" : title)
+        switch error {
+        case LampWritingShareFile.ReadError.tooLarge:
+            return "\(name) has more media than one file can hold, so it was not exported."
+        case LampWritingShareFile.WriteError.changed:
+            return "\(name) changed as it was being exported, so it was not exported. Try again."
+        case LampWritingShareFile.WriteError.taken:
+            return "Something else is now named \(quoted(file ?? "")) where \(name) was going, so it was not exported. Try again."
+        default:
+            return error.localizedDescription
+        }
+    }
+
+    /// What to say before a writing that shows media is shared as Markdown.
+    public static func markdownShareCaution(_ title: String, canExport: Bool) -> String {
+        "Markdown carries \(quoted(title.isEmpty ? "Untitled" : title)) without its pictures and recordings."
+            + (canExport ? " Export… sends those too." : "")
     }
 
     /// What to say before a writing goes to a file, or nil where nothing

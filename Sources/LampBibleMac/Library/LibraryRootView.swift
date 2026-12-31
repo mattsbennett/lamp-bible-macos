@@ -445,6 +445,7 @@ struct LibraryRootView: View {
         } message: {
             Text(model.errorMessage ?? "An unexpected error occurred.")
         }
+        .modifier(AsksBeforeReplacingModules(model: model))
         .modifier(OffersImportAsACopy(refused: $refusedDeck) { openDeck($0, isCopy: true) })
         .alert(
             "Study Data Imported",
@@ -586,9 +587,7 @@ struct LibraryRootView: View {
             select(LibrarySection(link: section))
         case .moduleFile(let url):
             // A shared writing is shown once it is in, not Modules.
-            let isWriting = LampWritingShareFile.isOne(url)
-            model.install([url]) { go(to: .writing($0, module: nil)) }
-            if !isWriting { select(.modules) }
+            model.install([url], showModules: { select(.modules) }) { go(to: .writing($0, module: nil)) }
         case .dataFile(let url):
             model.openDataFile(url)
         }

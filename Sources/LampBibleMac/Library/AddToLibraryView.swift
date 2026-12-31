@@ -58,6 +58,57 @@ private enum LibraryAdditionPath: String, CaseIterable, Identifiable {
     }
 }
 
+/// Asks whether the modules chosen may replace those installed, once nothing
+/// is installing and no error is shown.
+struct AsksBeforeReplacingModules: ViewModifier {
+    @ObservedObject var model: LibraryModel
+    @State private var isShown = false
+    /// What the alert asks about. A module held while it is up waits.
+    @State private var asked: [LibraryModel.ModuleReplacement] = []
+    @State private var oneAtATime = false
+
+    private struct Situation: Equatable {
+        let pending: [UUID]
+        let isBusy, isShown: Bool
+    }
+
+    private var situation: Situation {
+        Situation(
+            pending: model.pendingModuleReplacements.map(\.id),
+            isBusy: model.isImporting || model.errorMessage != nil, isShown: isShown
+        )
+    }
+
+    func body(content: Content) -> some View {
+        let prompt = LampLibraryAddition.replacementPrompt(for: asked.map(\.question))
+        content
+            .alert(prompt.title, isPresented: $isShown) {
+                Button(prompt.replace) { answer(replace: true) }
+                if asked.count > 1 {
+                    Button("Choose Each") { oneAtATime = true }
+                }
+                Button(prompt.keep, role: .cancel) { answer(replace: false) }
+                    .keyboardShortcut(.defaultAction)
+            } message: {
+                Text(prompt.message)
+            }
+            .onChange(of: situation, initial: true) { _, now in
+                if now.pending.isEmpty { oneAtATime = false }
+                if now.isShown {
+                    // Answered in another window.
+                    if !asked.contains(where: { now.pending.contains($0.id) }) { isShown = false }
+                } else if !now.isBusy, !now.pending.isEmpty {
+                    asked = Array(model.pendingModuleReplacements.prefix(oneAtATime ? 1 : now.pending.count))
+                    isShown = true
+                }
+            }
+    }
+
+    private func answer(replace: Bool) {
+        model.answerModuleReplacements(asked.map(\.id), replace: replace)
+    }
+}
+
 /// One front door for installing modules, restoring personal data, and authoring
 /// module packages. The authoring workspace is embedded so the entire workflow
 /// stays in this window.
@@ -219,6 +270,7 @@ struct AddToLibraryView: View {
         } message: {
             Text(model.errorMessage ?? "The operation could not be completed.")
         }
+        .modifier(AsksBeforeReplacingModules(model: model))
         .alert(
             "Unlock Module",
             isPresented: Binding(

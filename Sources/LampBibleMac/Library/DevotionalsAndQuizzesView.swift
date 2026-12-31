@@ -472,11 +472,16 @@ struct WritingOutput {
                 guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "shared") else { return }
                 shared = stored
             }
-            guard let view = window()?.contentView else { return }
+            guard let window = window(), let view = window.contentView else { return }
+            if shared.showsMedia {
+                let caution = LampLibraryAddition.markdownShareCaution(
+                    shared.title, canExport: Self.canExport(module: shared.moduleID))
+                let alert = Self.alert("Share the words only?", caution, goOn: "Share")
+                guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+            }
             let top = view.isFlipped ? view.bounds.minY : view.bounds.maxY - 1
             let picker = NSSharingServicePicker(items: [shared.content as NSString])
-            // The title as the subject, where a service has one, as the
-            // ShareLink gave it.
+            // The title as the subject, where a service has one.
             let subject = WritingShareSubject(shared.title)
             picker.delegate = subject
             WritingShareSubject.current = subject
@@ -508,13 +513,16 @@ struct WritingOutput {
             guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "exported"),
                   stored.moduleID == LampPersonalModule.writing.id,
                   let window = window() else { return }
+            var destination: URL?
             do {
-                let offer = try await model.library.sharedWritingOffer(id: stored.id)
+                let offer = try await model.library.sharedWritingOffer(stored)
                 if let caution = LampLibraryAddition.sharedWritingCaution(
                     stored.title, missing: offer.missing, mediaBytes: offer.mediaBytes
                 ) {
-                    let answer = await Self.exportAlert(stored.title, caution: caution).beginSheetModal(for: window)
-                    guard answer == .alertFirstButtonReturn else { return }
+                    let alert = Self.alert(
+                        "Export \u{201C}\(stored.title.isEmpty ? "Untitled" : stored.title)\u{201D}?", caution,
+                        goOn: "Export Anyway")
+                    guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
                 }
                 let panel = NSSavePanel()
                 panel.title = "Export Writing"
@@ -524,30 +532,23 @@ struct WritingOutput {
                 // On the writing's own window: the key window, after the
                 // wait, may be another.
                 guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
-                // Read again, whole, with its media: the file is then of the
-                // copy the editors said was in and of what the alert said.
-                // Its date alone is kept to the second.
-                let now = try await model.library.devotional(moduleID: stored.moduleID, id: stored.id)
-                guard now == stored, try await model.library.sharedWritingOffer(id: stored.id) == offer else {
-                    model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
-                        + "so it was not exported. Try again."
-                    return
-                }
-                try await model.library.exportSharedWriting(id: stored.id, to: destinationURL)
-            } catch LampWritingShareFile.ReadError.tooLarge {
-                model.errorMessage = "\u{201C}\(stored.title)\u{201D} has more media than one file can hold, "
-                    + "so it was not exported."
+                destination = destinationURL
+                // The panel has asked about a file that is there now, and
+                // about no other.
+                let replacing = FileManager.default.fileExists(atPath: destinationURL.path)
+                try await model.library.exportSharedWriting(stored, as: offer, to: destinationURL, replacing: replacing)
             } catch {
-                model.errorMessage = error.localizedDescription
+                model.errorMessage = LampLibraryAddition.sharedWritingExportFailure(
+                    error, title: stored.title, file: destination?.lastPathComponent)
             }
         }
     }
 
-    static func exportAlert(_ title: String, caution: String) -> NSAlert {
+    static func alert(_ title: String, _ message: String, goOn: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Export \u{201C}\(title.isEmpty ? "Untitled" : title)\u{201D}?"
-        alert.informativeText = caution
-        alert.addButton(withTitle: "Export Anyway")
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: goOn)
         alert.addButton(withTitle: "Cancel")
         return alert
     }
@@ -2468,24 +2469,10 @@ struct DevotionalsView: View {
         .help("Present, step through, share, export or delete this writing")
     }
 
-    /// Share as Markdown. An installed writing's text is what it is; the
-    /// writer's own may be open in an editor, here or in another window,
-    /// and is shared as stored once that editor has saved what it has
-    /// (`LibraryModel.storedWriting`): a ShareLink takes its text before
-    /// anything can be saved.
-    @ViewBuilder
+    /// Not a ShareLink, which takes its text before an editor can save the
+    /// writer's own, and before anything can be said of its pictures.
     private func shareControl(_ devotional: LampDevotional) -> some View {
-        if devotional.isEditable {
-            Button("Share as Markdown…", systemImage: "square.and.arrow.up") { output.share(devotional) }
-        } else {
-            ShareLink(
-                item: devotional.content,
-                subject: Text(devotional.title),
-                message: Text(devotional.summary ?? devotional.title)
-            ) {
-                Label("Share as Markdown", systemImage: "square.and.arrow.up")
-            }
-        }
+        Button("Share as Markdown…", systemImage: "square.and.arrow.up") { output.share(devotional) }
     }
 
     private var output: WritingOutput {

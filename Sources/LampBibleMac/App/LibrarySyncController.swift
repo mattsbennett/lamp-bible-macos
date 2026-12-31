@@ -244,15 +244,16 @@ final class LibrarySyncController: ObservableObject {
     // Keep an install out of the gap between a pass reading the module
     // names and core gathering them. Otherwise the pass can convert a
     // new file under the previous file's name before Install gets it back.
-    func installReporting(
-        from url: URL, library: LampLibrary, onWait: (() -> Void)? = nil
-    ) async throws -> LampModuleInstallation {
+    func installAsking(
+        from url: URL, answering answer: LampModuleReplacementQuestion? = nil, library: LampLibrary,
+        onWait: (() -> Void)? = nil
+    ) async throws -> LampModuleInstallOutcome {
         guard await Self.mayNeedAdoption(url) else {
-            return try await library.installReporting(from: url)
+            return try await library.installAsking(from: url, answering: answer)
         }
         await beginInstall(onWait: onWait)
         defer { releasePassGate() }
-        return try await library.installReporting(from: url)
+        return try await library.installAsking(from: url, answering: answer)
     }
 
     /// Installs a download of `offer` between passes, unless one is held by

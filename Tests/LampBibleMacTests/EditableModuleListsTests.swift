@@ -255,7 +255,16 @@ struct EditableModuleListsTests {
                     id: "lent-\(index)", moduleID: moduleID, moduleName: choice.name, title: "Lent", content: content
                 ))
                 let file = root.appendingPathComponent("writing-\(index).lamp")
-                try await choice.export(from: model.library, format: .lamp, to: file)
+                let faults = try await choice.export(from: model.library, format: .lamp, to: file)
+                #expect(LampExportWithMedia.exported(choice.name, faults: faults) == """
+                    Exported “\(choice.name)”.
+                    “Lent” was included, but it links to another writing’s picture, “sun.png”.
+                    """)
+                #expect(LampExportWithMedia.exported("A", faults: faults + faults + faults + faults)?
+                    .hasSuffix("\n1 more writing is missing a picture.") == true)
+                #expect(LampExportWithMedia.exported("A", faults: Array(repeating: faults[0], count: 5))?
+                    .hasSuffix("\n2 more writings are missing pictures.") == true)
+                #expect(LampExportWithMedia.exported("A", faults: []) == nil)
                 let id = LampExactID("lent-\(index)")
                 let row = try #require(try LampPersonalWritingFile.rows(inFileAt: file, for: [id])[id])
                 let words = LampPortableDevotionalMedia.plainMarkdown(from: row.contentJSON) ?? row.contentJSON

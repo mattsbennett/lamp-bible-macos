@@ -240,12 +240,22 @@ struct LibraryAdditionTests {
         let copy = "You already have this writing, so this one was added as a copy. Yours wasn’t changed."
         #expect(A.sharedWritingNote(mediaLeftOut: 0, alreadyHere: false) == nil)
         #expect(A.sharedWritingNote(mediaLeftOut: 1, alreadyHere: false)
-            == "1 of its media files wasn’t in the file, so it shows without it.")
+            == "1 of its media files couldn’t be used, so it shows without it.")
         #expect(A.sharedWritingNote(mediaLeftOut: 2, alreadyHere: false)
-            == "2 of its media files weren’t in the file, so it shows without them.")
+            == "2 of its media files couldn’t be used, so it shows without them.")
         #expect(A.sharedWritingNote(mediaLeftOut: 0, alreadyHere: true) == copy)
         #expect(A.sharedWritingNote(mediaLeftOut: 2, alreadyHere: true)
-            == "2 of its media files weren’t in the file, so it shows without them. " + copy)
+            == "2 of its media files couldn’t be used, so it shows without them. " + copy)
+    }
+
+    @Test(arguments: [
+        (LampWritingShareFile.ReadError.tooLarge as Error, "“Dawn” has more media than one file can hold, so it was not exported."),
+        (LampWritingShareFile.WriteError.changed, "“Dawn” changed as it was being exported, so it was not exported. Try again."),
+        (LampWritingShareFile.WriteError.taken,
+         "Something else is now named “Dawn.lamp” where “Dawn” was going, so it was not exported. Try again."),
+    ])
+    func aWritingNotExportedSaysWhy(error: Error, words: String) {
+        #expect(LampLibraryAddition.sharedWritingExportFailure(error, title: "Dawn", file: "Dawn.lamp") == words)
     }
 
     @Test func anExportSaysWhatItWillLackAndThatItIsLarge() {
@@ -261,6 +271,15 @@ struct LibraryAdditionTests {
         #expect(caution(0, 412_000_000) == large)
         #expect(caution(2, 412_000_000) == missing + " " + large)
         #expect(caution(1, 0, title: "")?.hasPrefix("“Untitled” names") == true)
+    }
+
+    @Test func sharingAsMarkdownSaysWhatStays() {
+        #expect(LampLibraryAddition.markdownShareCaution("Dawn", canExport: true)
+            == "Markdown carries “Dawn” without its pictures and recordings. Export… sends those too.")
+        #expect(LampLibraryAddition.markdownShareCaution("", canExport: false)
+            == "Markdown carries “Untitled” without its pictures and recordings.")
+        #expect(LampExportWithMedia.markdownDescription
+            == "A readable text version. Pictures and recordings aren’t included.")
     }
 
     @Test func writingsAndModulesAddedTogetherAreBothSaid() {

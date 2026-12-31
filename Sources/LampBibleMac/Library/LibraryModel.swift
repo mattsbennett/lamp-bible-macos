@@ -909,8 +909,10 @@ final class LibraryModel: ObservableObject {
 
     /// Installs finished `.lamp` modules, loose or inside `.lampbundle` files,
     /// adds the writings among the loose ones to My Writing, and says what it
-    /// did. `openWriting` is called with the ID of each writing, once the
-    /// library lists it.
+    /// did. A module that would replace a different one is held in
+    /// `pendingModuleReplacements` for the person to decide.
+    /// `showModules` is called once a file proves to be no writing, and
+    /// `openWriting` with the ID of each writing, once the library lists it.
     ///
     /// A file that is not a module is not turned away over its extension: a
     /// Bible in another format, chosen here rather than in the Bible
@@ -919,7 +921,7 @@ final class LibraryModel: ObservableObject {
     @discardableResult
     func install(
         _ urls: [URL], temporaryDirectory: URL = FileManager.default.temporaryDirectory,
-        openWriting: @escaping (String) -> Void = { _ in }
+        showModules: @escaping () -> Void = {}, openWriting: @escaping (String) -> Void = { _ in }
     ) -> Task<Void, Never>? {
         switch LampLibraryAddition.route(urls) {
         case .readBible(let url):
@@ -933,7 +935,8 @@ final class LibraryModel: ObservableObject {
             // the later ones while the first installs: they wait their turn
             // rather than being dropped.
             waitingInstalls.append(ModuleInstallRequest(
-                files: lampURLs, others: others, temporaryDirectory: temporaryDirectory, openWriting: openWriting
+                files: lampURLs, others: others, temporaryDirectory: temporaryDirectory,
+                showModules: showModules, openWriting: openWriting
             ))
             return installWaitingModules()
         }
@@ -993,12 +996,66 @@ final class LibraryModel: ObservableObject {
         let temporaryDirectory: URL
         /// What `files` is a download of.
         var download: Download?
+        /// The question the person answered with Replace.
+        var answer: LampModuleReplacementQuestion?
         /// Whether the download is still wanted, asked right before it goes in.
         var begin: () -> Bool = { true }
         /// Called once with what was installed and what stopped the rest,
         /// after the library is read again.
         var finished: ([LampInstalledModule], String?) -> Void = { _, _ in }
+        var showModules: () -> Void = {}
         var openWriting: (String) -> Void = { _ in }
+    }
+
+    /// A module chosen that would replace a different one. `file` is a copy
+    /// in a folder of its own, since the one chosen may be gone by the time
+    /// it's answered.
+    struct ModuleReplacement: Identifiable {
+        let id = UUID()
+        let question: LampModuleReplacementQuestion
+        let file: URL
+
+        func remove() { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    }
+
+    @Published private(set) var pendingModuleReplacements: [ModuleReplacement] = []
+
+    private func hold(
+        _ url: URL, for question: LampModuleReplacementQuestion, in temporaryDirectory: URL
+    ) async throws {
+        let folder = temporaryDirectory.appendingPathComponent("lamp-held-install-\(UUID().uuidString)", isDirectory: true)
+        let held = ModuleReplacement(question: question, file: folder.appendingPathComponent(url.lastPathComponent))
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let scope = LampSecurityScope(url)
+                defer { scope.end() }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: url.resolvingSymlinksInPath(), to: held.file)
+            }.value
+        } catch {
+            held.remove()
+            throw error
+        }
+        pendingModuleReplacements.append(held)
+    }
+
+    /// Installs the modules held under `ids`, or leaves those installed.
+    @discardableResult
+    func answerModuleReplacements(_ ids: [UUID], replace: Bool) -> Task<Void, Never>? {
+        let answered = pendingModuleReplacements.filter { ids.contains($0.id) }
+        pendingModuleReplacements.removeAll { ids.contains($0.id) }
+        guard replace else {
+            answered.forEach { $0.remove() }
+            return nil
+        }
+        waitingInstalls += answered.map { held in
+            ModuleInstallRequest(
+                files: [held.file], others: [],
+                temporaryDirectory: held.file.deletingLastPathComponent().deletingLastPathComponent(),
+                answer: held.question, finished: { _, _ in held.remove() }
+            )
+        }
+        return installWaitingModules()
     }
 
     private var waitingInstalls: [ModuleInstallRequest] = []
@@ -1075,6 +1132,7 @@ final class LibraryModel: ObservableObject {
         // which core places before the module goes in.
         var media = LampLibraryAddition.MediaTally()
         var unknownEntries = 0
+        var showModules = Optional(request.showModules)
         var current: String?
         var failure: String?
         do {
@@ -1089,26 +1147,36 @@ final class LibraryModel: ObservableObject {
             for url in unpacked.files {
                 current = unpacked.displayName(for: url)
                 if request.download == nil, request.files.contains(url),
-                   await Task.detached(operation: { LampWritingShareFile.isOne(url) }).value {
-                    let addition = try await library.addSharedWriting(from: url)
+                   let file = try await Task.detached(operation: { try LampWritingShareFile.open(url) }).value {
+                    let addition = try await library.addSharedWriting(file)
                     let added = LampLibraryAddition.sharedWritingAdded(
                         addition.writing.title, mediaFiles: addition.mediaAdded)
                     writings.append((addition.writing.id, added))
                     if let note = LampLibraryAddition.sharedWritingNote(
-                        mediaLeftOut: addition.mediaLeftOut, alreadyHere: addition.alreadyHere
+                        mediaLeftOut: addition.mediaLeftOut, alreadyHere: addition.alreadyHere, fault: addition.fault
                     ) {
                         notes.append(added + " " + note)
                     }
                     continue
                 }
+                showModules?()
+                showModules = nil
                 let installation: LampModuleInstallation
                 if let download = request.download {
                     guard let new = try await install(url, from: download, begin: request.begin) else { continue }
                     installation = new
-                } else if let installController {
-                    installation = try await installController.installReporting(from: url, library: library)
                 } else {
-                    installation = try await library.installReporting(from: url)
+                    let outcome = if let installController {
+                        try await installController.installAsking(from: url, answering: request.answer, library: library)
+                    } else {
+                        try await library.installAsking(from: url, answering: request.answer)
+                    }
+                    switch outcome {
+                    case .installed(let new): installation = new
+                    case .asks(let question):
+                        try await hold(url, for: question, in: request.temporaryDirectory)
+                        continue
+                    }
                 }
                 // In: a later failure is not this file's.
                 current = nil
@@ -1248,13 +1316,21 @@ final class LibraryModel: ObservableObject {
                         language: language
                     )
                 }.value
-                let module = try await library.install(from: compiled.outputURL)
-                selectedTranslationID = module.id
-                await refreshLibrary()
-                translationImportMessage = translation.report.completionMessage(
-                    translationName: name,
-                    replaced: destination.replacedModuleID != nil
-                )
+                // The person has agreed already to replace the one the sheet named.
+                let outcome: LampModuleInstallOutcome = destination.replacedModuleID == nil
+                    ? try await library.installAsking(from: compiled.outputURL)
+                    : .installed(try await library.installReporting(from: compiled.outputURL))
+                switch outcome {
+                case .installed(let installation):
+                    selectedTranslationID = installation.module.id
+                    await refreshLibrary()
+                    translationImportMessage = translation.report.completionMessage(
+                        translationName: name,
+                        replaced: destination.replacedModuleID != nil
+                    )
+                case .asks(let question):
+                    try await hold(compiled.outputURL, for: question, in: FileManager.default.temporaryDirectory)
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }

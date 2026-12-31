@@ -884,7 +884,7 @@ extension LibrarySyncControllerPassTests {
             return try await LampLibrary.$beforeModuleReplacements.withValue({
                 started.finish()
                 finish.wait()
-            }) { try await controller.installReporting(from: file, library: library) }
+            }) { try await controller.installAsking(from: file, library: library) }
         }
         for await _ in events {}
         // On the main actor, as this test is: once this test goes on, the

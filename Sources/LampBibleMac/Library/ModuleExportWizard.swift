@@ -64,14 +64,19 @@ struct ModuleExportChoice: Identifiable {
         }
     }
 
-    func export(from library: LampLibrary, format: LampModuleExportFormat, to url: URL) async throws {
+    /// Returns the writings with a picture the file's reader won't find.
+    @discardableResult
+    func export(
+        from library: LampLibrary, format: LampModuleExportFormat, to url: URL
+    ) async throws -> [LampWritingPictureFault] {
         switch source {
         case .personal(let module):
-            try await library.exportPersonalModule(module, format: format, to: url)
+            return try await library.exportPersonalModule(module, format: format, to: url)
         case .editable:
-            try await library.exportModuleAsWritten(moduleID: exportIdentifier, format: format, to: url)
+            return try await library.exportModuleAsWritten(moduleID: exportIdentifier, format: format, to: url)
         case .installed:
             try await library.exportModule(moduleID: exportIdentifier, format: format, to: url)
+            return []
         }
     }
 }
@@ -94,6 +99,9 @@ struct ModuleExportWizard: View {
     /// The offer of a book's or commentary's media files and the export
     /// running, which outlasts any change to the selection.
     @State private var media = LampExportWithMedia.SheetState()
+    /// What the writings chosen would be as a folder of Markdown, by the
+    /// choice it was read for. Without a folder, reading it failed.
+    @State private var markdownFolder: (choiceID: String, folder: LampLibrary.MarkdownFolder?)?
 
     init(choices: [ModuleExportChoice], initialChoiceID: String?) {
         _choices = State(initialValue: choices)
@@ -121,6 +129,19 @@ struct ModuleExportWizard: View {
     /// only one counted.
     private var dryRunKey: String? {
         LampExportWithMedia.dryRunKey(installed: selectedInstalledModule, format: format)
+    }
+
+    /// The writings chosen, being exported as Markdown.
+    private var markdownFolderKey: String? {
+        guard format == .markdown, let choice = selectedChoice, choice.kind == .devotional else { return nil }
+        return choice.id
+    }
+
+    /// Nil also where they show no pictures or recordings.
+    private var countedFolder: LampLibrary.MarkdownFolder? {
+        guard let markdownFolder, markdownFolder.choiceID == markdownFolderKey,
+              let folder = markdownFolder.folder, folder.mediaCount > 0 else { return nil }
+        return folder
     }
 
     var body: some View {
@@ -175,6 +196,12 @@ struct ModuleExportWizard: View {
                 if !supportsMarkdown { format = .lamp }
             }
             .task(id: dryRunKey) { await countMedia(for: dryRunKey) }
+            .task(id: markdownFolderKey) {
+                guard let key = markdownFolderKey, let choice = selectedChoice else { return }
+                let folder = try? await model.library.markdownFolder(ofWritingsIn: choice.exportIdentifier)
+                guard !Task.isCancelled else { return }
+                markdownFolder = (key, folder)
+            }
 
             Divider()
             HStack(spacing: 8) {
@@ -182,6 +209,7 @@ struct ModuleExportWizard: View {
                     // No tick: it can go on to say what was left out.
                     Text(exported)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Done") { dismiss() }
                         .buttonStyle(.lampProminent)
@@ -202,7 +230,8 @@ struct ModuleExportWizard: View {
                     }
                     .buttonStyle(.lampProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(selectedChoice == nil || media.isExporting)
+                    .disabled(selectedChoice == nil || media.isExporting
+                        || markdownFolderKey != nil && markdownFolder?.choiceID != markdownFolderKey)
                     .help("Choose where to save the exported module")
                 }
             }
@@ -283,12 +312,13 @@ struct ModuleExportWizard: View {
                 "A lossless copy of the original module, including all metadata, annotations, and structured content."
             }
         case .markdown:
-            "A readable text version of the module. Use the Lamp format when you need to preserve every module feature."
+            countedFolder.map { LampExportWithMedia.markdownDescription(of: $0) } ?? LampExportWithMedia.markdownDescription
         }
     }
 
     private func chooseDestinationAndExport() {
         guard let choice = selectedChoice else { return }
+        if let countedFolder { return chooseParentAndExport(choice, countedFolder) }
         let panel = NSSavePanel()
         panel.title = "Export \(choice.name)"
         panel.prompt = "Export"
@@ -310,12 +340,41 @@ struct ModuleExportWizard: View {
         media.start(.plain)
         Task {
             do {
-                try await choice.export(from: model.library, format: format, to: destinationURL)
-                dismiss()
+                let faults = try await choice.export(from: model.library, format: format, to: destinationURL)
+                if let said = LampExportWithMedia.exported(choice.name, faults: faults) {
+                    media.end(.exported(said))
+                } else {
+                    dismiss()
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
             media.endPlain()
+        }
+    }
+}
+
+extension ModuleExportWizard {
+    /// Writings with pictures or recordings go out as a folder, made in the one chosen.
+    private func chooseParentAndExport(_ choice: ModuleExportChoice, _ folder: LampLibrary.MarkdownFolder) {
+        let panel = NSOpenPanel()
+        panel.title = "Export \(choice.name)"
+        panel.prompt = "Export Here"
+        panel.message = LampExportWithMedia.markdownFolderMessage(folder)
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+
+        errorMessage = nil
+        media.start(.withMedia)
+        Task {
+            do {
+                let made = try await model.library.exportMarkdownFolder(ofWritingsIn: choice.exportIdentifier, into: parent)
+                media.end(.exported(LampExportWithMedia.exported(folderAt: made.url, made.folder)))
+            } catch {
+                media.end(.failed(error.localizedDescription))
+            }
         }
     }
 }

@@ -688,7 +688,7 @@ extension LibrarySyncControllerPassTests {
             return try await LampLibrary.$beforeModuleReplacements.withValue({
                 started.finish()
                 finish.wait()
-            }) { try await c.installReporting(from: file, library: h.library) }
+            }) { try await c.installAsking(from: file, library: h.library) }
         }
         for await _ in events {}
         let before = h.server.connections.count

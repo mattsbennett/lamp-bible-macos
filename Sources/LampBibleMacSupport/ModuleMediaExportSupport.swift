@@ -174,6 +174,48 @@ public enum LampExportWithMedia {
         return "Exported “\(name)” with \(([carried] + left).joined(separator: "; "))."
     }
 
+    /// What the sheet says of a Markdown export.
+    public static let markdownDescription = "A readable text version. Pictures and recordings aren’t included."
+
+    /// What the sheet says of writings going out as Markdown with their
+    /// pictures and recordings beside it.
+    public static func markdownDescription(
+        of folder: LampLibrary.MarkdownFolder, locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        guard folder.mediaCount > 0 else { return markdownDescription }
+        let files = folder.mediaCount == 1 ? "media file" : "\(number(folder.mediaCount, locale)) media files"
+        let description = "A readable text version, as a folder: one Markdown file with its \(files) beside it."
+        guard folder.missing > 0 else { return description }
+        return description + (folder.missing == 1
+            ? " 1 media file can’t be found on this Mac and will be left out."
+            : " \(number(folder.missing, locale)) media files can’t be found on this Mac and will be left out.")
+    }
+
+    /// What the panel says as the person chooses where that folder goes.
+    public static func markdownFolderMessage(_ folder: LampLibrary.MarkdownFolder) -> String {
+        "Lamp makes a folder named “\(folder.name)” here."
+    }
+
+    /// What the sheet says once it is made, by the name it got and what went in.
+    public static func exported(
+        folderAt url: URL, _ folder: LampLibrary.MarkdownFolder, locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        "Exported the folder “\(url.lastPathComponent)”." + (folder.missing == 0 ? "" : folder.missing == 1
+            ? " 1 media file couldn’t be found and was left out."
+            : " \(number(folder.missing, locale)) media files couldn’t be found and were left out.")
+    }
+
+    /// What the sheet says once writings have been exported and some name a
+    /// picture their reader won't find, or nil where none does. The first
+    /// three are named, as sync names those that wait.
+    public static func exported(_ name: String, faults: [LampWritingPictureFault]) -> String? {
+        guard !faults.isEmpty else { return nil }
+        let more = faults.count - 3
+        return (["Exported “\(name)”."] + faults.prefix(3).map(\.leftOut)
+            + (more > 0 ? [more == 1 ? "1 more writing is missing a picture." : "\(more) more writings are missing pictures."] : []))
+            .joined(separator: "\n")
+    }
+
     /// What to say when an export with media fails. Core writes to a
     /// scratch copy and moves it into place only once it has read it back,
     /// so a failure leaves the chosen place as it was. Errors this export
@@ -231,7 +273,8 @@ public enum LampExportWithMedia {
         public var includeMedia = false
         /// The export running now, whatever is chosen meanwhile.
         public private(set) var running: Export?
-        /// What an export with media carried, once it has.
+        /// What an export with media carried, once it has, or what a plain
+        /// one left out.
         public private(set) var exported: String?
         /// Why an export with media failed.
         public private(set) var failed: String?
@@ -270,12 +313,12 @@ public enum LampExportWithMedia {
             failed = nil
         }
 
-        /// A plain export ended (it reports its own way).
+        /// A plain export ended, with nothing to say or by its own alert.
         public mutating func endPlain() {
             if running == .plain { running = nil }
         }
 
-        /// An export with media ended.
+        /// An export ended, with something to say.
         public mutating func end(_ outcome: Outcome) {
             running = nil
             switch outcome {

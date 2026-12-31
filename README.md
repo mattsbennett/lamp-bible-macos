@@ -40,7 +40,8 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Restored reading location, selectable scripture text, and reader typography settings
 - Reader tabs restored on relaunch, including tab order, translations, chapters, focused verses, and the selected tab
 - Module management with Finder access and safe removal
-- Module export from the Export sheet: My Notes, My Writing, personal highlights, editable modules and user-installed modules as `.lamp` (books, writings and notes as Markdown too), and a book or commentary with its media files (pictures and recordings) inside the `.lamp`, offered with their count and size and with what won't be included
+- Module export from the Export sheet: My Notes, My Writing, personal highlights, editable modules and user-installed modules as `.lamp` (books, writings and notes as Markdown too), and a book or commentary with its media files (pictures and recordings) inside the `.lamp`, offered with their count and size and with what won't be included. Writings that show pictures or recordings go out as a folder, their Markdown beside those files
+- A question before a chosen file replaces a different module already installed
 - One-click installation of a successful Module Studio build
 - Persistent reader navigation history and unified all-module search history
 - Read Aloud with system voices, adjustable rate, pause/resume, and verse follow-along

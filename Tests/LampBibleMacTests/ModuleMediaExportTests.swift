@@ -1,5 +1,5 @@
 import Foundation
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMacSupport
@@ -247,6 +247,28 @@ struct ModuleMediaExportTests {
         )
         #expect(exported(count(notCarried: 1)) == "Exported “Pictures” with no media files; 1 file here wasn’t included, because an import would refuse it.")
         #expect(exported(count()) == "Exported “Pictures” with no media files.")
+    }
+
+    @Test(arguments: [
+        (12, 0, "A readable text version, as a folder: one Markdown file with its 12 media files beside it.", ""),
+        (1, 1, """
+            A readable text version, as a folder: one Markdown file with its media file beside it. \
+            1 media file can’t be found on this Mac and will be left out.
+            """, " 1 media file couldn’t be found and was left out."),
+        (1_200, 3, """
+            A readable text version, as a folder: one Markdown file with its 1,200 media files beside it. \
+            3 media files can’t be found on this Mac and will be left out.
+            """, " 3 media files couldn’t be found and were left out."),
+        (0, 2, "A readable text version. Pictures and recordings aren’t included.",
+         " 2 media files couldn’t be found and were left out."),
+    ])
+    func aMarkdownFolderSaysWhatItHolds(files: Int, missing: Int, before: String, after: String) {
+        let folder = LampLibrary.MarkdownFolder(name: "My Writing", mediaCount: files, missing: missing)
+        #expect(LampExportWithMedia.markdownDescription(of: folder, locale: Self.en) == before)
+        #expect(LampExportWithMedia.markdownFolderMessage(folder) == "Lamp makes a folder named “My Writing” here.")
+        #expect(LampExportWithMedia.exported(
+            folderAt: URL(fileURLWithPath: "/tmp/My Writing 2"), folder, locale: Self.en
+        ) == "Exported the folder “My Writing 2”." + after)
     }
 
     // MARK: - A real export, installed elsewhere

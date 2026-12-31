@@ -310,12 +310,12 @@ extension LibrarySyncControllerPassTests {
         default: return
         }
         // Release the server on either outcome, even with a broken gate.
-        var install: Task<LampModuleInstallation, Error>?
+        var install: Task<LampModuleInstallOutcome, Error>?
         h.duringThePass {
             let (events, signal) = AsyncStream<Bool>.makeStream()
             install = Task {
                 defer { signal.yield(false) }
-                return try await h.controller.installReporting(from: file, library: h.library) {
+                return try await h.controller.installAsking(from: file, library: h.library) {
                     signal.yield(true)
                 }
             }
@@ -326,7 +326,11 @@ extension LibrarySyncControllerPassTests {
         }
         #expect(await h.controller.sync(library: h.library))
         let task = try #require(install)
-        #expect(try await task.value.module.kind == kind)
+        guard case .installed(let installation) = try await task.value else {
+            Issue.record("Asked about a module that isn't installed")
+            return
+        }
+        #expect(installation.module.kind == kind)
     }
 
     @Test(arguments: [true, false])
