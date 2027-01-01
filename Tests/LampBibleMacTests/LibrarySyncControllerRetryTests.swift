@@ -757,13 +757,16 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.controller.errorMessage == nil, "\(harness.controller.errorMessage ?? "")")
         if owed { #expect(try Data(contentsOf: notes) != before) }
 
-        // One no pass can settle doesn't start one at every probe.
+        // One that can't be discarded stops every pass, since none runs beside
+        // it. It is tried again at once, then under the spacing, not at every
+        // probe.
         versions.resolves = false
         versions.add(theirs)
-        #expect(await outage.passes(polls: 5) == 1)
+        #expect(await outage.passes(polls: 5) == 2)
         outage.wait(1_800)
         #expect(await outage.passes(polls: 5) == 1)
-        try #require(harness.controller.errorMessage == nil)
+        #expect(harness.controller.errorMessage
+            == LampSyncLibraryPass.PassError.mergingCopies(combined: false).errorDescription)
         harness.controller.provider = .webDAV
         harness.controller.provider = .folder
         #expect(await outage.passes { await outage.pollRemote() } == 1, "a new destination's conflict doesn't wait for the last one's")

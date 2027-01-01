@@ -991,12 +991,18 @@ struct ChatsViewTests {
         var shown: [String] = [], isWanted = true
         /// Chooses a writing's chat, and does `next` while the library is asked.
         func choose(_ id: String, then next: () async throws -> Void) async throws {
-            let choice = Task { await opening.open(try listed(id), in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) }) }
-            // The choice has started by the next turn, and waits.
-            await Task.yield()
+            let chat = try listed(id)
+            var choice: Task<Bool, Never>?
+            // Resumed on this actor only once the choice waits for the library.
+            await withCheckedContinuation { started in
+                choice = Task {
+                    started.resume()
+                    return await opening.open(chat, in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) })
+                }
+            }
             try await next()
             // Not one of them has gone.
-            #expect(try await choice.value)
+            #expect(await choice?.value == true)
         }
         try await choose("lent") { try await choose("advent") {} }
         #expect(shown == ["advent"])
