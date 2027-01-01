@@ -989,29 +989,30 @@ struct ChatsViewTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let (model, opening) = try await opening()
         var shown: [String] = [], isWanted = true
-        /// Chooses a writing's chat, and does `next` while the library is asked.
-        func choose(_ id: String, then next: () async throws -> Void) async throws {
-            let chat = try listed(id)
-            var choice: Task<Bool, Never>?
-            // Resumed on this actor only once the choice waits for the library.
-            await withCheckedContinuation { started in
-                choice = Task {
-                    started.resume()
-                    return await opening.open(chat, in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) })
-                }
-            }
-            try await next()
-            // Not one of them has gone.
-            #expect(await choice?.value == true)
+        func open(_ id: String) async throws -> Bool {
+            await opening.open(try listed(id), in: model, isWanted: { isWanted }, show: { shown.append($0.id.string) })
         }
-        try await choose("lent") { try await choose("advent") {} }
+        /// Chooses the chat of "lent", and starts `next` while the library is
+        /// asked: both are queued here at once, so nothing the library
+        /// answers can come between them.
+        func chooseLent(then next: @escaping @MainActor () async throws -> Void = {}) async throws {
+            let choice = Task { try await open("lent") }
+            let after = Task { try await next() }
+            let isThere = try await choice.value
+            #expect(isThere)
+            try await after.value
+        }
+        try await chooseLent {
+            let isThere = try await open("advent")
+            #expect(isThere)
+        }
         #expect(shown == ["advent"])
-        try await choose("lent") { opening.forget() }
+        try await chooseLent { opening.forget() }
         #expect(shown == ["advent"])
-        try await choose("lent") { isWanted = false }
+        try await chooseLent { isWanted = false }
         #expect(shown == ["advent"])
         isWanted = true
-        try await choose("lent") {}
+        try await chooseLent()
         #expect(shown == ["advent", "lent"])
     }
 
