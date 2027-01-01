@@ -747,8 +747,58 @@ extension LibrarySyncControllerPassTests {
         #expect(controller.lateCopies == nil)
         controller.provider = .folder
         #expect(await sync(at: start + 6 + 24 * hour))
+        #expect(try Data(contentsOf: notes) == agreed && controller.lateCopies == text)
+        #expect(await sync(at: start + 6 + 24 * hour + 120_000))
         #expect(controller.lateCopies == nil)
         #expect(try Data(contentsOf: notes) != agreed)
+    }
+
+    /// An older copy of theirs, with a note this Mac hadn't, is merged while
+    /// the newest is late. What is open is read again then, and not at each
+    /// retry, which merges the same.
+    @Test func aNoteMergedWhileAnotherCopyIsLateRefreshesTheScreensOnce() async throws {
+        let mac = try SyncHarness(), other = try SyncHarness()
+        defer { mac.tearDown(); other.tearDown() }
+        let here = try syncFolder(in: mac), theirs = try syncFolder(in: other)
+        func run(_ harness: SyncHarness, at time: Int64) async -> Bool {
+            await LampLibrary.$fixedMilliseconds.withValue(time) { await harness.controller.sync(library: harness.library) }
+        }
+        func write(_ text: String, _ verse: Int, in harness: SyncHarness, at time: Int64) async throws {
+            _ = try await LampLibrary.$fixedMilliseconds.withValue(time) {
+                try await harness.library.setPersonalVerseNote(reference: 1_001_000 + verse, content: text)
+            }
+        }
+        func bring(_ path: String) throws {
+            let to = here.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contentsOf: theirs.appendingPathComponent(path)).write(to: to)
+        }
+        let notes = "Notes/notes.lamp", start: Int64 = 1_900_000_000_000
+        try await write("Agreed", 1, in: other, at: start)
+        #expect(await run(other, at: start + 1))
+        for path in try FileManager.default.subpathsOfDirectory(atPath: theirs.path)
+        where try theirs.appendingPathComponent(path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+            try bring(path)
+        }
+        for time in [start + 2, start + 3] { #expect(await run(mac, at: time)) }
+        try await write("Theirs", 2, in: other, at: start + 4)
+        #expect(await run(other, at: start + 5))
+        let older = try Data(contentsOf: theirs.appendingPathComponent(notes))
+        try await write("Later", 3, in: other, at: start + 6)
+        #expect(await run(other, at: start + 7))
+        try bring(LampSyncFolderLayout.bundlePath)
+        try await write("Mine", 4, in: mac, at: start + 8)
+
+        // The copy agreed on is merged too, and brings nothing.
+        let changes = mac.controller.libraryChanges
+        #expect(await run(mac, at: start + 8))
+        #expect(mac.controller.libraryChanges == changes)
+        try older.write(to: here.appendingPathComponent(notes))
+        for time in [start + 9, start + 10, start + 11] {
+            #expect(await run(mac, at: time))
+            #expect(try await Set(mac.library.verseNotes().map(\.content)) == ["Agreed", "Theirs", "Mine"])
+            #expect(mac.controller.libraryChanges == changes + 1)
+        }
     }
 
     /// Conflict versions of the bundle, as iCloud keeps them.

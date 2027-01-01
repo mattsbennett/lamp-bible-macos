@@ -1118,7 +1118,7 @@ final class LibrarySyncController: ObservableObject {
     private var passHadFailures = false
     /// How long after a failure the same server is tried again, doubled each
     /// time it fails again, up to `LampSyncFilePlan.probeRetryInterval`.
-    private static let retrySpacing: TimeInterval = 120
+    private static let retrySpacing: TimeInterval = LampSyncFilePlan.firstRetryInterval
 
     /// Records what a pass came to. Its work counts as published only once
     /// it has finished. Until a pass carries everything, one is owed.
@@ -1861,6 +1861,9 @@ final class LibrarySyncController: ObservableObject {
     }
 
     private(set) var libraryChanges: UInt64 = 0
+    /// What the last pass merged and couldn't send yet. Each retry merges the
+    /// same again, which is no change.
+    private var heldMerges: [String: String] = [:]
 
     /// The bundle's revision when this Mac last looked, or nil when it has
     /// not looked since its own write.
@@ -2911,7 +2914,9 @@ extension LibrarySyncController {
         let down = result.broughtDown
         tookInLastPass = down
         let folds = result.foldedHighlightSets
-        if !down.isEmpty || !outcome.deletedLocally.isEmpty || !folds.isEmpty
+        let bringsMore = outcome.heldMerges.contains { heldMerges[$0.key] != $0.value }
+        heldMerges = outcome.heldMerges
+        if !down.isEmpty || bringsMore || !outcome.deletedLocally.isEmpty || !folds.isEmpty
             || !result.removed.isEmpty || !result.removedByFailedPasses.isEmpty {
             // A fold brings nothing down, but it retires a set ID the
             // reader holds and needs to remove a mark. Nor does an item
