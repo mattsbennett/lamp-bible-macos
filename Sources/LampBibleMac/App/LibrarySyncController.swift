@@ -1181,6 +1181,9 @@ final class LibrarySyncController: ObservableObject {
     /// What Settings says of the writings waiting to sync, as the last pass to
     /// finish here found them. Empty after a relaunch until a pass finishes.
     @Published private(set) var waitingWritings: [String] = []
+    /// What Settings says of changes here that wait for another device's copy
+    /// to arrive (core's `lateCopies`), as the last pass to finish found them.
+    @Published private(set) var lateCopies: String?
     /// What the last finished pass couldn't do, the newest first. A refusal
     /// that stands from pass to pass says the same each time, and would
     /// otherwise keep what has just gone wrong off the status line.
@@ -1251,6 +1254,7 @@ final class LibrarySyncController: ObservableObject {
         judgedArchiveRevision = nil
         conflictActedOnAt = .distantPast
         waitingWritings = []
+        lateCopies = nil
         failures = []
         // It says them too, and how the last pass there went.
         if !isSyncing { statusMessage = nil }
@@ -2876,6 +2880,7 @@ extension LibrarySyncController {
             missingFiles = result.outcome.missing
             reachedLibrary = true
             waitingWritings = LampWritingPictureFault.waitingLines(result.heldWritings)
+            lateCopies = result.lateCopies
         }
         report(result, before: before, saying: isStillPointed)
     }

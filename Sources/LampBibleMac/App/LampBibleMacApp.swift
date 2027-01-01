@@ -596,6 +596,25 @@ struct WaitingWritingsRow: View {
     }
 }
 
+/// What waits for another device's copy, in core's words. Nothing is wrong and
+/// there is nothing to do here, so it isn't drawn as a warning.
+struct LateCopiesRow: View {
+    let text: String?
+
+    var body: some View {
+        if let text {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "clock")
+                    .accessibilityHidden(true)
+                Text(verbatim: text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// The WebDAV address, username and password. Moving among the three uses
 /// nothing. The address and username are used on Return or on leaving the
 /// fields, unless a password is typed: then all three wait for Save or Sync
@@ -1563,6 +1582,7 @@ private struct ReaderSettingsView: View {
                             Text("This removes the folder, WebDAV address and username, and the password in your keychain, and turns sync off. Nothing already synced is deleted, here or on the server.")
                         }
                         WaitingWritingsRow(lines: syncController.waitingWritings)
+                        LateCopiesRow(text: syncController.lateCopies)
                         HStack {
                             Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
                                 Task {

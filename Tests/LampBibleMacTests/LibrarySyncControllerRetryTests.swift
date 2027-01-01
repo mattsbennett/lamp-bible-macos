@@ -703,6 +703,54 @@ extension LibrarySyncControllerPassTests {
         return folder
     }
 
+    /// The bundle came before the notes file it names. The wait is no error
+    /// and owes another pass, and Settings speaks of it once it has lasted.
+    @Test func notesWaitingForAnotherDevicesAreSaidOnlyAfterAnHour() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        let folder = try syncFolder(in: harness)
+        let start: Int64 = 1_900_000_000_000, hour: Int64 = 3_600_000
+        func sync(at time: Int64) async -> Bool {
+            await LampLibrary.$fixedMilliseconds.withValue(time) { await controller.sync(library: harness.library) }
+        }
+        func write(_ text: String, at time: Int64) async throws {
+            _ = try await LampLibrary.$fixedMilliseconds.withValue(time) {
+                try await harness.library.setPersonalVerseNote(reference: 1_001_001, content: text)
+            }
+        }
+        try await write("Light", at: start)
+        #expect(await sync(at: start + 1))
+        #expect(await sync(at: start + 2))
+        let notes = folder.appendingPathComponent("Notes/notes.lamp"), agreed = try Data(contentsOf: notes)
+        let theirs = LampSyncDirectoryStore.revision(forDigest: LampSyncContentRevision.digest(for: Data("theirs".utf8)))
+        _ = try await LampSyncSettingsStore.update(in: LampSyncDirectoryStore(root: folder)) { bundle in
+            bundle.manifest = try bundle.manifest.recordingWrite("Notes/notes.lamp", revision: theirs, replacing: nil, at: start + 3)
+        }
+        try await write("Light, and more", at: start + 4)
+
+        let text = "A newer copy of your notes is still coming from another device. "
+            + "Your changes here are kept, and will be sent once it arrives. Opening Lamp on the other device can help."
+        for (time, said) in [(start + 5, nil), (start + 5 + hour - 1, nil), (start + 5 + hour, text)] as [(Int64, String?)] {
+            #expect(await sync(at: time))
+            #expect(controller.lateCopies == said)
+            #expect(controller.errorMessage == nil && controller.failures.isEmpty && controller.waitingWritings.isEmpty)
+            #expect(try Data(contentsOf: notes) == agreed)
+        }
+        func height(_ text: String?) -> CGFloat {
+            NSHostingView(rootView: LateCopiesRow(text: text).frame(width: 400)).fittingSize.height
+        }
+        #expect(height(nil) == 0 && height(text) > 0)
+
+        // The line speaks of what one folder has.
+        controller.provider = .off
+        #expect(controller.lateCopies == nil)
+        controller.provider = .folder
+        #expect(await sync(at: start + 6 + 24 * hour))
+        #expect(controller.lateCopies == nil)
+        #expect(try Data(contentsOf: notes) != agreed)
+    }
+
     /// Conflict versions of the bundle, as iCloud keeps them.
     private final class BundleVersions: @unchecked Sendable {
         private let lock = NSLock()
