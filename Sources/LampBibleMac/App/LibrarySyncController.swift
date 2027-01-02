@@ -1847,15 +1847,23 @@ final class LibrarySyncController: ObservableObject {
                 guard work != lastPublishedWork else { return false }
             }
         }
+        // Another window's check can have started a pass for the same work.
+        return await passBringsNews(library: library, because: .localWork) { asked || !isPassRunning }
+    }
+
+    /// Starts a pass, if `isWanted` still, and answers whether it brought
+    /// something to show.
+    private func passBringsNews(
+        library: LampLibrary, because reason: PassReason, isWanted: () -> Bool = { true }
+    ) async -> Bool {
         // A queued follow-up can replace the first pass's report.
         let changes = libraryChanges
         // A plan selection or tick can arrive in the settings bundle
         // alone. Core applies it without returning a downloaded path.
         // Only read the ledger for an actual pass, never on an idle poll.
         let plans = try? await library.planProgressLedger()
-        // Another window's check can have started a pass for the same work.
-        guard asked || !isPassRunning else { return false }
-        _ = await startPass(library: library, because: .localWork)
+        guard isWanted() else { return false }
+        _ = await startPass(library: library, because: reason)
         if libraryChanges != changes { return true }
         guard let plans, let current = try? await library.planProgressLedger() else { return false }
         return plans != current
@@ -2109,7 +2117,8 @@ final class LibrarySyncController: ObservableObject {
     /// which reads as somebody else's change and would start a pass answering
     /// our own.
     /// Returns whether there may be something new to show: a pass ran, or one
-    /// failed after it had already merged highlight sets.
+    /// failed after it had already merged highlight sets. One that only tries
+    /// again what the last left says so where it brought something.
     @discardableResult
     func syncRemoteChangesIfAny(library: LampLibrary) async -> Bool {
         guard !isPassRunning,
@@ -2158,6 +2167,12 @@ final class LibrarySyncController: ObservableObject {
         }
         if let owed = owedPass {
             if isDue(owed, answering: probe) {
+                // The last pass finished and the bundle is as it left it, so
+                // this can find just what it did, at every try.
+                if !owed.failed, case .revision(let revision) = probe, let seen = lastSeenBundleRevision,
+                   LampSyncConditionalWrite.namesSameRevision(revision, seen ?? "") {
+                    return await passBringsNews(library: library, because: .owed)
+                }
                 return await passForTheRemoteCheck(library: library, because: .owed)
             }
             // Whatever else there is to ask for, a pass would fail as the

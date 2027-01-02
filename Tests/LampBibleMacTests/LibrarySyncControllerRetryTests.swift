@@ -795,6 +795,9 @@ extension LibrarySyncControllerPassTests {
         let mac = try SyncHarness(), other = try SyncHarness()
         defer { mac.tearDown(); other.tearDown() }
         let here = try syncFolder(in: mac), theirs = try syncFolder(in: other)
+        var now = Date(timeIntervalSince1970: 100 * 86_400)
+        mac.controller.checkTime = { now }
+        mac.controller.folderProbeSpacing = .infinity
         func run(_ harness: SyncHarness, at time: Int64) async -> Bool {
             await LampLibrary.$fixedMilliseconds.withValue(time) { await harness.controller.sync(library: harness.library) }
         }
@@ -846,6 +849,29 @@ extension LibrarySyncControllerPassTests {
             #expect(await run(mac, at: time))
             #expect(mac.controller.libraryChanges == changes + 2)
         }
+
+        // The window's own check makes the retries, and has the page read
+        // again only by the one that finds the newest.
+        mac.defaults.set(true, forKey: "sync.automatic")
+        mac.controller.remoteCheckQuiet = -1
+        var started = 0
+        let watch = mac.controller.$statusMessage.sink { if $0 == "Preparing sync…" { started += 1 } }
+        defer { watch.cancel() }
+        func looks(at time: Int64) async -> Bool {
+            await LampLibrary.$fixedMilliseconds.withValue(time) {
+                await mac.controller.syncRemoteChangesIfAny(library: mac.library)
+            }
+        }
+        for (wait, passes) in [(0, 0), (120, 1), (0, 1), (240, 2), (0, 2)] as [(TimeInterval, Int)] {
+            now += wait
+            #expect(await !looks(at: start + 14))
+            #expect(started == passes)
+        }
+        try bring(notes)
+        now += 480
+        #expect(await looks(at: start + 15))
+        #expect(started == 3)
+        #expect(try await Set(mac.library.verseNotes().map(\.content)) == ["Agreed", "Theirs", "Later", "Mine"])
     }
 
     /// Conflict versions of the bundle, as iCloud keeps them.
