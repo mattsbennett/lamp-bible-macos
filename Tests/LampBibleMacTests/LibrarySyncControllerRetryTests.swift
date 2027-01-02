@@ -428,6 +428,35 @@ extension LibrarySyncControllerPassTests {
         #expect(probes.next() == 3, "each window asked once")
     }
 
+    /// So is one retry of what a pass that finished left, though each window
+    /// reads the plans before it starts one.
+    @Test func twoWindowsMakeOneRetry() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        outage.server(.refusesNotes)
+        try await outage.write("So loved")
+        #expect(await outage.passes(polls: 2) == 1)
+        outage.wait(120)
+        let probes = Counter()
+        let (bothAsked, second) = AsyncStream.makeStream(of: Void.self)
+        let other = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        harness.server.onRequest { request in
+            if request.method == .put, request.path == "Notes/notes.lamp" { throw URLError(.networkConnectionLost) }
+            guard request.method == .revision else { return }
+            switch probes.next() {
+            case 1:
+                other.withLock { $0 = Task { await outage.pollRemote() } }
+                for await _ in bothAsked { break }
+            case 2: second.yield()
+            default: break
+            }
+        }
+        #expect(await outage.passes {
+            await outage.pollRemote()
+            await other.withLock { $0 }?.value
+        } == 1)
+    }
+
     /// What needs the person shows its error and keeps it, and goes on by
     /// itself once they have put it right.
     @Test func aPasswordThatCannotBeReadKeepsItsErrorUntilItCan() async throws {

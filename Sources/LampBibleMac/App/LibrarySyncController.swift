@@ -1854,7 +1854,7 @@ final class LibrarySyncController: ObservableObject {
     /// Starts a pass, if `isWanted` still, and answers whether it brought
     /// something to show.
     private func passBringsNews(
-        library: LampLibrary, because reason: PassReason, isWanted: () -> Bool = { true }
+        library: LampLibrary, because reason: PassReason, isWanted: () -> Bool
     ) async -> Bool {
         // A queued follow-up can replace the first pass's report.
         let changes = libraryChanges
@@ -2171,7 +2171,10 @@ final class LibrarySyncController: ObservableObject {
                 // this can find just what it did, at every try.
                 if !owed.failed, case .revision(let revision) = probe, let seen = lastSeenBundleRevision,
                    LampSyncConditionalWrite.namesSameRevision(revision, seen ?? "") {
-                    return await passBringsNews(library: library, because: .owed)
+                    // Another window's check can have made it meanwhile.
+                    return await passBringsNews(library: library, because: .owed) {
+                        !isPassRunning && ended == passesEnded && generation == destinationGeneration
+                    }
                 }
                 return await passForTheRemoteCheck(library: library, because: .owed)
             }
