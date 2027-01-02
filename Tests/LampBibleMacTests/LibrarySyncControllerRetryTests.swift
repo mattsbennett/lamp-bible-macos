@@ -234,6 +234,39 @@ extension LibrarySyncControllerPassTests {
         #expect(await outage.passes { await outage.pollLocal() } == 0, "nothing is left")
     }
 
+    /// Another Mac's notes are gone from the server whenever they are read,
+    /// and listed again after. Nothing failed, and the edit here is still to go.
+    @Test func aFileGoneWhenItIsReadOwesAPass() async throws {
+        let (harness, outage) = try await outage()
+        defer { harness.tearDown() }
+        let other = try SyncHarness(server: harness.server), server = harness.server, path = "Notes/notes.lamp"
+        defer { other.tearDown() }
+        try await outage.write("So loved")
+        #expect(await outage.passes() == 1)
+        _ = try await other.library.setPersonalVerseNote(reference: 43_003_017, content: "Theirs")
+        #expect(await other.controller.sync(library: other.library))
+        let theirs = try #require(server.data(at: path))
+        server.onRequest { request in
+            if request.path == path, [.get, .streamedGet].contains(request.method) { server.remove(path) }
+            else if server.data(at: path) == nil { server.put(theirs, at: path) }
+        }
+        try await outage.write("So loved the world")
+        // What a pass takes in reads as local work once.
+        #expect(await 1...2 ~= outage.passes(polls: 5))
+        #expect(harness.controller.errorMessage == nil && harness.controller.failures.isEmpty)
+        #expect(server.data(at: path) ?? theirs == theirs)
+
+        outage.hook()
+        server.put(theirs, at: path)
+        outage.wait(119)
+        #expect(await outage.passes(polls: 3) == 0)
+        outage.wait(1)
+        #expect(await 1...2 ~= outage.passes(polls: 3))
+        #expect(try await outage.noteElsewhere() == ["So loved the world"])
+        outage.wait(86_400)
+        #expect(await outage.passes { await outage.pollLocal() } == 0, "nothing is left")
+    }
+
     /// A server that goes on answering with an old copy keeps a file back.
     /// It is asked again by itself, less and less often.
     @Test func anOutOfDateAnswerIsAskedForAgainButNotForEver() async throws {
@@ -755,8 +788,10 @@ extension LibrarySyncControllerPassTests {
 
     /// An older copy of theirs, with a note this Mac hadn't, is merged while
     /// the newest is late. What is open is read again then, and not at each
-    /// retry, which merges the same.
-    @Test func aNoteMergedWhileAnotherCopyIsLateRefreshesTheScreensOnce() async throws {
+    /// retry, which merges the same. Where nothing is `edited` here the older
+    /// copy only comes down, and hasn't this Mac's own note. Once sync is
+    /// pointed elsewhere, the next pass says what it merged as the first did.
+    @Test(arguments: [true, false]) func aNoteMergedWhileAnotherCopyIsLateRefreshesTheScreensOnce(edited: Bool) async throws {
         let mac = try SyncHarness(), other = try SyncHarness()
         defer { mac.tearDown(); other.tearDown() }
         let here = try syncFolder(in: mac), theirs = try syncFolder(in: other)
@@ -786,18 +821,31 @@ extension LibrarySyncControllerPassTests {
         let older = try Data(contentsOf: theirs.appendingPathComponent(notes))
         try await write("Later", 3, in: other, at: start + 6)
         #expect(await run(other, at: start + 7))
+        if !edited {
+            try await write("Mine", 4, in: mac, at: start + 6)
+            #expect(await run(mac, at: start + 7))
+        }
         try bring(LampSyncFolderLayout.bundlePath)
-        try await write("Mine", 4, in: mac, at: start + 8)
+        if edited { try await write("Mine", 4, in: mac, at: start + 8) }
 
-        // The copy agreed on is merged too, and brings nothing.
-        let changes = mac.controller.libraryChanges
+        // The copy agreed on is merged too, and brings nothing. With nothing
+        // edited it is read as the one named, and comes down once.
+        let before = mac.controller.libraryChanges
         #expect(await run(mac, at: start + 8))
-        #expect(mac.controller.libraryChanges == changes)
+        let changes = mac.controller.libraryChanges
+        #expect(changes == before || !edited)
         try older.write(to: here.appendingPathComponent(notes))
         for time in [start + 9, start + 10, start + 11] {
             #expect(await run(mac, at: time))
             #expect(try await Set(mac.library.verseNotes().map(\.content)) == ["Agreed", "Theirs", "Mine"])
             #expect(mac.controller.libraryChanges == changes + 1)
+            #expect(try Data(contentsOf: here.appendingPathComponent(notes)) == older)
+        }
+        mac.controller.provider = .off
+        mac.controller.provider = .folder
+        for time in [start + 12, start + 13] {
+            #expect(await run(mac, at: time))
+            #expect(mac.controller.libraryChanges == changes + 2)
         }
     }
 

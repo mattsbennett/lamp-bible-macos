@@ -1114,8 +1114,8 @@ final class LibrarySyncController: ObservableObject {
     }
 
     private var owedPass: OwedPass?
-    /// Whether the last pass to finish left a file or a deletion it couldn't carry.
-    private var passHadFailures = false
+    /// Whether the last pass to finish left something for another.
+    private var passOwesAnother = false
     /// How long after a failure the same server is tried again, doubled each
     /// time it fails again, up to `LampSyncFilePlan.probeRetryInterval`.
     private static let retrySpacing: TimeInterval = LampSyncFilePlan.firstRetryInterval
@@ -1126,7 +1126,7 @@ final class LibrarySyncController: ObservableObject {
         // Pointed elsewhere while the pass ran: it carried nothing there.
         if finished, destination != self.destination { return }
         if finished { lastPublishedWork = work }
-        guard !finished || passHadFailures else {
+        guard !finished || passOwesAnother else {
             owedPass = nil
             return
         }
@@ -1250,6 +1250,7 @@ final class LibrarySyncController: ObservableObject {
         reachedLibrary = true
         missingFiles = [:]
         lastPublishedWork = nil
+        heldMerges = [:]
         moveOffer = nil
         judgedArchiveRevision = nil
         conflictActedOnAt = .distantPast
@@ -2828,9 +2829,7 @@ extension LibrarySyncController {
             throw error
         }
         remember(result.keptDecks, library: library)
-        // A deletion the server gave no answer about is still queued, and a
-        // pass can leave a writing for the next, too.
-        passHadFailures = !result.outcome.failures.isEmpty || !result.outcome.deferred.isEmpty || result.needsAnotherPass
+        passOwesAnother = result.needsAnotherPass
         // Cancellation after commit returns no inventory. Keep the last
         // complete check, including across a cancelled retry.
         if syncsWorkspaceFilesThisPass, let inventory = result.workspaceInventory {
@@ -2915,7 +2914,7 @@ extension LibrarySyncController {
         tookInLastPass = down
         let folds = result.foldedHighlightSets
         let bringsMore = outcome.heldMerges.contains { heldMerges[$0.key] != $0.value }
-        heldMerges = outcome.heldMerges
+        if saying { heldMerges = outcome.heldMerges }
         if !down.isEmpty || bringsMore || !outcome.deletedLocally.isEmpty || !folds.isEmpty
             || !result.removed.isEmpty || !result.removedByFailedPasses.isEmpty {
             // A fold brings nothing down, but it retires a set ID the
