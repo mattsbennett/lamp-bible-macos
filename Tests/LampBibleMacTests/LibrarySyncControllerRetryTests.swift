@@ -828,12 +828,11 @@ extension LibrarySyncControllerPassTests {
         try bring(LampSyncFolderLayout.bundlePath)
         if edited { try await write("Mine", 4, in: mac, at: start + 8) }
 
-        // The copy agreed on is merged too, and brings nothing. With nothing
-        // edited it is read as the one named, and comes down once.
+        // The copy agreed on brings nothing, merged or with nothing edited.
         let before = mac.controller.libraryChanges
         #expect(await run(mac, at: start + 8))
         let changes = mac.controller.libraryChanges
-        #expect(changes == before || !edited)
+        #expect(changes == before)
         try older.write(to: here.appendingPathComponent(notes))
         for time in [start + 9, start + 10, start + 11] {
             #expect(await run(mac, at: time))
